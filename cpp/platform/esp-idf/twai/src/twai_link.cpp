@@ -99,7 +99,7 @@ twai_link_t::twai_link_t(const twai_link_config_t& config)
     // hardware TX slot. A free pool slot therefore implies driver-side room,
     // so twai_node_transmit below never needs the driver's own (queue-full)
     // wait — the pool semaphore is the ONE backpressure point.
-    : src_(&config.memory.io_or_default()),
+    : src_(&config.memory.state_or_default()),
       stack_src_(&config.memory.stack_or_default()),
       tx_pool_(config.tx_queue_depth + 1, *src_),
       tx_timeout_ms_(clamp_tx_timeout_ms(config.tx_timeout_ms)),
