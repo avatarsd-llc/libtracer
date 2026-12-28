@@ -141,7 +141,11 @@ TRANSPORT_ROWS = (
     # 7,832 -> 7,836 B (+4, #2596): the built-in factory refuses a node with no wait module
     # (TYPE_MISMATCH) before it opens a socket, a test compiled in where kLinkThreads is false,
     # as on every chip: code only, no data.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 7836, None),
+    # 7,836 -> 7,894 B (+58, #2951): a shut link delivers nothing more. The client's and the
+    # server's frame hand-up each check the shut mark first and count a frame framed after the
+    # shut-down as dropped_rx (frame_ingress_t::read +32 B, tcp_server_transport_t::on_readable
+    # +26 B). Code only; static RAM unchanged.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 7894, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block.
     # 9,080 -> 9,262 B: #2751 teardown fix; follow-up #2801 buys back
@@ -401,7 +405,10 @@ FOOTPRINT_PINS = {
     # 20,955 -> 20,975 B (+20, #3396): the livelock fix; the server's flush and settle hand
     # write interest to the writer role's holder. Host perf flat, stack flat; static RAM
     # unchanged.
-    "WebSocket (server + client link)": 20975,
+    # 20,975 -> 21,031 B (+56, #2951): a shut link delivers nothing more. The client's frame
+    # advance and the server's hand_up each check the shut mark first and count a message framed
+    # after the shut-down as dropped_rx (+32 B and +24 B). Code only; static RAM unchanged.
+    "WebSocket (server + client link)": 21031,
 }
 
 
