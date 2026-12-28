@@ -1,7 +1,7 @@
 {
   "case": "noise/ws-fragmented",
-  "source": "RFC-0033 Amendment 2 A2.12; reference/23 \u00a713.12",
-  "based_on": "noise/nnpsk0-appendix-a",
+  "source": "RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 \u00a712; reference/23 \u00a713.12",
+  "based_on": "noise/ikpsk2-link-up",
   "summary": "the same transcript, every message split into continuation frames",
   "subprotocol": "tracer-noise-v1",
   "inputs": {
@@ -35,8 +35,8 @@
       "fin": false,
       "opcode": 2,
       "mask": "a1b1c1d1",
-      "payload": "01",
-      "bytes": "0281a1b1c1d1a0"
+      "payload": "28",
+      "bytes": "0281a1b1c1d189"
     },
     {
       "dir": "c2s",
@@ -51,24 +51,24 @@
       "fin": true,
       "opcode": 0,
       "mask": "a3b3c3d3",
-      "payload": "305dfcc173612b651604ae630d4c171a9f19e1d41b12b973f2",
-      "bytes": "8099a3b3c3d393ee3f12d0d2e8b6b5b76db0aeffd4c93caa2207b8a17aa051"
+      "payload": "ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c79dece8a46608bef22af4f9a24798c5990229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb44bf3f0ee34a8e2364aded00a5f690b002000000010000002900002b89d43e106b7e23d94ce2ca92",
+      "bytes": "80f6a3b3c3d35c0fcade68e5c707967a823ac6d6926894dfeae019b2fb35d306fc33faa4a7143e5f2b77c5bb7d2189473a71e42b064aa19a1588cb70a67ff684c0a22b700f56281a6bef61b6ea4bfe12a809b808876c9cbd20992d90a77e4eb366253303c1d3a3b3c2d3a3b3ead3a3984a079da3a8ad806a8f316921"
     },
     {
       "dir": "s2c",
       "fin": false,
       "opcode": 2,
       "mask": "",
-      "payload": "0279a631eede1bf9c98f12032cdeadd0e7a079398fc786b88c",
-      "bytes": "02190279a631eede1bf9c98f12032cdeadd0e7a079398fc786b88c"
+      "payload": "2979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88c",
+      "bytes": "02192979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88c"
     },
     {
       "dir": "s2c",
       "fin": true,
       "opcode": 0,
       "mask": "",
-      "payload": "c846ec89af85a51a945968a975a98d942d263ea658be0b1b91",
-      "bytes": "8019c846ec89af85a51a945968a975a98d942d263ea658be0b1b91"
+      "payload": "c846ec89af85a51a912c7a2a029be0b616af2c9bf4dd280e8b",
+      "bytes": "8019c846ec89af85a51a912c7a2a029be0b616af2c9bf4dd280e8b"
     },
     {
       "dir": "c2s",
@@ -83,8 +83,8 @@
       "fin": true,
       "opcode": 0,
       "mask": "a5b5c5d5",
-      "payload": "b215c81b607068db3638292cc0825965",
-      "bytes": "8090a5b5c5d517a00dcec5c5ad0e938decf965379cb0"
+      "payload": "638fd091db4fc75645dc4f8cbe26943f",
+      "bytes": "8090a5b5c5d5c63a15447efa0283e0698a591b9351ea"
     },
     {
       "dir": "c2s",
@@ -107,63 +107,63 @@
       "fin": false,
       "opcode": 0,
       "mask": "a8b8c8d8",
-      "payload": "843c7ef02f4b31848add30c2b08aa1ee",
-      "bytes": "0090a8b8c8d82c84b62887f3f95c2265f81a18326936"
+      "payload": "e3326b350dd7340bd33ecc954513eddd",
+      "bytes": "0090a8b8c8d84b8aa3eda56ffcd37b86044dedab2505"
     },
     {
       "dir": "c2s",
       "fin": true,
       "opcode": 0,
       "mask": "a9b9c9d9",
-      "payload": "f0985b2201f08621",
-      "bytes": "8088a9b9c9d9592192fba8494ff8"
+      "payload": "85ca24182ce8eff6",
+      "bytes": "8088a9b9c9d92c73edc18551262f"
     },
     {
       "dir": "s2c",
       "fin": false,
       "opcode": 2,
       "mask": "",
-      "payload": "0400000000000000004a9861",
-      "bytes": "020c0400000000000000004a9861"
+      "payload": "0400000000000000008af8c4",
+      "bytes": "020c0400000000000000008af8c4"
     },
     {
       "dir": "s2c",
       "fin": true,
       "opcode": 0,
       "mask": "",
-      "payload": "11144b7702d0a867a37da80f23",
-      "bytes": "800d11144b7702d0a867a37da80f23"
+      "payload": "9803308cfdf10417dc80b4a2df",
+      "bytes": "800d9803308cfdf10417dc80b4a2df"
     },
     {
       "dir": "s2c",
       "fin": false,
       "opcode": 2,
       "mask": "",
-      "payload": "040100000000000000d4df8a687acd1c",
-      "bytes": "0210040100000000000000d4df8a687acd1c"
+      "payload": "0401000000000000006412acf24101eb",
+      "bytes": "02100401000000000000006412acf24101eb"
     },
     {
       "dir": "s2c",
       "fin": true,
       "opcode": 0,
       "mask": "",
-      "payload": "a414ed6223ec12519b15a8e6edc0328c18",
-      "bytes": "8011a414ed6223ec12519b15a8e6edc0328c18"
+      "payload": "205afea645d598d428a54bd251dc169e10",
+      "bytes": "8011205afea645d598d428a54bd251dc169e10"
     }
   ],
   "expected": {
     "c2s_messages": [
-      "01358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254305dfcc173612b651604ae630d4c171a9f19e1d41b12b973f2",
-      "040000000000000000b215c81b607068db3638292cc0825965",
-      "040100000000000000843c7ef02f4b31848add30c2b08aa1eef0985b2201f08621"
+      "28358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c79dece8a46608bef22af4f9a24798c5990229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb44bf3f0ee34a8e2364aded00a5f690b002000000010000002900002b89d43e106b7e23d94ce2ca92",
+      "040000000000000000638fd091db4fc75645dc4f8cbe26943f",
+      "040100000000000000e3326b350dd7340bd33ecc954513eddd85ca24182ce8eff6"
     ],
     "s2c_messages": [
-      "0279a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a945968a975a98d942d263ea658be0b1b91",
-      "0400000000000000004a986111144b7702d0a867a37da80f23",
-      "040100000000000000d4df8a687acd1ca414ed6223ec12519b15a8e6edc0328c18"
+      "2979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a912c7a2a029be0b616af2c9bf4dd280e8b",
+      "0400000000000000008af8c49803308cfdf10417dc80b4a2df",
+      "0401000000000000006412acf24101eb205afea645d598d428a54bd251dc169e10"
     ],
-    "k_i2r": "810cde8f99b1a2a5a863e41b93fd1c11b29ab8fee3f3edcb662e163b245164ca",
-    "k_r2i": "f8ca9cf382ec15ac3609fa976595baafec96af6729b05edab8e41839ed09f6cd",
-    "handshake_hash": "37f20e686b103bcec0394595c60564fa5eebe6daab15de29ca2fc0c289802e80"
+    "k_i2r": "c9640642b3e530d1d5dd95f314ff3f7db0f948af77717d24a0690b8e795ade7d",
+    "k_r2i": "82c026e025ae4e03f1dc9876580eae980a025d572b961bed9c91885e91a3bd7d",
+    "handshake_hash": "89505a7bcc42d30994211c3f2bf35df168f5d88959b5479912ff6332c7e2f1d5"
   }
 }

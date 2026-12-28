@@ -29,6 +29,7 @@
 #error "the OpenSSL Noise backend needs SHA256_Init/Update/Final (no allocation per call)"
 #endif
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -45,13 +46,28 @@ struct openssl_crypto_t {
     /** @brief Nothing to set up in OpenSSL 3. */
     [[nodiscard]] static bool init() { return true; }
 
-    /** @brief SHA-256 of @p in, on a stack `SHA256_CTX` (no allocation). */
-    [[nodiscard]] static bool hash(std::span<const std::byte> in, key32_t& out) {
+    /** @brief SHA-256 of `a || b`, on a stack `SHA256_CTX` (no allocation). */
+    [[nodiscard]] static bool hash(std::span<const std::byte> a, std::span<const std::byte> b,
+                                   key32_t& out) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
         SHA256_CTX c;
-        const bool ok = SHA256_Init(&c) == 1 && SHA256_Update(&c, in.data(), in.size()) == 1 &&
+        const bool ok = SHA256_Init(&c) == 1 && SHA256_Update(&c, a.data(), a.size()) == 1 &&
+                        SHA256_Update(&c, b.data(), b.size()) == 1 &&
                         SHA256_Final(reinterpret_cast<unsigned char*>(out.data()), &c) == 1;
+#pragma GCC diagnostic pop
+        OPENSSL_cleanse(&c, sizeof(c));
+        return ok;
+    }
+
+    /** @brief SHA-512 of @p in, on a stack `SHA512_CTX`. */
+    [[nodiscard]] static bool hash512(std::span<const std::byte> in,
+                                      std::array<std::byte, 64>& out) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+        SHA512_CTX c;
+        const bool ok = SHA512_Init(&c) == 1 && SHA512_Update(&c, in.data(), in.size()) == 1 &&
+                        SHA512_Final(reinterpret_cast<unsigned char*>(out.data()), &c) == 1;
 #pragma GCC diagnostic pop
         OPENSSL_cleanse(&c, sizeof(c));
         return ok;
@@ -61,7 +77,7 @@ struct openssl_crypto_t {
     [[nodiscard]] static bool hkdf(const key32_t& ck, std::span<const std::byte> ikm,
                                    std::span<std::byte> out) {
         return hkdf_from_hmac([](const key32_t& k, std::span<const std::byte> d,
-                                 key32_t& o) { return hmac_from_hash(&hash, k, d, o); },
+                                 key32_t& o) { return hmac_sha256(&hash, k, d, o); },
                               ck, ikm, out);
     }
 
