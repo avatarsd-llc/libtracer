@@ -16,7 +16,7 @@ conformance/
         ├── field/                  :field addressing and its payload shapes
         ├── framing/                header, opt bits, length widths, minimum frame
         ├── fwd/                    FWD ops, PAIR hops, rejection cases
-        ├── noise/                  RFC-0033 Noise link transcripts (transcript.json, no input.bin)
+        ├── noise/                  RFC-0038 Noise link vectors (identity.json or ws.json, no input.bin)
         ├── path/                   PATH TLVs, path handles, segment limits
         ├── spec/                   creation SPECs — the `:children[]` vertex/link formation write
         └── tlv-types/              per-type-code payloads (VALUE, NAME, SUBSCRIBER, …)
