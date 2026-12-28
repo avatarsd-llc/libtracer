@@ -567,7 +567,9 @@ class subscription_selector_t {
     bool attached_ = false;         /**< @brief Whether `vertex_` holds a vertex. */
 };
 
-// The sizes the class notes state, pinned on both data models.
+// The sizes the class notes state, pinned on both data models. #3428 handle generation: each
+// ref keeps a two-word producer handle, so <8, 4> moved 176 -> 248 B (LP64) and 100 -> 136 B
+// (ILP32), <64, 16> 1,064 -> 1,584 B and 680 -> 936 B (ruling 422).
 static_assert(sizeof(void*) != 8 || sizeof(subscription_selector_t<>) == 248);
 static_assert(sizeof(void*) != 8 || sizeof(subscription_selector_t<64, 16>) == 1584);
 static_assert(sizeof(void*) != 4 || sizeof(subscription_selector_t<>) == 136);
