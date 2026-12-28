@@ -307,6 +307,13 @@ else()
 endif()
 math(EXPR LIBTRACER_THREAD_STACK_ARENA_BYTES
      "${LIBTRACER_THREAD_STACKS} * (${LIBTRACER_THREAD_STACK_BYTES} + 640)")
+# The link I/O pool (#3093): bytes carved off the front of the arena above, behind
+# tr::mem::io_source(). Off by default; the early pass binds the Kconfig default, 0.
+if(DEFINED CONFIG_LIBTRACER_LINK_IO_BYTES)
+    set(LIBTRACER_LINK_IO_BYTES ${CONFIG_LIBTRACER_LINK_IO_BYTES})
+else()
+    set(LIBTRACER_LINK_IO_BYTES 0)
+endif()
 # The build-wide copy-or-share hint (#2226). The early pass falls back to the Kconfig default,
 # DEFAULT (follow the block source), like the link modules below.
 if(CONFIG_LIBTRACER_DEFAULT_SHARE_HINT_COPY)
@@ -525,6 +532,7 @@ struct esp_config_t : default_config_t {
     static constexpr bool kCxxExceptions = ${LIBTRACER_CXX_EXCEPTIONS};
     static constexpr std::size_t kParkEntries = ${LIBTRACER_PARK_ENTRIES};
     static constexpr std::size_t kThreadStackArenaBytes = ${LIBTRACER_THREAD_STACK_ARENA_BYTES};
+    static constexpr std::size_t kLinkIoBytes = ${LIBTRACER_LINK_IO_BYTES};
     static constexpr share_hint_t kDefaultShareHint = share_hint_t::${LIBTRACER_DEFAULT_SHARE_HINT};
 ${LIBTRACER_SLOT_BINDING}${LIBTRACER_SYNC_BINDING}${LIBTRACER_FRAME_OBSERVER_BINDING}};
 
