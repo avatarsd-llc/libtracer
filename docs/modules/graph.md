@@ -136,7 +136,7 @@ class graph_t {
     result_t<vertex_handle_t> try_register_vertex(const path_t&, role_t, handlers_t = {},
                                                   vertex_policy_t policy = {});
     result_t<void> retire(vertex_handle_t, std::size_t reserved = 0);  // logical absence, subtree-wide
-    std::uint32_t  retire_generation(vertex_handle_t) const noexcept;
+    std::uint32_t  retire_generation(vertex_handle_t) const noexcept;  // the vertex's stamp now (diagnostic)
     void           collect();                    // free seams parked before the last call — CALLER-timed
     std::size_t    parked_seam_count() const;    // how many await a collect()
     std::size_t    park_capacity() const;        // slots the park's block holds; the collect() after a burst's gives it back
@@ -658,13 +658,13 @@ and `:settings.app.options` reads back each option's refs as `<producer>:subscri
 a `live` / `suspended` / `inert` state. A ref whose subscription is gone stays listed as
 `inert`, and switches skip it, until the owner calls `remove` or lists the same address again.
 
-The instance costs a pointer and a 16-bit slot per ref and a borrowed name per option, nothing
-outside the object: 176 B at the default `<8, 4>` on LP64 (100 B on ILP32), 1,064 B at
-`<64, 16>` (680 B). An `options` read renders up to `kRefs × kOptions` ref records with keys of
+The instance costs a vertex handle and a 16-bit slot per ref and a borrowed name per option,
+nothing outside the object: 248 B at the default `<8, 4>` on LP64 (136 B on ILP32), 1,584 B at
+`<64, 16>` (936 B). An `options` read renders up to `kRefs × kOptions` ref records with keys of
 up to 1 KiB each, staged at about twice that on the graph's table source.
 
 ```cpp
-tr::graph::subscription_selector_t<> sel(g);  // 8 refs, 4 options: 176 B, no draw
+tr::graph::subscription_selector_t<> sel(g);  // 8 refs, 4 options: 248 B, no draw
 (void)sel.attach(path_t("/route"));
 (void)g.subscribe(path_t("/in"), path_t("/out/a"));     // the owner creates each one:
 (void)g.subscribe(path_t("/in"), path_t("/out/b"));     // slots 0 and 1 of a fresh /in
@@ -691,7 +691,6 @@ the creator door by calling `attach(child_key)`.
 | A retaining target holds a borrowed write by reference | a vertex written through one reused `borrow_const` segment, with a target subscriber that keeps `LAST` or `N`, answers reads with whatever the caller's buffer holds now, not what was written: the target adopted the segment, it did not copy the bytes. Copy per write (`view::over_bytes`) when a retaining target is wired, or keep the buffer unchanged while the target holds it ([the zero-block local write](#the-zero-block-local-write)) |
 | `read` returns a reference | keeping a `value_ref_t` in long-lived state pins that allocation; under an injected pool, a handful of parked references is a pool that never drains |
 | `only()` is the single-link accessor | calling it on a multi-link rope is not the general path; `materialize()` is. A value that arrived as a subview of a frame, or that was written as a rope, has more than one link |
-| A retired handle stays dereferenceable | `retire` empties the vertex in place and never frees it, so a stale handle silently addresses a re-virginized slot. A holder that caches a resolution records `retire_generation` beside it and re-reads before use — and must not cache an authorization decision that way, since a generation match says the vertex is the same one, never that the caller may still act on it |
 | `retire` parks a value seam; only `collect()` frees it | the seam is read lock-free, so `retire` cannot free it — it parks it on the graph. A vertex bears a seam iff a handler was installed (presence, not role: `STORED_VALUE` + `on_children` parks, `HANDLER` + empty `handlers_t` does not). Nothing frees the park until the embedder calls `collect()` at a point it knows no reader holds a seam. Connection teardown retires the `/net/<module>/<name>` identity vertex, which is seam-bearing only over a **bus** link (`link->bus() != nullptr`: CAN, or a tcp/ws server wired `peer_named = true`) — so a bus node whose connections come and go fills the park until it collects, while a point-to-point deployment parks no seam; `parked_seam_count()` is how that shows up before it matters. The park is bounded at compile time by `kParkEntries` slots: past it a retirement that would park a seam, a reservation and a connection create answer `BACKPRESSURE` (counted in `reclaim_refusals()`), nothing is evicted, and `collect()` makes room. A retire needs one slot per value seam in the subtree, and the transport plane reserves only its own: retire the application's vertices beneath a connection first, or raise the count. The park's block (`park_capacity()`) is given back by peak use, not by emptiness: the `collect()` that drains a burst keeps the block, and the next one, finding at most a quarter of it used, moves the park into a smaller block or returns it ([#576](https://github.com/avatarsd-llc/libtracer/issues/576)). Every connection teardown, point-to-point included, also parks its removed link, shut down, until `collect()` destroys it (`park_reserved`, into the entry `reserve_park` took when the connection was created, so a teardown is never refused its park), so any node whose connections come and go needs a `collect()` point. A call frees a parked entry only once every router frame open when it was parked has left (the router brackets every frame and origination with the QSBR domain's read side), so a removed link is never freed while a frame is inside it |
 | No subject resolver means no enforcement | writing `:acl` bytes on vertices and never installing a resolver yields a node that looks protected and is fully open |
 | No remote-delivery sink means no remote delivery | remote subscribes are accepted and stored; the `delivery_drops()` counters stay at zero because nothing was dropped — nothing was attempted |

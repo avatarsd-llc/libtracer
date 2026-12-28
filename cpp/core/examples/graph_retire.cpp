@@ -9,9 +9,9 @@
  *
  * `retire` marks a vertex and its whole subtree logically absent (RFC-0009 §A.1/§B): the
  * path then reads `NOT_FOUND`, identical to never-existed — there is no distinct `retired`
- * status. The vertex OBJECT is not freed, so an outstanding `vertex_handle_t` stays
- * dereferenceable (ADR-0057, insert-only); what tells a holder its cached resolution went
- * stale is `retire_generation`, which is bumped by the retirement (ADR-0062).
+ * status. The vertex OBJECT is not freed (ADR-0057, insert-only), and a later registration at
+ * the path reuses it; an outstanding `vertex_handle_t` names the registration it was minted
+ * for, so after the retirement it acts on nothing, the new registration included (#3428).
  *
  * Retirement delivers nothing and wakes no `await` (§B.5): a composite subscriber is never
  * told a child went away, so disappearance is observable only by re-reading
@@ -53,7 +53,6 @@ int main() {
     const auto air = g.register_vertex(path_t("/zone/air"), role_t::STORED_VALUE);
     (void)g.register_vertex(path_t("/zone/air/humidity"), role_t::STORED_VALUE);
     (void)g.write(air, value_of("ok"));
-    const std::uint32_t gen_before = g.retire_generation(air);
 
     check(ok, g.retire(air).has_value(), "retire succeeds");
     check(ok, !g.find(path_t("/zone/air").key()), "the retired path no longer resolves");
@@ -62,8 +61,9 @@ int main() {
     const auto r = g.read(path_t("/zone/air"));
     check(ok, !r && r.error() == status_t::NOT_FOUND,
           "a retired path reads NOT_FOUND, exactly like never-existed");
-    check(ok, g.retire_generation(air) != gen_before,
-          "the handle stays usable, and its generation moved");
+    const auto stale = g.write(air, value_of("late"));
+    check(ok, !stale && stale.error() == status_t::NOT_FOUND,
+          "the old handle names the retired registration: a write through it is NOT_FOUND");
     check(ok, g.retire(air).has_value(),
           "retiring an already-retired vertex is a no-op, not an error");
 
@@ -72,9 +72,12 @@ int main() {
     const auto w = g.write(path_t("/zone/air"), value_of("fresh"));
     check(ok, !w && w.error() == status_t::NOT_FOUND,
           "a write to the retired address is NOT_FOUND");
-    check(ok, g.try_register_vertex(path_t("/zone/air"), role_t::STORED_VALUE).has_value(),
-          "a registration revives a retired address");
-    std::printf("generation %u -> %u across one retirement\n", gen_before,
-                g.retire_generation(air));
+    const auto revived = g.try_register_vertex(path_t("/zone/air"), role_t::STORED_VALUE);
+    check(ok, revived.has_value(), "a registration revives a retired address");
+    check(ok, g.write(*revived, value_of("fresh")).has_value(),
+          "the new registration's handle writes it");
+    const auto old = g.read(air);
+    check(ok, !old && old.error() == status_t::NOT_FOUND,
+          "the old handle still acts on nothing: it never reaches the new owner's vertex");
     return ok ? 0 : 1;
 }

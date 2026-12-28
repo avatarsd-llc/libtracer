@@ -1176,8 +1176,9 @@ class vertex_t {
      *
      * Bumped every time retirement re-virginizes this object, so a holder of a CACHED
      * resolution can tell "the same vertex" from "the same address, a new occupant". A
-     * handle alone cannot: the vertex map is pinned and insert-only, so a stale handle stays
-     * usable and would silently address the revived path's new owner.
+     * @ref vertex_handle_t carries the generation it was minted under and every graph door
+     * compares the two (#3428), so a stale handle never addresses the revived path's new
+     * owner.
      */
     [[nodiscard]] std::uint32_t retire_gen() const noexcept {
         return retire_gen_.load(std::memory_order_acquire);
@@ -4456,5 +4457,13 @@ static_assert(sizeof(void*) != 4 || sizeof(vertex_t) <= config_t::kMaxVertexByte
               "vertex_t grew past the 32-bit RAM-diet ratchet (#361) — move the new member "
               "behind vertex_ext_t, don't inline it. Same pinned-to-measurement rule as the "
               "64-bit arm, and this is the target where the bytes actually matter");
+
+/** @brief The vertex while it still holds the registration @p this was minted for (#3428):
+ *         a handle from an earlier registration, retired since and perhaps reused by another
+ *         registration at the same path, answers null, and so does one whose generation
+ *         saturated. Acquire, as @ref vertex_t::retire_gen reads it. */
+inline vertex_t* vertex_handle_t::get() const noexcept {
+    return ptr_ != nullptr && bound_generation_matches(ptr_->retire_gen(), gen_) ? ptr_ : nullptr;
+}
 
 }  // namespace tr::graph
