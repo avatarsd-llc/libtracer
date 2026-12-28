@@ -7,9 +7,9 @@
  *
  * Assert the exact FWD frame bytes `write`/`subscribe` emit, that a
  * source-routed FWD{REPLY} resolves the pending op, and that an inbound
- * delivery (a FWD{WRITE} carrying a VALUE — delivery-is-a-write, RFC-0004 §D —
- * and a bare / ROUTER-wrapped VALUE) fires the handler with the decoded
- * payload. A final test drives a REAL TransportWs against a local `ws` echo
+ * delivery (a FWD{WRITE} carrying a VALUE — delivery-is-a-write, RFC-0004 §D)
+ * fires the handler with the decoded payload, and that no other inbound form
+ * does. A final test drives a REAL TransportWs against a local `ws` echo
  * server to prove the seam is structurally satisfied end to end.
  */
 
@@ -83,24 +83,6 @@ function delivery(valueBytes, dst = ['client', 'sub1'], src = ['sensor', 'temp']
     src,
     payload: encodeValue(valueBytes),
   });
-}
-
-/** @brief Build a ROUTER{ …, NAME "data", <wrapped> } TLV (the wrapped data is the last child). */
-function routerWrap(dataTlv) {
-  const name = (s) => ({
-    type: TYPE.NAME,
-    opt: { pl: false, ts: false, cr: false, ll: false, cw: false, tf: false },
-    payload: new TextEncoder().encode(s),
-    children: [],
-    trailer: null,
-  });
-  return {
-    type: TYPE.ROUTER,
-    opt: { pl: true, ts: false, cr: false, ll: false, cw: false, tf: false },
-    payload: new Uint8Array(0),
-    children: [name('data'), dataTlv],
-    trailer: null,
-  };
 }
 
 test('write emits exactly a FWD{WRITE} frame and resolves on the RESULT reply', async () => {
@@ -238,8 +220,6 @@ test('two subscriptions to two producers: each handler gets only its own deliver
   const client = new LibtracerClient(t);
   const temp = [];
   const hum = [];
-  const all = [];
-  client.onValue((value) => all.push(value[0]));
 
   // Both subscribes are outstanding at once; their acks arrive out of order. The reply
   // correlation (#1530) keys on the responder's src, so each still resolves its own.
@@ -271,7 +251,6 @@ test('two subscriptions to two producers: each handler gets only its own deliver
   t.inject(delivery(new Uint8Array([0x02]), ['client', 'sub2'], ['sensor', 'hum']));
   assert.deepEqual(temp, [0x01], 'the temp handler saw only temp');
   assert.deepEqual(hum, [0x02], 'the hum handler saw only hum');
-  assert.deepEqual(all, [0x01, 0x02], 'onValue still observes every delivery');
 
   // A local unsubscribe stops only its own handler.
   unsubTemp();
@@ -281,12 +260,10 @@ test('two subscriptions to two producers: each handler gets only its own deliver
   assert.deepEqual(hum, [0x02, 0x04], 'the other subscription keeps working');
 });
 
-test('a delivery routes by its dst tail; one naming no live subscription reaches onValue only', async () => {
+test('a delivery routes by its dst tail; one naming no live subscription is dropped', async () => {
   const t = new FakeTransport();
   const client = new LibtracerClient(t);
   const sub = [];
-  const all = [];
-  client.onValue((value) => all.push(value[0]));
   const p = client.subscribe('/sensor/temp', (value) => sub.push(value[0]));
   t.inject(resultReply(entryValue(0, 1)));
   await p;
@@ -297,26 +274,37 @@ test('a delivery routes by its dst tail; one naming no live subscription reaches
   t.inject(delivery(new Uint8Array([0x09]), ['other', 'sub1']));
   assert.deepEqual(sub, [0x08], 'a shrunken dst tail routes; a foreign prefix does not');
   sub.length = 0;
-  all.length = 0;
 
   t.inject(delivery(new Uint8Array([0x05]), ['client']));
   t.inject(delivery(new Uint8Array([0x06]), ['client', 'sub9']));
-  t.inject(encodeValue(new Uint8Array([0x07])));
   assert.deepEqual(sub, [], 'no subscription handler fires for an unrouted delivery');
-  assert.deepEqual(all, [0x05, 0x06, 0x07]);
 });
 
-test('inbound ROUTER envelope is shed to its wrapped VALUE before delivery', () => {
+test('only a FWD{WRITE} delivers: a bare VALUE and a ROUTER envelope are dropped', async () => {
   const t = new FakeTransport();
   const client = new LibtracerClient(t);
-  const got = [];
-  client.onValue((value) => got.push(value));
+  const errors = [];
+  client.onError((err) => errors.push(err));
+  const sub = [];
+  const p = client.subscribe('/sensor/temp', (value) => sub.push(value[0]));
+  t.inject(resultReply(entryValue(0, 1)));
+  await p;
 
-  const wrapped = encode(routerWrap(decode(encodeValue(new Uint8Array([0xab, 0xcd])))));
-  t.inject(wrapped);
-
-  assert.equal(got.length, 1);
-  assert.ok(sameBytes(got[0], new Uint8Array([0xab, 0xcd])), 'shed VALUE payload');
+  const value = decode(encodeValue(new Uint8Array([0x07])));
+  t.inject(encodeValue(new Uint8Array([0x07])));
+  t.inject(
+    encode({
+      type: TYPE.ROUTER,
+      opt: { pl: true, ts: false, cr: false, ll: false, cw: false, tf: false },
+      payload: new Uint8Array(0),
+      children: [value],
+      trailer: null,
+    }),
+  );
+  assert.deepEqual(sub, [], 'neither form reaches a subscription');
+  assert.equal(errors.length, 0, 'and neither is an error: both are dropped');
+  t.inject(delivery(new Uint8Array([0x08])));
+  assert.deepEqual(sub, [0x08], 'the FWD{WRITE} delivery still routes');
 });
 
 test('inbound decode failures route to onError, never throw into the transport callback', () => {
@@ -341,10 +329,11 @@ test('a real TransportWs satisfies the ClientTransport seam (FWD delivery echo)'
     });
   });
   const port = wss.address().port;
-  // A dumb echo: bounce every frame back. The FWD{WRITE} the client sends comes
-  // back as an inbound FWD{WRITE} carrying a VALUE — which the client treats as a
-  // delivery (delivery-is-a-write), so onValue fires. This proves the transport
-  // seam carries real frames both ways, without a full FWD responder.
+  // A dumb echo: bounce every frame back. A FWD{WRITE} the client sends to its own
+  // subscription's path comes back as an inbound FWD{WRITE} carrying a VALUE, which the
+  // client treats as a delivery (delivery-is-a-write), so the subscription's handler
+  // fires. This proves the transport seam carries real frames both ways, without a full
+  // FWD responder.
   wss.on('connection', (sock) => {
     sock.on('message', (data, isBinary) => sock.send(data, { binary: isBinary }));
   });
@@ -353,17 +342,20 @@ test('a real TransportWs satisfies the ClientTransport seam (FWD delivery echo)'
   await transport.connect();
   const client = new LibtracerClient(transport);
 
+  // The handler is registered before the subscribe's ack, and a dumb echo never acks.
   const received = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('no echo within deadline')), 5000);
-    client.onValue((value) => {
-      clearTimeout(timer);
-      resolve(value);
-    });
+    client
+      .subscribe('/sensor/temp', (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      })
+      .catch(() => {});
   });
 
-  // The write's own FWD{REPLY} never comes back from a dumb echo, so its promise
-  // stays pending; we only assert the delivery path here.
-  client.write('/sensor/temp', encodeValue(new Uint8Array([0x07, 0x08]))).catch(() => {});
+  // Neither request's FWD{REPLY} comes back from a dumb echo, so both promises stay
+  // pending; we only assert the delivery path here.
+  client.write('/client/sub1', encodeValue(new Uint8Array([0x07, 0x08]))).catch(() => {});
   const value = await received;
   assert.ok(sameBytes(value, new Uint8Array([0x07, 0x08])), 'echoed VALUE payload round-trips');
 
