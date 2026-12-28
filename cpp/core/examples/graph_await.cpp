@@ -29,7 +29,6 @@
 
 namespace {
 
-using namespace std::chrono_literals;
 using tr::graph::path_t;
 using tr::graph::role_t;
 using tr::graph::status_t;
@@ -73,8 +72,7 @@ int main() {
     const auto child = g.register_vertex(path_t("/sensor/temp/raw"), role_t::STORED_VALUE);
 
     // A waiter parks in await(); the writer wakes it with the value it stored. Its deadline,
-    // 2 s on this app's clock, bounds a write that lands before it parks: that costs a
-    // TIMEOUT, never a hang.
+    // 2 s on this app's clock, is only the guard against a hang.
     bool woke = false;
     std::atomic<bool> answered{false};
     std::thread waiter([&] {
@@ -83,7 +81,11 @@ int main() {
         woke = r && (*r)->only().bytes().size() == 5;
         answered.store(true, std::memory_order_release);
     });
-    std::this_thread::sleep_for(50ms);  // let the waiter park before the write lands
+    // Write only once the waiter is parked. Its deadline pending is the sign: expire_awaits
+    // answers the earliest deadline still pending, 0 while none is. A write any time after the
+    // park wakes it, whether or not its thread has gone to sleep yet.
+    while (g.expire_awaits(now_ms()) == 0 && !answered.load(std::memory_order_acquire))
+        std::this_thread::yield();
 
     (void)g.write(child, value_of("noise"));  // a DESCENDANT write — not this vertex
     (void)g.write(temp, value_of("21.5C"));
