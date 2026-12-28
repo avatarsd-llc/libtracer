@@ -21,6 +21,7 @@
  *   must hold the never-touched values. Under TSan this is also the data-race check.
  */
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstdint>
@@ -49,7 +50,9 @@ using tr::graph::vertex_t;
 using tr::testing::check;
 
 /** @brief The vertex behind a handle, on the `qos_policy_test` precedent. */
-[[nodiscard]] const vertex_t* vx(const vertex_handle_t& v) { return std::bit_cast<vertex_t*>(v); }
+[[nodiscard]] const vertex_t* vx(const vertex_handle_t& v) {
+    return std::bit_cast<std::array<vertex_t*, 2>>(v)[0];
+}
 
 /** @brief Every policy member a vertex holds, as `set_policy` can move it. */
 struct policy_state_t {
@@ -125,11 +128,14 @@ void concurrent_retire_and_set_policy() {
     graph_t g;
     const policy_state_t fresh = state_of(g.register_vertex(path_t("/ref"), role_t::STREAM));
     const path_t at("/s");
-    const vertex_handle_t h = g.register_vertex(at, role_t::STREAM);
+    vertex_handle_t h = g.register_vertex(at, role_t::STREAM);
     std::atomic<bool> stop{false};
+    // The setter resolves the path on every call, so it races each registration in turn; a
+    // handle from an earlier registration would be refused outright (#3428).
     std::thread setter([&] {
         while (!stop.load(std::memory_order_relaxed))
-            (void)g.set_policy(h, everything(tr::mem::heap_source(), false));
+            if (const auto cur = g.find(at.key()))
+                (void)g.set_policy(*cur, everything(tr::mem::heap_source(), false));
     });
     constexpr int kRounds = 2000;
     int clean = 0;
@@ -137,7 +143,7 @@ void concurrent_retire_and_set_policy() {
         (void)g.retire(h);
         const policy_state_t now = state_of(h);
         clean += now == retention_of(fresh, now) ? 1 : 0;
-        (void)g.register_vertex(at, role_t::STREAM);
+        h = g.register_vertex(at, role_t::STREAM);
     }
     stop.store(true, std::memory_order_relaxed);
     setter.join();
