@@ -185,12 +185,14 @@ settings carry none of them (reference/19, the lean rule):
 | key | type | `noise_config_t` field |
 | --- | --- | --- |
 | `psk` | NAME, required | `psk_ref`: the key-store name the host resolves; never the key |
-| `retry`, `retry_cap`, `attempt` | u32 | the initiator's deadlines |
-| `pending_expiry` | u32 | the responder's handshake, from its first message |
-| `rekey_after`, `reject_after` | u32 | the session deadlines |
+| `retry`, `retry_cap`, `attempt` | u64 (a u32 is read too) | the initiator's deadlines |
+| `pending_expiry` | u64 (a u32 is read too) | the responder's handshake, from its first message |
+| `rekey_after`, `reject_after` | u64 (a u32 is read too) | the session deadlines |
 
-The deadlines are in the units of the `now` the application passes to the node's
-`transport_vertex_t::sweep`, whatever unit that clock counts in; the library never converts it.
+The deadlines are in the unit of the application's `now`, the one it passes to the node's
+`transport_vertex_t::sweep`, and the library never converts them. Each is a little-endian u64
+`VALUE` (`conn_spec_t::u64`); a u32 one is read too, but caps a nanosecond deadline at about
+4.29 s.
 A node with self-heal links passes milliseconds, because their `backoff` key is in milliseconds and
 reads the same `now`; a node without them may pass nanoseconds, as the ESP-IDF example does, and
 then writes these deadlines in nanoseconds. A key that is

@@ -1600,14 +1600,15 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
  * | key | type | @ref tr::net::noise_config_t field |
  * | --- | --- | --- |
  * | `psk` | NAME, required | `psk_ref`: the key-store name the host resolves; never the key |
- * | `retry`, `retry_cap`, `attempt` | u32 | the initiator's deadlines |
- * | `pending_expiry` | u32 | the responder's pending session |
- * | `rekey_after`, `reject_after` | u32 | the session deadlines |
+ * | `retry`, `retry_cap`, `attempt` | u64 (a u32 is read too) | the initiator's deadlines |
+ * | `pending_expiry` | u64 (a u32 is read too) | the responder's pending session |
+ * | `rekey_after`, `reject_after` | u64 (a u32 is read too) | the session deadlines |
  *
  * The deadlines are in the units of the `now` the application passes to the node's
- * `transport_vertex_t::sweep` (milliseconds on a node with self-heal links); an absent one is
- * 0, never due. The universal `max_frame` is the largest Tracer frame, so the carrier admits
- * `max_frame + 25` bytes (reference/23 §3); 0 leaves the carrier's own cap.
+ * `transport_vertex_t::sweep` (milliseconds on a node with self-heal links), and the library
+ * never converts them; an absent one is 0, never due. A u64 keeps a nanosecond deadline past
+ * the 4.29 s a u32 holds. The universal `max_frame` is the largest Tracer frame, so the carrier
+ * admits `max_frame + 25` bytes (reference/23 §3); 0 leaves the carrier's own cap.
  *
  * DIAL needs `addr` and a nonzero `port`, LISTEN the `port` key, and both `psk`: a missing one
  * answers `TYPE_MISMATCH`. The static key, the peer key for an IKpsk2 link-up, the verifier and
@@ -1653,14 +1654,19 @@ template <class Carrier, noise::crypto_backend B = noise::default_crypto_t, clas
             return std::unexpected(graph::status_t::TYPE_MISMATCH);
         Config config = *base;
         if (s.max_frame != 0) config.max_frame = s.max_frame + noise::kTransportOverhead;
+        // A deadline is a u64 VALUE, in the unit of the application's `now`; a u32 one is read
+        // too, so a config written before the keys widened keeps its meaning. Absent is 0.
+        const auto deadline = [&reader](std::string_view key) -> std::uint64_t {
+            return reader.u64(key).value_or(reader.u32(key).value_or(0));
+        };
         const noise_config_t nc{.psk_ref = *psk,
                                 .max_frame = s.max_frame,
-                                .retry = reader.u32("retry").value_or(0),
-                                .retry_cap = reader.u32("retry_cap").value_or(0),
-                                .attempt = reader.u32("attempt").value_or(0),
-                                .pending_expiry = reader.u32("pending_expiry").value_or(0),
-                                .rekey_after = reader.u32("rekey_after").value_or(0),
-                                .reject_after = reader.u32("reject_after").value_or(0),
+                                .retry = deadline("retry"),
+                                .retry_cap = deadline("retry_cap"),
+                                .attempt = deadline("attempt"),
+                                .pending_expiry = deadline("pending_expiry"),
+                                .rekey_after = deadline("rekey_after"),
+                                .reject_after = deadline("reject_after"),
                                 .memory = base->memory};
         mem::poly_ptr_t<link_t> link =
             mem::make_poly<link_t>(src, s.role, *host, nc, dial ? std::uint16_t{0} : s.port, s.addr,
