@@ -1,18 +1,34 @@
 # libtracer
 
 **Tracer** is a spec-first, high-performance protocol for distributed state
-and messaging over a single zero-copy wire format — pub/sub streams,
+and messaging over a single zero-copy wire format: pub/sub streams,
 read/write/await, live configuration, and introspection across one graph of
-addressable **vertices**, from Cortex-M microcontrollers to Linux gateways. The
-same TLV bytes are the wire encoding, the in-memory representation, and the
-graph node.
+addressable **vertices**, from microcontrollers to Linux hosts. The same TLV
+bytes are the wire encoding, the in-memory representation, and the graph node.
 
-**libtracer** is Tracer's reference implementation: the C++ core, its bindings
-and integrations, and the packages this site documents. In it an in-process
-hand-off moves **zero bytes**, a steady-state forward hop makes **zero heap
-allocations**, and a plain write lands in **tens of nanoseconds**. Measured up
-to **9× the delivery rate of zenoh-c** at equal payloads and semantics, with
-lower latency at every point — all of it CI-gated on every merge.
+**libtracer** is Tracer's reference implementation: the C++ core, its links and
+platforms (Linux, ESP-IDF, bare metal), and the Rust and TypeScript cores this
+site documents. In it an in-process hand-off moves **zero bytes**, a steady-state
+forward hop makes **zero heap allocations**, and a plain write lands in **tens of
+nanoseconds**. Measured up to **9× the delivery rate of zenoh-c** at equal payloads
+and semantics, with lower latency at every point — all of it CI-gated on every merge.
+
+**The top use case is a fast board-to-board link with the remote graph mounted.**
+Node A links to node B, B's graph appears under a path on A, and A binds its own
+sink to B's source and reads and writes B's vertices by path.
+[Two nodes, one value](docs/examples/two-nodes-one-value.md) walks it with a
+program CI builds and runs.
+
+**Three cornerstones** hold everywhere in the library:
+
+- [**No timers or clock reads.**](docs/concepts/transports.md) The library starts no
+  timer and reads no clock. Every deadline runs on the `now` your application passes
+  in, from its own clock.
+- [**Compile-time policies.**](docs/concepts/concurrency/reclamation.md) What a build
+  can decide, such as locking, reclamation, ACL evaluation and sizes, is a
+  compile-time policy, not a runtime switch.
+- [**Receiver pays.**](docs/concepts/memory.md) A cost a peer provokes is drawn from
+  the receiving link's own memory source. The library keeps no internal buffers.
 
 ```{raw} html
 <script type="application/ld+json">
@@ -20,7 +36,7 @@ lower latency at every point — all of it CI-gated on every merge.
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "libtracer",
-  "description": "A decentralized, zero-copy, high-performance protocol for distributed state and messaging — pub/sub streams, read/write/await, live configuration and introspection over one graph of addressable vertices, from a 16 KB Cortex-M0 to a GPU, across vendors and transports.",
+  "description": "A decentralized, zero-copy, high-performance protocol for distributed state and messaging — pub/sub streams, read/write/await, live configuration and introspection over one graph of addressable vertices, from a 16 KB microcontroller to a GPU host, across vendors and transports.",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "Cross-platform (embedded to server)",
   "url": "https://libtracer.avatarsd.com/",
@@ -34,8 +50,9 @@ lower latency at every point — all of it CI-gated on every merge.
 
 ```{note}
 When the spec and any other document disagree, the spec wins. The reference suite
-is descriptive; the design rationale (ADRs) and proposals (RFCs) live in the
-[repository](https://github.com/avatarsd-llc/libtracer), not this site.
+is descriptive. RFCs are published here as the history of each rule, never as the
+standard; the design rationale (ADRs) lives in the
+[repository](https://github.com/avatarsd-llc/libtracer).
 ```
 
 ::::{grid} 1 1 2 2
@@ -61,17 +78,24 @@ what a device must implement to be compatible.
 :link: docs/getting-started
 :link-type: doc
 
-Build the C++ node and write your first vertex, pub/sub, and a two-node exchange
-in about ten minutes — then browse seven compile-tested examples and the
-module-by-module guide.
+Build the C++ node and write your first vertex and pub/sub, then browse the
+compile-tested examples and the module-by-module guide.
 :::
 
-:::{grid-item-card} Understand the model
-:link: docs/reference/00-overview
+:::{grid-item-card} Two nodes, one value
+:link: docs/examples/two-nodes-one-value
 :link-type: doc
 
-The descriptive six-layer model and load-bearing architecture — the "what it is",
-read as one standard, independent of any implementation.
+Mount one node's graph on another over a link, bind a sink to a remote source,
+and read and write the remote vertex, with every call CI-built and run.
+:::
+
+:::{grid-item-card} Put a node on a microcontroller
+:link: docs/start-here-mcu
+:link-type: doc
+
+What to build, what to leave out, and what the node costs in flash and RAM, on
+bare metal, ESP-IDF or any toolchain with a C++23 compiler.
 :::
 
 :::{grid-item-card} Compare implementations
@@ -89,6 +113,14 @@ and how far each is verified, in one capability matrix.
 Interop enforcement without a certification cartel: stay byte-agnostic, be nameable,
 be legible — and let a developer's agent build the integration from a node's own
 self-description.
+:::
+
+:::{grid-item-card} See what is coming
+:link: docs/roadmap
+:link-type: doc
+
+One line per tracked issue, by branch of work: what is in the release in flight,
+the next one, and later.
 :::
 
 :::{grid-item-card} Implement the protocol
@@ -110,7 +142,6 @@ other document disagree, the spec wins.
 :hidden:
 :maxdepth: 1
 
-Route by intent <docs/start-here>
 The libtracer plane <docs/plane>
 On an MCU <docs/start-here-mcu>
 ```
@@ -143,6 +174,7 @@ Concurrency <docs/concepts/concurrency>
 :hidden:
 :maxdepth: 2
 
+Two nodes, one value <docs/examples/two-nodes-one-value>
 Examples <docs/examples/index>
 Build a custom device <docs/interop/custom-device>
 A production ESP32 node <docs/interop/esp32-production-node>
