@@ -255,7 +255,13 @@ endforeach()
 # noise: a decorator over any byte link, header-only, when LIBTRACER_NOISE_CRYPTO names a backend.
 add_subdirectory(${LIBTRACER_LINKS_DIR}/noise ${CMAKE_CURRENT_BINARY_DIR}/links_noise)
 # The CWT verifier policy module (#1995): header-only, outside core, when LIBTRACER_CWT_VERIFIER.
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../policies/cwt ${CMAKE_CURRENT_BINARY_DIR}/policies_cwt)
+# The option lives here, not in the module folder, so a build or a copy of the tree that leaves
+# the module out (a testbed image, a vendored archive) never needs cpp/policies.
+option(LIBTRACER_CWT_VERIFIER
+       "Build the CWT/COSE_Sign1 Ed25519 verifier policy module (needs a Noise crypto backend)" OFF)
+if(LIBTRACER_CWT_VERIFIER)
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../policies/cwt ${CMAKE_CURRENT_BINARY_DIR}/policies_cwt)
+endif()
 get_property(LIBTRACER_LINK_TARGETS GLOBAL PROPERTY LIBTRACER_LINK_TARGETS)
 
 # The library around the modules: the in-process loopback link and, with the net plane, the
