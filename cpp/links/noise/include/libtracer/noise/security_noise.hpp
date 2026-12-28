@@ -739,12 +739,12 @@ class handshake_t {
      * @brief After the pattern's last message, release this side's ephemeral key pair: a PSA
      *        backend frees its key slot here, before the link keys the new session's two.
      *
-     * Nothing can use `e_` afterwards. Its one use is `e_.agree` in @ref token, which only
-     * @ref write and @ref read reach, for a message they have not yet completed, and both refuse
-     * once @ref done holds (`index_ == desc_->messages`). @ref split, the next step, runs no
+     * Nothing can use `e_` afterwards. Its one use is `e_.agree` in `token()`, which only
+     * `write()` and `read()` reach, for a message they have not yet completed, and both refuse
+     * once `done()` holds (`index_ == desc_->messages`). `split()`, the next step, runs no
      * Diffie-Hellman: it is `HKDF(ck, "")` over the symmetric state. By pattern, the last
      * Diffie-Hellman with `e` is in the last message or earlier (the side's own key in each token,
-     * as @ref token's table pairs them): XXpsk3's initiator uses `e` in `ee` and `es`
+     * as `token()`'s table pairs them): XXpsk3's initiator uses `e` in `ee` and `es`
      * (message 2), its responder in `ee` (message 2) and `se` (message 3, the last); IKpsk2's
      * and IK's initiator uses `e` in `es` (message 1) and `ee` (message 2, the last), their
      * responder in `ee` and `se` (message 2). A retransmitted message is its stored bytes,
