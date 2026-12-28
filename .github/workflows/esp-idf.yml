@@ -70,6 +70,8 @@ on:
       - "tools/tests/test_esp_stack_gate.py"
       - "tools/check_no_heap.py"
       - "cpp/core/tests/footprint/**"
+      - "cpp/core/examples/first.cpp" # the ladder app compiles these (#3419)
+      - "cpp/core/examples/ladder_*.cpp"
       - ".github/workflows/esp-idf.yml"
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
   # A plain dispatch runs the nightly set. Two dispatch paths run ONE job instead and skip
@@ -1153,7 +1155,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build cpp/platform/esp-idf/examples/ladder/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1185,7 +1187,7 @@ jobs:
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
 
-      - name: Build the six concepts examples for esp32c6
+      - name: Build the six concepts examples and the ladder programs for esp32c6
         # Every example is built even after one fails (what fail-fast: false gave the
         # matrix), and the step fails at the end naming each one that did.
         shell: bash
@@ -1196,6 +1198,13 @@ jobs:
           for example in minimal arena_sizing single_threaded one_link stats_subpools noise_link; do
             echo "::group::concepts/$example"
             ( cd "$example" && idf.py set-target esp32c6 && idf.py build && idf.py size ) || failed="$failed $example"
+            echo "::endgroup::"
+          done
+          # The ladder programs (#3419): one project, the program picked per build directory.
+          for step in first ladder_pubsub ladder_handler ladder_memory; do
+            echo "::group::ladder/$step"
+            idf=(idf.py -C ../ladder -B "../ladder/build/$step" -D "SDKCONFIG=../ladder/build/$step/sdkconfig" -D "LIBTRACER_LADDER_STEP=$step")
+            ( "${idf[@]}" set-target esp32c6 && "${idf[@]}" build && "${idf[@]}" size ) || failed="$failed ladder/$step"
             echo "::endgroup::"
           done
           if [ -n "$failed" ]; then
@@ -1239,7 +1248,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build cpp/platform/esp-idf/examples/ladder/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1281,7 +1290,7 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends g++-12 gcc-12
 
-      - name: Build and run the six concepts on the linux target
+      - name: Build and run the six concepts and the ladder programs on the linux target
         shell: bash
         working-directory: cpp/platform/esp-idf/examples/concepts
         env:
@@ -1295,6 +1304,15 @@ jobs:
               idf.py -D CMAKE_C_COMPILER=gcc-12 -D CMAKE_CXX_COMPILER=g++-12 \
                 --preview set-target linux build &&
               timeout 60 "./build/${example}.elf")
+            echo "::endgroup::"
+          done
+          # The ladder programs (#3419), built and run the same way.
+          for step in first ladder_pubsub ladder_handler ladder_memory; do
+            echo "::group::ladder/${step}"
+            idf=(idf.py -C ../ladder -B "../ladder/build/${step}" -D "SDKCONFIG=../ladder/build/${step}/sdkconfig" \
+              -D "LIBTRACER_LADDER_STEP=${step}" -D CMAKE_C_COMPILER=gcc-12 -D CMAKE_CXX_COMPILER=g++-12)
+            "${idf[@]}" --preview set-target linux build
+            timeout 60 "../ladder/build/${step}/ladder.elf"
             echo "::endgroup::"
           done
       - name: Remove this job's build directories from disk
