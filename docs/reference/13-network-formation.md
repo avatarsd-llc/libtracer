@@ -459,9 +459,14 @@ automatic**:
   `id↔path` map held *inside* the transport — re-establish from **advertise frames**
   (advertise + id-match), so a rejoining node re-announces its own mappings; see
   [14 — CAN transport](14-can-transport.md).
-- **The link layer re-dials itself.** Under §*Link liveness*, a `DIAL` link with a
-  standing binding retries toward `up` with `backoff` and no give-up bound, so a lost
-  socket repairs beneath an unchanged subscriber edge.
+- **The link layer re-dials itself, with the self-heal engine.** Under §*Link liveness*,
+  with the engine on (`kSelfHealLinks`), an engine-managed `DIAL` link with a standing
+  binding retries toward `up` with `backoff` and no give-up bound. The engine is the
+  registered link, so a lost inner socket never reaches the router as a departure and the
+  subscriber edges survive it. **The default build has no engine** (`kSelfHealLinks =
+  false`): there a lost socket reports the link down, the router evicts every
+  mount-routed edge filed under it, and the application re-applies them on the next `UP`
+  ([18](18-composition-over-the-network.md) §Partition: eviction is not parking).
 - **There is no central authority to lose.** Any peer can wear any hat; a departed
   orchestrating peer or a downed forwarding hop costs only the paths through it, and the
   rest of the mesh is unaffected.

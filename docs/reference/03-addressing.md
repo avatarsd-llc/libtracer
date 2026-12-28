@@ -546,7 +546,7 @@ A single-PATH-plus-index form — encoding `/camera/frame` once and supplying `i
 sequenceDiagram
     accTitle: A write through a pre-built path handle
     accDescr: The application loads a path handle and calls write with it. Router dispatch hashes and byte-compares the PATH bytes without parsing or allocating, stores the value as the vertex's last-known value, and refcount-bumps it to each subscriber.
-    participant App as Application (ISR / sample loop)
+    participant App as Application (task / sample loop)
     participant Hnd as Path handle (.rodata)
     participant Disp as Router dispatch
     participant Vtx as Vertex
@@ -565,7 +565,7 @@ The boxed note is the load-bearing one: dispatch never re-parses the path. The h
 ### Effects on a constrained target
 
 - **Code size.** Removing `snprintf` from the publisher saves 2–6 KB on Cortex-M, depending on libc. For a 16 KB target ([10-module-catalog.md](10-module-catalog.md) §profile sentinel), this is the difference between fitting and not fitting.
-- **Determinism.** No allocation on the hot path means no fragmentation, no malloc-under-ISR, predictable worst-case latency.
+- **Determinism.** No allocation on the hot path means no fragmentation, predictable worst-case latency.
 - **Cache behavior.** Build-time PATH TLVs live in flash and are streamed via XIP / cached I-side accesses; they never compete with the data cache.
 - **Wire correctness by construction.** Validation is done once at encode time; the hot path can assume the handle's bytes are a valid PATH TLV. There is no class of "malformed path on the hot path" bug to worry about.
 
