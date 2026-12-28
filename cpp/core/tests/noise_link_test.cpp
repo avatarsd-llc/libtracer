@@ -1409,16 +1409,22 @@ void key_slots_exhausted() {
     n.b.carrier().pump();
     check(n.sink_b.frames.size() == delivered + 1, "  and still carries frames");
 
-    // The dialer's side: a full table refuses the attempt before anything is sent.
+    // The dialer's side: a full table refuses the attempt before anything is sent. The table
+    // is filled before the link is built, since a dialling link may start its first attempt as
+    // soon as it exists; `dial` then asks again.
     test_host_t later_host;
     later_host.counter = 6000;
-    mem_link_t later(conn_role_t::DIAL, later_host, mem_config(), n.wire, 0);
     g_key_slots.store(g_keys_live.load());
     const std::size_t live_dial = g_keys_live.load();
     const std::size_t sent = n.wire.log.size();
+    mem_link_t later(conn_role_t::DIAL, later_host, mem_config(), n.wire, 0);
     later.dial();
-    check(later.count(counter_t::HANDSHAKE_FAILED) == 1 && n.wire.log.size() == sent,
-          "  a dialer out of slots refuses its attempt, counts it, and sends nothing");
+    std::printf("  [INFO] dialer: handshake_failed %llu, datagrams sent %zu, keys %zu of %zu\n",
+                static_cast<unsigned long long>(later.count(counter_t::HANDSHAKE_FAILED)),
+                n.wire.log.size() - sent, g_keys_live.load(), live_dial);
+    check(later.count(counter_t::HANDSHAKE_FAILED) >= 1,
+          "  a dialer out of slots refuses its attempt and counts it");
+    check(n.wire.log.size() == sent, "  it sends nothing");
     check(g_keys_live.load() == live_dial, "  and holds no key for it");
     g_key_slots.store(~std::size_t{0});
 }
