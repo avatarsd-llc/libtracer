@@ -6,6 +6,8 @@
 > `ctest`: `cpp/core/examples/` holds **seven** such programs, catalogued in
 > [Examples](examples/index.md).
 
+New here? Start with [the first program](examples/first.md): one file that CI builds and runs.
+
 A libtracer node is a **graph of addressable vertices**. A vertex is addressed by a
 **path** (`/sensor/temp`), resolved **once** to a handle, then read/written/awaited on
 that handle. A stored value is opaque bytes behind a zero-copy **`view_t`**; the same
