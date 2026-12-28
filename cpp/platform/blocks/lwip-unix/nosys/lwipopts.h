@@ -35,6 +35,10 @@
 #define MEMP_NUM_UDP_PCB 8
 #define PBUF_POOL_SIZE 32
 
+/* A host build includes the C library's <arpa/inet.h> beside lwIP's headers (the lwip-raw block's
+   socket seam, #2149): htons and friends are its, and lwIP's own are lwip_htons. */
+#define LWIP_DONT_PROVIDE_BYTEORDER_FUNCTIONS 1
+
 /* IPv4 over the loopback interface only. */
 #define LWIP_IPV4 1
 #define LWIP_IPV6 0

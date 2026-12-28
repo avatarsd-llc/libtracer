@@ -57,11 +57,16 @@
  * and lwIP sends the FIN later from `tcp_tmr`. `tcp_shutdown(pcb, 0, 1)` takes the same path
  * and returns `ERR_CONN` only outside `SYN_RCVD`, `ESTABLISHED` and `CLOSE_WAIT`, or for a
  * listener; an open record's pcb is in one of those three, since an RST frees the pcb through
- * the error callback first. Checked in `src/core/tcp.c` of lwIP `STABLE-2_2_0_RELEASE` and
- * `STABLE-2_2_1_RELEASE` (`tcp_close_shutdown_fin`, `tcp_shutdown`), and of esp-lwip at two
- * pins, whose `tcp.c` is byte-identical: `c6f2f878`, ESP-IDF v6.0.3's and the one #3258's host
- * build fetches, and `fd432e4e`, the v6.0 tag's (`tcp_close_ext`, `tcp_close_shutdown_fin`,
- * `tcp_shutdown`). The version check below holds the build to that.
+ * the error callback first, unless the application already shut the send side
+ * (`shutdown(SHUT_WR)` on the lwip-raw block, #2149, which calls `tcp_shutdown` itself). Then
+ * the pcb is in `FIN_WAIT_1`, `FIN_WAIT_2`, `CLOSING` or `LAST_ACK`, a later close's
+ * `tcp_shutdown` answers `ERR_CONN`, which close ignores, and the pins stay until the
+ * acknowledgement or the error callback, as for any close with pins held. Checked in
+ * `src/core/tcp.c` of lwIP `STABLE-2_2_0_RELEASE` and `STABLE-2_2_1_RELEASE`
+ * (`tcp_close_shutdown_fin`, `tcp_shutdown`), and of esp-lwip at two pins, whose `tcp.c` is
+ * byte-identical: `c6f2f878`, ESP-IDF v6.0.3's and the one #3258's host build fetches, and
+ * `fd432e4e`, the v6.0 tag's (`tcp_close_ext`, `tcp_close_shutdown_fin`, `tcp_shutdown`). The
+ * version check below holds the build to that.
  *
  * **What the block's wiring (#2149) must hold.**
  * - Every byte the pcb ever sends goes through @ref tcp_send_t::write , from the record's
