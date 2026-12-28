@@ -353,7 +353,7 @@ Subscriber assembly follows `:settings.address_shift.*` — see [03-addressing.m
 
 ## Link departure evicts edges
 
-There is no per-subscriber liveness: no heartbeat, no deadline engine, no liveness checker and no `:liveness.*` field, and the library reads no clock that such a checker would need. A subscriber that stops consuming is noticed only through its link.
+There is no per-subscriber liveness: no heartbeat, no deadline engine, no liveness checker and no `:liveness.*` field, and the library reads no clock that such a checker would need. A subscriber that stops consuming is noticed only through its link: a link that departs evicts its edges (below), and a frozen peer is closed by a check each transport runs on the application's `now` ([#2198](https://github.com/avatarsd-llc/libtracer/issues/2198)).
 
 A **link** dropping — a TCP or WS peer disconnecting, a QUIC or WebTransport connection closing. Every subscriber edge that fanned out over that link is dead at once. The runtime evicts them in one sweep: each edge bound to the departed link is cleared and its slot freed for reuse, **without** retiring the target vertices themselves ([RFC-0009 — vertex removal and subscriber eviction](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md) §D; see [02-graph-model.md](02-graph-model.md) §Vertex lifecycle). This keeps a crashed or departed peer from pinning delivery slots. Connectionless kinds (UDP) and buses (CAN) fire no departure; there the application judges a silent peer itself, from the `now` it passes in ([18](18-composition-over-the-network.md) §Partition).
 
