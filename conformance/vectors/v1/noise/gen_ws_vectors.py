@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
-"""Generate the WebSocket-carrier Noise vectors (reference/23 §13.12, RFC-0033 Amendment 2).
+"""Generate the WebSocket-carrier Noise vectors (reference/23 §13.12, re-based by RFC-0038 §12).
 
-Every Noise byte comes from `nnpsk0-appendix-a/transcript.json` (RFC-0033 Appendix A), so the
-third-party checks of that case gate the Noise bytes here too. This script adds only RFC 6455
+Every Noise byte comes from `ikpsk2-link-up/identity.json` (RFC-0038 Appendix A), so the
+two derivations that gate that case (`gen_identity_vectors.py`) gate the Noise bytes here too. This script adds only RFC 6455
 framing: a FIN bit, an opcode, a length and, on a client frame, a fixed masking key. Stdlib only.
 
     python3 conformance/vectors/v1/noise/gen_ws_vectors.py           # rewrite the cases
@@ -22,12 +22,14 @@ import pathlib
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-A = json.loads((HERE / "nnpsk0-appendix-a" / "transcript.json").read_text())["outputs"]
+A = json.loads((HERE / "ikpsk2-link-up" / "identity.json").read_text())["outputs"]
 MSG1, MSG2 = bytes.fromhex(A["msg1"]), bytes.fromhex(A["msg2"])
 CONF, PING = bytes.fromhex(A["confirmation"]), bytes.fromhex(A["datagram_i2r"])
 ACK, PANG = bytes.fromhex(A["acknowledgement"]), bytes.fromhex(A["datagram_r2i"])
 SUBPROTOCOL = "tracer-noise-v1"
-SOURCE = "RFC-0033 Amendment 2 A2.12; reference/23 §13.12"
+SOURCE = "RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 §12; reference/23 §13.12"
+CRED_CAP = 256  # the receive cap C of a NARROW build (RFC-0038 §6.5)
+BOUND_BEFORE_PROOF = 122 + CRED_CAP  # the largest IKpsk2 first message accepted (RFC-0038 §7.5)
 BINARY, TEXT, CONT, PING_OP, PONG_OP = 0x2, 0x1, 0x0, 0x9, 0xA
 
 
@@ -102,7 +104,7 @@ def keys() -> dict:
 
 
 def case(name: str, summary: str, frames: list[dict], expected: dict, **inputs) -> dict:
-    return {"case": f"noise/{name}", "source": SOURCE, "based_on": "noise/nnpsk0-appendix-a",
+    return {"case": f"noise/{name}", "source": SOURCE, "based_on": "noise/ikpsk2-link-up",
             "summary": summary, "subprotocol": SUBPROTOCOL, "inputs": inputs, "frames": frames,
             "expected": expected}
 
@@ -118,12 +120,12 @@ def build() -> dict[str, dict]:
     f = framer()
     fr = [f.frame("c2s", MSG1), f.frame("s2c", MSG2), f.frame("c2s", CONF), f.frame("c2s", PING),
           f.frame("s2c", ACK), f.frame("s2c", PANG)]
-    assert fr[0]["bytes"].startswith("82ba") and len(fr[0]["bytes"]) == 2 * 64
+    assert fr[0]["bytes"].startswith("82fe0097") and len(fr[0]["bytes"]) == 2 * (151 + 8)
     assert fr[1]["bytes"].startswith("8232") and len(fr[1]["bytes"]) == 2 * 52
     assert messages(fr, "c2s") == [MSG1, CONF, PING] and messages(fr, "s2c") == [MSG2, ACK, PANG]
     cases["ws-handshake-transcript"] = case(
         "ws-handshake-transcript",
-        "Appendix A over WebSocket: each datagram is one binary frame, client frames masked",
+        "ikpsk2-link-up over WebSocket: each datagram is one binary frame, client frames masked",
         fr, {"c2s_messages": [MSG1.hex(), CONF.hex(), PING.hex()],
              "s2c_messages": [MSG2.hex(), ACK.hex(), PANG.hex()], **keys()})
 
@@ -173,21 +175,22 @@ def build() -> dict[str, dict]:
                            "connection_open": True}},
         max_frame=max_frame, bound_after_proof=max_frame + 25)
 
-    long1 = MSG1 + b"\x00"  # 59 bytes before any proof
+    long1 = MSG1 + bytes(BOUND_BEFORE_PROOF + 1 - len(MSG1))  # one byte past the bound
     f = framer()
     whole = [f.frame("c2s", long1), f.frame("c2s", MSG1)]
     f = framer()
-    frag = f.split("c2s", long1, [30]) + [f.frame("c2s", MSG1)]
+    frag = f.split("c2s", long1, [200]) + [f.frame("c2s", MSG1)]
     cases["ws-preproof-bound"] = case(
         "ws-preproof-bound",
-        "before proof, a 59-byte message is refused at byte 59, whole or fragmented",
+        f"before proof, a {BOUND_BEFORE_PROOF + 1}-byte message is refused at byte "
+        f"{BOUND_BEFORE_PROOF + 1}, whole or fragmented",
         whole + frag,
         {"variants": [
             {"frames": [0, 1], "refused_at_frame": 0, "malformed_rx": 1, "sent": [MSG2.hex()],
              "connection_open": True},
             {"frames": [2, 3, 4], "refused_at_frame": 3, "malformed_rx": 1, "sent": [MSG2.hex()],
              "connection_open": True}]},
-        bound_before_proof=58,
+        bound_before_proof=BOUND_BEFORE_PROOF, credential_cap=CRED_CAP,
         note="each variant runs on a fresh connection; the valid first message after the "
              "refusal is answered, so the refusal did not close the connection")
 

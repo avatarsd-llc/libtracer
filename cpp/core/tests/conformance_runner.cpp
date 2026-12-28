@@ -13,8 +13,10 @@
  *       expected.json's "reject" field (extracted by a tiny scan, no JSON parser);
  *   (5) input legality       — every input.bin is a legal frame (packed PATH bodies, PAIR
  *       elements, the FWD head) unless expected.json declares "malformed_input": true (#1587);
- *   (6) noise transcripts    — on a build with a Noise crypto backend, every
- *       noise/<case>/transcript.json is replayed and each recorded value compared (#2072).
+ *   (6) noise cases          — on a build with a Noise crypto backend, every
+ *       noise/<case>/identity.json (RFC-0038 Appendix A) is replayed and each recorded value
+ *       compared: the key map, every XXpsk3, IKpsk2 and IK message byte for byte, and the
+ *       first-message MAC's verdicts (#3336).
  * expected.json stays as the human-readable / cross-language spec.
  */
 
@@ -419,17 +421,17 @@ void check_symmetry(const symmetry_case_t& c) {
     }
 }
 
-// --- noise/ transcripts (RFC-0033 Appendix A, #2072) --------------------------
+// --- noise/ identity cases (RFC-0038 Appendix A, #3336) -----------------------
 #if defined(LIBTRACER_NOISE_CRYPTO_OPENSSL) || defined(LIBTRACER_NOISE_CRYPTO_SODIUM) || \
     defined(LIBTRACER_NOISE_CRYPTO_PSA)
-/** @brief Whether this build has a Noise crypto backend to replay the noise/ transcripts on. */
+/** @brief Whether this build has a Noise crypto backend to replay the noise/ cases on. */
 constexpr bool kHasNoise = true;
 
 /**
- * @brief The string value of @p key in a flat-keyed transcript.json (tiny scan, no JSON
- *        parser: every key in a transcript is unique, wherever it nests).
+ * @brief The string value of the first @p key in @p text (tiny scan, no JSON parser: every key
+ *        of an identity.json is unique, except inside `checks`, which is scanned per object).
  */
-std::string transcript_str(std::string_view text, std::string_view key) {
+std::string identity_str(std::string_view text, std::string_view key) {
     const std::string needle = "\"" + std::string(key) + "\"";
     const std::size_t at = text.find(needle);
     if (at == std::string_view::npos) return {};
@@ -438,154 +440,257 @@ std::string transcript_str(std::string_view text, std::string_view key) {
     return std::string(text.substr(open + 1, close - open - 1));
 }
 
-/**
- * @brief The build's backend with each key its cipher is given recorded: the state holds no
- *        cipher key, so this test-only tap is how the replay sees `ee_k` (#3040).
- */
-struct key_tap_crypto_t : tr::net::noise::default_crypto_t {
-    /** @brief The wrapped cipher, recording the last key it was given. */
-    struct aead_t : tr::net::noise::default_crypto_t::aead_t {
-        tr::net::noise::key32_t last{}; /**< @brief The last key passed to @ref set_key. */
-        /** @brief Record @p k, then key the wrapped cipher with it. */
-        [[nodiscard]] bool set_key(const tr::net::noise::key32_t& k) {
-            last = k;
-            return tr::net::noise::default_crypto_t::aead_t::set_key(k);
+/** @brief The bytes of the hex value of @p key in @p text; empty when absent. */
+std::vector<std::byte> identity_bytes(std::string_view text, std::string_view key) {
+    return from_hex(identity_str(text, key)).value_or(std::vector<std::byte>{});
+}
+
+/** @brief The 32-byte hex value of @p key in @p text; zero when absent or not 32 bytes. */
+tr::net::noise::key32_t identity_key(std::string_view text, std::string_view key) {
+    tr::net::noise::key32_t k{};
+    const auto b = identity_bytes(text, key);
+    if (b.size() == k.size()) std::ranges::copy(b, k.begin());
+    return k;
+}
+
+/** @brief The decimal value of @p key in @p text; 0 when absent. */
+std::uint64_t identity_number(std::string_view text, std::string_view key) {
+    return std::stoull("0" + identity_str(text, key));
+}
+
+/** @brief Counts the backend's X25519 work, so a MAC verdict is shown to run none. */
+struct x25519_census_t {
+    static inline std::size_t calls = 0; /**< @brief `set` and `agree` calls. */
+};
+
+/** @brief The build's backend with its X25519 calls counted. */
+struct counted_crypto_t : tr::net::noise::default_crypto_t {
+    /** @brief The wrapped key pair, counting each call. */
+    struct dh_key_t : tr::net::noise::default_crypto_t::dh_key_t {
+        /** @brief Counted `set`. */
+        [[nodiscard]] bool set(const tr::net::noise::key32_t& p, tr::net::noise::key32_t& pub) {
+            ++x25519_census_t::calls;
+            return tr::net::noise::default_crypto_t::dh_key_t::set(p, pub);
+        }
+        /** @brief Counted `agree`. */
+        [[nodiscard]] bool agree(const tr::net::noise::key32_t& peer,
+                                 tr::net::noise::key32_t& out) const {
+            ++x25519_census_t::calls;
+            return tr::net::noise::default_crypto_t::dh_key_t::agree(peer, out);
         }
     };
 };
 
-/** @brief One transcript, replayed on the build's backend, every value compared. */
-void check_noise_transcript(const fs::path& dir, const std::string& label) {
+/** @brief The text of @p dir's identity.json. */
+std::string identity_text(const fs::path& dir) {
+    std::ifstream f(dir / "identity.json");
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+/** @brief `ed25519-to-x25519`: both halves of the key map, the negated key and the refusals. */
+void check_key_map(const std::string& text, const std::string& at) {
     namespace noise = tr::net::noise;
-    using B = key_tap_crypto_t;
-    std::ifstream f(dir / "transcript.json");
-    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    const auto bytes = [&](std::string_view key) {
-        return from_hex(transcript_str(text, key)).value_or(std::vector<std::byte>{});
-    };
-    const auto key32 = [&](std::string_view key) {
-        noise::key32_t k{};
-        const auto b = bytes(key);
-        if (b.size() == k.size()) std::ranges::copy(b, k.begin());
-        return k;
-    };
-    const auto number = [&](std::string_view key) {
-        return std::stoull("0" + transcript_str(text, key));
-    };
-    const auto same = [&](std::span<const std::byte> got, std::string_view key) {
-        return to_hex(got) == transcript_str(text, key);
-    };
-    const auto is = [&](const noise::key32_t& got, std::string_view key) { return same(got, key); };
-    const std::string at = label + ": ";
+    using B = noise::default_crypto_t;
+    check(B::init(), at + "the backend initialises");
+    for (const std::string device : {"device_a", "device_b"}) {
+        const std::size_t from = text.find("\"" + device + "\"");
+        const std::string_view obj =
+            std::string_view(text).substr(from, text.find('}', from) - from);
+        const noise::key32_t seed = identity_key(obj, "ed25519_seed");
+        const noise::key32_t ed = identity_key(obj, "ed25519_public");
+        const noise::key32_t xpub = identity_key(obj, "x25519_public");
+        const noise::key32_t xpriv = identity_key(obj, "x25519_private");
+        const auto mapped = noise::ed25519_to_x25519(ed);
+        check(mapped && *mapped == xpub, at + device + ": the public key maps (RFC 7748 §4.1)");
+        std::array<std::byte, 64> h{};
+        noise::key32_t sk{};
+        const bool hashed = B::hash512(seed, h);
+        std::copy_n(h.begin(), sk.size(), sk.begin());
+        sk[0] &= std::byte{0xF8};
+        sk[31] = (sk[31] & std::byte{0x7F}) | std::byte{0x40};
+        check(hashed && sk == xpriv, at + device + ": the scalar is clamped SHA-512(seed)[0..32]");
+        noise::node_key_t<B> k;
+        check(k.install_ed25519(seed, ed) && k.public_key() == xpub,
+              at + device + ": the node key installs, X25519(sk, 9) equal to the mapped key");
+    }
+    const std::size_t neg = text.find("\"negated_device_b\"");
+    const std::string_view nobj = std::string_view(text).substr(neg, text.find('}', neg) - neg);
+    const auto nmap = noise::ed25519_to_x25519(identity_key(nobj, "ed25519_public"));
+    check(nmap && *nmap == identity_key(nobj, "x25519_public"),
+          at + "-B maps to the same X25519 key as B: the sign of x is lost");
+    const std::size_t ref = text.find("\"refused\"");
+    const std::string_view robj = std::string_view(text).substr(ref, text.find('}', ref) - ref);
+    for (const char* name : {"neutral_element_y_1", "order_2_y_minus_1", "non_canonical_y_equals_p",
+                             "x_zero_with_sign_bit", "mixed_order_b_plus_order_2"})
+        check(!noise::ed25519_to_x25519(identity_key(robj, name)),
+              at + "refused: " + name + ", as libsodium refuses it");
+    const std::size_t br = text.find("\"browser\"");
+    const std::string_view bobj = std::string_view(text).substr(br, text.find('}', br) - br);
+    noise::node_key_t<B> browser;
+    check(browser.install_x25519(identity_key(bobj, "x25519_private")) &&
+              browser.public_key() == identity_key(bobj, "x25519_public"),
+          at + "a bare X25519 browser key installs");
+}
 
-    check(B::init() && transcript_str(text, "protocol_name") == noise::kProtocolName &&
-              same(std::as_bytes(std::span(noise::kPrologue)), "prologue"),
-          at + "the protocol name and the prologue are RFC-0033 §5.2's");
-    const auto byte0 = [&](std::string_view key) {
-        const auto b = bytes(key);
-        return b.size() == 1 ? std::uint8_t(b[0]) : std::uint8_t{0xFF};
-    };
-    const noise::first_payload_t p1{.flags = byte0("msg1_flags"),
-                                    .counter = number("msg1_counter_decimal")};
-    check(same(noise::encode_first_payload(p1), "msg1_payload"),
-          at + "msg1's payload is the flags byte then the counter, u64 LE");
-
-    // The symmetric state token by token (Appendix A.3), on one chain both sides share.
-    noise::symmetric_state_t<B> s;
-    typename B::aead_t hc;  // the link's handshake cipher
-    B::dh_key_t ei;
-    B::dh_key_t er;
-    noise::key32_t pub_i{};
-    noise::key32_t pub_r{};
-    noise::key32_t dh{};
-    const auto ck_h = [&](std::string_view step) {
-        return is(s.chaining_key(), std::string(step) + "_ck") &&
-               is(s.handshake_hash(), std::string(step) + "_h");
-    };
-    check(s.initialize(std::as_bytes(std::span(noise::kProtocolName))) && ck_h("initialize"),
-          at + "InitializeSymmetric");
-    check(s.mix_hash(bytes("prologue")) && ck_h("prologue"), at + "MixHash(prologue)");
-    check(s.mix_key_and_hash(key32("psk")) && ck_h("psk"), at + "-> psk: MixKeyAndHash(psk)");
-    check(ei.set(key32("initiator_ephemeral_private"), pub_i) &&
-              is(pub_i, "initiator_ephemeral_public") && s.mix_hash(pub_i) &&
-              is(s.handshake_hash(), "initiator_e_h") && s.mix_key(pub_i, hc) &&
-              ck_h("initiator_e"),
-          at + "-> e: e.pub, MixHash(e.pub), MixKey(e.pub)");
-    std::array<std::byte, 9 + noise::kTagLen> ct1{};
-    check(s.encrypt_and_hash(hc, bytes("msg1_payload"), ct1.data()) &&
-              is(s.handshake_hash(), "msg1_payload_h"),
-          at + "-> payload: EncryptAndHash");
-    check(er.set(key32("responder_ephemeral_private"), pub_r) &&
-              is(pub_r, "responder_ephemeral_public") && s.mix_hash(pub_r) &&
-              is(s.handshake_hash(), "responder_e_h") && s.mix_key(pub_r, hc) &&
-              ck_h("responder_e"),
-          at + "<- e: e.pub, MixHash(e.pub), MixKey(e.pub)");
-    noise::key32_t dh_r{};
-    check(ei.agree(pub_r, dh) && er.agree(pub_i, dh_r) && dh == dh_r && is(dh, "dh_ee") &&
-              s.mix_key(dh, hc) && is(s.chaining_key(), "ee_ck") && is(hc.last, "ee_k"),
-          at + "<- ee: DH(e, re) from both sides, MixKey");
-    std::array<std::byte, 1 + noise::kTagLen> ct2{};
-    check(s.encrypt_and_hash(hc, bytes("msg2_payload"), ct2.data()) &&
-              is(s.handshake_hash(), "msg2_payload_h") && is(s.handshake_hash(), "handshake_hash"),
-          at + "<- payload: EncryptAndHash, and h is the handshake hash");
+/**
+ * @brief One handshake case, replayed through two @ref tr::net::noise::handshake_t sides:
+ *        every message, the trailer of a PSK first message, the handshake hash, both transport
+ *        keys and the four transport datagrams, byte for byte.
+ */
+void check_identity_handshake(const std::string& text, const std::string& at) {
+    namespace noise = tr::net::noise;
+    using B = noise::default_crypto_t;
+    const std::string name = identity_str(text, "protocol_name");
+    const noise::pattern_t pattern =
+        name == noise::describe(noise::pattern_t::XXPSK3).name   ? noise::pattern_t::XXPSK3
+        : name == noise::describe(noise::pattern_t::IKPSK2).name ? noise::pattern_t::IKPSK2
+                                                                 : noise::pattern_t::IK;
+    const noise::pattern_desc_t& desc = noise::describe(pattern);
+    check(B::init() && name == desc.name &&
+              identity_bytes(text, "prologue") ==
+                  std::vector<std::byte>(std::as_bytes(std::span(noise::kPrologue)).begin(),
+                                         std::as_bytes(std::span(noise::kPrologue)).end()),
+          at + "the protocol name and the prologue are RFC-0038 §6.4's");
+    noise::node_key_t<B> si;
+    noise::node_key_t<B> sr;
+    check(si.install_x25519(identity_key(text, "initiator_static_private")) &&
+              si.public_key() == identity_key(text, "initiator_static_public") &&
+              sr.install_x25519(identity_key(text, "responder_static_private")) &&
+              sr.public_key() == identity_key(text, "responder_static_public"),
+          at + "both static keys install to their recorded public keys");
+    const noise::key32_t psk = identity_key(text, "psk");
+    const std::uint64_t counter = identity_number(text, "msg1_counter_decimal");
+    noise::key32_t k_mac{};
+    check(!desc.psk || noise::first_mac_key<B>(psk, k_mac), at + "K_mac from the PSK");
+    noise::handshake_t<B> i(pattern, noise::role_t::INITIATOR, si, psk, sr.public_key());
+    noise::handshake_t<B> r(pattern, noise::role_t::RESPONDER, sr, psk, noise::key32_t{});
+    const noise::key32_t ei = identity_key(text, "initiator_ephemeral_private");
+    const noise::key32_t er = identity_key(text, "responder_ephemeral_private");
+    for (std::uint8_t idx = 0; idx < desc.messages; ++idx) {
+        const std::string n = std::to_string(idx + 1);
+        noise::handshake_t<B>& w = idx % 2 == 0 ? i : r;
+        noise::handshake_t<B>& rd = idx % 2 == 0 ? r : i;
+        const std::vector<std::byte> payload = identity_bytes(text, "msg" + n + "_payload");
+        const bool trailer = idx == 0 && desc.psk;
+        std::vector<std::byte> d(w.message_bytes(payload.size()) +
+                                 (trailer ? noise::kTrailerBytes : 0));
+        const auto wrote = w.write(idx % 2 == 0 ? ei : er, payload, d);
+        const bool sealed = wrote && (!trailer || noise::seal_first_mac<B>(k_mac, counter, d));
+        check(sealed && to_hex(d) == identity_str(text, "msg" + n) &&
+                  std::to_string(d.size()) == identity_str(text, "msg" + n + "_bytes_decimal"),
+              at + "msg" + n + " (" + std::to_string(d.size()) + " B), written byte for byte");
+        if (trailer) {
+            const auto got = noise::check_first_mac<B>(k_mac, d);
+            check(got && *got == counter,
+                  at + "msg1's trailer: the MAC verifies, the counter reads");
+        }
+        const auto read =
+            rd.read(std::span(d).first(d.size() - (trailer ? noise::kTrailerBytes : 0)));
+        check(read && std::ranges::equal(*read, payload),
+              at + "msg" + n + " read by the other side, its payload decrypted in place");
+    }
+    check(i.done() && r.done() && i.remote_static() == sr.public_key() &&
+              r.remote_static() == si.public_key(),
+          at + "both sides done, each holding the other's static key");
+    check(to_hex(i.symmetric_state().handshake_hash()) == identity_str(text, "handshake_hash") &&
+              to_hex(r.symmetric_state().handshake_hash()) == identity_str(text, "handshake_hash"),
+          at + "both sides' handshake hash");
     noise::key32_t k1{};
     noise::key32_t k2{};
-    check(s.split(k1, k2) && is(k1, "k_i2r") && is(k2, "k_r2i"), at + "Split()");
-
-    // The same transcript through the two handshake_t sides, datagram by datagram.
-    noise::symmetric_state_t<B> base;
-    check(noise::psk_state(key32("psk"), base) && is(base.chaining_key(), "psk_ck") &&
-              is(base.handshake_hash(), "psk_h"),
-          at + "psk_state is the state after the psk token");
-    noise::handshake_t<B> i(noise::role_t::INITIATOR, base, hc);
-    noise::handshake_t<B> r(noise::role_t::RESPONDER, base, hc);
-    std::array<std::byte, noise::kFirstMessageBytes> m1{};
-    std::array<std::byte, noise::kSecondMessageBytes> m2{};
-    check(
-        i.write_first(key32("initiator_ephemeral_private"), p1, m1).has_value() && same(m1, "msg1"),
-        at + "msg1 (58 B), written by the initiator");
-    const auto got1 = r.read_first(m1);
-    check(got1 && got1->flags == p1.flags && got1->counter == p1.counter,
-          at + "msg1 read by the responder: flags and counter");
-    const auto f2 = byte0("msg2_payload");
-    check(r.write_second(m1, key32("responder_ephemeral_private"), f2, m2).has_value() &&
-              same(m2, "msg2"),
-          at + "msg2 (50 B), written by the responder");
-    const auto got2 = i.read_second(m2);
-    check(got2 && *got2 == f2, at + "msg2 read by the initiator: flags");
-    check(is(i.symmetric_state().handshake_hash(), "handshake_hash") &&
-              is(r.symmetric_state().handshake_hash(), "handshake_hash"),
-          at + "both sides' handshake hash");
+    check(i.symmetric_state().split(k1, k2) && to_hex(k1) == identity_str(text, "k_i2r") &&
+              to_hex(k2) == identity_str(text, "k_r2i"),
+          at + "Split(): k_i2r and k_r2i");
     noise::transport_cipher_t<B> ti;
     noise::transport_cipher_t<B> tr_;
     check(i.split(ti).has_value() && r.split(tr_).has_value(), at + "both sides split");
-
+    const auto phase = static_cast<std::uint8_t>(identity_number(text, "transport_phase_decimal"));
     const auto transport = [&](noise::transport_cipher_t<B>& from, noise::transport_cipher_t<B>& to,
-                               std::string_view nonce, std::string_view frame,
-                               std::string_view want) {
-        const std::vector<std::byte> pt = bytes(frame);
+                               std::uint64_t nonce, std::string_view frame, std::string_view want) {
+        const std::vector<std::byte> pt =
+            frame.empty() ? std::vector<std::byte>{} : identity_bytes(text, frame);
         std::vector<std::byte> d(pt.size() + noise::kTransportOverhead);
-        const auto n = from.seal(0, number(nonce), pt, d);
+        const auto n = from.seal(phase, nonce, pt, d);
+        const bool wrote = n && to_hex(d) == identity_str(text, want);
         const auto h = noise::parse_transport_header(d);
-        const bool wrote = n && same(d, want);
         const auto opened = to.open(h.value_or(noise::transport_header_t{}), d);
         return wrote && h && opened && std::ranges::equal(*opened, pt);
     };
-    check(transport(ti, tr_, "confirmation_nonce_decimal", "", "confirmation"),
-          at + "the empty confirmation, i->r (25 B), sealed and opened");
-    check(transport(ti, tr_, "frame_i2r_nonce_decimal", "frame_i2r", "datagram_i2r"),
-          at + "frame i->r (33 B), sealed and opened");
-    check(transport(tr_, ti, "acknowledgement_nonce_decimal", "", "acknowledgement"),
-          at + "the empty acknowledgement, r->i (25 B), sealed and opened");
-    check(transport(tr_, ti, "frame_r2i_nonce_decimal", "frame_r2i", "datagram_r2i"),
-          at + "frame r->i (33 B), sealed and opened");
+    check(transport(ti, tr_, 0, "", "confirmation"), at + "the empty confirmation, i->r");
+    check(transport(ti, tr_, 1, "frame_i2r", "datagram_i2r"), at + "frame i->r");
+    check(transport(tr_, ti, 0, "", "acknowledgement"), at + "the empty acknowledgement, r->i");
+    check(transport(tr_, ti, 1, "frame_r2i", "datagram_r2i"), at + "frame r->i");
+}
+
+/**
+ * @brief `psk-first-message-mac`: `K_mac` for both PSKs, and every check's verdict from RFC-0038
+ *        §7.2 steps 1, 3 and 4 alone (size and type, the MAC, the counter against the mark), with
+ *        no X25519 call before the verdict.
+ */
+void check_first_message_mac(const std::string& text, const std::string& at) {
+    namespace noise = tr::net::noise;
+    using B = counted_crypto_t;
+    noise::key32_t k{};
+    noise::key32_t kc{};
+    check(B::init(), at + "the backend initialises");
+    // K_mac under the fleet and the claim PSKs of Appendix A.2.
+    noise::key32_t fleet{};
+    noise::key32_t claim{};
+    for (std::size_t j = 0; j < 32; ++j) {
+        fleet[j] = static_cast<std::byte>(j);
+        claim[j] = static_cast<std::byte>(31 - j);
+    }
+    check(noise::first_mac_key<B>(fleet, k) && to_hex(k) == identity_str(text, "k_mac"),
+          at + "K_mac under the fleet PSK");
+    check(noise::first_mac_key<B>(claim, kc) && to_hex(kc) == identity_str(text, "k_mac_claim"),
+          at + "K_mac under the claim PSK");
+    std::size_t from = text.find("\"checks\"");
+    std::size_t n = 0;
+    while ((from = text.find("\"variant\"", from)) != std::string::npos) {
+        const std::size_t end = text.find('}', from);
+        const std::string_view obj = std::string_view(text).substr(from, end - from);
+        from = end;
+        ++n;
+        const std::vector<std::byte> d = identity_bytes(obj, "datagram");
+        const std::uint64_t mark = identity_number(obj, "responder_mark_decimal");
+        const std::size_t calls = x25519_census_t::calls;
+        std::string verdict = "accept";
+        const std::uint8_t type = d.empty() ? 0 : std::to_integer<std::uint8_t>(d[0]);
+        const std::size_t fixed = type == 0x18 ? 73 : type == 0x28 ? 122 : 0;
+        noise::key32_t km{};
+        if (fixed == 0 || d.size() < fixed || d.size() > fixed + noise::kMaxCredentialBytes) {
+            verdict = "malformed_rx";
+        } else if (!noise::first_mac_key<B>(identity_key(obj, "responder_psk"), km)) {
+            verdict = "backend";
+        } else if (const auto c = noise::check_first_mac<B>(km, d); !c) {
+            verdict = "noise_handshake_failed";
+        } else if (*c <= mark) {
+            verdict = "noise_handshake_replayed";
+        }
+        const std::size_t ran = x25519_census_t::calls - calls;
+        check(verdict == identity_str(obj, "expected") &&
+                  std::to_string(ran) ==
+                      identity_str(obj, "x25519_operations_before_verdict_decimal"),
+              at + identity_str(obj, "variant") + ": " + verdict + ", " + std::to_string(ran) +
+                  " X25519 operations");
+    }
+    check(n == 21, at + "every check is judged (three first messages, seven each)");
+}
+
+/** @brief One noise/ case, replayed on the build's backend, by its kind. */
+void check_noise_case(const fs::path& dir, const std::string& label) {
+    const std::string text = identity_text(dir);
+    const std::string at = label + ": ";
+    const std::string name = dir.filename().string();
+    if (name == "ed25519-to-x25519") return check_key_map(text, at);
+    if (name == "psk-first-message-mac") return check_first_message_mac(text, at);
+    check_identity_handshake(text, at);
 }
 #else
-/** @brief Whether this build has a Noise crypto backend to replay the noise/ transcripts on. */
+/** @brief Whether this build has a Noise crypto backend to replay the noise/ cases on. */
 constexpr bool kHasNoise = false;
 
-/** @brief Built without a Noise backend: nothing to replay a transcript on. */
-void check_noise_transcript(const fs::path&, const std::string&) {}
+/** @brief Built without a Noise backend: nothing to replay a case on. */
+void check_noise_case(const fs::path&, const std::string&) {}
 #endif
 }  // namespace
 
@@ -699,13 +804,13 @@ int main(int argc, char** argv) {
               label + " (read alike)");
     }
 
-    // noise/ cases are transcripts (RFC-0033 §12.2), not frames: no input.bin, so the codec
-    // walks above and the --tap matrix never see them. A build with a Noise crypto backend
-    // replays each one on that backend (#2072).
-    std::printf("Noise transcripts (noise/*/transcript.json, backend %s):\n",
+    // noise/ cases are handshake transcripts (RFC-0038 Appendix A), not frames: no input.bin, so
+    // the codec walks above and the --tap matrix never see them. A build with a Noise crypto
+    // backend replays each identity.json on that backend (#3336).
+    std::printf("Noise cases (noise/*/identity.json, backend %s):\n",
                 kHasNoise ? "of this build" : "none: skipped");
     for (const auto& e : fs::recursive_directory_iterator(vroot)) {
-        if (e.path().filename() != "transcript.json") continue;
+        if (e.path().filename() != "identity.json") continue;
         const fs::path dir = e.path().parent_path();
         const std::string label = fs::relative(dir, vroot).generic_string();
         if (!kHasNoise) {
@@ -713,7 +818,7 @@ int main(int argc, char** argv) {
                         label.c_str());
             continue;
         }
-        check_noise_transcript(dir, label);
+        check_noise_case(dir, label);
     }
 
     std::printf("Golden builders (encode == input.bin && decode == built):\n");
