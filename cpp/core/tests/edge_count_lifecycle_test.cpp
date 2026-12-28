@@ -351,19 +351,24 @@ void test_concurrent_lifecycle(long iterations) {
         for (const subscription_t& s : live) (void)g.unsubscribe(s);
         admitter_done.store(true, std::memory_order_release);
     });
+    vertex_handle_t cur = v;  // the registration the retirer retires next (#3428)
+    vertex_handle_t cur_kid = kid;
     std::thread retirer([&] {
         arrive();
         for (long i = 0; i < iterations || !admitter_done.load(std::memory_order_acquire); ++i) {
-            if (g.retire(v)) {
+            if (g.retire(cur)) {
                 // Only this thread registers /c/h, so it stays retired until the end of the turn:
                 // looked at twice, once at once and once after the other thread had a chance.
+                // Read off the vertex: the handle names a retired registration now.
                 ++retired_states;
-                held += g.own_subs(v) != 0 || published(v) != 0;
+                held += raw(cur).own_subs() != 0 || published(cur) != 0;
                 std::this_thread::yield();
-                held += g.own_subs(v) != 0 || published(v) != 0;
+                held += raw(cur).own_subs() != 0 || published(cur) != 0;
             }
-            (void)g.try_register_vertex(path_t("/c/h"), role_t::STORED_VALUE);
-            (void)g.try_register_vertex(path_t("/c/h/k"), role_t::STORED_VALUE);
+            if (const auto h = g.try_register_vertex(path_t("/c/h"), role_t::STORED_VALUE))
+                cur = *h;
+            if (const auto h = g.try_register_vertex(path_t("/c/h/k"), role_t::STORED_VALUE))
+                cur_kid = *h;
             std::this_thread::yield();  // a registered window, so admissions land too
         }
     });
@@ -374,7 +379,8 @@ void test_concurrent_lifecycle(long iterations) {
                 retired_states);
     check(landed > 0 && retired_states > 0, "both threads made progress");
     check(held == 0, "every retired state held no edge and a zero count");
-    check(agree(g, v, kid, 0), "afterwards the count, the edges and the descendant all read 0");
+    check(agree(g, cur, cur_kid, 0),
+          "afterwards the count, the edges and the descendant all read 0");
 }
 
 }  // namespace
