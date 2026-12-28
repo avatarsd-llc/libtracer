@@ -400,6 +400,19 @@ with libsodium. The `ws-*` cases carry the WebSocket carrier's framing over `ikp
 :members:
 ```
 
+```{doxygenstruct} tr::net::noise::psk_t
+:project: libtracer
+:members:
+```
+
+```{doxygenconcept} tr::net::noise::verifier_policy
+:project: libtracer
+```
+
+```{doxygenvariable} tr::net::noise::kSubjectChars
+:project: libtracer
+```
+
 ```{doxygenconcept} tr::net::noise::link_host
 :project: libtracer
 ```
