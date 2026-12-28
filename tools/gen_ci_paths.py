@@ -415,6 +415,26 @@ def derive_all() -> dict[str, list[str]]:
 # --- entry point ------------------------------------------------------------
 
 
+def check_noise_paths() -> bool:
+    """@brief core-ci's hand-kept NOISE_PATHS block (#3527) uses the same pattern forms as the
+    derived blocks, `<dir>/**` or an exact path, because the `changes` job matches both with the
+    same bash `[[ == ]]` loop; anything else could match more or less than its author meant."""
+    rel = f"{WORKFLOWS_REL}/core-ci.yml"
+    blocks = pattern_blocks((ROOT / rel).read_text("utf-8").splitlines(), "NOISE_PATHS")
+    if not blocks:
+        print(f"error: no `NOISE_PATHS: |` block found in {rel}", file=sys.stderr)
+        return False
+    form = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*(/\*\*)?$")
+    bad = [p for _, _, _, patterns in blocks for p in patterns if not form.match(p)]
+    for p in bad:
+        print(f"ERROR: {rel} NOISE_PATHS entry {p!r} is not `<dir>/**` or an exact path",
+              file=sys.stderr)
+    if not bad:
+        print(f"ok: {rel} NOISE_PATHS has {sum(len(b[3]) for b in blocks)} well-formed "
+              "pattern(s).")
+    return not bad
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = ap.add_mutually_exclusive_group()
@@ -469,6 +489,8 @@ def main() -> int:
         if ok:
             print(f"ok: {rel} gates its jobs on all {len(expected)} derived path(s) "
                   f"({len(blocks)} block(s) checked).")
+    if args.check and not check_noise_paths():
+        return 1
     if not ok:
         print("\nRegenerate with: python3 tools/gen_ci_paths.py --apply",
               file=sys.stderr)

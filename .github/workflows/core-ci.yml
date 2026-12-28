@@ -332,6 +332,16 @@ name: core-ci
 # relevant=false for it, so every other job skips and the `build-test` verdict is green on the
 # skips; `focused` reports its own result. Like every sanitizer leg it is a host job on
 # ci-local and runs ctest under `setarch -R` (TSan is fatal under ASLR on this host).
+# A dispatch that names `noise_crypto` runs ONE leg instead: build-test-noise for that crypto
+# backend, in its container (the host has no PSA headers), with `test_regex` narrowing its
+# noise suites (`-R`) and `repeat` looping them until the first failure. `changes` reports
+# relevant=false for it too, and `focused` does not run.
+#
+# NOISE PATHS. A pull request whose diff touches the Noise link, a crypto backend block, the key
+# headers, the noise conformance vectors or the verifier policies (the `changes` job's NOISE_PATHS,
+# kept by hand) runs the build-test-noise psa leg with its quick set, `-L '^noise$'`, so a change
+# to keys or crypto is never approved without the PSA backend having built and passed on its
+# head. A batch/* pull request runs all three legs as before; the verdict requires the leg.
 on:
   push:
     branches: [main]
@@ -372,6 +382,11 @@ on:
         type: choice
         options: [nightly, landing, quick]
         default: nightly
+      noise_crypto:
+        description: 'Noise leg: run ONLY build-test-noise for this crypto backend, with test_regex (-R, within the noise suites) and repeat. off: no noise leg of its own.'
+        type: choice
+        options: ['off', openssl, sodium, psa]
+        default: 'off'
 
 # ── CTEST PARALLELISM (#2448) ───────────────────────────────────────────────────────
 # Every ctest call in this file reads CTEST_PARALLEL_LEVEL, so no ctest line names `-j`.
@@ -416,8 +431,30 @@ jobs:
         tools/refuse_membarrier.c
         tools/tests/test_ctest_shard.py
         .github/workflows/core-ci.yml
+      # HAND-KEPT, not derived (header, NOISE PATHS): a pull request whose diff touches one of
+      # these runs the build-test-noise psa leg in its quick set. The Noise link, the crypto
+      # backend blocks, the key headers, the noise conformance vectors, the verifier policies,
+      # and the suites and wiring of the `noise_suites` target and `noise` label, which
+      # cpp/core/tests/CMakeLists.txt derives from what links libtracer_noise (#3024): a suite
+      # that gains a Noise link there belongs here too. `<dir>/**` or exact paths only, as
+      # CORE_CI_PATHS (gen_ci_paths.py --check).
+      NOISE_PATHS: |
+        conformance/vectors/v1/noise/**
+        cpp/core/CMakeLists.txt
+        cpp/core/include/libtracer/core/key_view.hpp
+        cpp/core/tests/CMakeLists.txt
+        cpp/core/tests/key_view_test.cpp
+        cpp/core/tests/noise_link_test.cpp
+        cpp/links/noise/**
+        cpp/platform/blocks/openssl/**
+        cpp/platform/blocks/psa-crypto/**
+        cpp/platform/blocks/sodium/**
+        cpp/policies/**
+        cpp/tests/packaging/udp_noise_main.cpp
+        .github/workflows/core-ci.yml
     outputs:
       relevant: ${{ steps.decide.outputs.relevant }}
+      noise: ${{ steps.decide.outputs.noise }}
       # false on a branch push (main), on a pull request whose head is not `batch/*` and on a
       # dispatch of tier `quick`: run the quick set only (header, QUICK SET).
       full: ${{ ((github.event_name == 'push' && github.ref_type == 'branch') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/')) || (github.event_name == 'workflow_dispatch' && inputs.tier == 'quick')) && 'false' || 'true' }}
@@ -455,6 +492,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           FOCUS: ${{ inputs.test_regex }}
+          NOISE: ${{ inputs.noise_crypto }}
           REF: ${{ github.ref }}
           GH_TOKEN: ${{ github.token }}
         # Every uncertain branch answers `true` (run everything): a needless build costs
@@ -464,6 +502,7 @@ jobs:
         run: |
           set -euo pipefail
           relevant=true
+          noise=false
           changed="$RUNNER_TEMP/changed"
           if [ "$EVENT" = "pull_request" ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
             git diff --name-only -z HEAD^1 HEAD > "$changed"
@@ -489,8 +528,26 @@ jobs:
               done
             done < "$changed"
             [ "$relevant" = true ] || echo "no changed path matches CORE_CI_PATHS; core-ci's jobs are skipped"
+            # A pull request on the Noise link, crypto or keys runs the psa leg (header, NOISE PATHS).
+            if [ "$EVENT" = "pull_request" ]; then
+              mapfile -t npatterns <<< "$NOISE_PATHS"
+              while IFS= read -r -d '' file; do
+                [[ "$file" == *.md ]] && continue
+                for pat in "${npatterns[@]}"; do
+                  [ -n "$pat" ] || continue
+                  # shellcheck disable=SC2053  # $pat is a glob on purpose
+                  if [[ "$file" == $pat ]]; then
+                    echo "noise path: $file  (pattern $pat): the psa leg runs"
+                    noise=true
+                    break 2
+                  fi
+                done
+              done < "$changed"
+            fi
           else
             echo "event '$EVENT' has no comparable base; running everything"
+            # Fail closed: a pull request with no merge commit to diff runs the psa leg too.
+            if [ "$EVENT" = "pull_request" ]; then noise=true; fi
           fi
           # A main push whose tree a batch head of this repository passed the full matrix on runs nothing (header,
           # A LANDED TREE RUNS ONCE). Any doubt (an API error, no match) leaves the decision above.
@@ -521,8 +578,14 @@ jobs:
             relevant=false
             echo "focused dispatch (test_regex=$FOCUS): only the focused job runs (header, FOCUSED DISPATCH)"
           fi
+          if [ "$EVENT" = "workflow_dispatch" ] && [ -n "$NOISE" ] && [ "$NOISE" != off ]; then
+            relevant=false
+            echo "noise dispatch (crypto=$NOISE): only its build-test-noise leg runs (header, FOCUSED DISPATCH)"
+          fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "relevant=$relevant"
+          echo "noise=$noise" >> "$GITHUB_OUTPUT"
+          echo "noise=$noise"
       - name: Choose the matrix legs for this tier
         id: legs
         env:
@@ -1570,7 +1633,9 @@ jobs:
     needs: changes
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
+      ((needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true') ||
+       (github.event_name == 'workflow_dispatch' && inputs.noise_crypto != 'off') ||
+       (github.event_name == 'pull_request' && needs.changes.outputs.noise == 'true'))
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
@@ -1579,7 +1644,9 @@ jobs:
     timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     strategy:
       matrix:
-        crypto: [openssl, sodium, psa]
+        # A noise dispatch (header, FOCUSED DISPATCH) runs its one backend, and a quick-set pull
+        # request on a noise path (header, NOISE PATHS) the psa leg; every other run all three.
+        crypto: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.noise_crypto != 'off' && format('["{0}"]', inputs.noise_crypto) || (github.event_name == 'pull_request' && needs.changes.outputs.full != 'true') && '["psa"]' || '["openssl","sodium","psa"]') }}
     name: build-test-noise (crypto=${{ matrix.crypto }})
     steps:
       - name: Check the runner workspace has room
@@ -1616,8 +1683,10 @@ jobs:
       - uses: ./.github/actions/apt-setup
       - name: Install the crypto library (${{ matrix.crypto }})
         timeout-minutes: 10
+        env:
+          CRYPTO: ${{ matrix.crypto }}
         run: |
-          case "${{ matrix.crypto }}" in
+          case "$CRYPTO" in
             openssl) pkgs=libssl-dev ;;
             sodium) pkgs=libsodium-dev ;;
             psa) pkgs="" ;;
@@ -1626,7 +1695,7 @@ jobs:
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $pkgs
           fi
-          if [ "${{ matrix.crypto }}" = "psa" ]; then
+          if [ "$CRYPTO" = "psa" ]; then
             # The pinned mbedtls source is baked into the CI image (#2667): no download here.
             v=3.6.5
             cp -a "/opt/mbedtls-src/mbedtls-$v" "$RUNNER_TEMP/"
@@ -1656,12 +1725,25 @@ jobs:
             echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/mbedtls" >> "$GITHUB_ENV"
           fi
       - name: Configure + build the Noise suites + ctest
+        env:
+          NOISE_DISPATCH: ${{ github.event_name == 'workflow_dispatch' && inputs.noise_crypto != 'off' }}
+          TEST_REGEX: ${{ inputs.test_regex }}
+          REPEAT: ${{ inputs.repeat }}
+          CRYPTO: ${{ matrix.crypto }}
         run: |
           cmake -S cpp/core -B cpp/core/build-noise -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DLIBTRACER_NOISE_CRYPTO=${{ matrix.crypto }}
+            -DLIBTRACER_NOISE_CRYPTO="$CRYPTO"
           # Every suite that links libtracer_noise, derived in cpp/core/tests/CMakeLists.txt (#3024).
           cmake --build cpp/core/build-noise --parallel "$BUILD_JOBS" --target noise_suites
-          ctest --test-dir cpp/core/build-noise --output-on-failure --no-tests=error -L '^noise$'
+          # A noise dispatch narrows the suites (-R) and repeats them; every other run takes them all
+          # once. POSIX sh: the container's default shell is not bash.
+          set -- -L '^noise$'
+          if [ "$NOISE_DISPATCH" = true ]; then
+            case "$REPEAT" in ''|0*|*[!0-9]*) echo "::error::repeat must be a positive integer, got '$REPEAT'"; exit 1 ;; esac
+            set -- "$@" --repeat "until-fail:$REPEAT"
+            [ -z "$TEST_REGEX" ] || set -- "$@" -R "$TEST_REGEX"
+          fi
+          ctest --test-dir cpp/core/build-noise --output-on-failure --no-tests=error "$@"
       - name: core + udp + noise alone, from the installed package (#3253, #3254)
         # The install carries the backend this build named as libtracer/platform/crypto.hpp, which
         # security_noise.hpp includes, and exports `libtracer::noise` with its crypto library. The
@@ -1669,9 +1751,11 @@ jobs:
         # two Noise links over UDP handshake and carry a frame. The psa leg's mbedtls prefix comes
         # from CMAKE_PREFIX_PATH in the environment. The package is configured as a consumer's is,
         # without the test build's preset fragment, so the app and the archives agree on config_t.
+        env:
+          CRYPTO: ${{ matrix.crypto }}
         run: |
           cmake -S cpp/core -B cpp/core/build-noise-install -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
-            -DLIBTRACER_NOISE_CRYPTO=${{ matrix.crypto }}
+            -DLIBTRACER_NOISE_CRYPTO="$CRYPTO"
           cmake --build cpp/core/build-noise-install --parallel "$BUILD_JOBS"
           cmake --install cpp/core/build-noise-install --prefix "${RUNNER_TEMP}/noise-prefix"
           cmake -S cpp/tests/packaging -B "${RUNNER_TEMP}/noise-consumer" \
@@ -2145,7 +2229,7 @@ jobs:
   focused:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name == 'workflow_dispatch' && inputs.test_regex != '')
+      (github.event_name == 'workflow_dispatch' && inputs.test_regex != '' && inputs.noise_crypto == 'off')
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     # The TSan full build is the slow case (the tsan job's 75); the repeats add the rest.
     timeout-minutes: 120
@@ -3045,6 +3129,8 @@ jobs:
           RELEVANT: ${{ needs.changes.outputs.relevant }}
           FULL: ${{ needs.changes.outputs.full }}
           NIGHTLY: ${{ needs.changes.outputs.nightly }}
+          NOISE_DISPATCH: ${{ github.event_name == 'workflow_dispatch' && inputs.noise_crypto != 'off' }}
+          NOISE_PR: ${{ github.event_name == 'pull_request' && needs.changes.outputs.noise == 'true' }}
         # Python, not jq: the CI image carries python3 and no jq (#2348).
         run: |
           python3 - <<'PY'
@@ -3067,7 +3153,12 @@ jobs:
                 f"nightly-only jobs '{late}', the rest '{rest}'")
           smoke = {"build-test", "build-test-lwip-unix", "ci-paths", "format"}
           nightly_only = {"build-test-bus-closed", "build-test-self-heal-closed"}
+          # A noise dispatch (header, FOCUSED DISPATCH) runs build-test-noise alone, and a pull
+          # request on a noise path (header, NOISE PATHS) runs it too: either way it must pass.
+          noise = os.environ["NOISE_DISPATCH"] == "true" or os.environ["NOISE_PR"] == "true"
           def required(k):
+              if noise and k == "build-test-noise":
+                  return "success"
               return want if k in smoke else late if k in nightly_only else rest
           bad = [f"{k}={v['result']} (want {required(k)})"
                  for k, v in needs.items()
@@ -3098,5 +3189,5 @@ concurrency:
   # with the same key (2026-12-25): re-dispatching the same focused leg on a branch
   # supersedes the stale one, while two dispatches that differ in any input (another
   # regex, sanitizer, preset or repeat count) never touch each other.
-  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1},{2},{3},{4},{5},{6},{7}', github.ref_name, toJSON(inputs.test_regex), toJSON(inputs.repeat), toJSON(inputs.config), toJSON(inputs.sanitizer), toJSON(inputs.cmake_options), toJSON(inputs.targets), toJSON(inputs.tier)) || github.sha }}
+  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1},{2},{3},{4},{5},{6},{7},{8}', github.ref_name, toJSON(inputs.test_regex), toJSON(inputs.repeat), toJSON(inputs.config), toJSON(inputs.sanitizer), toJSON(inputs.cmake_options), toJSON(inputs.targets), toJSON(inputs.tier), toJSON(inputs.noise_crypto)) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
