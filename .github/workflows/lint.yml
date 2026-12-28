@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# Every lint gate that needs no build, in ONE job on a GitHub-hosted runner.
+#
+# These gates used to be seven workflows (no-binaries, doc-citations, changelog-fragment,
+# capability-matrix, complexity, version-consistency, mermaid-lint) of one or two short
+# jobs each, every one in a self-hosted runner slot with its own container start: up to
+# ten queued runs per pull request push, while the build and test jobs waited behind them
+# for the same runners. A hosted runner costs the self-hosted pool nothing (the repository
+# is public), needs no workspace cleanup, and these gates read only the checkout: no build,
+# no secret, no self-hosted cache. Builds, tests and benches stay on the self-hosted
+# runners. symbol-ratchet compiles benches, so it stays where it is.
+#
+# The job is named `check`, the required status check the old gates reported under. Each
+# gate is a step that runs whatever the steps before it did (`!cancelled()`), so one red
+# gate names itself in the step list without hiding the others, and the job fails if any
+# failed. No path filter: the whole job takes a few minutes on a hosted runner, and a gate
+# that never runs on the file it guards is the bug this layout removes.
+#
+# The same gates run locally, minus the cmake one, with tools/precheck.sh.
+name: lint
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.ref_name) || github.sha }}
+  # A newer pull request push, main push or dispatch supersedes the older run; nightly and
+  # tag runs are keyed on their sha and never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The diff gates (no-binaries, changelog fragment, CCN per-file report) read the
+          # base commit; a treeless full-history clone keeps that cheap.
+          fetch-depth: 0
+          filter: tree:0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Pinned lint tools (lizard)
+        run: python -m pip install --quiet "$(grep -E '^lizard==' tools/requirements-ci.txt | cut -d' ' -f1)"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tools/mermaid-lint/package-lock.json
+      - name: Resolve the diff endpoints
+        run: |
+          set -euo pipefail
+          case "${{ github.event_name }}" in
+            pull_request)
+              BASE='${{ github.event.pull_request.base.sha }}'
+              HEAD='${{ github.event.pull_request.head.sha }}'
+              ;;
+            push)
+              BASE='${{ github.event.before }}'
+              HEAD='${{ github.sha }}'
+              # A force-push, a tag or a branch creation leaves `before` unreachable (or
+              # all zeros); the previous commit is the honest fallback.
+              git cat-file -e "${BASE}^{commit}" 2>/dev/null || BASE="${HEAD}^"
+              ;;
+            *)
+              BASE='origin/${{ github.event.repository.default_branch }}'
+              HEAD='${{ github.sha }}'
+              ;;
+          esac
+          echo "BASE=${BASE}" >> "$GITHUB_ENV"
+          echo "HEAD=${HEAD}" >> "$GITHUB_ENV"
+          echo "diffing ${BASE}...${HEAD}"
+
+      # The tools' own unit tests, every gate's at once (stdlib plus lizard).
+      - name: Tool unit tests
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s tools/tests -v
+      - name: No committed binaries in this diff
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_no_binaries.py --base "$BASE" --head "$HEAD"
+      - name: Every fragment is well formed (dry-run assembly)
+        if: ${{ !cancelled() }}
+        run: python3 tools/changelog_assemble.py --check
+      - name: A public header change carries a fragment
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_changelog_fragment.py --base "$BASE" --head "$HEAD"
+      - name: CCN ratchet + agent-doc cap (distribution in the job summary)
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_ccn.py --base "$BASE"
+      - name: No owning std type in the installed headers (ratchet toward zero)
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_public_std.py
+      - name: Doc-citation gate (symbol citations resolve; no line-number citations)
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_doc_citations.py
+      - name: Config-key gate (the connection-config page matches the source that reads the keys)
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_config_keys.py
+      - name: Every self-hosted container job restores workspace ownership
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_ci_workspace_cleanup.py
+      - name: ADR/RFC index matches the records' status keys
+        if: ${{ !cancelled() }}
+        run: python3 tools/gen_record_index.py --check
+      - name: Every public header has a row in the file map
+        if: ${{ !cancelled() }}
+        run: python3 tools/gen_file_map.py --check
+      - name: Every public type follows the _t rule
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_type_names.py
+      - name: No decision is cited by a private number
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_private_rulings.py
+      - name: Every CI image reference matches the Dockerfile hash
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_ci_image_tag.py
+      - name: Every build generates its transport registration from the one template
+        # cmake in script mode only (-P): it renders the template, it builds nothing.
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_builtin_transports.py
+      - name: Capability matrix matches real test evidence
+        if: ${{ !cancelled() }}
+        run: python3 tools/gen_capability_matrix.py --check
+      - name: Package manifests match the VERSION file
+        if: ${{ !cancelled() }}
+        run: python3 tools/sync-version.py --check
+      - name: Every third-party import under tools/ is declared or optional (#3398)
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_test_deps.py
+      - name: Release-body dry run (every package contributes; no tag is created)
+        if: ${{ !cancelled() }}
+        run: |
+          # Probe with the tree's own VERSION: mid-cycle that section does not exist yet, so
+          # every package falls back to its [Unreleased] entries, exactly what the next real
+          # cut will emit. On the release PR itself the section exists and the probe reads
+          # it. ANTHROPIC_API_KEY is deliberately absent here, so no model is called.
+          python3 tools/gen_release_notes.py --version "$(cat VERSION)" > "${RUNNER_TEMP}/release-body.md"
+          echo '----- release body (dry run) -----'
+          cat "${RUNNER_TEMP}/release-body.md"
+          for pkg in cpp/core cpp/platform/linux/ros2 rust typescript cpp/platform/esp-idf; do
+            grep -q "^#### ${pkg}" "${RUNNER_TEMP}/release-body.md" \
+              || { echo "::error::${pkg} contributes nothing to the release body"; exit 1; }
+          done
+      - name: Parse every docs mermaid block
+        if: ${{ !cancelled() }}
+        run: |
+          (cd tools/mermaid-lint && npm ci)
+          node tools/mermaid-lint/check-mermaid.mjs

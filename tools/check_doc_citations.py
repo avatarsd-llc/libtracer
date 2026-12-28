@@ -32,7 +32,7 @@ stood, line numbers included, and rewriting them would rewrite the record.
 Usage:  python3 tools/check_doc_citations.py
 Exits non-zero when any living doc carries a line-number citation or a symbol citation
 that does not resolve to exactly one place, listing every one it found.
-Gated by `.github/workflows/doc-citations.yml`; unit tests in
+Gated by `.github/workflows/lint.yml`; unit tests in
 `tools/tests/test_check_doc_citations.py`.
 """
 
