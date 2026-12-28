@@ -433,16 +433,25 @@ jobs:
         .github/workflows/core-ci.yml
       # HAND-KEPT, not derived (header, NOISE PATHS): a pull request whose diff touches one of
       # these runs the build-test-noise psa leg in its quick set. The Noise link, the crypto
-      # backend blocks, the key headers, the noise conformance vectors and the verifier
-      # policies. `<dir>/**` or exact paths only, as CORE_CI_PATHS (gen_ci_paths.py --check).
+      # backend blocks, the key headers, the noise conformance vectors, the verifier policies,
+      # and the suites and wiring of the `noise_suites` target and `noise` label, which
+      # cpp/core/tests/CMakeLists.txt derives from what links libtracer_noise (#3024): a suite
+      # that gains a Noise link there belongs here too. `<dir>/**` or exact paths only, as
+      # CORE_CI_PATHS (gen_ci_paths.py --check).
       NOISE_PATHS: |
         conformance/vectors/v1/noise/**
+        cpp/core/CMakeLists.txt
         cpp/core/include/libtracer/core/key_view.hpp
+        cpp/core/tests/CMakeLists.txt
+        cpp/core/tests/key_view_test.cpp
+        cpp/core/tests/noise_link_test.cpp
         cpp/links/noise/**
         cpp/platform/blocks/openssl/**
         cpp/platform/blocks/psa-crypto/**
         cpp/platform/blocks/sodium/**
         cpp/policies/**
+        cpp/tests/packaging/udp_noise_main.cpp
+        .github/workflows/core-ci.yml
     outputs:
       relevant: ${{ steps.decide.outputs.relevant }}
       noise: ${{ steps.decide.outputs.noise }}
@@ -537,6 +546,8 @@ jobs:
             fi
           else
             echo "event '$EVENT' has no comparable base; running everything"
+            # Fail closed: a pull request with no merge commit to diff runs the psa leg too.
+            if [ "$EVENT" = "pull_request" ]; then noise=true; fi
           fi
           # A main push whose tree a batch head of this repository passed the full matrix on runs nothing (header,
           # A LANDED TREE RUNS ONCE). Any doubt (an API error, no match) leaves the decision above.
