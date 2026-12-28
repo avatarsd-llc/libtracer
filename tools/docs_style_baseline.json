@@ -311,7 +311,7 @@
  "docs/examples/acl-expiry.md": {
   "own-site-link": 1
  },
- "docs/examples/acl-subject-resolver.md": {
+ "docs/examples/acl-subject-lookup.md": {
   "line-length": 1
  },
  "docs/examples/graph-await.md": {
@@ -569,9 +569,6 @@
  "docs/reference/README.md": {
   "avoid-phrase": 1,
   "line-length": 29
- },
- "docs/research/2026-07-04-architecture-deepening-review.md": {
-  "line-length": 23
  },
  "docs/research/2026-07-11-tlv-graph-folding-structure.md": {
   "line-length": 48

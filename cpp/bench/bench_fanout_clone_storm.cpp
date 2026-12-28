@@ -10,7 +10,7 @@
  * hot vertex fanned out across cores turns that into N cores hammering ONE
  * segment's atomic refcount — a single cacheline bounced between L1s. This is the
  * #1 open question the architecture review flagged for the 128-core target
- * (docs/research/2026-07-04-architecture-deepening-review.md, "128-core scaling"):
+ * (the 2026-07-04 architecture review, in git history, "128-core scaling"):
  * measure it before designing anything.
  *
  * The bench parks T threads on one shared value view (one segment, one refcount)
