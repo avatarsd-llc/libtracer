@@ -101,6 +101,12 @@ struct openssl_crypto_t {
                    len == kDhLen;
         }
 
+        /** @brief Release the private key: the pair holds nothing until the next @ref set. */
+        void clear() noexcept {
+            EVP_PKEY_free(key_);
+            key_ = nullptr;
+        }
+
         /** @brief X25519 with @p peer; libcrypto refuses an all-zero result itself. */
         [[nodiscard]] bool agree(const key32_t& peer, key32_t& out) const {
             EVP_PKEY* pk = EVP_PKEY_new_raw_public_key(

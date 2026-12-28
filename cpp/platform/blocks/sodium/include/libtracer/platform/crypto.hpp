@@ -80,6 +80,9 @@ struct sodium_crypto_t {
                    0;
         }
 
+        /** @brief Wipe the private key: the pair holds nothing until the next @ref set. */
+        void clear() noexcept { sodium_memzero(priv_.data(), priv_.size()); }
+
         /** @brief X25519 with @p peer; libsodium refuses an all-zero result itself. */
         [[nodiscard]] bool agree(const key32_t& peer, key32_t& out) const {
             return crypto_scalarmult(reinterpret_cast<unsigned char*>(out.data()),
