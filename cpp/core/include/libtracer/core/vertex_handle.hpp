@@ -50,6 +50,12 @@ class vertex_handle_t {
     [[nodiscard]] friend bool operator==(vertex_handle_t a, vertex_handle_t b) noexcept {
         return a.ptr_ == b.ptr_ && a.gen_ == b.gen_;
     }
+    /** @brief Do @p a and @p b address the same vertex, whichever registration each names? A
+     *         retire empties a vertex in place and a later registration reuses it, so a handle
+     *         from before and one from after address the same vertex and compare unequal. */
+    [[nodiscard]] friend bool same_vertex(vertex_handle_t a, vertex_handle_t b) noexcept {
+        return a.ptr_ == b.ptr_;
+    }
 
    private:
     friend class graph_t;  // sole constructor + the only code that unwraps to `vertex_t*`.
