@@ -308,14 +308,9 @@ endif()
 math(EXPR LIBTRACER_THREAD_STACK_ARENA_BYTES
      "${LIBTRACER_THREAD_STACKS} * (${LIBTRACER_THREAD_STACK_BYTES} + 640)")
 # The link I/O pool (#3093): bytes carved off the front of the arena above, behind
-# tr::mem::io_source(). Same two-pass fallback, to the Kconfig default: 4096 when a socket link
-# compiles, else none; the heap-rooted opt-out binds 0.
+# tr::mem::io_source(). Off by default; the early pass binds the Kconfig default, 0.
 if(DEFINED CONFIG_LIBTRACER_LINK_IO_BYTES)
     set(LIBTRACER_LINK_IO_BYTES ${CONFIG_LIBTRACER_LINK_IO_BYTES})
-elseif(NOT CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP AND (CONFIG_LIBTRACER_TRANSPORT_UDP
-       OR CONFIG_LIBTRACER_TRANSPORT_TCP OR CONFIG_LIBTRACER_WS_CLIENT
-       OR CONFIG_LIBTRACER_WS_SERVER))
-    set(LIBTRACER_LINK_IO_BYTES 4096)
 else()
     set(LIBTRACER_LINK_IO_BYTES 0)
 endif()

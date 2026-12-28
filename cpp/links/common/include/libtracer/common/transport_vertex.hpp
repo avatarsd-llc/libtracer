@@ -313,8 +313,7 @@ class transport_vertex_t {
      *                   frame and counts it, exactly as it already does. It is also
      *                   where this vertex's own tables live. `nullptr` (the default):
      *                   the tables use the process net sub-pool, and each built-in link
-     *                   keeps its own default, `mem::io_source()`, which on a chip is a
-     *                   bounded pool sized at build time (#3093). Must outlive every
+     *                   keeps its own default, `mem::io_source()` (#3093). Must outlive every
      *                   owned transport, so this object AND the graph's next
      *                   `graph_t::collect()` after a removal (or the graph). A kind's own factory
      *                   registered later via @ref register_transport_type reaches the same

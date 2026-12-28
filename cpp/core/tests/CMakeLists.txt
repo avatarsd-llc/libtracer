@@ -1171,6 +1171,26 @@ if(LIBTRACER_NET_PLANE)
 endif()
 
 if(LIBTRACER_NET_PLANE)
+    # #3093: the link I/O pool behind tr::mem::io_source(), over one copy of the core on a
+    # static arena with kLinkIoBytes set (tests/link_io_pool).
+    add_library(libtracer_link_io_pool STATIC
+        ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LOOPBACK} ${LIBTRACER_SOURCES_STATIC_THREAD}
+        ${LIBTRACER_SOURCES_CORE_NET_PLANE} ${LIBTRACER_SOURCES_LINKS_COMMON})
+    target_include_directories(libtracer_link_io_pool BEFORE PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/link_io_pool)
+    target_include_directories(libtracer_link_io_pool PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/../include ${LIBTRACER_LINKS_INCLUDE_DIRS}
+        ${LIBTRACER_PLATFORM_INCLUDE_DIRS})
+    target_link_libraries(libtracer_link_io_pool PUBLIC Threads::Threads)
+    target_compile_features(libtracer_link_io_pool PUBLIC cxx_std_23)
+
+    add_executable(link_io_pool_test link_io_pool_test.cpp)
+    target_link_libraries(link_io_pool_test PRIVATE libtracer_link_io_pool)
+    libtracer_test_warnings(link_io_pool_test)
+    add_test(NAME link_io_pool COMMAND link_io_pool_test)
+endif()
+
+if(LIBTRACER_NET_PLANE)
     # ADR-0053 §7 (3c-ii) — differential oracle: the owning rope-tier resolver
     # (resolve(tlv_view_t)) must produce byte-identical replies to the span-tier
     # arena resolver for the same request under every rope fragmentation.
