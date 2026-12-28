@@ -58,7 +58,7 @@ its first page.
 | Recipes | how-tos: the compiled examples, building a custom device, a production ESP32 node |
 | Reference | the numbered reference suite, the C++ API, interoperability, the capability matrix, the implementation registry, the glossary, design notes |
 | Specification | v1 and its annexes |
-| Decisions | the ADR and RFC index |
+| Decisions | the ADR and RFC index, the roadmap |
 | Evidence | the generated performance and test reports, the consumption manifest and its figures |
 
 Extending an existing page beats adding a new one. A concept page links into reference
