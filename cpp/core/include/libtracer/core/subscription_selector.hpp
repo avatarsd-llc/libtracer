@@ -100,7 +100,7 @@ enum class selector_ref_state_t : std::uint8_t {
  * - fixed: the graph pointer, the vertex handle and 6 bytes of counters and flags.
  *
  * The default `<8, 4>` is 248 B on LP64 and 136 B on ILP32 (rv32); `<64, 16>` is 1,584 B and
- * 936 B. The static_asserts after the class pin all four. A ref is not a @ref subscription_t: the
+ * 936 B. The static_asserts after the class pin all four. A ref is not a `subscription_t`; the
  * selector keeps the producer's handle and the slot as 16 bits and rebuilds the handle with
  * `%graph_t::subscription_at` for each toggle, which costs nothing. 16 bits are exact on
  * ILP32, where a vertex holds at most 65,536 slots; on LP64 @ref add refuses a slot past
