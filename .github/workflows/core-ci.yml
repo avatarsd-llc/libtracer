@@ -332,6 +332,10 @@ name: core-ci
 # relevant=false for it, so every other job skips and the `build-test` verdict is green on the
 # skips; `focused` reports its own result. Like every sanitizer leg it is a host job on
 # ci-local and runs ctest under `setarch -R` (TSan is fatal under ASLR on this host).
+# A dispatch that names `noise_crypto` runs ONE leg instead: build-test-noise for that crypto
+# backend, in its container (the host has no PSA headers), with `test_regex` narrowing its
+# noise suites (`-R`) and `repeat` looping them until the first failure. `changes` reports
+# relevant=false for it too, and `focused` does not run.
 on:
   push:
     branches: [main]
@@ -372,6 +376,11 @@ on:
         type: choice
         options: [nightly, landing, quick]
         default: nightly
+      noise_crypto:
+        description: 'Noise leg: run ONLY build-test-noise for this crypto backend, with test_regex (-R, within the noise suites) and repeat. off: no noise leg of its own.'
+        type: choice
+        options: ['off', openssl, sodium, psa]
+        default: 'off'
 
 # ── CTEST PARALLELISM (#2448) ───────────────────────────────────────────────────────
 # Every ctest call in this file reads CTEST_PARALLEL_LEVEL, so no ctest line names `-j`.
@@ -455,6 +464,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           FOCUS: ${{ inputs.test_regex }}
+          NOISE: ${{ inputs.noise_crypto }}
           REF: ${{ github.ref }}
           GH_TOKEN: ${{ github.token }}
         # Every uncertain branch answers `true` (run everything): a needless build costs
@@ -520,6 +530,10 @@ jobs:
           if [ "$EVENT" = "workflow_dispatch" ] && [ -n "$FOCUS" ]; then
             relevant=false
             echo "focused dispatch (test_regex=$FOCUS): only the focused job runs (header, FOCUSED DISPATCH)"
+          fi
+          if [ "$EVENT" = "workflow_dispatch" ] && [ -n "$NOISE" ] && [ "$NOISE" != off ]; then
+            relevant=false
+            echo "noise dispatch (crypto=$NOISE): only its build-test-noise leg runs (header, FOCUSED DISPATCH)"
           fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "relevant=$relevant"
@@ -1570,7 +1584,8 @@ jobs:
     needs: changes
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
+      ((needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true') ||
+       (github.event_name == 'workflow_dispatch' && inputs.noise_crypto != 'off'))
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
@@ -1579,7 +1594,8 @@ jobs:
     timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     strategy:
       matrix:
-        crypto: [openssl, sodium, psa]
+        # A noise dispatch (header, FOCUSED DISPATCH) runs its one backend; every other run all three.
+        crypto: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.noise_crypto != 'off' && format('["{0}"]', inputs.noise_crypto) || '["openssl","sodium","psa"]') }}
     name: build-test-noise (crypto=${{ matrix.crypto }})
     steps:
       - name: Check the runner workspace has room
@@ -1656,12 +1672,23 @@ jobs:
             echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/mbedtls" >> "$GITHUB_ENV"
           fi
       - name: Configure + build the Noise suites + ctest
+        env:
+          NOISE_DISPATCH: ${{ github.event_name == 'workflow_dispatch' && inputs.noise_crypto != 'off' }}
+          TEST_REGEX: ${{ inputs.test_regex }}
+          REPEAT: ${{ inputs.repeat }}
         run: |
           cmake -S cpp/core -B cpp/core/build-noise -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DLIBTRACER_NOISE_CRYPTO=${{ matrix.crypto }}
           # Every suite that links libtracer_noise, derived in cpp/core/tests/CMakeLists.txt (#3024).
           cmake --build cpp/core/build-noise --parallel "$BUILD_JOBS" --target noise_suites
-          ctest --test-dir cpp/core/build-noise --output-on-failure --no-tests=error -L '^noise$'
+          # A noise dispatch narrows the suites (-R) and repeats them; every other run takes them all once.
+          pick=()
+          if [ "$NOISE_DISPATCH" = true ]; then
+            [[ "$REPEAT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::repeat must be a positive integer, got '$REPEAT'"; exit 1; }
+            pick=(--repeat "until-fail:$REPEAT")
+            [ -z "$TEST_REGEX" ] || pick+=(-R "$TEST_REGEX")
+          fi
+          ctest --test-dir cpp/core/build-noise --output-on-failure --no-tests=error -L '^noise$' "${pick[@]}"
       - name: core + udp + noise alone, from the installed package (#3253, #3254)
         # The install carries the backend this build named as libtracer/platform/crypto.hpp, which
         # security_noise.hpp includes, and exports `libtracer::noise` with its crypto library. The
@@ -2145,7 +2172,7 @@ jobs:
   focused:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name == 'workflow_dispatch' && inputs.test_regex != '')
+      (github.event_name == 'workflow_dispatch' && inputs.test_regex != '' && inputs.noise_crypto == 'off')
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     # The TSan full build is the slow case (the tsan job's 75); the repeats add the rest.
     timeout-minutes: 120
@@ -3098,5 +3125,5 @@ concurrency:
   # with the same key (2026-12-25): re-dispatching the same focused leg on a branch
   # supersedes the stale one, while two dispatches that differ in any input (another
   # regex, sanitizer, preset or repeat count) never touch each other.
-  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1},{2},{3},{4},{5},{6},{7}', github.ref_name, toJSON(inputs.test_regex), toJSON(inputs.repeat), toJSON(inputs.config), toJSON(inputs.sanitizer), toJSON(inputs.cmake_options), toJSON(inputs.targets), toJSON(inputs.tier)) || github.sha }}
+  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1},{2},{3},{4},{5},{6},{7},{8}', github.ref_name, toJSON(inputs.test_regex), toJSON(inputs.repeat), toJSON(inputs.config), toJSON(inputs.sanitizer), toJSON(inputs.cmake_options), toJSON(inputs.targets), toJSON(inputs.tier), toJSON(inputs.noise_crypto)) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
