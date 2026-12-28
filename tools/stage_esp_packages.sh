@@ -49,6 +49,8 @@ stage_sources() {  # stage_sources <dest root> <cpp prefix, "" or "cpp/">
     for part in include src twai/include twai/src; do
         copy "$esp/$part" "$dest/${pre}platform/esp-idf/$part"
     done
+    # The CWT verifier policy module's headers (#1995): the component names their folder.
+    copy "$root/cpp/policies/cwt/include" "$dest/${pre}policies/cwt/include"
 }
 
 case "${1:-}" in

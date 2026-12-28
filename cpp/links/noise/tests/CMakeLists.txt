@@ -19,4 +19,11 @@ target_link_libraries(noise_verifier_test PRIVATE libtracer libtracer_noise)
 libtracer_test_warnings(noise_verifier_test)
 add_test(NAME noise_verifier COMMAND noise_verifier_test)
 
+# ed25519_test: B::ed25519_verify under the shared acceptance policy, against RFC 8032 and every
+# Wycheproof Ed25519 vector, on whichever backend this leg builds (maintainer decision 2026-12-25, #1995).
+add_executable(ed25519_test ed25519_test.cpp)
+target_link_libraries(ed25519_test PRIVATE libtracer_noise)
+libtracer_test_warnings(ed25519_test)
+add_test(NAME ed25519 COMMAND ed25519_test)
+
 libtracer_link_module_tests(noise)
