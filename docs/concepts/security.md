@@ -6,11 +6,11 @@ libtracer does authorization, not authentication. A node decides what a caller m
 things: a subject token, which says who the caller is, and the ACL on the vertex it addresses,
 which says what that subject may do there. Proving who the caller is belongs to the link and to
 the application. The library offers two such proofs: a WebSocket session can bind the subject its
-authentication check accepted, and a Noise link admits only frames sealed by a holder of the
-link's pre-shared key. A node also publishes its public key as `:identity`, a claim a peer can pin
-on first contact and compare later. Calls made locally, by the node's own application, are
-trusted, and enforcement stays off until the application installs the hook that names its
-callers.
+authentication check accepted, and a Noise link proves that each peer holds its own node key and
+the link's pre-shared key, then takes the subject from the application's verifier policy. A node
+also publishes its public key as `:identity`, a claim a peer can pin on first contact and compare
+later. Calls made locally, by the node's own application, are trusted, and enforcement stays off
+until the application installs the hook that names its callers.
 
 ```{toctree}
 :hidden:
@@ -27,7 +27,7 @@ Noise links <security/noise-link>
 :caption: "Legend: vermillion = peer, blue = frame, sky blue = record, green = vertex."
 flowchart LR
     accTitle: Who a frame is from, and what it may do
-    accDescr: A peer sends a frame over a link, which may be a Noise link that admits only holders of its pre-shared key. The application's subject lookup turns the inbound link into a subject token. The vertex's effective ACL, its own entries plus inherited ones, grants or refuses the operation's right. A refused operation answers ERROR access denied at the vertex, or NOT_FOUND when the hop is refused at a mount.
+    accDescr: A peer sends a frame over a link, which may be a Noise link that proves the peer's node key and its pre-shared key. The application's subject lookup turns the inbound link into a subject token. The vertex's effective ACL, its own entries plus inherited ones, grants or refuses the operation's right. A refused operation answers ERROR access denied at the vertex, or NOT_FOUND when the hop is refused at a mount.
     P[[peer]]:::peer ==>|"Noise or plain link"| F[/"FWD frame"/]:::frame
     F -->|"inbound link"| L{"subject lookup"}
     L -->|"subject, now"| A["effective ACL"]:::record
