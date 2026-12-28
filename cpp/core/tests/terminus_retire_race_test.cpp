@@ -555,7 +555,9 @@ class live_count_source_t final : public tr::mem::block_source_t {
 
 /**
  * @brief Retire a STREAM `/s` and write it, the write either parked across the retire (it
- *        read STREAM) or made after it (it reads the placeholder's STORED_VALUE).
+ *        read STREAM) or made after it as a STORED_VALUE write, the placeholder's role. A
+ *        handle from before the retire names nothing (#3428), so the control makes its write
+ *        through the vertex's next registration, revived in place as STORED_VALUE.
  * @return The source's live blocks once both are done.
  */
 std::ptrdiff_t live_after_retired_write(bool overlapped) {
@@ -576,11 +578,13 @@ std::ptrdiff_t live_after_retired_write(bool overlapped) {
         } else {
             check(g.retire(*h).has_value(), "/s retired before the write");
             park.released = true;
-            // A handle from before the retire names nothing (#3428): the write is refused and
-            // allocates nothing, which the live count below confirms.
             const auto late = g.write(*h, tr::testing::make_value({0x0A}));
             check(!late.has_value() && late.error() == tr::graph::status_t::NOT_FOUND,
-                  "the write after the retire answers NOT_FOUND");
+                  "a write through the handle from before the retire answers NOT_FOUND");
+            const auto next = g.try_register_vertex(at, role_t::STORED_VALUE);
+            check(next.has_value() && same_vertex(*next, *h) &&
+                      g.write(*next, tr::testing::make_value({0x0A})).has_value(),
+                  "a STORED_VALUE write to the vertex, revived in place, succeeds");
         }
         live = src.live.load();
     }
@@ -590,7 +594,8 @@ std::ptrdiff_t live_after_retired_write(bool overlapped) {
 /** @brief A write that read STREAM, overlapped by a retire, pushes nothing onto a ring. */
 void stream_write_across_retire_pushes_nothing() {
     std::printf("a STREAM write overlapped by a retire pushes nothing:\n");
-    // The control writes the placeholder after the retire, so it never reaches a ring. A write
+    // The control makes a STORED_VALUE write to the vertex after the retire, so it never
+    // reaches a ring. A write
     // that pushed onto the retired vertex would hold more: a lazily created ring and its entry.
     const std::ptrdiff_t control = live_after_retired_write(false);
     const std::ptrdiff_t raced = live_after_retired_write(true);
