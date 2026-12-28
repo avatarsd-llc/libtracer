@@ -20,7 +20,7 @@ The entire control and data surface is three operations. Every flow below decomp
 | `write(path, tlv)` | Push `tlv` to `path`, fan out to subscribers | No (back-pressure may queue) | OK or error code |
 | `await(path, now, deadline)` | Block until next write at `path`, or until the deadline passes on the application's clock | Yes | TLV view or TIMEOUT |
 
-Subscriptions, QoS, ACL and liveness — every control surface — are encoded as **writes to fields under the `:` separator**. There is no separate `subscribe()`, `connect()` or `set_qos()` verb.
+Subscriptions, QoS and ACL — every control surface — are encoded as **writes to fields under the `:` separator**. There is no separate `subscribe()`, `connect()` or `set_qos()` verb.
 
 ---
 
@@ -191,7 +191,6 @@ Effects once the subscribe write returns:
 
 - A SUBSCRIBER TLV exists at `/sensor/temp:subscribers[N]`.
 - Every future write to `/sensor/temp` produces a delivery to `/local/handler` carrying the publisher's payload — and, per the previous section, stops there.
-- ⚠️ *Intent, not behaviour.* The subscriber's `liveness` state is meant to begin here: with `:liveness.heartbeat_hz > 0` the subscriber would refresh its liveness periodically. **No `:liveness.*` field is implemented** — a read or write of one answers `tr::schema::not_found` ([#586](https://github.com/avatarsd-llc/libtracer/issues/586)) — and the spelling for the refresh is unratified besides (see [Pitfalls](#pitfalls)).
 
 The SUBSCRIBER TLV layout is defined in [05-protocol-tlvs.md](05-protocol-tlvs.md) §`SUBSCRIBER`.
 
@@ -352,64 +351,11 @@ Subscriber assembly follows `:settings.address_shift.*` — see [03-addressing.m
 
 ---
 
-## Deadline expiry ⚠️ not implemented, and the knob is gone
+## Link departure evicts edges
 
-> ⚠️ **This flow describes no implemented behaviour.** There is no deadline engine, no liveness
-> checker and no `:liveness.*` field anywhere in the reference implementation
-> ([#586](https://github.com/avatarsd-llc/libtracer/issues/586)), and there is no
-> `:settings.deadline_ns` knob: it answers `SCHEMA_NOT_FOUND`
-> ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E). The
-> sketch below is kept as the intended shape should deadlines ever land; if they do, they arrive as
-> a magnitude on the **subscription**, never as a bit-packed field and never as a per-vertex knob.
+There is no per-subscriber liveness: no heartbeat, no deadline engine, no liveness checker and no `:liveness.*` field, and the library reads no clock that such a checker would need. A subscriber that stops consuming is noticed only through its link: a link that departs evicts its edges (below), and a frozen peer is closed by a check each transport runs on the application's `now` ([#2198](https://github.com/avatarsd-llc/libtracer/issues/2198)).
 
-```
-Vertex with deadline D                Subscriber
-   |                                       |
-   | write at T0                            |
-   |───────────────────────────────────────>|
-   |                                       |── consume
-   |                                       |
-   ...                                     ...
-   |                                       |
-   | (no write observed by T0+D)           |
-   |                                       |
-   |── local liveness checker fires        |
-   |── increment :liveness.missed_deadlines |
-   |── emit STATUS=ERROR(TIMEOUT) to subs ─>|
-   |                                       |── react per app logic
-```
-
-The deadline check runs in the dispatching node. Subscribers receive a STATUS notification when a deadline is missed; they do NOT need to run their own deadline timer.
-
----
-
-## Liveness loss
-
-```
-Subscriber                         Publisher's vertex
-   |                                       |
-   | (subscription active, heartbeat_hz=1) |
-   |                                       |
-   | refresh the subscriber's liveness     |
-   |─────────────────────────────────────────────────────────────>|
-   |                                       |── update last_seen_ns
-   ...                                     ...
-   |                                       |
-   | (subscriber crashes — no heartbeat for 3s)                   |
-   |                                       |
-   |                                       |── liveness checker fires
-   |                                       |── observe (now - last_seen_ns) > 3s
-   |                                       |── mark subscriber slot stale
-   |                                       |── clear :subscribers[N] (or mark inactive)
-   |                                       |── write link-state VALUE (down)
-   |                                       |   to peer subscribers (if any)
-```
-
-The intended granularity is per subscriber: the subscriber refreshes its own `liveness.last_seen_ns` at `heartbeat_hz`, the publisher's liveness checker runs locally and observes the field, and no separate heartbeat protocol exists. **No wire spelling for that refresh is ratified** — the only spelling this page ever gave is invalid, and no replacement exists (see [Pitfalls](#pitfalls)). ⚠️ **And the field is not merely unratified in spelling: no `:liveness.*` field is implemented at all**, in either direction, so there is nothing for a checker to observe ([#586](https://github.com/avatarsd-llc/libtracer/issues/586)). Treat this whole flow as a description of intent, not as a wire recipe.
-
-A subscriber with `:liveness.heartbeat_hz = 0` opts out of liveness checking. Best-effort subscriptions with no liveness check are valid.
-
-**Link-level eviction (transport departure).** The heartbeat mechanism above is *per-subscriber application liveness*. A coarser, transport-level event is a whole **link** dropping — a TCP or WS peer disconnecting, a QUIC or WebTransport connection closing. Every subscriber edge that fanned out over that link is dead at once, regardless of heartbeats. The runtime evicts them in one sweep: each edge bound to the departed link is cleared and its slot freed for reuse, **without** retiring the target vertices themselves ([RFC-0009 — vertex removal and subscriber eviction](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md) §D; see [02-graph-model.md](02-graph-model.md) §Vertex lifecycle). This keeps a crashed or departed peer from pinning delivery slots until each per-subscriber heartbeat independently times out.
+A **link** dropping — a TCP or WS peer disconnecting, a QUIC or WebTransport connection closing. Every subscriber edge that fanned out over that link is dead at once. The runtime evicts them in one sweep: each edge bound to the departed link is cleared and its slot freed for reuse, **without** retiring the target vertices themselves ([RFC-0009 — vertex removal and subscriber eviction](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md) §D; see [02-graph-model.md](02-graph-model.md) §Vertex lifecycle). This keeps a crashed or departed peer from pinning delivery slots. Connectionless kinds (UDP) and buses (CAN) fire no departure; there the application judges a silent peer itself, from the `now` it passes in ([18](18-composition-over-the-network.md) §Partition).
 
 ---
 
@@ -463,26 +409,27 @@ Forwarder             Transport module      External peer
    | (steady-state)        |                      |
    | <── data ─────────────|<───────── data ──────|
    |                       |                      |
-   |                       | (peer disconnects: TCP RST, mDNS expiry, CAN-error-frame, etc.)
-   |                       |── notify_disconnect(peer_id)
-   |                       |─────────────────────>|
-   |── for each path routed via this link:       |
-   |   write link-state VALUE (down)             |
-   |   to local subscribers                      |
+   |                       | (session dies: TCP RST, WS close, QUIC close)
+   |                       |── link down          |
+   |── evict every subscriber edge filed          |
+   |   under this link (evict_link_edges)         |
+   |── owner publishes the connection's           |
+   |   link state (DORMANT)                       |
    |                                              |
    ... time passes ...                            ...
    |                                              |
-   |                       | (discovery module re-finds peer, or static config triggers retry)
+   |                       | (the link re-dials, or the peer dials back)
    |                       |<──────── reconnect ──|
-   |                       |── notify_connect(peer_id)
-   |                       |─────────────────────>|
-   |── re-emit the latched value to any subscriber|
-   |   that requested durability                  |
-   |   for paths routed via this link             |
-   |── normal traffic resumes                     |
+   |                       |── link up            |
+   |── owner publishes link state (UP);           |
+   |   nothing is re-emitted                      |
+   |── the application re-applies its             |
+   |   subscriptions on UP                        |
 ```
 
-There is no automatic graph-state merge. Last-write-wins by timestamp is the conflict-resolution policy: if both sides wrote during the partition, the higher timestamp wins and the lower timestamp is silently discarded.
+A reconnect restores the link, not the edges: nothing is re-emitted, and a subscriber receives nothing until its subscription is applied again. Re-binding is the application's job, on the next `UP` ([18](18-composition-over-the-network.md) §Partition). With the self-heal engine (`kSelfHealLinks`) a lost socket under an engine-managed `DIAL` link is repaired beneath the registered link and the edges survive; that is not the default build ([13](13-network-formation.md) §link liveness).
+
+There is no automatic graph-state merge and no timestamp comparison. A vertex holds the last write that reached it: if both sides wrote during the partition, the later arrival wins, whatever its timestamp ([ordering](../concepts/concurrency/ordering.md)). A timestamp is per producer and is not comparable across nodes.
 
 Cluster consensus, CRDTs and vector-clock causality are explicitly **out of scope** for v1. Layer them above libtracer if needed.
 
@@ -548,7 +495,7 @@ Every flow that can fail returns a STATUS TLV. The body of STATUS carries zero o
 
 A caller sees an error through the **synchronous return** of `read`, `write` or `await` — locally as the operation's result, remotely as an `FWD{REPLY}` with `kind=ERROR` carrying `STATUS{ ERROR{ VALUE u16 } }`. That path is complete and is what a conforming implementation must produce.
 
-**Asynchronous** error notification — a subscriber learning about a missed deadline, a liveness loss or a transport-down event without polling — has **no ratified spelling**. The `:status` field this page once named is not a valid selector; a field read or write to it answers `tr::schema::not_found`, and the schema a vertex actually emits does not carry it (surface under review, [#584](https://github.com/avatarsd-llc/libtracer/issues/584)). When a spelling is ratified it is intended to be an ordinary subscription over the ordinary subscribe-via-field-write flow, with no special API; until then, deadline and liveness notifications reach a subscriber only as writes the publisher's own logic emits.
+**Asynchronous** error notification — a subscriber learning about a transport-down event without polling — has **no ratified spelling**. The `:status` field this page once named is not a valid selector; a field read or write to it answers `tr::schema::not_found`, and the schema a vertex actually emits does not carry it (surface under review, [#584](https://github.com/avatarsd-llc/libtracer/issues/584)). When a spelling is ratified it is intended to be an ordinary subscription over the ordinary subscribe-via-field-write flow, with no special API; until then, such notifications reach a subscriber only as writes the publisher's own logic emits, or through the connection vertex's link state.
 
 ---
 
@@ -586,7 +533,7 @@ A build-time literal skips the fallible runtime parse: the path constructor pars
 sequenceDiagram
     accTitle: One write on the hot path
     accDescr: A publisher loads its path handle in one memory read and calls tracer_write with the value. Dispatch keys on the PATH bytes with no string parse and no allocation, stores the value as the last-known value of the vertex, enqueues a refcounted view for each of two subscribers and returns OK synchronously. The subscribers consume and release independently.
-    participant Pub as Publisher (ISR / sample loop)
+    participant Pub as Publisher (task / sample loop)
     participant Hnd as Path handle
     participant Disp as Router dispatch
     participant Vtx as Vertex
@@ -653,11 +600,11 @@ The figures below are **estimated from instruction counts** for a Cortex-M4 at 1
 | ---- | ---- |
 | Build-time literal handle | ~10 cycles to load the handle + ~30 cycles dispatch lookup = **~0.4 µs** |
 | Init-registered handle | Identical: the handle's bytes live in heap rather than flash, but the access pattern is the same |
-| String-form (`snprintf` + parse) | 1–10 µs depending on path depth and libc; **NOT ISR-safe** |
+| String-form (`snprintf` + parse) | 1–10 µs depending on path depth and libc |
 
 The same figures appear in [06-user-data-packing.md](06-user-data-packing.md) §MCU-friendly publishing; the two statements are one figure and must agree.
 
-The static-path flow is the only one usable from a hard-real-time ISR. The string form is fine on a hosted platform where the publisher runs in a worker thread.
+Neither flow is callable from an interrupt handler: no libtracer call is, because a write draws a block, may take a stripe lock and opens a reclamation bracket on the calling thread's records. A handler hands the sample to a task, which writes ([threads](../concepts/concurrency/threads.md)). The string form is fine on a hosted platform where the publisher runs in a worker thread.
 
 ### Errors specific to the static flow
 
@@ -678,7 +625,7 @@ There is no invalid-path error on the hot path: invalidity is detected exclusive
 
 The failure mode this bound exists to remove is **silent data loss, not a rejected write**. Before the bound existed, the indexed arm was an unconditional clear: a write to `:subscribers[0].liveness.last_seen_ns` wrote nothing, **destroyed slot 0's edge**, and answered success — byte-identical to a legitimate `[0]` clear. An implementation that resolves the index before validating the remaining selector steps reproduces exactly this: it silently unsubscribes a third party and reports OK. Validate the selector shape *first*, and reject a multi-step selector before any slot is touched.
 
-Consequence for the [liveness flow](#liveness-loss): the per-subscriber heartbeat had no other spelling, and no replacement is ratified. That flow describes intent and is not a wire recipe; an implementation cannot conform to it and should not test against it.
+There is no per-subscriber liveness field to address under a slot: the `:liveness.*` names are not implemented and answer `tr::schema::not_found`.
 
 ### `:status` is not a field
 
@@ -699,6 +646,10 @@ A frame rejected at the link's receive backend produces no reply, because the ro
 ## History
 
 :::{dropdown} How the communication flows got here
+- The deadline-expiry and per-subscriber liveness flows (a heartbeat checked by a timer) and the
+  partition flow's timestamp last-write-wins and re-emit on reconnect were described as intent but
+  never implemented; they were deleted, as the no-timers rule forbids the first and the code does
+  neither of the others.
 - The `:settings.deadline_ns` knob that used to accept writes nothing read was **removed** by
   [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E — a
   writable knob no code honours is worse than an absent one, which at least answers

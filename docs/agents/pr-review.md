@@ -207,7 +207,7 @@ available on this axis — more serious than anything in 2f or 2g.
    a PATH TLV at build time (`.rodata`) or node init, then reused. The hot-path
    API takes a **handle**, not a string — no `snprintf`, no parser walk, no
    allocation per write. **This is what makes a 16 KB Cortex-M0 a first-class
-   node and lets a publisher write from an ISR.** A string-taking overload on a
+   node.** (No call is interrupt-safe; a handler hands off to a task.) A string-taking overload on a
    hot path, or a parse inside `write`, is a hard finding.
 
 Also worth a direct check when the diff touches it, from the reference

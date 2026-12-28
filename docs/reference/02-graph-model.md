@@ -18,7 +18,7 @@
 
 - **Schema**: a structured TLV (typically a `POINT` or a `SETTINGS`-shaped record) returned at `<vertex>:schema`, enumerating the writable fields the vertex exposes. Two parts with defined precedence ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §B.2): a **synthesized protocol part**, authoritative for protocol machinery — and, when the owner installed a field descriptor table, an **owner part** (`NAME "app" SETTINGS{…}`) served verbatim, authoritative for `settings.app.*`. Between the two, at the `POINT` level, sits the **intent document** when the owner installed one ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md#amendment-5-2026-10-12--schema-carries-a-makers-intent-document-2105) Amendment 5), as the pair `NAME "doc"` → `VALUE`: the device maker's statement of intent, one UTF-8 document per vertex (a JSON-compatible YAML subset), whose one normative key is the `contract` URI. Read-only.
 
-> **What the synthesized part emits** ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)). The synthesized part enumerates neither `:subscribers[]` nor `:settings.*`, `:liveness.*` or `:acl`. `graph_t::read_schema` emits exactly:
+> **What the synthesized part emits** ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)). The synthesized part enumerates neither `:subscribers[]` nor `:settings.*` or `:acl`. `graph_t::read_schema` emits exactly:
 >
 > ```
 > POINT{ NAME <vertex name>
@@ -28,7 +28,7 @@
 > }
 > ```
 >
-> The core knob enumeration is **empty**, and therefore **complete**: RFC-0022 §3.B deletes `settings_t` outright, so the vertex's `:settings` core namespace holds nothing to enumerate and the synthesized part can neither over- nor under-report it. The empty `SETTINGS` is **emitted, not omitted**, so the record keeps its shape whatever the vertex declares. The `:liveness.*` rows below are fictional and are marked as such.
+> The core knob enumeration is **empty**, and therefore **complete**: RFC-0022 §3.B deletes `settings_t` outright, so the vertex's `:settings` core namespace holds nothing to enumerate and the synthesized part can neither over- nor under-report it. The empty `SETTINGS` is **emitted, not omitted**, so the record keeps its shape whatever the vertex declares.
 
 
 
@@ -52,7 +52,7 @@ The protocol stack has six distinct layers of concern, numbered bottom-up from m
 | **L1 — Views and ownership** | Refcounted memory views, ropes (chains of views), the TLV-as-cast | `segment`, `view`, refcount, rope chain | [08-views-and-ownership.md](08-views-and-ownership.md) |
 | **L2 — Frame envelope** | Slice the byte stream into framed units; verify integrity; carry wire-time | `length`, `payload`, optional `trailer_ts` and `trailer_crc` | [01-data-format.md](01-data-format.md) |
 | **L3 — TLV semantics** | Interpret the type code; recurse into structured (PL=1) containers | `type`, `opt.PL`, payload-as-bytes-or-children | [05-protocol-tlvs.md](05-protocol-tlvs.md) |
-| **L4 — Graph endpoint logic** | Route TLVs to vertices, fan out to subscribers, enforce QoS / ACL, manage liveness, forward `FWD` frames | paths, vertices, edges, schemas, settings | [02-graph-model.md](02-graph-model.md) (this doc), [03-addressing.md](03-addressing.md), [04-communication-flows.md](04-communication-flows.md) |
+| **L4 — Graph endpoint logic** | Route TLVs to vertices, fan out to subscribers, enforce QoS / ACL, forward `FWD` frames | paths, vertices, edges, schemas, settings | [02-graph-model.md](02-graph-model.md) (this doc), [03-addressing.md](03-addressing.md), [04-communication-flows.md](04-communication-flows.md) |
 | **L5 — Application semantics** | What the bytes inside a `VALUE` mean; what an endpoint's value represents; control logic over the data | application-defined | application code |
 
 The substrate layers (L0 and L1) are what give libtracer zero-copy reach. A TLV in flight or at rest is **a view tree over real memory**, not a decoded message struct. The wire bytes IS the in-memory representation IS the graph node — across boundaries, the trailer attaches/strips ([01-data-format.md](01-data-format.md)) but the payload bytes are invariant.
@@ -490,22 +490,17 @@ The host-side spelling of these operations is on [../modules/graph.md](../module
 
 A vertex exposes a **schema** describing every writable field. The schema lives at `<vertex>:schema` as a read-only structured TLV (typically a `POINT` whose children describe each field, or a `SETTINGS`-shaped record).
 
-### Core writable fields (frozen for v1 — ⚠️ three rows are unimplemented, see below)
+### Core writable fields (frozen for v1)
 
 | Field path | Type | Writable | Meaning |
 | ---- | ---- | ---- | ---- |
 | `:subscribers[N]` | SUBSCRIBER | read; write is payload-discriminating | Subscription record N — see the rule below |
 | `:subscribers[]` | sequence of SUBSCRIBER | read-only; write to `[]` appends | Full list (read) or new slot (write) |
 | `:settings.app.<name…>` | owner-defined TLV | owner-declared (`ro`/`rw`/`wo`) | Application property field ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md)): declared by the vertex owner in its field descriptor table; undeclared names stay `SCHEMA_NOT_FOUND` |
-| ⚠️ `:liveness.heartbeat_hz` | u8 | **unimplemented** | Subscriber heartbeat rate; 0 = no liveness check |
-| ⚠️ `:liveness.last_seen_ns` | u64 | **unimplemented** | Wall-clock of last write observed |
-| ⚠️ `:liveness.missed_deadlines` | u32 | **unimplemented** | Counter |
 | `:schema` | structured TLV | read-only | Self-describing schema of fields and types |
 | `:acl` | ACL | yes (with permission) | Access control list |
 
-> ⚠️ **The three marked rows have no implementation, in either direction** ([#586](https://github.com/avatarsd-llc/libtracer/issues/586)). There is no liveness surface and no heartbeat engine anywhere in the reference implementation; a read or a write of any of them answers `tr::schema::not_found` (`0x0031`) — the ENOTTY contract [CONTEXT.md](../../CONTEXT.md) §Field-write declares (*"an unsupported one returns `SCHEMA_NOT_FOUND` — the `ENOTTY` of an unsupported ioctl"*). The complete implemented field set is `{children, acl, identity, schema, settings, subscribers}`. The help text and the agent text live in the vertex's intent document, the `NAME "doc"` pair at the `:schema` `POINT` level.
->
-> They are **marked rather than deleted** because whether deadline/liveness enforcement is a v1 commitment is an open design question ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) liveness is the pending work). Marking removes the fiction without foreclosing either answer; deleting would foreclose one. If liveness lands, drop the markers — if it is ruled out of v1, drop the rows.
+> **There is no liveness field.** The implemented field set is `{children, acl, identity, schema, settings, subscribers}`; any other name, `:liveness.*` included, answers `tr::schema::not_found` (`0x0031`), the ENOTTY contract [CONTEXT.md](../../CONTEXT.md) §Field-write declares. The library runs no liveness checker and reads no clock: a frozen peer is closed by a check each transport runs on the `now` the application passes in ([#2198](https://github.com/avatarsd-llc/libtracer/issues/2198)). The help text and the agent text live in the vertex's intent document, the `NAME "doc"` pair at the `:schema` `POINT` level.
 >
 > **There is no flat `:settings.<knob>` namespace** ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.B/§4). The seven names `reliability`, `priority`, `durability`, `deadline_ns`, `queue_max_bytes`, `history_keep_last`, `store_ref_min_bytes` answer `SCHEMA_NOT_FOUND` on read **and** on write, caller-independently. `reliability`, `priority` and `durability` describe one producer→subscriber *relationship*, not a vertex, so they are in the subscription's packed delivery policy (§Subscriber delivery policy below); `deadline_ns` and `queue_max_bytes` have no coherent per-vertex meaning; the two others are construction parameters, not QoS, and are **owner-side declarations with no wire surface at all** (§Storage is declared owner-side, below).
 >
@@ -697,12 +692,12 @@ A producer that has no good value to publish — a sensor that faulted, a readin
 
 - **Stale** (the value is old, or the producer went quiet) is **consumer-derived**, never a flag the producer sets:
   - *Sample age*: the optional wire timestamp (`opt.TS`, [01-data-format.md](01-data-format.md)) carries when the sample was taken; a consumer treats `now − ts > tolerance` as stale.
-  - *Producer liveness* ⚠️ **intended, not implemented**: a deadline plus the read-only `:liveness.last_seen_ns` / `:liveness.missed_deadlines` fields (above) would say whether the producer is still writing within its contract, and a missed deadline would be the canonical "this vertex went stale" signal, observable without the producer doing anything. None of it exists. If deadlines land later they arrive as a magnitude on the subscription, when something implements them. The *staleness* concept below stands on `ts` alone today.
+  - *Producer silence*: the library keeps no per-vertex liveness and no deadline. A consumer that needs one judges the gap since the last delivery against its own clock; a peer that stops answering at the link is closed by the transport's app-driven check ([#2198](https://github.com/avatarsd-llc/libtracer/issues/2198)).
 - **Invalid / fault** (the producer is alive but its value is meaningless right now) is a **`STATUS=ERROR(<reason>)` written in place of a VALUE**. Delivery is an ordinary write ([CONTEXT.md](../../CONTEXT.md) §delivery *is* a write), so a fault reaches subscribers through the same edge as a value; a type-aware consumer distinguishes a `STATUS` (type `0x09`) from a `VALUE` (type `0x01`) by its type code and reacts (hold last-good, alarm, fail over) exactly as it would for a liveness fault.
 
 The second bullet is a **producer-side convention**, not a runtime behaviour. A vertex stores whatever TLV is written to it and the graph never mints a `STATUS` on a producer's behalf; a consumer must therefore not infer that a silent vertex is faulted, and must not assume every producer adopts the convention. A connection vertex's link state, for one, is published as an ordinary `VALUE` carrying the state code, not as a `STATUS`.
 
-This keeps the data plane byte-agnostic: L4 never interprets a payload to decide "is this valid." Validity is either a property of *time* (stale, derived from `ts`/liveness) or an explicit *typed record* (`STATUS`/`ERROR`), never a magic value or a per-VALUE flag bit.
+This keeps the data plane byte-agnostic: L4 never interprets a payload to decide "is this valid." Validity is either a property of *time* (stale, derived from `ts` or the consumer's own clock) or an explicit *typed record* (`STATUS`/`ERROR`), never a magic value or a per-VALUE flag bit.
 
 ### Observing structural change
 
@@ -880,6 +875,9 @@ This shedding rule is what keeps the global topology safe for any shape — see 
   the ones that never asked, and there was no way to say "not for me".
 - The bare `:settings` read kept its container and lost its knobs; `:settings.app` and
   `:settings.app.<name…>` are unchanged.
+- The three `:liveness.*` rows (heartbeat rate, last-seen time, missed deadlines), marked
+  unimplemented since #586, were deleted: they described a library-side liveness checker, which
+  the no-timers rule forbids. A frozen peer is closed by an app-driven check per transport (#2198).
 - The `:settings.deadline_ns` knob that used to accept writes nothing enforced was **removed** by
   [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.E — a
   writable knob no code reads is worse than an absent one, which at least answers honestly. Producer
