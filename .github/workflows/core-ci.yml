@@ -320,8 +320,7 @@ name: core-ci
 # DOCS-ONLY PULL REQUESTS (#2348). A changed `*.md` file never makes core-ci relevant
 # (nothing core-ci builds reads one), so a PR of docs/ and Markdown alone skips every
 # job here and the required `build-test` verdict reports success on the skips. The
-# path-filtered C++ workflows exclude `**/*.md` the same way; doc-citations, docs and
-# mermaid-lint still run.
+# path-filtered C++ workflows exclude `**/*.md` the same way; lint and docs still run.
 #
 # FOCUSED DISPATCH. A manual dispatch with no inputs runs the full nightly set, as before.
 # Its `tier` input picks another shape without a pull request: `landing` runs exactly what a
@@ -2866,7 +2865,7 @@ jobs:
       # The #1538 gate. It rides in `ci-paths` because this job's subject already is
       # "core-ci's own wiring is coherent". It sweeps EVERY workflow file, not just this
       # one, so a self-hosted container job added anywhere in the tree is caught the next
-      # time core-ci runs — which is nearly every PR. doc-citations.yml runs the same
+      # time core-ci runs — which is nearly every PR. lint.yml runs the same
       # check as its own step, because its `paths:` include itself and core-ci's do not:
       # between the two, an edit to either of the workflows that carry such jobs today
       # fires the gate on the commit that made the edit.

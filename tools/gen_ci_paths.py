@@ -69,11 +69,9 @@ for the same hole while fixing #1082; the result is recorded here so the audit i
 not repeated. None of them is the gate for the host suites or owns a required
 check, and none is changed by this script.
 
-  * ``capability-matrix.yml`` -- NEGATIVE, and the premise is wrong:
+  * the capability matrix (now a step of ``lint.yml``, no path filter) -- NEGATIVE:
     ``tools/gen_capability_matrix.py`` imports no ``subprocess`` and invokes no
     ctest. It cites ctest NAMES as evidence and checks the named artifacts exist.
-    Its ``pull_request`` filter already carries ``cpp/platform/esp-idf/**`` and
-    ``conformance/vectors/**``.
   * ``can-vcan-e2e.yml`` -- builds every core target (so it does compile the ESP-IDF
     host suites) but RUNS one test, ``-R '^transport_can_vcan$'``. It is not the gate
     for the host suites and adding ``cpp/integrations/**`` to it would buy nothing that
