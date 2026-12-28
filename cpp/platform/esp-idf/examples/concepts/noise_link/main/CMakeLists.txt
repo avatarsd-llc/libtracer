@@ -7,5 +7,8 @@ set(requires libtracer mbedtls)
 if(NOT IDF_TARGET STREQUAL "linux")
     list(APPEND requires esp_netif)
 endif()
-idf_component_register(SRCS "app_main.cpp" INCLUDE_DIRS "." REQUIRES ${requires})
+# The CWT step (CONFIG_EXAMPLE_CWT_VERIFIER) embeds the module's fixed test credential.
+idf_component_register(SRCS "app_main.cpp" INCLUDE_DIRS "."
+                       PRIV_INCLUDE_DIRS "../../../../../../policies/cwt/tests"
+                       REQUIRES ${requires})
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_23)
