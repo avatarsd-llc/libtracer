@@ -1,18 +1,18 @@
 /**
  * @file
- * @brief The crypto backend seam of the Noise link (RFC-0033, #2072): the contract a
+ * @brief The crypto backend seam of the Noise link (RFC-0033, RFC-0038, #2072): the contract a
  *        backend meets, and the helpers every backend shares.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * The core stays crypto-free (ADR-0045, ADR-0086). The `security_noise` module brings the
- * primitives of `Noise_NNpsk0_25519_ChaChaPoly_SHA256` from a library the host already ships,
- * through one backend type chosen at compile time. There is no runtime switch: a build names
- * one backend (`LIBTRACER_NOISE_CRYPTO`), `security_noise.hpp` aliases it as
- * `tr::net::noise::default_crypto_t`, and the handshake and transport templates are
- * instantiated over it. A build that names none compiles none of this module and links no
- * crypto library.
+ * primitives of the binding's patterns (`XXpsk3`, `IKpsk2`, `IK`, all `_25519_ChaChaPoly_SHA256`)
+ * from a library the host already ships, through one backend type chosen at compile time. There
+ * is no runtime switch: a build names one backend (`LIBTRACER_NOISE_CRYPTO`),
+ * `security_noise.hpp` aliases it as `tr::net::noise::default_crypto_t`, and the handshake and
+ * transport templates are instantiated over it. A build that names none compiles none of this
+ * module and links no crypto library.
  *
  * @section noise_backend_contract The backend contract
  *
@@ -20,7 +20,10 @@
  * @ref tr::net::noise::crypto_backend concept spells it):
  *
  *  - `B::init()`: one-time library setup, idempotent; false when the library cannot run.
- *  - `B::hash(in, out)`: SHA-256 of one contiguous input.
+ *  - `B::hash(a, b, out)`: SHA-256 of `a || b`, either part possibly empty. Two parts, so that
+ *    `MixHash` over a credential and an HMAC over a whole handshake datagram need no buffer.
+ *  - `B::hash512(in, out)`: SHA-512 of one input, for the X25519 form of the ed25519 seed
+ *    (RFC-0038 §6.2); called once per key, when the node's static key is installed.
  *  - `B::hkdf(ck, ikm, out)`: Noise's `HKDF(ck, ikm, n)` for `out.size() == 32 * n`, `n` in
  *    2..3. That is RFC 5869 HKDF-SHA-256 with `salt = ck`, an empty `info` and `L = 32 * n`.
  *  - `B::dh_key_t`: an X25519 key pair. `set(priv, pub_out)` takes the private key and
@@ -37,14 +40,14 @@
  *    cleared after every message.
  *
  * **Allocation.** `hash`, `hkdf`, and an `aead_t`'s `set_key`, `seal`, `open` and `clear` MUST NOT
- * allocate. They are every call a first message makes before its PSK tag is proven, which
- * costs no memory (RFC-0033 §5.8), and every call a frame makes. Constructing an `aead_t`
- * may allocate: the link builds its handshake cipher once, beside its PSK state, and a
- * session's two ciphers once per session. `init` and `dh_key_t` may allocate, because key
- * generation and the Diffie-Hellman run only on a responder whose first message proved the
- * PSK, and on an initiator that has a handshake in flight.
- * `cpp/links/noise/tests/security_noise_test.cpp` asserts the zero rows and reports the rest per
- * backend.
+ * allocate. `hash` is every call a first message makes before its MAC is proven, which costs no
+ * memory (RFC-0038 §7.2), and the others are every call a frame makes. Constructing an `aead_t`
+ * may allocate: a handshake builds its cipher once, in the handshake slot the link draws only
+ * after the first message's MAC and counter passed, and a session its two ciphers once per
+ * session. `init`, `hash512` and `dh_key_t` may allocate, because key installation, key
+ * generation and the Diffie-Hellman run only after the MAC is proven, or on an initiator that has
+ * a handshake in flight. `cpp/links/noise/tests/security_noise_test.cpp` asserts the zero rows
+ * and reports the rest per backend.
  *
  * **One call at a time.** An `aead_t` holds per-call state on some backends (OpenSSL keeps
  * one cipher context), so `set_key`, `seal` and `open` are non-const and take one call at a
@@ -53,7 +56,8 @@
  * nonce.
  *
  * The protocol rules that do not depend on the library (the all-zero X25519 refusal, the
- * nonce bound, the datagram layout) live in `security_noise.hpp`, written once over `B`.
+ * nonce bound, the datagram layout, the first-message MAC) live in `security_noise.hpp`, written
+ * once over `B`.
  */
 #pragma once
 
@@ -107,38 +111,31 @@ inline void wipe(std::span<std::byte> bytes) noexcept {
     return acc == std::byte{0};
 }
 
-/** @brief The longest message @ref hmac_from_hash takes: an HKDF block input is at most 33 bytes.
- */
-inline constexpr std::size_t kMaxHmacData = 64;
-
 /**
- * @brief HMAC-SHA-256 (RFC 2104) with a 32-byte key, over a one-shot SHA-256, on the stack.
+ * @brief HMAC-SHA-256 (RFC 2104) with a key of at most one block, over the backend's two-part
+ *        SHA-256: `H((K ^ opad) || H((K ^ ipad) || m))`, on the stack, any message length.
  *
- * A backend whose library allocates inside its own HMAC call (OpenSSL's `HMAC()` fetches a
- * context) builds its HKDF on this instead, so it needs only a hash that does not allocate.
- *
- * @param hash `bool(std::span<const std::byte> in, key32_t& out)`, SHA-256.
- * @param key  The key.
- * @param data The message, at most @ref kMaxHmacData bytes.
+ * @param hash `bool(std::span<const std::byte> a, std::span<const std::byte> b, key32_t& out)`,
+ *             SHA-256 of `a || b`.
+ * @param key  The key, at most 64 bytes.
+ * @param data The message.
  * @param out  The MAC.
- * @return False if @p data is longer than @ref kMaxHmacData or a hash call failed.
+ * @return False if @p key is longer than one block or a hash call failed.
  */
 template <class Hash>
-[[nodiscard]] bool hmac_from_hash(Hash&& hash, const key32_t& key, std::span<const std::byte> data,
-                                  key32_t& out) {
+[[nodiscard]] bool hmac_sha256(Hash&& hash, std::span<const std::byte> key,
+                               std::span<const std::byte> data, key32_t& out) {
     constexpr std::size_t kBlock = 64;
-    std::array<std::byte, kBlock + kMaxHmacData> buf{};
+    std::array<std::byte, kBlock> pad{};
     key32_t inner{};
-    bool ok = data.size() <= kMaxHmacData;
+    bool ok = key.size() <= kBlock;
     for (std::size_t i = 0; ok && i < kBlock; ++i)
-        buf[i] = (i < key.size() ? key[i] : std::byte{0}) ^ std::byte{0x36};
-    if (ok && !data.empty()) std::memcpy(buf.data() + kBlock, data.data(), data.size());
-    ok = ok && hash(std::span<const std::byte>(buf.data(), kBlock + data.size()), inner);
+        pad[i] = (i < key.size() ? key[i] : std::byte{0}) ^ std::byte{0x36};
+    ok = ok && hash(pad, data, inner);
     for (std::size_t i = 0; ok && i < kBlock; ++i)
-        buf[i] = (i < key.size() ? key[i] : std::byte{0}) ^ std::byte{0x5c};
-    if (ok) std::memcpy(buf.data() + kBlock, inner.data(), kHashLen);
-    ok = ok && hash(std::span<const std::byte>(buf.data(), kBlock + kHashLen), out);
-    wipe(buf);
+        pad[i] = (i < key.size() ? key[i] : std::byte{0}) ^ std::byte{0x5c};
+    ok = ok && hash(pad, inner, out);
+    wipe(pad);
     wipe(inner);
     return ok;
 }
@@ -181,19 +178,20 @@ template <class Hmac>
  * @brief The compile-time contract of a Noise crypto backend, as this file's comment states it.
  */
 template <class B>
-concept crypto_backend =
-    requires(std::span<const std::byte> in, std::span<std::byte> outs, const key32_t& k,
-             key32_t& out, typename B::dh_key_t& dh, const typename B::dh_key_t& cdh,
-             typename B::aead_t& aead, std::uint64_t n, std::byte* p) {
-        { B::init() } -> std::same_as<bool>;
-        { B::hash(in, out) } -> std::same_as<bool>;
-        { B::hkdf(k, in, outs) } -> std::same_as<bool>;
-        { dh.set(k, out) } -> std::same_as<bool>;
-        { cdh.agree(k, out) } -> std::same_as<bool>;
-        { aead.set_key(k) } -> std::same_as<bool>;
-        { aead.clear() } -> std::same_as<void>;
-        { aead.seal(n, in, in, p) } -> std::same_as<bool>;
-        { aead.open(n, in, in, p) } -> std::same_as<bool>;
-    };
+concept crypto_backend = requires(std::span<const std::byte> in, std::span<std::byte> outs,
+                                  const key32_t& k, key32_t& out, std::array<std::byte, 64>& out64,
+                                  typename B::dh_key_t& dh, const typename B::dh_key_t& cdh,
+                                  typename B::aead_t& aead, std::uint64_t n, std::byte* p) {
+    { B::init() } -> std::same_as<bool>;
+    { B::hash(in, in, out) } -> std::same_as<bool>;
+    { B::hash512(in, out64) } -> std::same_as<bool>;
+    { B::hkdf(k, in, outs) } -> std::same_as<bool>;
+    { dh.set(k, out) } -> std::same_as<bool>;
+    { cdh.agree(k, out) } -> std::same_as<bool>;
+    { aead.set_key(k) } -> std::same_as<bool>;
+    { aead.clear() } -> std::same_as<void>;
+    { aead.seal(n, in, in, p) } -> std::same_as<bool>;
+    { aead.open(n, in, in, p) } -> std::same_as<bool>;
+};
 
 }  // namespace tr::net::noise
