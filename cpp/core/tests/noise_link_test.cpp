@@ -216,6 +216,8 @@ class key_slot_t {
         if (held_) g_keys_live.fetch_sub(1);
         held_ = false;
     }
+    /** @brief Exchange slots with @p other, as their keys are exchanged. */
+    void swap(key_slot_t& other) noexcept { std::swap(held_, other.held_); }
 
    private:
     bool held_ = false; /**< @brief Whether this key holds a slot. */
@@ -253,6 +255,11 @@ struct count_crypto_t : noise::default_crypto_t {
     /** @brief A cipher whose successful opens are counted, holding a modelled key slot while
      *         keyed. */
     struct aead_t : base_t::aead_t {
+        /** @brief Exchange keys and their slots with @p other. */
+        void swap(aead_t& other) noexcept {
+            base_t::aead_t::swap(other);
+            slot_.swap(other.slot_);
+        }
         /** @brief Take a key slot, then key the cipher. */
         [[nodiscard]] bool set_key(const key32_t& k) {
             return slot_.take() && base_t::aead_t::set_key(k);
@@ -1395,11 +1402,24 @@ void key_slots_exhausted() {
     check(n.b.count(counter_t::HANDSHAKE_FAILED) == failed + 1,
           "  the responder, out of slots, refuses the handshake and counts it");
     check(g_keys_live.load() == live, "  and holds no key for it: nothing leaked");
-    check(n.b.state() == link_state_t::UP, "  the responder's link to its first peer stays up");
+    check(n.b.link_up() && n.b.remote_static() == key(kDeviceA.x_public),
+          "  the responder's session with its first peer stays up");
     const std::size_t delivered = n.sink_b.frames.size();
     n.a.send(std::span<const std::byte>(value_frame("still")));
     n.b.carrier().pump();
     check(n.sink_b.frames.size() == delivered + 1, "  and still carries frames");
+
+    // The dialer's side: a full table refuses the attempt before anything is sent.
+    test_host_t later_host;
+    later_host.counter = 6000;
+    mem_link_t later(conn_role_t::DIAL, later_host, mem_config(), n.wire, 0);
+    g_key_slots.store(g_keys_live.load());
+    const std::size_t live_dial = g_keys_live.load();
+    const std::size_t sent = n.wire.log.size();
+    later.dial();
+    check(later.count(counter_t::HANDSHAKE_FAILED) == 1 && n.wire.log.size() == sent,
+          "  a dialer out of slots refuses its attempt, counts it, and sends nothing");
+    check(g_keys_live.load() == live_dial, "  and holds no key for it");
     g_key_slots.store(~std::size_t{0});
 }
 

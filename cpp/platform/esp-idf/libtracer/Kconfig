@@ -161,9 +161,12 @@ menu "libtracer"
                 at once (its ephemeral key and its cipher during one message, then
                 the new session's two keys until promotion; the ephemeral key is
                 released after the last message), plus the peak of the image's other
-                PSA users (TLS, the supplicant). A handshake that finds no free slot
-                is refused and counted (noise_handshake_failed); the links already
-                up keep working.
+                PSA users (TLS, the supplicant). A rekey is a handshake here. A
+                handshake that finds no free slot, on either side, is refused and
+                counted (noise_handshake_failed); a link whose rekey is refused
+                keeps its current session, and the links already up keep working.
+                A finished handshake's session becomes current by exchanging keys,
+                with no new import, so promotion never needs a free slot.
               - MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE: at least the largest key any
                 of them imports. Noise's keys are all 32 B.
             Left unsized, mbedTLS sizes 32 slots for the largest key type enabled, which

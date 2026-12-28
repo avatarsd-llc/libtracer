@@ -37,8 +37,9 @@
  *    `n` is the 64-bit Noise nonce; the backend builds the 12-byte nonce with
  *    @ref tr::net::noise::chachapoly_nonce. Both accept `out` equal to the input pointer (in
  *    place); any other overlap is undefined. `clear()` drops the key: it wipes it, or frees
- *    the library's key slot, and the cipher can be keyed again. The handshake cipher is
- *    cleared after every message.
+ *    the library's key slot, and the cipher can be keyed again. `swap(other)` exchanges two
+ *    ciphers' keys without setting either anew, so it takes no key slot and cannot fail. The
+ * handshake cipher is cleared after every message.
  *
  * **Allocation.** `hash`, `hkdf`, and an `aead_t`'s `set_key`, `seal`, `open` and `clear` MUST NOT
  * allocate. `hash` is every call a first message makes before its MAC is proven, which costs no
@@ -192,6 +193,7 @@ concept crypto_backend = requires(std::span<const std::byte> in, std::span<std::
     { dh.clear() } -> std::same_as<void>;
     { aead.set_key(k) } -> std::same_as<bool>;
     { aead.clear() } -> std::same_as<void>;
+    { aead.swap(aead) } -> std::same_as<void>;
     { aead.seal(n, in, in, p) } -> std::same_as<bool>;
     { aead.open(n, in, in, p) } -> std::same_as<bool>;
 };
