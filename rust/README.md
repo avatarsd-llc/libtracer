@@ -30,16 +30,21 @@ implementations" cheaper to keep consistent than one impl behind two language wr
 
 ## Use
 
-```toml
-[dependencies]
-libtracer = "0.6"
+```bash
+cargo add libtracer
 ```
+
+The crate's version is the release's: `libtracer` on crates.io carries the same `X.Y.Z` as the
+C++ core's tag.
 
 ## Security posture
 
-**Unsafe by default in v0.1** — no `security_*` modules exist yet (TLS/DTLS/PSK/ACL
-enforcement are post-MVP per the [module catalog](../docs/reference/10-module-catalog.md)).
-Run on a trusted link or tunnel the transport until `security_*` lands.
+The crate is a wire codec: it decodes and encodes protocol-v1 frames and checks their CRCs, and
+it opens no socket and authenticates nobody. Security lives in the C++ implementation, where it
+is enforced: the Noise link authenticates and encrypts a hop, and the graph's ACL authorizes
+each operation ([Noise link](../docs/concepts/security/noise-link.md),
+[ACL](../docs/concepts/security/acl.md)). A Rust program that decodes frames from a network
+trusts whatever delivered them, unless it reaches the network through such a link.
 
 ## Releasing
 

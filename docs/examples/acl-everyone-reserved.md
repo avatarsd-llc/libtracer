@@ -44,5 +44,5 @@ example.
 
 See also: [security-acl module](../modules/security-acl.md) ·
 [protocol TLVs](../reference/05-protocol-tlvs.md) ·
-[the subject resolver](acl-subject-resolver.md) ·
+[the subject lookup](acl-subject-lookup.md) ·
 [open by default](acl-open-by-default.md).

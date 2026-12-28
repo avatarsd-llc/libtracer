@@ -15,7 +15,7 @@ libtracer does **authorization**, and the transport does authentication.
 ## What to notice
 
 - **The ACE names the principal, not the link.** The example's ACL says `alice`; nothing anywhere
-  says `ws:7`. Only the resolver — integrator code — knows the two are connected, which is why a
+  says `ws:7`. Only the lookup — integrator code — knows the two are connected, which is why a
   principal survives being dialled in on a different link tomorrow.
 - **The ERROR arm is a deny, not a fallback.** "I cannot name this caller" — a stale link, a
   revoked peer, a lookup that failed — refuses at *every* gate. The predecessor of this signature
@@ -23,15 +23,15 @@ libtracer does **authorization**, and the transport does authentication.
   used to be granted everything
   ([#905](https://github.com/avatarsd-llc/libtracer/issues/905)). The example's last check is
   that specific disaster: the unnameable caller cannot rewrite the `:acl` to grant itself access.
-- **The empty caller context never reaches the resolver.** The example counts invocations through
+- **The empty caller context never reaches the lookup.** The example counts invocations through
   its `ctx`: two local writes, zero calls. The trusted local channel is settled *before* the
-  resolver, so a resolver author never has to have an opinion about it — and a remote op, which
+  lookup, so a lookup author never has to have an opinion about it — and a remote op, which
   always carries a non-empty link NAME, cannot reach that arm.
 - **It is a `{fn, ctx}` pair, not a `std::function`.** Assigning a `std::function` destroys the
-  old target, so a setter racing a gate freed the resolver's captured state while a reader was
+  old target, so a setter racing a gate freed the lookup's captured state while a reader was
   inside the call. A bare function pointer is publishable in one word, so the pair lives in a
   `sink_slot_t` and the gate reads a coherent snapshot
-  ([#1049](https://github.com/avatarsd-llc/libtracer/issues/1049)). Whatever state the resolver
+  ([#1049](https://github.com/avatarsd-llc/libtracer/issues/1049)). Whatever state the lookup
   needs travels in `ctx`, which the caller owns and must keep alive across every gated operation.
 - **The token goes into the gate's buffer.** The seam appends the subject to the `out` buffer the
   gate hands it, a stack frame that spills to the graph's own source only past 64 bytes, so a
@@ -39,12 +39,12 @@ libtracer does **authorization**, and the transport does authentication.
   a code other than `ACCESS_DENIED`, such as `FLOW_BACKPRESSURE`: the operation is refused, and
   the caller is still a subject.
 - **It also carries the application's `now`.** The seam's last argument is the `now` an ACE's
-  `expires_ns` is compared against. This resolver issues no leases, so it leaves it alone, and a
+  `expires_ns` is compared against. This lookup issues no leases, so it leaves it alone, and a
   lease would then fail closed
   ([RFC-0037](../spec/rfcs/0037-ace-expiry-takes-the-applications-now.md),
   [expiry](acl-expiry.md)).
-- **Install it at wiring time, from one thread, before frames flow.** `graph_hooks_t::subject_lookup`
-  is configuration, which the verb says on purpose.
+- **Install it at wiring time, from one thread, before frames flow.**
+  `graph_hooks_t::subject_lookup` is configuration, which the verb says on purpose.
 - **Nothing here is conditional** — the target builds and runs under every CI leg.
 
 ## Source
