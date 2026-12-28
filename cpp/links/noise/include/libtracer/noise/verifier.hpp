@@ -197,9 +197,9 @@ class link_list_t {
      *
      * The next handshake is refused by `verify`, not here: this keeps no deny list. Call it only
      * after the policy refuses @p key, never from inside `verify` and never while holding the
-     * policy's own lock (@ref verifier_threads). It holds this list's lock while each link's
-     * link-down notifier runs, so a notifier that runs from it must not construct or destroy a
-     * Noise link of this list. No timer: it runs synchronously on the caller's thread.
+     * policy's own lock (see "Threads and locks" above). It holds this list's lock while each
+     * link's link-down notifier runs, so a notifier that runs from it must not construct or destroy
+     * a Noise link of this list. No timer: it runs synchronously on the caller's thread.
      */
     void revoke(const static_key_t& key) {
         const std::lock_guard lock(mu_);
