@@ -25,7 +25,7 @@ on comes from it.
 
 ```{literalinclude} /cpp/core/examples/ladder_memory.cpp
 :language: cpp
-:start-at: "// 1. The budget"
+:start-at: "// 1. The node's whole budget"
 :end-before: "// 2. Fill it"
 ```
 
