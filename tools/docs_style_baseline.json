@@ -311,9 +311,6 @@
  "docs/examples/acl-expiry.md": {
   "own-site-link": 1
  },
- "docs/examples/acl-subject-lookup.md": {
-  "line-length": 1
- },
  "docs/examples/graph-await.md": {
   "own-site-link": 1
  },
