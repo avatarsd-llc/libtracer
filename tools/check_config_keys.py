@@ -106,7 +106,15 @@ READER_REF = re.compile(r"\bconfig_reader_t\s*&\s*([A-Za-z_]\w*)\b")
 # must not share its name with a documented one in the same translation unit.
 NOT_CONFIG = re.compile(r"config-keys:\s*not-connection-config")
 # `cfg.flag("insecure")` -> (receiver, accessor, key).
-ACCESSOR = re.compile(r"\b([A-Za-z_]\w*)\s*\.\s*(name|u8|u16|u32|flag)\s*\(\s*\"([^\"]*)\"\s*\)")
+ACCESSOR = re.compile(r"\b([A-Za-z_]\w*)\s*\.\s*(name|u8|u16|u32|u64|flag)\s*\(\s*\"([^\"]*)\"\s*\)")
+# A key-forwarding lambda over a reader: `const auto deadline = [&reader](std::string_view key)
+# { return reader.u64(key).value_or(reader.u32(key).value_or(0)); };`, called as
+# `deadline("retry")`. Its accessors on the parameter, in order, are each call's read.
+FORWARDER = re.compile(
+    r"\b([A-Za-z_]\w*)\s*=\s*\[([^\]]*)\]\s*\(\s*(?:const\s+)?std::string_view\s+([A-Za-z_]\w*)\s*\)"
+    r"[^{;]*\{"
+)
+FORWARDED = re.compile(r"\b([A-Za-z_]\w*)\s*\.\s*(name|u8|u16|u32|u64|flag)\s*\(\s*([A-Za-z_]\w*)\s*\)")
 
 # How the page must spell the wire value each accessor reads. The accessor IS the
 # type declaration — `flag` is `u8` read as nonzero-is-true, which the page has to
@@ -116,6 +124,8 @@ VALUE_SPELLING = {
     "u8": "`VALUE` u8",
     "u16": "`VALUE` u16",
     "u32": "`VALUE` u32",
+    "u64": "`VALUE` u64",
+    "u64/u32": "`VALUE` u64 or u32",
     "flag": "`VALUE` u8 (flag)",
 }
 
@@ -163,6 +173,19 @@ def derive_keys(text):
     keys = {}
     for recv, accessor, key in ACCESSOR.findall(text):
         if recv in readers:
+            keys[key] = accessor
+    for m in FORWARDER.finditer(text):
+        name, captures, param = m.groups()
+        end = _match(text, m.end() - 1, "{", "}")
+        body = text[m.end() : end] if end > 0 else ""
+        # The reader reaches the body by name (`[&reader]`) or by a default capture (`[&]`).
+        default = captures.strip().split(",")[0].strip() in ("&", "=")
+        visible = readers if default else readers & set(re.findall(r"[A-Za-z_]\w*", captures))
+        read = [a for r, a, k in FORWARDED.findall(body) if k == param and r in visible]
+        if not read:
+            continue
+        accessor = "/".join(dict.fromkeys(read))
+        for key in re.findall(r"\b" + re.escape(name) + r"\s*\(\s*\"([^\"]*)\"\s*\)", text):
             keys[key] = accessor
     return keys
 
