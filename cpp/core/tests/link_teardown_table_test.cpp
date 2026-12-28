@@ -456,13 +456,8 @@ int listed(const Server& server) {
 
 void test_frames_behind_a_shut_down() {
     using tr::testing::teardown::eventually;
-    frames_behind_a_shut_down(
-        "tcp listen", std::make_unique<tr::net::tcp_transport_t>(0),
-        [](tr::net::tcp_transport_t& l) {
-            const int fd = dial_raw(l.local_port());
-            return fd >= 0 && tr::testing::wait_until_up(l) ? fd : -1;
-        },
-        kTwoTcp);
+    // Not "tcp listen": its one-peer read turn stops at shut_down and never frames the second
+    // frame, so there is no frame to deliver or count and no race to pin (#2951).
     frames_behind_a_shut_down(
         "tcp server", std::make_unique<tr::net::tcp_server_transport_t>(0),
         [](tr::net::tcp_server_transport_t& l) {
