@@ -23,13 +23,16 @@
  *    the tag is checked, which RFC-0033 §5.8 forbids. This header refuses to build without it.
  *    It excludes `MBEDTLS_PSA_KEY_STORE_DYNAMIC`, which mbedTLS enables by default.
  *  - **The slot table's size**, which every PSA user in the image shares, so the app sets it:
- *    `MBEDTLS_PSA_KEY_SLOT_COUNT` at least 6 per Noise link (two sessions of two keys during
- *    a rekey, the handshake cipher and the ephemeral key) plus the image's other PSA users,
- *    and `MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE` at least the largest key any of them
- *    imports (Noise's are 32 B). Two Noise links need 12 slots of 32 B: 820 B of `.bss` on an
- *    ESP32-C6 with ESP-IDF 6.0's mbedTLS 4, about 68 B a slot. Left unsized, mbedTLS sizes
- *    32 slots for the largest key type enabled: 76,616 B at ESP-IDF's defaults (an RSA-4096
- *    key pair). ESP-IDF has no option for any of these; the Kconfig help of
+ *    `MBEDTLS_PSA_KEY_SLOT_COUNT` at least 1 per node static key, 2 per Noise link (its
+ *    session's two keys) and 2 per handshake that may run at once (its ephemeral key and its
+ *    cipher during one message, then the new session's two keys until promotion), plus the
+ *    image's other PSA users, and `MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE` at least the
+ *    largest key any of them imports (Noise's are 32 B). One node key, two Noise links and
+ *    their two handshakes at once need 9 slots of 32 B: about 612 B of `.bss` on an ESP32-C6
+ *    with ESP-IDF 6.0's mbedTLS 4, about 68 B a slot. A handshake that finds no free slot is
+ *    refused and counted. Left unsized, mbedTLS sizes 32 slots for the largest key type
+ *    enabled: 76,616 B at ESP-IDF's defaults (an RSA-4096 key pair). ESP-IDF has no option
+ *    for any of these; the Kconfig help of
  *    `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` shows the header an app passes. A NARROW image that
  *    needs PSA for nothing else is better served by libsodium, which has no table at all.
  *  - **ChaCha20-Poly1305.** It is off by default in ESP-IDF: enable `CONFIG_MBEDTLS_CHACHA20_C`
@@ -50,6 +53,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 
 #include "libtracer/noise/security_noise_crypto.hpp"
 
@@ -134,6 +138,13 @@ struct psa_crypto_t {
                    len == kDhLen;
         }
 
+        /** @brief Destroy the key and free its slot: the pair holds nothing until the next
+         *         @ref set. */
+        void clear() noexcept {
+            (void)psa_destroy_key(id_);
+            id_ = PSA_KEY_ID_NULL;
+        }
+
         /** @brief X25519 with @p peer through `psa_raw_key_agreement`. */
         [[nodiscard]] bool agree(const key32_t& peer, key32_t& out) const {
             std::size_t len = 0;
@@ -172,6 +183,10 @@ struct psa_crypto_t {
             (void)psa_destroy_key(id_);
             id_ = PSA_KEY_ID_NULL;
         }
+
+        /** @brief Exchange keys with @p other: a key moves between ciphers without a new
+         *         import, so it never needs a free slot. */
+        void swap(aead_t& other) noexcept { std::swap(id_, other.id_); }
 
         /** @brief Seal @p pt under nonce @p n; @p out takes `pt.size() + kTagLen` bytes. */
         [[nodiscard]] bool seal(std::uint64_t n, std::span<const std::byte> ad,

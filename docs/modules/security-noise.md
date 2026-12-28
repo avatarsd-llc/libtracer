@@ -141,18 +141,18 @@ ESP32-C6 figures per pattern and role are the `delivery_bench` Noise arm's.
 follow the universal three in the link's `:stats.link.<child>` block (`transport_t::kind_stats`).
 
 **Rekey.** A rekey is a new handshake that only the initiator starts: at `rekey_after`, at a send
-nonce of 2^60, or on `noise_link_t::rekey`. The link stays `up` throughout. The new session, and
-its raw transport keys, live in the handshake slot until it is promoted. Once its confirmation is
-out the initiator sends on the new session, and the responder switches on the first message of
-it, so in order nothing is lost. No previous session is kept after the switch (RFC-0038 §10.2;
-keeping one is optional in reference/23 §6), so a message under the old keys arriving after the
-switch is counted in `noise_stale`. An initiator that abandons an unacknowledged rekey also drops
-its current session, since the responder may already have switched. `reject_after` and the 2^62 nonce
-limit discard a session and take the link down. A session boundary (a session discarded with no
-replacement, or a session whose peer started fresh becoming current) fires the link-state notifier
-with a down, and then with an up when a new session is sending, before any frame of the new session
-is delivered. The link's first session is an up alone: nothing was up before it. A routine rekey
-fires nothing.
+nonce of 2^60, or on `noise_link_t::rekey`. The link stays `up` throughout. The new session lives in
+the handshake slot until it is promoted, and promotion moves its keys by exchange. Once its
+confirmation is out the initiator sends on the new session, and the responder switches on the first
+message of it, so in order nothing is lost. No previous session is kept after the switch (RFC-0038
+§10.2; keeping one is optional in reference/23 §6), so a message under the old keys arriving after
+the switch is counted in `noise_stale`. An initiator that abandons an unacknowledged rekey also
+drops its current session, since the responder may already have switched. `reject_after` and the
+2^62 nonce limit discard a session and take the link down. A session boundary (a session discarded
+with no replacement, or a session whose peer started fresh becoming current) fires the link-state
+notifier with a down, and then with an up when a new session is sending, before any frame of the new
+session is delivered. The link's first session is an up alone: nothing was up before it. A routine
+rekey fires nothing.
 
 **The counter and the mark across reboots.** Both survive a reboot only through the application
 (reference/23 §4). The initiator's `next_counter()` is a wall clock or a monotonic counter that
@@ -249,12 +249,17 @@ The PSA backend needs three things from the mbedTLS build:
 
   | setting | at least |
   | --- | --- |
-  | `MBEDTLS_PSA_KEY_SLOT_COUNT` | 6 per Noise link (two sessions of two keys during a rekey, a handshake's ephemeral key, and its cipher during one message), one per node static key, plus the peak of the image's other PSA users |
+  | `MBEDTLS_PSA_KEY_SLOT_COUNT` | 1 per node static key, 2 per Noise link (its session's two keys), and 2 per handshake that may run at once (its ephemeral key and its cipher during one message, then the new session's two keys until promotion; the ephemeral key is released after the last message), plus the peak of the image's other PSA users |
   | `MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE` | the largest key any of them imports; Noise's keys are all 32 B |
 
-  Two Noise links and one node key need 13 slots of 32 B: about 890 B of `.bss` on an ESP32-C6
-  with ESP-IDF 6.0's mbedTLS 4, about 68 B a slot. Rough figures for a mixed image at 16 slots:
-  about 2 KB
+  One node key and two Noise links, with both links' handshakes allowed at once, need
+  1 + 4 + 4 = 9 slots of 32 B: about 612 B of `.bss` on an ESP32-C6 with ESP-IDF 6.0's mbedTLS 4,
+  about 68 B a slot. A rekey counts as a handshake. A handshake that finds no free slot, on
+  either side, is refused and counted (`noise_handshake_failed`): a link whose rekey is refused
+  keeps its current session, and the links already up keep working. A finished handshake's
+  session becomes current by exchanging keys, with no new import, so promotion never needs a free
+  slot. Rough figures for a mixed
+  image at 16 slots: about 2 KB
   with TLS that verifies only ECDSA P-256 or X25519 peers, about 5 KB with RSA-2048 server
   certificates, about 20 KB if the image holds its own RSA-2048 private key. Left unsized,
   mbedTLS sizes 32 slots for the largest key type enabled: 76,616 B at ESP-IDF's defaults,

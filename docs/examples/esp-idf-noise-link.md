@@ -15,8 +15,9 @@ link-up. Each time it sends one request, which the LISTEN side echoes as the rep
   makes the component define the PSA backend and selects the mbedTLS options ESP-IDF leaves off.
   The module is header-only, so an image without the option compiles none of it.
 - **The application sizes mbedTLS's key-slot table.** `main/psa_slots.h` is passed as
-  `MBEDTLS_USER_CONFIG_FILE` from the project `CMakeLists.txt`. The rule is 6 slots per Noise
-  link and one per node key, so these two links and their two node keys need 14, each 32 B.
+  `MBEDTLS_USER_CONFIG_FILE` from the project `CMakeLists.txt`. The rule is one slot per node
+  key, two per Noise link and two per handshake that may run at once, so these two links, their two
+  node keys and the one handshake between them, whose two ends run at once, need 10, each 32 B.
   Without static slots the psa-crypto backend (`libtracer/platform/crypto.hpp`) refuses to build.
 - **The library holds no key, no entropy, no clock and no peer store.** The host type gives it
   the key store (`psk`, which answers a `noise::psk_t` the application holds at a stable
