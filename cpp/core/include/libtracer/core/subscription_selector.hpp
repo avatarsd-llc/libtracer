@@ -332,8 +332,13 @@ class subscription_selector_t {
     struct ref_t {
         handle_bytes_t producer; /**< @brief The producer's handle, as bytes. */
         std::uint16_t slot;      /**< @brief The `:subscribers[N]` slot. */
-        /** @brief Two refs are equal iff they name the same address. */
-        friend bool operator==(const ref_t&, const ref_t&) = default;
+        /** @brief Two refs are equal iff they name the same address: the same producer vertex,
+         *         whichever registration each ref's handle was taken under (#3428), and the same
+         *         slot. */
+        friend bool operator==(const ref_t& a, const ref_t& b) noexcept {
+            return a.slot == b.slot && same_vertex(std::bit_cast<vertex_handle_t>(a.producer),
+                                                   std::bit_cast<vertex_handle_t>(b.producer));
+        }
     };
     static_assert(std::is_trivially_copyable_v<vertex_handle_t>);
     static_assert(sizeof(ref_t) == sizeof(vertex_handle_t) + 2, "a ref packs with no padding");
