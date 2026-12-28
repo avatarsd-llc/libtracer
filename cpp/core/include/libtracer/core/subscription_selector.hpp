@@ -235,7 +235,10 @@ class subscription_selector_t {
         if ((o == n_options_ && n_options_ == kOptions) || (r == n_refs_ && n_refs_ == kRefs))
             return std::unexpected(status_t::BACKPRESSURE);
         if (o == n_options_) names_[n_options_++] = option;
-        if (r == n_refs_) refs_[n_refs_++] = *key;
+        // Written for a matched ref too: one listed before its producer's retire matches a
+        // subscribe into the same slot of the next registration, and keeps that one's handle.
+        refs_[r] = *key;
+        n_refs_ += r == n_refs_ ? 1u : 0u;
         inert_ = with(inert_, r, false);
         live_ = with(live_, r, !*suspended);
         members_[o] = with(members_[o], r, true);
