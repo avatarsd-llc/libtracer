@@ -1511,6 +1511,63 @@ void link_state_edges() {
     check(log_a.seq == "UD" && !n.a.link_up(), "  a spent session is one down");
 }
 
+/** @brief Print every counter of link @p l, named @p side, on one line. */
+template <class Link>
+void print_counters(const char* side, const Link& l) {
+    std::printf("    %s:", side);
+    for (std::size_t i = 0; i < noise::kCounterNouns.size(); ++i)
+        std::printf(" %.*s=%llu", int(noise::kCounterNouns[i].size()),
+                    noise::kCounterNouns[i].data(),
+                    static_cast<unsigned long long>(l.count(counter_t(i))));
+    const auto d = l.drop_stats();
+    std::printf(" malformed_rx=%llu dropped_tx=%llu\n",
+                static_cast<unsigned long long>(d.malformed_rx),
+                static_cast<unsigned long long>(d.dropped_tx));
+}
+
+/**
+ * @brief A copy of A's XXpsk3 third message delivered after B promoted the session finds no
+ *        handshake to repeat: B counts it stale, nothing else moves, and data still flows both
+ *        ways (the late retransmission a loaded host can produce, RFC-0038 §7.4).
+ */
+void late_handshake_repeat_is_stale() {
+    std::printf("a third message arriving after promotion:\n");
+    mem_pair_t n;
+    bring_up(n);
+    check(n.a.state() == link_state_t::UP, "  (setup: the link is up)");
+    const auto third = find_sent(n.wire, 0, 0x1A);
+    check(!third.empty(), "  (setup: A's third message on the wire)");
+    const std::size_t sent = n.wire.log.size();
+    const std::uint64_t retransmits_a = n.a.count(counter_t::RETRANSMITS);
+    const std::uint64_t retransmits_b = n.b.count(counter_t::RETRANSMITS);
+    n.b.carrier().inject(third, kAddrA);
+    check(n.b.count(counter_t::STALE) == 1 && n.wire.log.size() == sent,
+          "  B counts the late copy in noise_stale and answers nothing");
+    bool quiet = n.a.drop_stats().dropped_tx == 0 && n.b.drop_stats().dropped_tx == 0 &&
+                 n.a.drop_stats().malformed_rx == 0 && n.b.drop_stats().malformed_rx == 0 &&
+                 n.a.count(counter_t::STALE) == 0 &&
+                 n.a.count(counter_t::RETRANSMITS) == retransmits_a &&
+                 n.b.count(counter_t::RETRANSMITS) == retransmits_b;
+    for (const counter_t c :
+         {counter_t::HANDSHAKE_FAILED, counter_t::HANDSHAKE_REPLAYED, counter_t::PENDING_SUPERSEDED,
+          counter_t::PENDING_EXPIRED, counter_t::DECRYPT_FAILED, counter_t::REPLAYED,
+          counter_t::OVERSIZE, counter_t::EXPIRED, counter_t::IDENTITY_REFUSED})
+        quiet = quiet && n.a.count(c) == 0 && n.b.count(c) == 0;
+    check(quiet, "  ... no other counter moves on either side, nor either side's retransmits");
+    if (!quiet) {
+        print_counters("A", n.a);
+        print_counters("B", n.b);
+    }
+    const std::size_t at_b = n.sink_b.frames.size();
+    const std::size_t at_a = n.sink_a.frames.size();
+    n.a.send(std::span<const std::byte>(value_frame("ping")));
+    n.b.send(std::span<const std::byte>(value_frame("pong")));
+    n.settle();
+    check(n.sink_b.frames.size() == at_b + 1 && n.sink_a.frames.size() == at_a + 1 &&
+              n.a.link_up() && n.b.link_up(),
+          "  the session still carries data both ways");
+}
+
 /** @brief A frame above `max_frame` is refused at send, whole, and counted. */
 void oversize_refused() {
     std::printf("a frame above max_frame is refused at send:\n");
@@ -1953,10 +2010,26 @@ void two_nodes_over_udp() {
     const auto block = stats_block(gb, "/sensor/temp:stats.link.a");
     check(block.has_value(), "  B's :stats.link.a reads");
     if (block) {
-        check(stat(block->tlv, "noise_handshake_failed") == 0 &&
-                  stat(block->tlv, "noise_stale") == 0 && stat(block->tlv, "noise_oversize") == 0 &&
-                  stat(block->tlv, "dropped_tx") == 0,
-              "  ... with the noise_* nouns beside the universal three");
+        // A handshake message the other side retransmitted can arrive after the step it
+        // repeats is over: a third message after B promoted its pending session, or a stored
+        // second message after A split. The late copy finds no handshake to repeat and counts
+        // as stale (late_handshake_repeat_is_stale shows it). On a loaded host the 20 ms retry
+        // can fire before the reply lands, so each side's stale is bounded by the other's
+        // retransmits. A's one dropped_tx is the READ on the dormant link above.
+        const auto failed = [](const udp_link_t& l) {
+            return l.count(counter_t::HANDSHAKE_FAILED) != 0 || l.count(counter_t::OVERSIZE) != 0;
+        };
+        const bool ok = stat(block->tlv, "noise_handshake_failed") == 0 &&
+                        stat(block->tlv, "noise_oversize") == 0 &&
+                        stat(block->tlv, "dropped_tx") == 0 &&
+                        stat(block->tlv, "noise_stale") <= a.count(counter_t::RETRANSMITS) &&
+                        !failed(a) && a.drop_stats().dropped_tx == 1 &&
+                        a.count(counter_t::STALE) <= b.count(counter_t::RETRANSMITS);
+        check(ok, "  ... with the noise_* nouns beside the universal three");
+        if (!ok) {
+            print_counters("A", a);
+            print_counters("B", b);
+        }
         // A loaded host can retransmit even on loopback, so the count is only required present.
         check(stat(block->tlv, "noise_retransmits") != ~std::uint64_t{0} &&
                   stat(block->tlv, "noise_expired") == 0 &&
@@ -2605,6 +2678,7 @@ int main() {
     deadlines_before_the_first_sweep();
     pending_expiry();
     refusals();
+    late_handshake_repeat_is_stale();
     oversize_refused();
     rekey_under_traffic();
     session_deadlines();
