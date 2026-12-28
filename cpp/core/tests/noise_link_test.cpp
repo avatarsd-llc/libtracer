@@ -1538,16 +1538,22 @@ void late_handshake_repeat_is_stale() {
     const auto third = find_sent(n.wire, 0, 0x1A);
     check(!third.empty(), "  (setup: A's third message on the wire)");
     const std::size_t sent = n.wire.log.size();
+    const std::uint64_t retransmits_a = n.a.count(counter_t::RETRANSMITS);
+    const std::uint64_t retransmits_b = n.b.count(counter_t::RETRANSMITS);
     n.b.carrier().inject(third, kAddrA);
     check(n.b.count(counter_t::STALE) == 1 && n.wire.log.size() == sent,
           "  B counts the late copy in noise_stale and answers nothing");
-    bool quiet = n.b.drop_stats().dropped_tx == 0 && n.a.drop_stats().dropped_tx == 0 &&
-                 n.a.count(counter_t::STALE) == 0;
+    bool quiet = n.a.drop_stats().dropped_tx == 0 && n.b.drop_stats().dropped_tx == 0 &&
+                 n.a.drop_stats().malformed_rx == 0 && n.b.drop_stats().malformed_rx == 0 &&
+                 n.a.count(counter_t::STALE) == 0 &&
+                 n.a.count(counter_t::RETRANSMITS) == retransmits_a &&
+                 n.b.count(counter_t::RETRANSMITS) == retransmits_b;
     for (const counter_t c :
-         {counter_t::HANDSHAKE_FAILED, counter_t::DECRYPT_FAILED, counter_t::REPLAYED,
+         {counter_t::HANDSHAKE_FAILED, counter_t::HANDSHAKE_REPLAYED, counter_t::PENDING_SUPERSEDED,
+          counter_t::PENDING_EXPIRED, counter_t::DECRYPT_FAILED, counter_t::REPLAYED,
           counter_t::OVERSIZE, counter_t::EXPIRED, counter_t::IDENTITY_REFUSED})
         quiet = quiet && n.a.count(c) == 0 && n.b.count(c) == 0;
-    check(quiet, "  ... and no other failure counter moves on either side");
+    check(quiet, "  ... no other counter moves on either side, nor either side's retransmits");
     if (!quiet) {
         print_counters("A", n.a);
         print_counters("B", n.b);
