@@ -1,13 +1,15 @@
 /**
  * @file
- * @brief The Noise link arms (#2064): what one frame costs inside a
- *        `Noise_NNpsk0_25519_ChaChaPoly_SHA256` session over UDP, sender's seal to the
- *        receiver's delivery, and what one handshake costs, on the chip.
+ * @brief The Noise link arms (#2064, #3336): what one frame costs inside a Noise session over
+ *        UDP, sender's seal to the receiver's delivery, what an XXpsk3 first contact and an
+ *        IKpsk2 link-up each cost, and the RAM a link holds at rest and per handshake, on the
+ *        chip.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * Two Noise links (`noise_link_t` over `udp_transport_t`, RFC-0033, reference/23) in this one
+ * Two Noise links (`noise_link_t` over `udp_transport_t`, reference/23 as RFC-0038 amends it) in
+ * this one
  * image talk over 127.0.0.1 through lwIP's loopback interface: a DIAL link, the initiator, and
  * a LISTEN link, the responder, as in the `noise_link` concept example. Both links put their
  * sockets on one `wait_module_t` that this file drives from the calling task with `run_once`,
@@ -26,10 +28,20 @@
  * echo came back byte for byte, every frame was delivered exactly once with the bytes sent, and
  * neither link counted a refused handshake or a failed decrypt.
  *
- * **Handshake.** One sample runs from `dial` on a fresh pair (the initiator's ephemeral key and
- * first message) until the initiator holds the session after the second message, by which point
- * the responder already holds its own transport keys. Each sample's pair is then checked by one
- * request echoed back byte for byte, untimed; a pair that fails it refuses the row.
+ * **Handshake.** Two rows, `xxpsk3-handshake` (the dialer holds no key for its peer, so it makes
+ * a first contact) and `ikpsk2-handshake` (it holds the responder's static key). One sample runs
+ * from `dial` on a fresh pair until the initiator holds the session: after the second message
+ * on IKpsk2, after its third message on XXpsk3, by which point the responder has verified the
+ * initiator and holds its own transport keys. Both sides' verifier calls are inside the sample;
+ * the verifier here accepts every key, so it costs what a no-op policy costs, and a real policy
+ * adds its own (typically one or two ed25519 verifications, RFC-0038 §10.3). Each node key is a
+ * bare X25519 key installed untimed when the pair is built. Each sample's pair is then checked by
+ * one request echoed back byte for byte, untimed; a pair that fails it refuses the row.
+ *
+ * **RAM.** Each link's `memory.state` is a counting source over the net sub-pool, so the table
+ * reports, per pattern and per role, the bytes a link holds at rest (its one block, once the
+ * session is promoted and the handshake slot returned) and its peak during the handshake (that
+ * block plus the handshake slot and the messages it keeps), against RFC-0038 §10.2.
  *
  * Each figure is the best p50 and p99 of the rounds (contamination is one-sided); the frame
  * rows alternate within a round, and the 64 B row is repeated as an A/A row whose distance from
@@ -45,6 +57,7 @@
 #include <cstdio>
 #include <cstring>
 #include <new>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -59,6 +72,7 @@
 
 #if CONFIG_LIBTRACER_NOISE_CRYPTO_PSA
 #include "esp_netif.h"
+#include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/noise/transport_noise.hpp"
 #include "libtracer/platform/wait.hpp"
@@ -137,23 +151,88 @@ constexpr std::uint8_t kBenchPsk[32] = {
     0x64, 0x65, 0x6c, 0x69, 0x76, 0x65, 0x72, 0x79, 0x2d, 0x62, 0x65, 0x6e, 0x63, 0x68, 0x2d, 0x6e,
     0x6f, 0x69, 0x73, 0x65, 0x2d, 0x70, 0x73, 0x6b, 0x2d, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36};
 
-/** @brief The application's seams (`noise::link_host`): one PSK, PSA's random source. */
+/** @brief A block source over the net sub-pool that counts the bytes it holds and their peak. */
+class counting_source_t final : public tr::mem::block_source_t {
+   public:
+    counting_source_t() : block_source_t("bench-noise-state") {}
+    /** @brief Draw from the net sub-pool, counting. */
+    void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
+        void* const p = tr::mem::net_source().try_alloc(bytes, align);
+        live += p != nullptr ? bytes : 0;
+        peak = std::max(peak, live);
+        return p;
+    }
+    /** @brief Return to the net sub-pool, counting. */
+    void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
+        live -= bytes;
+        tr::mem::net_source().release(p, bytes, align);
+    }
+    std::size_t live = 0; /**< @brief Bytes held now. */
+    std::size_t peak = 0; /**< @brief The most held at once. */
+};
+
+/**
+ * @brief The application's seams (`noise::link_host`) for one end: one PSK, a node key, the
+ *        peer key when the dialer is told it, a verifier that accepts every key (a no-op
+ *        policy), the link list, PSA's random source and a boot counter.
+ */
 struct bench_host_t {
-    noise::boot_counter_t counter{.boot = 1};
-    bool resolve_psk(std::string_view ref, noise::key32_t& out) {
-        if (ref != "bench-psk") return false;
-        std::memcpy(out.data(), kBenchPsk, out.size());
+    noise::boot_counter_t counter{.boot = 1};       /**< @brief The initiator counter. */
+    noise::node_key_t<noise::default_crypto_t> key; /**< @brief This end's static key. */
+    noise::link_list_t links;                       /**< @brief The list `revoke` walks. */
+    noise::psk_t psk_store{};                       /**< @brief The key store's one entry. */
+    const noise::key32_t* peer = nullptr;           /**< @brief The peer key, when told it. */
+    counting_source_t state;                        /**< @brief This end's `memory.state`. */
+
+    /** @brief Install a fresh X25519 node key from PSA's random source (untimed). */
+    bench_host_t() {
+        noise::key32_t priv{};
+        if (ephemeral(priv)) (void)key.install_x25519(priv);
+        noise::wipe(priv);
+    }
+    /** @brief The key store: one PSK, named `bench-psk`, and its MAC key, at a stable address. */
+    const noise::psk_t* psk(std::string_view ref) {
+        noise::key32_t k{};
+        std::memcpy(k.data(), kBenchPsk, k.size());
+        const bool ok = ref == "bench-psk" && psk_store.set<noise::default_crypto_t>(k);
+        noise::wipe(k);
+        return ok ? &psk_store : nullptr;
+    }
+    /** @brief This end's static key. */
+    const noise::node_key_t<noise::default_crypto_t>& node_key() const { return key; }
+    /** @brief The responder's key for an IKpsk2 link-up, when this end holds it. */
+    bool peer_key(std::uint64_t, noise::key32_t& out) {
+        if (peer == nullptr) return false;
+        out = *peer;
         return true;
     }
+    /** @brief The no-op policy: every key is accepted under one subject. */
+    std::optional<noise::subject_t> verify(const noise::key32_t&, std::span<const std::byte>) {
+        return noise::subject_t::of("bench-peer");
+    }
+    /** @brief The list `revoke` walks. */
+    noise::link_list_t& link_list() { return links; }
+    /** @brief A fresh ephemeral private key from PSA's random source. */
     bool ephemeral(noise::key32_t& out) {
         return psa_generate_random(reinterpret_cast<std::uint8_t*>(out.data()), out.size()) ==
                PSA_SUCCESS;
     }
+    /** @brief The initiator counter. */
     std::uint64_t next_counter() { return counter.next(); }
 };
 
 using link_t =
     tr::net::noise_link_t<noise::default_crypto_t, bench_host_t, tr::net::udp_transport_t>;
+
+// The RAM pin of a Noise link at rest (RFC-0038 §10.2; the NARROW budget is 256 B per link at
+// rest on rv32). On ESP32-C6 with the psa backend the block is one session (two 4-byte PSA key
+// ids, three u64 counters and three flag bytes: 35 B, padded to 40 at the u64's 8-byte
+// alignment), the remote static key (32 B) and the subject (33 B): 105 B, padded to 112,
+// computed and asserted at compile time (maintainer decision 2026-12-25, recorded on #3336). The
+// pin is that figure with no headroom, a tripwire: any growth fails this build and needs a ruling.
+static_assert(link_t::state_bytes() <= 112,
+              "a Noise link at rest grew past its RFC-0038 §10.2 pin of 112 B on esp32c6 psa "
+              "(NARROW budget: 256 B per link at rest on rv32); growth needs a ruling");
 
 /** @brief The largest frame a row sends, plus room: the UDP carrier's receive cap. */
 constexpr std::size_t kMaxDatagram = 1024 + 64 + noise::kTransportOverhead;
@@ -182,7 +261,11 @@ struct sink_t {
 alignas(tr::net::wait_module_t) std::byte g_wait_store[sizeof(tr::net::wait_module_t)];
 tr::net::wait_module_t* g_wait = nullptr;
 
-/** @brief A pair of links: the responder first, so the initiator can dial its port. */
+/**
+ * @brief A pair of links: the responder first, so the initiator can dial its port. With @p ik
+ *        the dialer holds the responder's static key and links up with IKpsk2; without, it
+ *        makes an XXpsk3 first contact.
+ */
 struct pair_t {
     bench_host_t host_listen;
     bench_host_t host_dial;
@@ -191,36 +274,45 @@ struct pair_t {
     sink_t at_listen;
     sink_t at_dial;
 
-    static tr::net::noise_config_t config() {
-        return tr::net::noise_config_t{.psk_ref = "bench-psk"};
+    /** @brief The link config: every deadline 0, `memory.state` the host's counting source. */
+    static tr::net::noise_config_t config(bench_host_t& h) {
+        tr::net::noise_config_t c{.psk_ref = "bench-psk"};
+        c.memory.state = &h.state;
+        return c;
     }
+    /** @brief The carrier config. */
     static tr::net::udp_config_t carrier() {
         return tr::net::udp_config_t{.max_frame = kMaxDatagram, .wait = g_wait};
     }
-    pair_t()
-        : listen(tr::net::conn_role_t::LISTEN, host_listen, config(), std::uint16_t{0},
+    /** @brief Build both ends. */
+    explicit pair_t(bool ik)
+        : listen(tr::net::conn_role_t::LISTEN, host_listen, config(host_listen), std::uint16_t{0},
                  std::string_view{}, std::uint16_t{0}, carrier()),
-          dial(tr::net::conn_role_t::DIAL, host_dial, config(), std::uint16_t{0},
+          dial(tr::net::conn_role_t::DIAL, host_dial, config(host_dial), std::uint16_t{0},
                std::string_view{"127.0.0.1"}, listen.ok() ? listen.carrier().local_port() : 0,
                carrier()) {
+        host_dial.peer = ik ? &host_listen.key.public_key() : nullptr;
         at_listen.back = &listen;
         listen.set_receiver(at_listen);
         dial.set_receiver(at_dial);
     }
     bool ok() const { return listen.ok() && dial.ok(); }
-    /** @brief Neither end refused a handshake or failed a decrypt. */
+    /** @brief Neither end refused a handshake, a peer or a decrypt. */
     bool clean() const {
         return listen.count(noise::counter_t::HANDSHAKE_FAILED) == 0 &&
                listen.count(noise::counter_t::DECRYPT_FAILED) == 0 &&
+               listen.count(noise::counter_t::IDENTITY_REFUSED) == 0 &&
                dial.count(noise::counter_t::HANDSHAKE_FAILED) == 0 &&
-               dial.count(noise::counter_t::DECRYPT_FAILED) == 0;
+               dial.count(noise::counter_t::DECRYPT_FAILED) == 0 &&
+               dial.count(noise::counter_t::IDENTITY_REFUSED) == 0;
     }
 };
 
 /** @brief The pair in static storage; one at a time. */
 class pair_holder_t {
    public:
-    pair_holder_t() noexcept : p_(*new(store_) pair_t()) {}
+    /** @brief Build the pair, IKpsk2 with @p ik, else XXpsk3. */
+    explicit pair_holder_t(bool ik = true) noexcept : p_(*new(store_) pair_t(ik)) {}
     ~pair_holder_t() { p_.~pair_t(); }
     pair_holder_t(const pair_holder_t&) = delete;
     pair_holder_t& operator=(const pair_holder_t&) = delete;
@@ -297,13 +389,14 @@ cell_t run_frame_row(const row_t& row, std::vector<std::uint32_t>& lat, std::uin
     return c;
 }
 
-/** @brief The handshake row once: @ref kHandshakes fresh pairs, each timed and then checked. */
-cell_t run_handshake_row(std::vector<std::uint32_t>& lat, std::uint32_t bracket) {
+/** @brief A handshake row once: @ref kHandshakes fresh pairs, each timed and then checked; an
+ *         IKpsk2 link-up with @p ik, else an XXpsk3 first contact. */
+cell_t run_handshake_row(std::vector<std::uint32_t>& lat, std::uint32_t bracket, bool ik) {
     cell_t c;
     const std::vector<std::byte> frame = value_frame(64, 0x5A);
     lat.clear();
     for (std::size_t i = 0; i < kHandshakes; ++i) {
-        pair_holder_t holder;
+        pair_holder_t holder(ik);
         pair_t& p = holder.get();
         if (!p.ok()) return c;
         const std::uint32_t t0 = cycles();
@@ -314,6 +407,30 @@ cell_t run_handshake_row(std::vector<std::uint32_t>& lat, std::uint32_t bracket)
     }
     percentiles(lat, c);
     return c;
+}
+
+/** @brief What one pattern's handshake holds in `memory.state`, per role, in bytes. */
+struct ram_t {
+    bool ran = false;            /**< @brief The pair came up and its handshake completed. */
+    std::size_t dial_rest = 0;   /**< @brief DIAL at rest, the session promoted. */
+    std::size_t dial_peak = 0;   /**< @brief DIAL at the handshake's peak. */
+    std::size_t listen_rest = 0; /**< @brief LISTEN at rest. */
+    std::size_t listen_peak = 0; /**< @brief LISTEN at the handshake's peak. */
+};
+
+/** @brief One pattern's RAM: a fresh pair, a handshake and one echoed request, then the counts. */
+ram_t run_ram_row(bool ik) {
+    ram_t r;
+    pair_holder_t holder(ik);
+    pair_t& p = holder.get();
+    const std::vector<std::byte> frame = value_frame(64, 0x3C);
+    if (!p.ok() || !handshake(p) || !round_trip(p, frame) || !p.clean()) return r;
+    r = ram_t{.ran = true,
+              .dial_rest = p.host_dial.state.live,
+              .dial_peak = p.host_dial.state.peak,
+              .listen_rest = p.host_listen.state.live,
+              .listen_peak = p.host_listen.state.peak};
+    return r;
 }
 
 #endif  // CONFIG_LIBTRACER_NOISE_CRYPTO_PSA
@@ -329,12 +446,16 @@ void tr::bench::noise_arms(table_t& out) {
     // Static, not on the caller's task stack; reset for every run.
     static cell_t best[kRowCount];
     static bool refused[kRowCount];
-    static cell_t hs_best;
-    static bool hs_refused;
+    // The handshake rows: [0] XXpsk3 first contact, [1] IKpsk2 link-up.
+    static constexpr const char* kHandshakeRows[2] = {"xxpsk3-handshake", "ikpsk2-handshake"};
+    static cell_t hs_best[2];
+    static bool hs_refused[2];
+    static ram_t ram[2];
     std::fill(std::begin(best), std::end(best), cell_t{});
     std::fill(std::begin(refused), std::end(refused), false);
-    hs_best = cell_t{};
-    hs_refused = false;
+    std::fill(std::begin(hs_best), std::end(hs_best), cell_t{});
+    std::fill(std::begin(hs_refused), std::end(hs_refused), false);
+    std::fill(std::begin(ram), std::end(ram), ram_t{});
     const char* why = "";
 
 #if CONFIG_LIBTRACER_NOISE_CRYPTO_PSA
@@ -350,27 +471,32 @@ void tr::bench::noise_arms(table_t& out) {
                 keep_best(best[j], refused[j], run_frame_row(kRows[j], lat, bracket));
                 vTaskDelay(1);  // let the idle task run between rows
             }
-            keep_best(hs_best, hs_refused, run_handshake_row(lat, bracket));
-            vTaskDelay(1);
+            for (int ik = 0; ik < 2; ++ik) {
+                keep_best(hs_best[ik], hs_refused[ik], run_handshake_row(lat, bracket, ik != 0));
+                vTaskDelay(1);
+            }
         }
+        for (int ik = 0; ik < 2; ++ik) ram[ik] = run_ram_row(ik != 0);
         why =
             "in some round the handshake did not complete, the echo did not come back byte for "
             "byte, a frame was not delivered exactly once as sent, or a link counted a refused "
             "handshake or a failed decrypt; no figures";
     } else {
         std::fill(std::begin(refused), std::end(refused), true);
-        hs_refused = true;
+        std::fill(std::begin(hs_refused), std::end(hs_refused), true);
         why = "PSA crypto or the wait module did not start; no figures";
     }
     g_wait->~wait_module_t();
     g_wait = nullptr;
 #else
     std::fill(std::begin(refused), std::end(refused), true);
-    hs_refused = true;
+    std::fill(std::begin(hs_refused), std::end(hs_refused), true);
     why = "this image is built without CONFIG_LIBTRACER_NOISE_CRYPTO_PSA; no figures";
 #endif
 
-    out.put("\n## Noise NNpsk0 over UDP (#2064): per-frame cost and handshake on ESP32-C6\n\n");
+    out.put(
+        "\n## Noise over UDP (#2064, #3336): per-frame cost, XXpsk3 and IKpsk2 handshakes and "
+        "RAM on ESP32-C6\n\n");
     out.put(
         "cpu %u MHz, ESP-IDF %s, crypto PSA, %d rounds x %u timed frames per row (best of "
         "rounds), cycle-counter bracket %" PRIu32 " cycles (subtracted)\n\n",
@@ -391,10 +517,25 @@ void tr::bench::noise_arms(table_t& out) {
     }
     out.put("\n| handshake | p50 cyc | p99 cyc | p50 us | p99 us |\n");
     out.put("|---|--:|--:|--:|--:|\n");
-    if (hs_refused) {
-        out.put("| nnpsk0-handshake | REFUSED: %s | | | |\n", why);
-        return;
+    for (int k = 0; k < 2; ++k) {
+        if (hs_refused[k]) {
+            out.put("| %s | REFUSED: %s | | | |\n", kHandshakeRows[k], why);
+            continue;
+        }
+        out.put("| %s | %" PRIu32 " | %" PRIu32 " | %u | %u |\n", kHandshakeRows[k], hs_best[k].p50,
+                hs_best[k].p99, us(hs_best[k].p50), us(hs_best[k].p99));
     }
-    out.put("| nnpsk0-handshake | %" PRIu32 " | %" PRIu32 " | %u | %u |\n", hs_best.p50,
-            hs_best.p99, us(hs_best.p50), us(hs_best.p99));
+    out.put(
+        "\n| memory.state, bytes | DIAL at rest | DIAL peak | LISTEN at rest | LISTEN peak |\n");
+    out.put("|---|--:|--:|--:|--:|\n");
+    for (int k = 0; k < 2; ++k) {
+        const char* const name = k == 0 ? "xxpsk3" : "ikpsk2";
+        if (!ram[k].ran) {
+            out.put("| %s | REFUSED: %s | | | |\n", name, why);
+            continue;
+        }
+        out.put("| %s | %u | %u | %u | %u |\n", name, static_cast<unsigned>(ram[k].dial_rest),
+                static_cast<unsigned>(ram[k].dial_peak), static_cast<unsigned>(ram[k].listen_rest),
+                static_cast<unsigned>(ram[k].listen_peak));
+    }
 }
