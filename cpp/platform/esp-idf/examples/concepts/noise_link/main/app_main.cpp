@@ -40,6 +40,7 @@
  * network (Wi-Fi or Ethernet bring-up, which is the application's and not libtracer's).
  */
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -59,6 +60,11 @@
 #include "libtracer/udp/transport_udp.hpp"
 #include "psa/crypto.h"
 #include "sdkconfig.h"
+#if CONFIG_EXAMPLE_CWT_VERIFIER
+#include "cwt_vector.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/cwt/cwt_verifier.hpp"
+#endif
 #if !CONFIG_IDF_TARGET_LINUX
 #include "esp_netif.h"
 #endif
@@ -168,6 +174,64 @@ void finish() {
 #endif
 }
 
+#if CONFIG_EXAMPLE_CWT_VERIFIER
+#if !CONFIG_EXAMPLE_CWT_BASELINE
+/** @brief The application's clock for `exp`: a fixed date before the vector's `exp`. */
+std::uint64_t cwt_now(void*) { return tr::testing::cwt_vector::kExp - 1; }
+#endif
+
+/**
+ * @brief The CWT verifier policy module (#1995) on this build's Noise backend: the fixed
+ *        credential yields its role, and a revocation write refuses it. Prints the verify time.
+ */
+void check_cwt() {
+    namespace vec = tr::testing::cwt_vector;
+    tr::graph::graph_t g;
+    const auto issuers =
+        g.register_vertex(tr::graph::path_t("/cwt/issuers"), tr::graph::role_t::STORED_VALUE);
+    const auto revoked =
+        g.register_vertex(tr::graph::path_t("/cwt/revoked"), tr::graph::role_t::STORED_VALUE);
+    const auto write = [&](tr::graph::vertex_handle_t v, std::span<const std::byte> bytes) {
+        const auto value = tr::view::over_bytes(bytes, g.value_backend());
+        return value && g.write(v, *value).has_value();
+    };
+    std::array<std::byte, 40> record{};  // "owner", zero-padded to 8 bytes, then its key
+    std::memcpy(record.data(), "owner", 5);
+    std::memcpy(record.data() + 8, vec::kIssuerKey.data(), 32);
+    check(write(issuers, record), "write the CWT issuer set");
+
+#if CONFIG_EXAMPLE_CWT_BASELINE
+    // The size baseline: the same graph work, no verifier.
+    check(write(revoked, std::as_bytes(std::span{vec::kStaticKey})),
+          "write the key to the CWT revocation list");
+    check(g.read(issuers).has_value() && g.read(revoked).has_value(), "read both CWT lists");
+#else
+    const tr::net::cwt::verifier_t<noise::default_crypto_t> verifier{
+        {&g, issuers, revoked, {&cwt_now, nullptr}, nullptr}};
+    noise::key32_t key{};
+    std::memcpy(key.data(), vec::kStaticKey.data(), 32);
+    const auto token = std::as_bytes(std::span{vec::kToken});
+    const auto r = verifier.verify(key, token);
+    check(r.has_value() && r->view() == "sensor", "the CWT credential yields the role sensor");
+
+    std::uint64_t best = ~std::uint64_t{0};
+    for (int round = 0; round < 5; ++round) {
+        const std::uint64_t t0 = now_ns();
+        (void)verifier.verify(key, token);
+        best = std::min(best, now_ns() - t0);
+    }
+    std::printf("cwt verify: %llu us, best of 5, %zu B credential\n",
+                static_cast<unsigned long long>(best / 1000), token.size());
+
+    check(write(revoked, std::as_bytes(std::span{vec::kStaticKey})),
+          "write the key to the CWT revocation list");
+    const auto refused = verifier.judge(key, token);
+    check(!refused && refused.error() == tr::net::cwt::refusal_t::REVOKED,
+          "the same credential is refused as revoked");
+#endif
+}
+#endif
+
 /** @brief Read on @p wait and sweep both links with the clock until @p done holds or 3 s
  *         pass: each pass waits up to 1 ms on this task's own clock for a datagram. */
 template <class Pred>
@@ -267,5 +331,8 @@ extern "C" void app_main(void) {
               b.count(noise::counter_t::DECRYPT_FAILED) == 0 &&
               b.count(noise::counter_t::IDENTITY_REFUSED) == 0,
           "nothing was refused");
+#if CONFIG_EXAMPLE_CWT_VERIFIER
+    check_cwt();
+#endif
     finish();
 }
