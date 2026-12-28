@@ -356,7 +356,7 @@ class ReleaseNotesTest(unittest.TestCase):
         """`release.yml` must take the gated defaults, not a hand-kept copy of them.
 
         Every other guard in this file — the strict set equality above, the per-package
-        probe in `version-consistency.yml`, `test_the_release_being_cut_publishes_every
+        probe in `lint.yml`, `test_the_release_being_cut_publishes_every
         _package` — checks `DEFAULT_CHANGELOGS`. A `--changelog` override in the workflow
         escapes all of them at once, because it is the one place the list is spelled that
         nothing reads back. That is not hypothetical: the v0.13.0 cut added
