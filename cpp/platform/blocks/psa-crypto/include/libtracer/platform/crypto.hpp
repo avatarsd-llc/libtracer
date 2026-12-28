@@ -134,6 +134,13 @@ struct psa_crypto_t {
                    len == kDhLen;
         }
 
+        /** @brief Destroy the key and free its slot: the pair holds nothing until the next
+         *         @ref set. */
+        void clear() noexcept {
+            (void)psa_destroy_key(id_);
+            id_ = PSA_KEY_ID_NULL;
+        }
+
         /** @brief X25519 with @p peer through `psa_raw_key_agreement`. */
         [[nodiscard]] bool agree(const key32_t& peer, key32_t& out) const {
             std::size_t len = 0;
