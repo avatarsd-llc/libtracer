@@ -483,6 +483,37 @@ menu "libtracer"
 
             Binds tr::graph::config_t::kThreadStackArenaBytes.
 
+    config LIBTRACER_LINK_IO_BYTES
+        int "Link I/O pool: bytes carved off the arena (0 = off)"
+        depends on !LIBTRACER_DEFAULT_ROOT_HEAP
+        range 0 65536
+        default 0
+        help
+            Bytes at the front of the LIBTRACER_ARENA_BYTES arena set aside
+            as the link I/O pool behind tr::mem::io_source() (libtracer
+            #3093). io_source() is the default of every link's
+            link_memory_t::io and egress store: what a link draws while an
+            outbound frame is in flight (a waiting frame's head block, a
+            gather table's overflow, a WebSocket client's masked copy, a
+            Noise sealed copy). A multiple of 64.
+
+            OFF by default: at 0, io_source() is the arena's net sub-pool,
+            as before. Enabling it adds no .bss: the arena keeps its size
+            and the default root gets the rest.
+
+            What enabling it means today. The pool's classes are powers of
+            two from 64 B up to the largest that fits; a frame needs one
+            block, so the largest class (or what is still uncarved of the
+            region) is the per-frame ceiling, and a draw beyond it is
+            refused: that frame is dropped, counted in the link's dropped_tx
+            and in io_source().stats().refused. A block stays in the class
+            it was first carved for and never merges with others, so once
+            the region is carved a draw of another class is refused even
+            with every block free. A WebSocket client copies each whole
+            frame into one block to mask it, so its large sends drop.
+
+            Binds tr::graph::config_t::kLinkIoBytes.
+
     config LIBTRACER_VERTEX_LOCK_STRIPES
         int "Vertex lock-stripe count"
         range 1 256
