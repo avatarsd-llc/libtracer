@@ -1789,12 +1789,24 @@ class RatchetIssueDedupe(unittest.TestCase):
         self.assertEqual((rc, calls), (1, []))
 
     def test_a_pass_against_the_first_parent_fallback_closes_nothing(self):
+        """With a tracking issue open it is red too, so it never becomes the baseline from
+        which an ordinary PASS would close that issue; with none open it is green."""
         found = [{"number": 4, "title": "perf ratchet: inproc/64/1/1 instructions"}]
         with unittest.mock.patch.dict(os.environ, {"RATCHET_FALLBACK": "1"}):
             rc, calls = self.run_main({"verdict": "PASS", "rows": []}, found)
-        self.assertEqual((rc, calls), (0, []))
+            self.assertEqual((rc, calls), (1, [("issue", "list")]))
+            rc, calls = self.run_main({"verdict": "PASS", "rows": []}, [])
+            self.assertEqual((rc, calls), (0, [("issue", "list")]))
         wf = (pathlib.Path(__file__).resolve().parents[2] / ".github/workflows/perf.yml").read_text()
         self.assertIn('echo "RATCHET_FALLBACK=1" >>"$GITHUB_ENV"', wf)
+
+    def test_the_tracking_step_runs_only_on_the_bench_host(self):
+        """A hosted fallback (a fork's ratchet on ubuntu-24.04) has no counter, so its run is
+        always INCONCLUSIVE; the tracking step must not turn every such run red."""
+        wf = (pathlib.Path(__file__).resolve().parents[2] / ".github/workflows/perf.yml").read_text()
+        step = wf.split("- name: Track each instruction regression in one issue per row", 1)[1]
+        self.assertTrue(step.lstrip().startswith(
+            "if: always() && runner.environment == 'self-hosted'"), step[:120])
 
     def test_the_first_pass_closes_every_open_tracking_issue(self):
         found = [{"number": 4, "title": "perf ratchet: inproc/64/1/1 instructions"},

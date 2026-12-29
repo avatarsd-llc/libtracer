@@ -786,7 +786,7 @@ jobs:
       # re-pin, has landed), unless the baseline was the first-parent fallback.
       # gh is installed on the bench host (/usr/bin/gh).
       - name: Track each instruction regression in one issue per row
-        if: always()
+        if: always() && runner.environment == 'self-hosted'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
