@@ -4089,8 +4089,8 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
     // engaged key is a non-empty PATH.
     if (const auto hook = wire_target_.get(); s.target_key && hook.fn != nullptr) {
         const wire_target_split_t split = hook.fn(hook.ctx, *s.target_key);
-        // A bus-peer first hop binds only for the producer's owner, the empty `gate` (#3512,
-        // ruling 426); for any other writer it is refused as an unroutable target is.
+        // A bus-peer first hop binds only for the producer's owner, the empty `gate` (#3512);
+        // for any other writer it is refused as an unroutable target is.
         if (split.unroutable | (split.peer_hop & !gate.empty()))
             return std::unexpected(status_t::INVALID_PATH);
         if (!split.link.empty()) {

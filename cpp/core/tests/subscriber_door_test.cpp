@@ -590,15 +590,18 @@ void test_owner_edge_bytes() {
     std::printf("  RAM-ROW local-target edge: %td B; mount-routed edge: %td B\n", local_bytes,
                 mount_bytes);
     // The same fixture on the tree before #3447, through `subscribe_toward` for the mount edge,
-    // measured 184 B and 307 B on x86-64 (core-ci run 52221322038). Ruling 413's budget: a
-    // local-target edge unchanged, a mount-routed one at most 48 B more.
+    // measured 184 B and 307 B on x86-64 (core-ci run 52221322038), with a subscriber_t of 80 B.
+    // The one-pointer target key (#3429) takes 8 B off subscriber_t, and so off each edge: 176 B
+    // and 299 B on the same tree (this fixture measured 176 B and 316 B after #3447, core-ci run
+    // 52618638581, the mount row 8 B under its 324 B before the rebase). The maintainer's budget
+    // on #3447: a local-target edge unchanged, a mount-routed one at most 48 B more.
     if constexpr (sizeof(void*) == 8) {
-        constexpr std::ptrdiff_t kBeforeLocal = 184;
-        constexpr std::ptrdiff_t kBeforeMount = 307;
+        constexpr std::ptrdiff_t kBeforeLocal = 176;
+        constexpr std::ptrdiff_t kBeforeMount = 299;
         check(local_bytes == kBeforeLocal, "a local-target edge costs exactly what it did (" +
-                                               std::to_string(local_bytes) + " B, was 184 B)");
+                                               std::to_string(local_bytes) + " B, was 176 B)");
         check(mount_bytes <= kBeforeMount + 48, "a mount-routed edge costs at most 48 B more (" +
-                                                    std::to_string(mount_bytes) + " B, was 307 B)");
+                                                    std::to_string(mount_bytes) + " B, was 299 B)");
     }
     const auto recs = records_of(g, mount);
     const std::vector<std::byte> want =
