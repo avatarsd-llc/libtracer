@@ -729,6 +729,15 @@ jobs:
           else
             echo "gh-pages branch not found — perf-history chart omitted from this deploy"
           fi
+      # A branch dispatch deploys nothing, so its built site is kept as a plain artifact:
+      # that is how a change to the results page is read before it lands (#3424).
+      - name: Upload the built site (branch dispatch)
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-html
+          path: docs/_build/html
+          retention-days: 5
       - name: Upload Pages artifact
         if: github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v3
