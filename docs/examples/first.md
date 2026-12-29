@@ -75,7 +75,7 @@ receives, in the same call. A real link (UDP, TCP, WebSocket, CAN) has the same 
 ```
 
 **7. Use the link.** Node B is now reachable from node A under `/b`, so B's `/mirror/temp` is
-`/b/mirror/temp` to A. `subscribe_toward` binds A's vertex to that address: every later write
+`/b/mirror/temp` to A. `graph_t::subscribe` binds A's vertex to that address: every later write
 of `/sensor/temp` is delivered to B and stored there. No frame is built by hand; the router
 encodes the delivery.
 
