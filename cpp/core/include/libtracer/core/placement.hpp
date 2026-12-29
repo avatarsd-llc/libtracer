@@ -251,8 +251,8 @@ template <class Cfg>
 }
 
 /**
- * @brief The class test of the copy-or-share rule (RFC-0022 Amendment 3, #2143, #3563): whether
- *        a link held in a @p held_block -byte block may be shared, rather than copied into a
+ * @brief The class test of the copy-or-share rule (RFC-0022 Amendments 3 and 4, #2143, #3563):
+ * whether a link held in a @p held_block -byte block may be shared, rather than copied into a
  *        @p copy_block -byte block.
  *
  * It shares when the copy would draw a block no smaller than the one already held: a class no

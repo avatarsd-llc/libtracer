@@ -2,7 +2,7 @@
  * @file
  * @brief pin_bench — RFC-0022 §6's MCU half, ON SILICON: what sharing an RX segment instead of
  *        copying the payload costs an ESP32-C6 in store latency, receive-pool occupancy and
- *        free heap, swept over the RFC-0022 Amendment 3 copy-or-share hints.
+ *        free heap, swept over the RFC-0022 Amendment 3/4 copy-or-share hints.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
