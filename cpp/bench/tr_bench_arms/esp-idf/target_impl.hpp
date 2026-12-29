@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief The ESP-IDF shim for the shared arm sets (cpp/bench/arms/target.hpp, #3560).
+ * @brief The ESP-IDF shim for the shared arm sets (cpp/bench/tr_bench_arms/target.hpp, #3560).
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC

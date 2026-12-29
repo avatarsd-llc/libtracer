@@ -491,10 +491,10 @@ void tr::bench::noise_arms(table_t& out) {
         "\n## Noise over UDP (#2064, #3336): per-frame cost, XXpsk3 and IKpsk2 handshakes and "
         "RAM on ESP32-C6\n\n");
     out.put(
-        "cpu %u MHz, %s, crypto PSA, %d rounds x %u timed frames per row (best of "
-        "rounds), cycle-counter bracket %" PRIu32 " cycles (subtracted)\n\n",
-        static_cast<unsigned>(target::cpu_mhz()), target::platform(), kRounds,
-        static_cast<unsigned>(kIters), bracket);
+        "%s, %s, crypto PSA, %d rounds x %u timed frames per row (best of "
+        "rounds), counter bracket %" PRIu32 " %s (subtracted)\n\n",
+        cpu_text(), target::platform(), kRounds, static_cast<unsigned>(kIters), bracket,
+        unit_words());
     out.put("| row | payload B | wire B | p50 cyc | p99 cyc | p50 ns | p99 ns |\n");
     out.put("|---|--:|--:|--:|--:|--:|--:|\n");
     for (std::size_t j = 0; j < kRowCount; ++j) {

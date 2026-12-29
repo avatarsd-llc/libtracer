@@ -20,8 +20,8 @@
  * holds, else a `WARN` line says so. The `NOTE` line carries the retired instructions per read
  * (`instr_count.hpp`; absent where the host refuses the counter), which is load-independent;
  * the two arms are `noinline` so callgrind attributes each read to one function. The reads are
- * `arms/plain_value_scene.hpp`'s, the same functions every target times per read through
- * `arms/plain_value_arms.cpp` (#3560).
+ * `tr_bench_arms/plain_value_scene.hpp`'s, the same functions every target times per read through
+ * `tr_bench_arms/plain_value_arms.cpp` (#3560).
  * Read the RESULT rows with best-of-rounds (`best_of_rounds.py`), never a median of rounds.
  */
 

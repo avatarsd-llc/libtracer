@@ -101,6 +101,22 @@ inline const char* ns_cell(char (&out)[16], std::uint64_t count) {
     return out;
 }
 
+/** @brief The counter's unit in words: `cycles`, or `TSC ticks (reference clock)`, never both. */
+inline const char* unit_words() noexcept {
+    return target::unit()[0] == 'c' ? "cycles" : "TSC ticks (reference clock)";
+}
+
+/** @brief `cpu <N> MHz`, or `cpu MHz -` where the target has no trustworthy CPU clock. */
+inline const char* cpu_text() noexcept {
+    static char text[24];
+    const std::uint32_t mhz = target::cpu_mhz();
+    if (mhz == 0)
+        std::snprintf(text, sizeof text, "cpu MHz -");
+    else
+        std::snprintf(text, sizeof text, "cpu %lu MHz", static_cast<unsigned long>(mhz));
+    return text;
+}
+
 /** @brief The limit a row ships with (@ref result_line). */
 enum class limit_t : std::uint8_t {
     REPORT,          /**< @brief None: reported only. */
