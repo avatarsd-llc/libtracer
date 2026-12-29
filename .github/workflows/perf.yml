@@ -778,6 +778,9 @@ jobs:
       # that regressed on instructions per op turns this run red and is tracked (#3559):
       # one issue per row, titled exactly `perf ratchet: <row> instructions`;
       # a later run that sees it again comments on that issue instead of opening another.
+      # Filed on a FAIL only; an INCONCLUSIVE run goes in the run summary and files nothing.
+      # The first PASS closes the open tracking issues (the fix, or a re-pin, has landed).
+      # The bench host has gh (/usr/bin/gh; perf-local's bench-local job uses it too).
       - name: Track each instruction regression in one issue per row
         if: always()
         env:

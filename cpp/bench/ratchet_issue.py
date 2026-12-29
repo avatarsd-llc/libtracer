@@ -9,10 +9,15 @@ title exists, appends a comment to it with the run and the numbers. The title is
 key, so three nightly replicas and every later run that sees the same regression add comments
 to one issue instead of opening more.
 
+The file carries the run's verdict. Issues are filed on a FAIL only. An INCONCLUSIVE run files
+nothing and only says so in the run summary. The first PASS closes every open tracking issue,
+with the run link: the ratchet's baseline advances only on a green run, so a PASS means each
+regressed row was fixed, or its cost accepted by a re-pin (`instr_pins.json`) that has landed.
+
   ratchet_issue.py REGRESSIONS.json   # perf_gate.py --regressions-out; needs GH_TOKEN and
                                       # GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID, GITHUB_SHA
 
-Exits 1 when the file lists any regressed row (after filing), 0 when it lists none.
+Exits 1 when the run FAILed on a regressed row (after filing), 0 otherwise.
 """
 from __future__ import annotations
 
@@ -23,6 +28,7 @@ import subprocess
 import sys
 
 TITLE = "perf ratchet: {row} instructions"
+PREFIX, SUFFIX = TITLE.split("{row}")
 
 
 def title(row: str) -> str:
@@ -66,20 +72,47 @@ def plan(regressions: list[dict], open_issues: list[dict], run_url: str,
     return out
 
 
+def to_close(open_issues: list[dict]) -> list[int]:
+    """@brief The open tracking issues a PASS closes: every title of the exact form."""
+    return sorted(i["number"] for i in open_issues
+                  if i["title"].startswith(PREFIX) and i["title"].endswith(SUFFIX)
+                  and len(i["title"]) > len(PREFIX) + len(SUFFIX))
+
+
+def summary(text: str) -> None:
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a") as f:
+            f.write(text + "\n")
+    print(text)
+
+
 def gh(*args: str) -> str:
     return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
 
 
 def main(argv: list[str]) -> int:
-    regs = json.loads(pathlib.Path(argv[1]).read_text()) if len(argv) > 1 else []
-    if not regs:
-        print("ratchet: no row regressed on instructions")
+    got = json.loads(pathlib.Path(argv[1]).read_text())
+    verdict, regs = got["verdict"], got["rows"]
+    if verdict == "INCONCLUSIVE":
+        summary("ratchet: INCONCLUSIVE, no row judged; no tracking issue filed or closed")
+        return 0
+    if verdict == "FAIL" and not regs:
+        summary("ratchet: FAIL on something other than instructions; no tracking issue filed")
         return 0
     repo = os.environ["GITHUB_REPOSITORY"]
     run_url = (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/"
                f"runs/{os.environ.get('GITHUB_RUN_ID', '?')}")
     found = json.loads(gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "500",
                           "--search", '"perf ratchet:" in:title', "--json", "number,title"))
+    if verdict == "PASS":
+        for n in to_close(found):
+            gh("issue", "close", str(n), "--repo", repo, "--comment",
+               f"The ratchet passed at `{os.environ.get('GITHUB_SHA', '?')}` ({run_url}): the "
+               f"row is back within its threshold, or its cost was accepted by a re-pin.")
+            print(f"ratchet: closed #{n}")
+        summary("ratchet: PASS on instructions")
+        return 0
     for act in plan(regs, found, run_url, os.environ.get("GITHUB_SHA", "?")):
         if act[0] == "comment":
             gh("issue", "comment", str(act[1]), "--repo", repo, "--body", act[2])

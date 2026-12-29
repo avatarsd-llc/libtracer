@@ -771,6 +771,10 @@ BOOT_CONF = 0.95
 # keeps a row whose two arms counted identically from failing on one stray instruction's worth
 # of noise; INSTR_UNBANKED is a row the bank does not carry yet (a new gated row).
 INSTR_NULL_FILE = HERE / "instr_null.json"
+# Accepted instruction costs (#3559): a PR that adds instructions on purpose raises the row's pin
+# in the same diff (tools/check_instr_pins.py refuses one moved without measured code); the pin
+# multiplies that row's threshold until main carries the cost, then it is deleted.
+INSTR_PINS_FILE = HERE / "instr_pins.json"
 INSTR_K = 3.0
 INSTR_FLOOR = 0.005
 INSTR_UNBANKED = 0.02
@@ -837,6 +841,22 @@ def load_instr_null(path: pathlib.Path = INSTR_NULL_FILE) -> dict[str, dict[str,
         return json.loads(path.read_text()).get("rows", {})
     except (OSError, ValueError):
         return {}
+
+
+def load_instr_pins(path: pathlib.Path = INSTR_PINS_FILE) -> dict[str, dict]:
+    """@brief {row: {"ratio", "reason"}} from @p path; {} when it is absent."""
+    return json.loads(path.read_text()).get("rows", {}) if path.exists() else {}
+
+
+INSTR_PINS: dict[str, dict] = load_instr_pins()
+
+
+def pinned(k: str, factor: float, source: str) -> tuple[float, str]:
+    """@brief Row @p k's threshold @p factor widened by its accepted-cost pin, if any."""
+    pin = INSTR_PINS.get(k)
+    if not pin:
+        return factor, source
+    return factor * float(pin["ratio"]), f"{source} + pin x{float(pin['ratio']):.3f} ({pin['reason']})"
 
 
 def instr_factor(k: str, null: dict[str, dict[str, float]]) -> tuple[float | None, str]:
@@ -1193,6 +1213,7 @@ def instr_verdict(k: str, cs: list[dict], bs: list[dict],
                                       f"{spread:.1%} is past the {INSTR_CAP:.0%} cap, so no "
                                       f"threshold can both hold its noise and catch a "
                                       f"regression; report it or gate it on another statistic")
+    factor, source = pinned(k, factor, source)
     return "judge", paired_verdict([float(x["instr"]) for x in cs],
                                    [float(x["instr"]) for x in bs], factor), source
 
@@ -1248,6 +1269,9 @@ def gate_paired(cand: dict[str, pathlib.Path], base: dict[str, pathlib.Path],
         else:
             judged += 1
             print(paired_report(v, why))
+            if k in INSTR_PINS and v["ratio"] <= v["factor"] / float(INSTR_PINS[k]["ratio"]):
+                print(f"      instr:u   pin UNSPENT: the baseline already carries this cost; "
+                      f"delete {k!r} from instr_pins.json")
             if v["fail"]:
                 lo, hi = v["ci"]
                 REGRESSED.append({"row": k, "cand": v["cand_med"], "base": v["base_med"],
@@ -1443,10 +1467,11 @@ def instr_gate(cur: dict, base: dict | None) -> list[str]:
             continue
         c = cur[size]
         worst = max(worst, c / b if b else 1.0)
-        if c > b * INSTR_REGRESS and (c - b) / 100 > INSTR_TICK:
+        limit, _ = pinned(f"instr {_instr_label(size)}", INSTR_REGRESS, "")
+        if c > b * limit and (c - b) / 100 > INSTR_TICK:
             REGRESSED.append({"row": f"instr {_instr_label(size)}", "cand": c / 100,
                               "base": b / 100, "ratio": c / b, "ci": None,
-                              "factor": INSTR_REGRESS, "source": "ratchet vs main"})
+                              "factor": limit, "source": "ratchet vs main"})
             fails.append(f"instr {_instr_label(size)}: {b / 100:g} -> {c / 100:g} instructions per "
                          f"{_instr_unit(size)} (x{c / b:.3f}; ratchet vs main, over "
                          f"x{INSTR_REGRESS} and {INSTR_TICK:g})")
@@ -1928,10 +1953,17 @@ def main() -> int:
         pathlib.Path(args[args.index("--samples-out") + 1]).write_text(
             json.dumps({k: samples[k] for k in ("cand", "base")}, indent=1) + "\n")
     fails, inconclusive = gate_paired(cand_bins, base_bins, pairs, null, samples)
-    if "--regressions-out" in args:
-        pathlib.Path(args[args.index("--regressions-out") + 1]).write_text(
-            json.dumps(REGRESSED, indent=1) + "\n")
     fails += mem_ratchet(bench_fwd, base_fwd)
+    # After both: the paired rows AND the forward-hop instruction ratchet (instr_gate, run by
+    # mem_ratchet) append to REGRESSED.
+    # Issues are filed on a FAIL only, never on an INCONCLUSIVE run (#3559): its rows are
+    # unverified, so the file then lists none and the verdict says why.
+    if "--regressions-out" in args:
+        verdict = ("INCONCLUSIVE" if inconclusive or COUNTER_UNAVAILABLE or BENCH_ERRORS
+                   else "FAIL" if fails else "PASS")
+        pathlib.Path(args[args.index("--regressions-out") + 1]).write_text(json.dumps(
+            {"verdict": verdict, "rows": REGRESSED if verdict == "FAIL" else []},
+            indent=1) + "\n")
     inconclusive += COUNTER_UNAVAILABLE
     print_conditions()
     # The ledger is printed, not judged: a contended pair was dropped for its family

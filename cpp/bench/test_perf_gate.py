@@ -995,6 +995,27 @@ class InstructionGate(unittest.TestCase):
         self.assertEqual((fails, inc), ([], []))
         self.assertIn("reported only", out)
 
+    def test_a_re_pin_accepts_its_cost_and_only_its_cost(self):
+        """An accepted cost (instr_pins.json) widens that row's threshold by its ratio: +6%
+        passes under a x1.06 pin, +9% still fails, and the pinned run says so."""
+        pins = {self.KEY: {"ratio": 1.06, "reason": "bounds check, #9999"}}
+        with unittest.mock.patch.object(pg, "INSTR_PINS", pins):
+            fails, inc, out = self.gate({self.KEY: self.arm(instr=318.0)})  # +6%
+            self.assertEqual((fails, inc), ([], []))
+            self.assertIn("pin x1.060", out)
+            fails, _, _ = self.gate({self.KEY: self.arm(instr=327.0)})  # +9%
+            self.assertEqual(len(fails), 1)
+            _, _, out = self.gate()  # main already carries the cost
+            self.assertIn("pin UNSPENT", out)
+        with unittest.mock.patch.object(pg, "INSTR_PINS", {"instr S=985": {"ratio": 1.5,
+                                                                         "reason": "r"}}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(pg.instr_gate({985: 14000}, {985: 10000}), [])
+            self.assertEqual(len(pg.instr_gate({985: 16000}, {985: 10000})), 1)
+
+    def test_the_committed_pin_file_loads(self):
+        self.assertIsInstance(pg.load_instr_pins(), dict)
+
     def test_time_and_cycles_never_decide(self):
         """Twice the ns and twice the cycles at the same count: reported, not failed."""
         fails, inc, out = self.gate({self.KEY: self.arm(p50=400.0, cycles=840.0)})
@@ -1645,31 +1666,95 @@ class RatchetIssueDedupe(unittest.TestCase):
         self.assertEqual([a[1] for a in acts], ["perf ratchet: inproc/64/1/1 instructions",
                                                 "perf ratchet: instr S=985 instructions"])
 
-    def test_no_regression_files_nothing_and_exits_0(self):
-        import ratchet_issue as ri
-        with tempfile.TemporaryDirectory() as d:
-            f = pathlib.Path(d) / "r.json"
-            f.write_text("[]\n")
-            with contextlib.redirect_stdout(io.StringIO()), \
-                    unittest.mock.patch.object(ri, "gh", side_effect=AssertionError("no gh")):
-                self.assertEqual(ri.main(["ratchet_issue.py", str(f)]), 0)
+    def test_a_fail_without_an_instruction_row_files_nothing(self):
+        rc, calls = self.run_main({"verdict": "FAIL", "rows": []})
+        self.assertEqual((rc, calls), (0, []))
 
     def test_a_regression_files_then_turns_the_run_red(self):
+        rc, calls = self.run_main({"verdict": "FAIL", "rows": [self.REG]})
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [("issue", "list"), ("issue", "create")])
+
+    def test_a_forward_hop_instruction_regression_lands_in_regressions_out(self):
+        """main() writes --regressions-out after the memory ratchet, whose instr_gate is what
+        records a bench_forward_heap regression; written before it, that row was lost."""
+        def fake_mem(_cur, _base):
+            return pg.instr_gate({985: 30000}, {985: 10000})  # 100 -> 300 per alloc/free
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d) / "reg.json"
+            argv = ["perf_gate.py", "--tier", "advisory", "--baseline-bench", d,
+                    "--regressions-out", str(out)]
+            with unittest.mock.patch.object(sys, "argv", argv), \
+                    unittest.mock.patch.object(pg, "REGRESSED", []), \
+                    unittest.mock.patch.object(pg, "COUNTER_UNAVAILABLE", []), \
+                    unittest.mock.patch.object(pg, "BENCH_ERRORS", []), \
+                    unittest.mock.patch.object(pg, "lkv_ratio_report_paired"), \
+                    unittest.mock.patch.object(pg, "paired_samples", return_value={}), \
+                    unittest.mock.patch.object(pg, "gate_paired", return_value=([], [])), \
+                    unittest.mock.patch.object(pg, "mem_ratchet", side_effect=fake_mem), \
+                    unittest.mock.patch.object(pg, "print_conditions"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                pg.main()
+            got = json.loads(out.read_text())
+        self.assertEqual(got["verdict"], "FAIL")
+        self.assertEqual([r["row"] for r in got["rows"]], ["instr S=985"])
+
+    def test_an_inconclusive_run_lists_no_regression(self):
+        """Issues are filed on a FAIL only: an INCONCLUSIVE run's rows are unverified."""
+        def fake_mem(_cur, _base):
+            return pg.instr_gate({985: 30000}, {985: 10000})
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d) / "reg.json"
+            argv = ["perf_gate.py", "--tier", "advisory", "--baseline-bench", d,
+                    "--regressions-out", str(out)]
+            with unittest.mock.patch.object(sys, "argv", argv), \
+                    unittest.mock.patch.object(pg, "REGRESSED", []), \
+                    unittest.mock.patch.object(pg, "COUNTER_UNAVAILABLE", []), \
+                    unittest.mock.patch.object(pg, "BENCH_ERRORS", []), \
+                    unittest.mock.patch.object(pg, "lkv_ratio_report_paired"), \
+                    unittest.mock.patch.object(pg, "paired_samples", return_value={}), \
+                    unittest.mock.patch.object(pg, "gate_paired",
+                                               return_value=([], ["main: 3/8 pairs clean"])), \
+                    unittest.mock.patch.object(pg, "mem_ratchet", side_effect=fake_mem), \
+                    unittest.mock.patch.object(pg, "print_conditions"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                pg.main()
+            self.assertEqual(json.loads(out.read_text()), {"verdict": "INCONCLUSIVE", "rows": []})
+
+    def run_main(self, got, found=(), gh_out=None):
         import ratchet_issue as ri
         calls = []
 
         def fake(*args):
             calls.append(args[:2])
-            return "[]" if args[:2] == ("issue", "list") else "https://example.invalid/i/1\n"
-        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1", "GITHUB_SHA": "abc"}
+            if args[:2] == ("issue", "list"):
+                return json.dumps(list(found))
+            return "https://example.invalid/i/1\n"
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1", "GITHUB_SHA": "abc",
+               "GITHUB_STEP_SUMMARY": ""}
         with tempfile.TemporaryDirectory() as d:
             f = pathlib.Path(d) / "r.json"
-            f.write_text(json.dumps([self.REG]))
+            f.write_text(json.dumps(got))
             with contextlib.redirect_stdout(io.StringIO()), \
                     unittest.mock.patch.object(ri, "gh", side_effect=fake), \
                     unittest.mock.patch.dict(os.environ, env):
-                self.assertEqual(ri.main(["ratchet_issue.py", str(f)]), 1)
-        self.assertEqual(calls, [("issue", "list"), ("issue", "create")])
+                rc = ri.main(["ratchet_issue.py", str(f)])
+        return rc, calls
+
+    def test_an_inconclusive_run_files_and_closes_nothing(self):
+        rc, calls = self.run_main({"verdict": "INCONCLUSIVE", "rows": []})
+        self.assertEqual((rc, calls), (0, []))
+
+    def test_the_first_pass_closes_every_open_tracking_issue(self):
+        found = [{"number": 4, "title": "perf ratchet: inproc/64/1/1 instructions"},
+                 {"number": 8, "title": "perf ratchet: instr S=985 instructions"},
+                 {"number": 9, "title": "perf ratchet: notes on instructions in general"},
+                 {"number": 2, "title": "perf ratchet:  instructions"}]
+        rc, calls = self.run_main({"verdict": "PASS", "rows": []}, found)
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, [("issue", "list"), ("issue", "close"), ("issue", "close")])
+        import ratchet_issue as ri
+        self.assertEqual(ri.to_close(found), [4, 8])  # exact `perf ratchet: <row> instructions`
 
     def test_the_ratchet_job_files_issues_with_its_own_token_only(self):
         wf = (pathlib.Path(__file__).resolve().parents[2] / ".github/workflows/perf.yml").read_text()
