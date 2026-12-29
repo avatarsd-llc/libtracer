@@ -39,9 +39,10 @@
 # HOW EXACTLY ONE EVENT IS PRODUCED PER GREEN HEAD. The label carries no SHA, so
 # two things are needed together:
 #
-#   * a push CLEARS it, so "present" always means "this head, already
-#     labelled". A label older than the head's newest `lint` run was earned by an
-#     earlier head, and whichever run sees it first removes it;
+#   * a push CLEARS it, so "present" means "this head, already labelled" (the
+#     exceptions are listed below). A label no newer than the head's newest
+#     `lint` run was earned by an earlier head, and whichever run sees it first
+#     removes it;
 #   * adding is therefore idempotent — present means exit, because a second add
 #     emits no `labeled` event anyway and the first already fired the routine.
 #
@@ -62,7 +63,14 @@
 #
 # The `requested` run only makes the clear prompt. It can be lost (a concurrency
 # group keeps one pending job), so `completed` runs check the label's age too, and
-# none of them can label, or trust a label, ahead of the clear.
+# none of them can label, or trust a label, ahead of the clear. A run that adds
+# the label re-reads the head afterwards and takes the label back if it moved.
+#
+# WHAT IS LEFT OPEN. If a push lands while the label is being added and the job
+# then dies before taking it back (cancelled, or a failed API call), the label can
+# be newer than the new head's `lint` run and is trusted. And `labeled` has
+# already fired by the time a label is taken back, so the routine can be woken
+# for a head that has just been replaced.
 #
 # `ready_for_review` starts no CI run, so it needs the `pull_request` trigger. A
 # fork's token cannot label there: label such a PR by hand, or push again.
@@ -84,7 +92,7 @@ name: reviewable
 
 on:
   workflow_run:
-    # `requested` clears a stale label, `completed` evaluates.
+    # `requested` only clears a stale label; `completed` clears one, then evaluates.
     types: [requested, completed]
     workflows:
       - "can-vcan-e2e"
@@ -124,7 +132,7 @@ permissions:
 
 jobs:
   label:
-    # Only `lint` clears: one `requested` run per head is enough.
+    # Of the `requested` runs only `lint`'s is needed: one per head.
     if: >-
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
@@ -207,8 +215,8 @@ jobs:
             exit 0
           fi
 
-          # A label applied before the newest `lint` run for this head was earned
-          # by an earlier head: remove it. Every fetch is a plain assignment, so a
+          # A label applied no later than the newest `lint` run for this head was
+          # earned by an earlier head: remove it. Every fetch is a plain assignment, so a
           # failed `gh` call kills the job instead of reading as an answer, and so
           # does a failed remove.
           if printf '%s\n' "$HAVE" | grep -qx "$LABEL"; then
@@ -218,7 +226,8 @@ jobs:
                       --jq ".[] | select(.event == \"labeled\" and .label.name == \"$LABEL\") | .created_at" \
                       | sort | tail -n 1)
             # ISO 8601 UTC timestamps order as strings.
-            if ! [[ "$SINCE" < "$PUSHED" ]]; then
+            # No `lint` run for this head: nothing to date the label against.
+            if [ -z "$PUSHED" ] || [[ "$SINCE" > "$PUSHED" ]]; then
               echo "#$PR already carries '$LABEL' for ${SHA:0:8} — the routine has been fired."
               exit 0
             fi
@@ -302,3 +311,11 @@ jobs:
 
           echo "All check runs concluded, none red. Labelling #$PR."
           gh pr edit "$PR" --repo "$REPO" --add-label "$LABEL"
+
+          # A push between the head read above and this add would leave the label
+          # on a head nobody checked, and newer than that head's `lint` run.
+          NOW=$(gh pr view "$PR" --repo "$REPO" --json headRefOid -q .headRefOid)
+          if [ "$NOW" != "$SHA" ]; then
+            echo "#$PR moved to ${NOW:0:8} while labelling — taking '$LABEL' back."
+            gh pr edit "$PR" --repo "$REPO" --remove-label "$LABEL"
+          fi
