@@ -441,6 +441,13 @@ struct noise_link_test_door_t;
  *       locker sleeps on the park table, and the link holds no RTOS semaphore of its own. On a
  *       single-executor build (`%tr::kSingleExecutor`, `%tr::inline_sync_t`) it is an empty type
  *       and the link holds no byte of it.
+ *
+ * @note The lock is held across a handshake step's crypto, for now: up to about three X25519
+ *       operations and the verifier's credential check (Ed25519) per step, not only one frame's
+ *       AEAD. That hold is temporary; #3600 moves the Diffie-Hellman and the verify out of the
+ *       lock. Unlike the FreeRTOS mutex it replaces, `%tr::park_lock_t` has no priority
+ *       inheritance: a high-priority sender waiting on a low-priority receive executor in the
+ *       middle of a handshake can be delayed by medium-priority tasks until the step ends.
  */
 template <noise::crypto_backend B, class Host, noise::datagram_carrier Carrier>
     requires noise::link_host<Host, B>
