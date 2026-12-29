@@ -63,24 +63,26 @@ int main() {
     (void)g.subscribe(path_t("/p"), on_parent);     // an edge on its surviving ancestor
     (void)g.write(leaf, value_byte(0x01));
 
-    const std::uint32_t gen_before = g.retire_generation(leaf);
     (void)g.retire(leaf);
     const int leaf_after_retire = on_leaf_seen, parent_after_retire = on_parent_seen;
 
     // Revive the same address and write again: the retired owner's edge is gone, the
     // ancestor's is not.
-    (void)g.try_register_vertex(path_t("/p/leaf"), role_t::STORED_VALUE);
+    const tr::graph::vertex_handle_t revived =
+        g.register_vertex(path_t("/p/leaf"), role_t::STORED_VALUE);
     (void)g.write(path_t("/p/leaf"), value_byte(0x02));
-    std::printf("leaf edge: %d -> %d deliveries; ancestor edge: %d -> %d; generation %u -> %u\n",
-                leaf_after_retire, on_leaf_seen, parent_after_retire, on_parent_seen, gen_before,
-                g.retire_generation(leaf));
+    std::printf("leaf edge: %d -> %d deliveries; ancestor edge: %d -> %d\n", leaf_after_retire,
+                on_leaf_seen, parent_after_retire, on_parent_seen);
 
     bool ok = true;
     check(ok, leaf_after_retire == 1 && parent_after_retire == 1, "retirement delivered nothing");
-    check(ok, g.own_subs(leaf) == 0, "the revived vertex carries none of the retired subscribers");
+    check(ok, g.own_subs(revived) == 0,
+          "the revived vertex carries none of the retired subscribers");
     check(ok, on_leaf_seen == 1, "the retired vertex's own edge did not survive the revive");
     check(ok, on_parent_seen == 2, "the ancestor's edge did — it was never retired");
-    check(ok, g.retire_generation(leaf) != gen_before, "the retirement generation moved");
+    const auto stale = g.write(leaf, value_byte(0x03));
+    check(ok, !stale && stale.error() == tr::graph::status_t::NOT_FOUND,
+          "the retired owner's handle reaches nothing: NOT_FOUND, never the revived vertex");
     std::printf("RESULT %s\n", ok ? "ok" : "FAILED");
     return ok ? 0 : 1;
 }

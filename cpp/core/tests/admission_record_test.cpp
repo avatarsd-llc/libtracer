@@ -34,6 +34,7 @@
  * the categories below are told apart by the ADMIT.
  */
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -240,7 +241,9 @@ struct ledger_t {
 };
 
 /** @brief Does the vertex behind @p h have an edge block — was it ever subscribed to? */
-bool has_block(vertex_handle_t h) { return std::bit_cast<tr::graph::vertex_t*>(h)->has_edges(); }
+bool has_block(vertex_handle_t h) {
+    return std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(h)[0]->has_edges();
+}
 
 /**
  * @brief Vector 1, the table-source steps: refuse every draw of a wire subscribe in turn.
