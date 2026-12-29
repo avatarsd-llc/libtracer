@@ -1227,21 +1227,31 @@ class graph_t {
 
     /**
      * @brief The memory one later @ref retire of a vertex draws, drawn ahead: room for its
-     *        rendered key and one subscriber-table entry per vertex of its subtree.
+     *        rendered key, one subscriber-table entry per vertex of its subtree, and one park
+     *        entry per value seam already below it.
      *
      * Drawn by @ref register_vertex_key when the caller passes one, for an owner that may have
      * to take the registration straight back (a creation a later step refuses). It holds its
-     * blocks only while it lives, and it serves one retire.
+     * blocks and park entries only while it lives, and it serves one retire.
      */
     class retire_room_t {
        public:
-        /** @brief An empty room over @p src: holds nothing, draws nothing yet. */
-        explicit retire_room_t(mem::block_source_t& src) noexcept : key_(src), gone_(src) {}
+        /** @brief An empty room on @p g: holds nothing, draws nothing yet. */
+        explicit retire_room_t(graph_t& g) noexcept
+            : graph_(g), key_(g.table_source()), gone_(g.table_source()) {}
+        retire_room_t(const retire_room_t&) = delete;
+        retire_room_t& operator=(const retire_room_t&) = delete;
+        /** @brief Give back the park entries a retire did not take. */
+        ~retire_room_t() {
+            if (seams_ != 0) graph_.unreserve_park(seams_);
+        }
 
        private:
         friend class graph_t;
+        graph_t& graph_;                            /**< @brief The graph whose park it holds. */
         mem::bytes_t key_;                          /**< @brief The rendered key. */
         mem::block_array_t<detached_edges_t> gone_; /**< @brief The moved-out tables. */
+        std::size_t seams_ = 0; /**< @brief Park entries reserved for seams below. */
     };
 
     /**
@@ -1263,7 +1273,9 @@ class graph_t {
      *        is drawn under the lock that publishes the vertex, sized from the subtree already
      *        at @p key (its placeholders included), and the vertex is SEALED: every registration
      *        below it answers `BACKPRESSURE` until @ref unseal or its retirement. So the subtree
-     *        cannot outgrow the room, and a @ref retire that names it draws nothing.
+     *        cannot outgrow the room, and a @ref retire that names it draws nothing. One
+     *        creation owns a sealed key at a time: the owner that passed @p rollback lifts the
+     *        seal, and holds neither the seal nor the room past its own creation call.
      * @return The pinned @ref vertex_handle_t, `PATH_IN_USE` if the key is already registered,
      *         or `BACKPRESSURE` if a source refused (with @p rollback: before anything changed).
      */

@@ -1255,7 +1255,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     // address going with it. The room is held only for this call.
     // On failure the just-constructed socket (if any) is torn down by `owned`'s destructor,
     // and the park goes with it: nothing names it yet.
-    graph::graph_t::retire_room_t room(graph_.table_source());
+    graph::graph_t::retire_room_t room(graph_);
     result_t<vertex_handle_t> v = graph_.register_vertex_key(
         mem::as_span(mount_key), graph::role_t::STORED_VALUE, handlers, {}, {}, &room);
     if (!v) {

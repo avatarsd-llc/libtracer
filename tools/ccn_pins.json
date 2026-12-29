@@ -21,10 +21,10 @@
     },
     "tr::graph::graph_t::register_vertex_key_span": {
       "ccn": [
-        17
+        18
       ],
       "file": "cpp/core/src/graph.cpp",
-      "note": "Raised 13 -> 17 by ruling (#3486): +1 for refusing a registration below a sealed vertex (one flag test per level of the existing descent), +3 for drawing an optional rollback room sized from the subtree under the lock that seals the vertex. The seal itself is branch-free."
+      "note": "Raised 13 -> 18 (#3486): +5: the sealed descent and the rollback room are decided here, under the lock that publishes the vertex (+1 the seal test per level of the existing descent, +4 the optional room: key, subtree tables and park entries for seams below). The seal itself is branch-free."
     },
     "tr::graph::graph_t::write_branch": {
       "ccn": [

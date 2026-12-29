@@ -1250,8 +1250,10 @@ class vertex_t {
      *         `unseal` or its retirement; without, leave it registered. Map-lock state,
      *         written under the unique map lock. */
     void seal(bool on) noexcept {
+        // Release, as `fill`'s own store: a lock-free reader that sees this value and fences
+        // (`graph_t::registered_vertex_at`) is ordered after the registration it completes.
         registered_.store(static_cast<std::uint8_t>(kRegistered + std::uint8_t{on}),
-                          std::memory_order_relaxed);
+                          std::memory_order_release);
     }
 
     /** @brief Lift `seal`; a vertex retired meanwhile stays a placeholder. */

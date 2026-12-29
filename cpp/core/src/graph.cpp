@@ -706,9 +706,16 @@ result_t<vertex_handle_t> graph_t::register_vertex_key_span(
     // placeholders included) and draws nothing.
     if (rollback != nullptr) {
         std::size_t subtree = 1;
-        node->for_each_descendant([&subtree](vertex_t&) { ++subtree; });
-        if (!rollback->key_.reserve(key.size()) || !rollback->gone_.reserve(subtree))
+        std::size_t seams = 0;  // the node is a placeholder: no seam of its own yet
+        node->for_each_descendant([&subtree, &seams](vertex_t& x) {
+            ++subtree;
+            seams += std::size_t{x.has_value_seam()};
+        });
+        if (!rollback->key_.reserve(key.size()) || !rollback->gone_.reserve(subtree) ||
+            !park_room(seams))
             return std::unexpected(status_t::BACKPRESSURE);
+        park_tail_.reserved += seams;
+        rollback->seams_ = seams;
     }
     // The RFC-0014 Amendment 3 `:schema` catalog is copied in here, before `fill` adopts the
     // handlers: the catalog is the graph's (one node per declaring address, #2032), the vertex
@@ -1226,7 +1233,7 @@ result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved, retire_
     if (root->parent() == nullptr) return std::unexpected(status_t::INVALID_PATH);
 
     // The caller's room, drawn at registration (`register_vertex_key`), else one drawn now.
-    retire_room_t own(*tables_);
+    retire_room_t own(*this);
     retire_room_t& r = room != nullptr ? *room : own;
     // The subtree's keys are exactly the sweep-set entries that start with its root's key (a
     // parent's key is a byte-prefix of every descendant's), so one rendered key is the whole
@@ -1241,6 +1248,9 @@ result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved, retire_
         const auto lock = lock_map_exclusive();
         // The caller's reserved park slots become this retirement's room; a refusal below
         // hands them back, so they are consumed exactly when the call succeeds.
+        // A room's park entries (value seams that were below a sealed vertex) count as named.
+        const std::size_t room_seams = std::exchange(r.seams_, 0);
+        reserved += room_seams;
         assert(park_tail_.reserved >= reserved && "retire: more slots named than reserved");
         park_tail_.reserved -= reserved;
         // Idempotent (§B.4): an already-retired / never-filled placeholder is a no-op.
@@ -1256,6 +1266,7 @@ result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved, retire_
         });
         if (!gone.reserve(n) || !park_room(seams)) {
             park_tail_.reserved += reserved;
+            r.seams_ = room_seams;  // still the room's, for a retry
             refused_retire_.fetch_add(1, std::memory_order_relaxed);
             return std::unexpected(status_t::BACKPRESSURE);
         }
