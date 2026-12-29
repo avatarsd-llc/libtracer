@@ -22,6 +22,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <span>
@@ -158,7 +159,10 @@ struct SubState {
     /**
      * @brief Feed one received payload (raw application bytes).
      *
-     * Prints a RESULT on EOF.
+     * Prints a RESULT on EOF, or when a payload of the next size arrives before any of the
+     * current size's EOF markers did. A blast can overflow the receive buffer and drop all
+     * eight markers; the size's samples were still taken at that size, so its row is printed
+     * (with a NOTE on stderr) instead of being folded into the next size's row (#3424).
      */
     void on_payload(std::span<const std::byte> p) {
         if (p.size() < 9) return;
@@ -166,7 +170,11 @@ struct SubState {
         const std::uint64_t wire_now = wire_stamp();
         const std::uint64_t ts = read_ts(p);
         const auto phase = static_cast<Phase>(std::to_integer<std::uint8_t>(p[8]));
-        if (phase == kEof) {
+        const bool eof_lost = phase != kEof && cur_size != 0 && p.size() != cur_size;
+        if (eof_lost)
+            std::fprintf(stderr, "NOTE %s %s size=%zu ended without an EOF marker\n",
+                         system.c_str(), mode.c_str(), cur_size);
+        if (phase == kEof || eof_lost) {
             if (cur_size && thru_count) {
                 const double secs = (thru_last - thru_first) / 1e9;
                 const double mps = secs > 0 ? thru_count / secs : 0;
@@ -181,7 +189,7 @@ struct SubState {
             cur_size = 0;
             thru_first = thru_last = thru_count = 0;
             lat = Latency{};
-            return;
+            if (phase == kEof) return;
         }
         cur_size = p.size();
         if (phase == kLatency) {
