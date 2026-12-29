@@ -800,6 +800,57 @@ void test_non_canonical_dst() {
           "the len==0 escape in KEY context answers tr::path::invalid (RFC-0018 §5.4)");
 }
 
+/** @brief A block source that counts what it is asked for. */
+struct draw_counting_source_t final : tr::mem::block_source_t {
+    draw_counting_source_t() noexcept : block_source_t("op-resolve-test") {}
+    void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
+        ++draws;
+        return ::operator new(bytes, std::align_val_t{align}, std::nothrow);
+    }
+    void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
+        ::operator delete(p, bytes, std::align_val_t{align});
+    }
+    int draws = 0;
+};
+
+/**
+ * @brief #3563 — the copy-or-share rule is the store's alone: a 64 B value received in a
+ *        1 473 B UDP receive block (`max_frame` + 1), written to a `retention_t::NONE` vertex
+ *        whose subscriber keeps nothing, is delivered with zero copies (the callback sees the
+ *        receive block's own bytes) and zero draws from the graph's value source.
+ */
+void test_non_retaining_write_is_zero_copy() {
+    std::printf("a non-retaining WRITE target: 0 copies, 0 draws, whatever the block:\n");
+    draw_counting_source_t src;
+    {
+        graph_t g(src);
+        op_resolver_t resolver(g);
+        (void)g.register_vertex(path_t("/sensor/relay"), role_t::STORED_VALUE, {},
+                                {.retention = tr::graph::retention_t::NONE});
+        const std::byte* seen = nullptr;
+        std::size_t seen_len = 0;
+        auto cb = [&](const tr::graph::value_t& val) {
+            seen = val.links()[0].bytes().data();
+            seen_len = val.total_length();
+        };
+        check(g.subscribe(path_t("/sensor/relay"), cb).has_value(), "the observer subscribes");
+        const std::vector<std::byte> tlv = b_value(std::vector<std::byte>(64, std::byte{0x5A}));
+        const auto fwd =
+            b_fwd(fwd_op_t::WRITE, b_path({"sensor", "relay"}), b_path({"reply-ep"}), {}, tlv);
+        constexpr std::size_t kUdpBlock = 1473;
+        tr::view::view_t udp{tr::view::heap_alloc(kUdpBlock), 0, fwd.size()};
+        std::memcpy(udp.owner->bytes.data(), fwd.data(), fwd.size());
+        const auto arena = tr::wire::decode_into(udp.bytes(), tr::mem::heap_source());
+        const int before = src.draws;
+        check(arena.has_value() && resolver.resolve(*arena, {}, &udp).has_value(),
+              "the WRITE replied");
+        const std::byte* const lo = udp.owner->bytes.data();
+        check(seen_len == tlv.size() && seen >= lo && seen < lo + kUdpBlock,
+              "0 copies: the subscriber is handed the receive block's own bytes");
+        check(src.draws == before, "0 draws from the graph's value source");
+    }
+}
+
 /**
  * @brief RFC-0022 Amendment 3, conformance vector `store/share-hint`: a `COPY` vertex stores a
  *        copy, a `SHARE` vertex stores a reference to its receive block, and a default vertex
@@ -1823,6 +1874,7 @@ int main() {
     test_subscribers_field();
     test_write_trailer_sliced();
     test_share_hint_store();
+    test_non_retaining_write_is_zero_copy();
     test_store_ref_concurrent();
     test_non_canonical_dst();
     test_wildcard_and_not_local();

@@ -258,9 +258,11 @@ template <class Cfg>
  * It shares when the copy would draw a block no smaller than the one already held: a class no
  * smaller inside `config_t::kSizeClasses`, and above the last row, where blocks are exact, no
  * fewer bytes. So a small value in a large receive block is copied out and the block goes back,
- * and a value that fills its block is kept by reference. The same test on every build: a block
- * drawn at the value's exact size (the heap root, frame ingress on the static arena) always
- * passes it. `SIZE_MAX` for @p held_block means the link sits in no owned block: it copies.
+ * and a value that fills its block is kept by reference. The same test on every build. A
+ * received value shares only when its block is within the class ceiling of a copy of its own
+ * bytes; a receive block also holds the frame's envelope (a UDP block is `max_frame` plus one),
+ * so a received value is usually copied once, and a vertex that declares `SHARE` keeps it
+ * zero-copy. `SIZE_MAX` for @p held_block means the link sits in no owned block: it copies.
  * `value_t::copies` applies it to every link of a value.
  */
 [[nodiscard]] constexpr bool share_fits(std::size_t held_block, std::size_t copy_block) noexcept {

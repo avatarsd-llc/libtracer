@@ -700,6 +700,16 @@ class value_t {
     mem::block_source_t* source_;             /**< @brief Where the block is released to. */
 };
 
+#if defined(__riscv) && __riscv_xlen == 32
+// The rv32 layout the MID counted-ledger rows derive their copy-or-share counts from (#3563,
+// cpp/bench/ledger/copies.json `ws-server rx`, `udp rx default-stored`): a one-block segment's
+// header and an inline value's fixed part. A layout change moves those rows; re-derive them.
+static_assert(mem::segment_header_bytes(alignof(std::max_align_t)) == 32,
+              "rv32 segment header: the MID copies ledger rows assume 32 B");
+static_assert(value_t::inline_bytes_for(0) == 44,
+              "rv32 inline value header: the MID copies ledger rows assume 44 B");
+#endif
+
 static_assert(sizeof(value_t) % alignof(view::view_t) == 0,
               "the links follow the header in the same block, so the header must end on a "
               "link boundary — pad the header explicitly if a member is added");
