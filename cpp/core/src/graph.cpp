@@ -2340,7 +2340,7 @@ void graph_t::fan_out_slice(vertex_t* v, const view::view_t& slice, std::string_
     if (!write_ctx_t{.subject = caller, .link = nullptr, .session = {}}.is_local_owner() &&
         v->role() == role_t::HANDLER && !v->handlers().deliver_written)
         return;
-    const value_storage_t<1> sv{slice, values_};
+    const value_storage_t<1> sv{slice, values_, v->share_hint() == share_hint_t::SHARE};
     fan_out(v, sv.get());
 }
 
@@ -2532,7 +2532,8 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
         return {};
     };
     if (value.link_count() <= kUnstoredInline) {
-        const value_storage_t<kUnstoredInline> sv{std::move(value), values_};
+        const value_storage_t<kUnstoredInline> sv{std::move(value), values_,
+                                                  v->share_hint() == share_hint_t::SHARE};
         return run(sv.get());
     }
     const value_ref_t block = value_ref_t::adopt(value_t::make_delivered(
@@ -2552,7 +2553,8 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
     // The storing tail delivers what it is handed back: the empty "consumed" sentinel.
     const write_ctx_t ctx{.subject = caller, .link = link, .session = {}};
     if (value.link_count() <= kUnstoredInline) {
-        const value_storage_t<kUnstoredInline> sv{std::move(value), values_};
+        const value_storage_t<kUnstoredInline> sv{std::move(value), values_,
+                                                  v->share_hint() == share_hint_t::SHARE};
         const result_t<bool> written = handler_write(v, gen, sv.get(), ctx);
         if (!written) return std::unexpected(written.error());
         return value_ref_t{};
@@ -2700,7 +2702,8 @@ result_t<value_ref_t> graph_t::publish_value(vertex_t* v, role_t role, std::uint
 void graph_t::deliver_unstored(vertex_t* v, const view::rope_t& value,
                                void (graph_t::*fn)(vertex_t*, const value_t&), std::size_t width) {
     if (value.link_count() <= kUnstoredInline) {
-        const value_storage_t<kUnstoredInline> sv{value, values_};
+        const value_storage_t<kUnstoredInline> sv{value, values_,
+                                                  v->share_hint() == share_hint_t::SHARE};
         (this->*fn)(v, sv.get());
         return;
     }
@@ -2853,7 +2856,8 @@ result_t<void> graph_t::relay_write(vertex_t* v, std::uint32_t gen, view::rope_t
         // inline bound — in one block, which a relay that retains nothing frees on return.
         admission_t decided = [&]() -> admission_t {
             if (value.link_count() <= kUnstoredInline) {
-                const value_storage_t<kUnstoredInline> sv{value, values_};
+                const value_storage_t<kUnstoredInline> sv{value, values_,
+                                                          v->share_hint() == share_hint_t::SHARE};
                 return admit(v, sv.get(), caller, link);
             }
             const value_ref_t block = value_ref_t::adopt(value_t::make_delivered(
