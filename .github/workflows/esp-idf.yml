@@ -1944,9 +1944,16 @@ jobs:
             fi
             idf.py -C "$ex" -B "$b/$placement" -D SDKCONFIG="$b/sdkconfig.$placement" \
               -D SDKCONFIG_DEFAULTS="$defaults" set-target esp32c6 build
-            # The selection must be the one the artifact's name says.
+            # The selection must be the one the artifact's name says: in the config, and in the
+            # linked image, where libtracer's tlv_node_t::over (frame.cpp, the object the bench's
+            # placement= field reads) sits in IRAM (0x408xxxxx on the C6) or in flash (0x42xxxxxx).
             if grep -q '^CONFIG_TR_BENCH_LIBTRACER_IRAM=y' "$b/sdkconfig.$placement"; then got=iram; else got=flash; fi
             [ "$got" = "$placement" ] || { echo "::error::the $placement image was configured as $got"; exit 1; }
+            grep -n 'liblibtracer' "$b/$placement/esp-idf/esp_system/ld/sections.ld" | head -n 20 || true
+            addr=$(riscv32-esp-elf-nm -C "$b/$placement/delivery_bench.elf" | grep -m1 'tr::wire::tlv_node_t::over(std::span' | cut -d' ' -f1)
+            case "$addr" in 408*) at=iram ;; 42*) at=flash ;; *) at="unknown ($addr)" ;; esac
+            echo "tlv_node_t::over at 0x$addr: $at"
+            [ "$at" = "$placement" ] || { echo "::error::the $placement image runs libtracer from $at"; exit 1; }
             python3 tools/hil/hil_flash.py stage --build-dir "$b/$placement" \
               --out "$RUNNER_TEMP/delivery-bench-esp32c6-$placement" \
               --sdkconfig "$b/sdkconfig.$placement" --commit "$SOURCE_SHA" \
