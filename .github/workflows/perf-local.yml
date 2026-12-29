@@ -742,7 +742,9 @@ jobs:
           # to move the trend identically, with nothing recorded to tell them apart)
           # and the A/A verdict, so a suspect point declares itself in the store, and the
           # CLOCK FLOOR the transcript recorded (#1804): clock resolution and per-sample
-          # timer cost, so a reader can judge how fine a row could be on this host.
+          # timer cost, so a reader can judge how fine a row could be on this host, and the
+          # timer's verification (TIMER lines: calibrated MHz, window spread, cross-CPU check,
+          # exit re-check), printed to the log and the step summary as well.
           python3 cpp/bench/host_guard.py stamp \
             --json cpp/bench/benchmark_output.json \
             --json cpp/bench/benchmark_throughput.json \
@@ -1042,6 +1044,9 @@ jobs:
             if [ "$side" = base ]; then sha="$BASE_SHA"; else sha="$HEAD_SHA"; fi
             git worktree add --detach "$AB_TREES/$side" "$sha"
             [ -d "$AB_TREES/$side/cpp/bench" ] || { echo "::error::$sha has no cpp/bench (it predates #3250)"; exit 1; }
+            # One instrument for both sides: the dispatched ref's timer (bench_common.hpp), as
+            # perf.yml's gate and ratchet baselines do.
+            cp cpp/bench/bench_common.hpp "$AB_TREES/$side/cpp/bench/"
             cmake -S "$AB_TREES/$side/cpp/bench" -B "$AB_TREES/$side/cpp/bench/build" -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
             cmake --build "$AB_TREES/$side/cpp/bench/build" --target "${bins[@]}" --parallel "$BUILD_JOBS"

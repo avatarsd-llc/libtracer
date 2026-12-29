@@ -107,6 +107,7 @@ BASELINE = HERE / "perf_baseline.json"
 sys.path.insert(0, str(HERE))
 from host_guard import is_contaminated  # noqa: E402
 import bench_conditions as bc  # noqa: E402
+import host_guard as hg  # noqa: E402
 
 # --- MEASUREMENT CONDITIONS (#1676): only a clean run may PASS or FAIL ---------------
 # Every TIMED bench execution below goes through `bench_conditions.measure`, which samples
@@ -138,6 +139,12 @@ CPU_SINGLE = bc.single_cpu_from_env(CPUS)
 # way, so it makes the verdict INCONCLUSIVE, the same as a contended run.
 BENCH_ERRORS: list[str] = []
 EXIT_INCONCLUSIVE = 3
+# The bench timer's own verification lines (`TIMER`, `TIMER_EXIT`, bench_common.hpp) from
+# every timed execution, summarized under the verdict by `host_guard.timer_line`.
+TIMER_LINES: list[str] = []
+# The exit code of a bench whose TSC failed verification (`kClockRefusedExit`): it printed
+# `BENCH_CLOCK_REFUSED` and no figure, so the verdict is INCONCLUSIVE like any non-zero exit.
+EXIT_CLOCK_REFUSED = 4
 
 
 def timed_run(argv: list[str], timeout: float, score_pressure: bool = True,
@@ -147,10 +154,14 @@ def timed_run(argv: list[str], timeout: float, score_pressure: bool = True,
     @p cpus is the pin; None = `CPUS` (`BENCH_CPU`, or unpinned when that is unset)."""
     m = LEDGER.add(bc.measure(argv, cpus=CPUS if cpus is None else cpus, timeout=timeout,
                               log=print, score_pressure=score_pressure))
+    TIMER_LINES.extend(ln for ln in m.stdout.splitlines() if ln.startswith("TIMER"))
     if m.returncode != 0:
         name = pathlib.Path(argv[0]).name + "".join(f" {a}" for a in argv[1:])
-        BENCH_ERRORS.append(f"{name} exited {m.returncode}")
-        print(f"perf_gate: {name} exited {m.returncode} — the verdict will be INCONCLUSIVE")
+        refusal = [ln for ln in m.stderr.splitlines() if "BENCH_CLOCK_REFUSED" in ln]
+        why = (f"refused its timer ({(refusal or ['BENCH_CLOCK_REFUSED'])[0]})"
+               if m.returncode == EXIT_CLOCK_REFUSED else f"exited {m.returncode}")
+        BENCH_ERRORS.append(f"{name} {why}")
+        print(f"perf_gate: {name} {why} — the verdict will be INCONCLUSIVE")
     return m
 
 
@@ -1215,7 +1226,7 @@ def _shard_worker(cpu: int, steps: list[Step], arms: dict, pairs: int, tasks, re
     """@brief One shard: run each step index taken from @p tasks on @p cpu until None."""
     while (i := tasks.get()) is not None:
         LEDGER.entries.clear()
-        del CLOCK_FLOORS[:], ALLOC_STATES[:], BENCH_ERRORS[:]
+        del CLOCK_FLOORS[:], ALLOC_STATES[:], BENCH_ERRORS[:], TIMER_LINES[:]
         t0 = time.monotonic()
         try:
             r = pair_step(dataclasses.replace(steps[i], cpus=(cpu,)), arms, pairs, i,
@@ -1223,7 +1234,8 @@ def _shard_worker(cpu: int, steps: list[Step], arms: dict, pairs: int, tasks, re
         except Exception as e:  # noqa: BLE001 - reported to the parent, which fails the run
             r = {"error": f"{steps[i].label} on CPU {cpu}: {e!r}"}
         r.update(i=i, cpu=cpu, wall=time.monotonic() - t0, ledger=list(LEDGER.entries),
-                 clock=list(CLOCK_FLOORS), alloc=list(ALLOC_STATES), errors=list(BENCH_ERRORS))
+                 clock=list(CLOCK_FLOORS), alloc=list(ALLOC_STATES), errors=list(BENCH_ERRORS),
+                 timer=list(TIMER_LINES))
         sys.stdout.flush()
         results.put(r)
 
@@ -1258,6 +1270,7 @@ def run_sharded(steps: list[Step], arms: dict, pairs: int,
             CLOCK_FLOORS.extend(r["clock"])
             ALLOC_STATES.extend(r["alloc"])
             BENCH_ERRORS.extend(r["errors"])
+            TIMER_LINES.extend(r["timer"])
             print(f"  [cpu {r['cpu']}] {steps[r['i']].label}: {r['clean']} clean pair(s), "
                   f"{r['wall']:.1f}s")
             out[r["i"]] = r
@@ -2425,6 +2438,7 @@ def print_conditions() -> None:
         print(f"  clock floor: resolution {'/'.join(f'{r:g}' for r in res)} ns, "
               f"{min(cost):.1f}..{max(cost):.1f} ns per timed sample "
               f"({len(cost)} transcript(s))")
+    print(f"  {hg.timer_line(chr(10).join(TIMER_LINES))}")
     print(alloc_line(ALLOC_STATES))
 
 
