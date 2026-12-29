@@ -74,6 +74,12 @@ class view_node {
     view_node() = default;
     explicit view_node(wire::tlv_view_t v, flatten_seam_t* seam = nullptr) noexcept
         : v_(std::move(v)), seam_(seam) {}
+    /** @brief A root node over a copy of @p v whose chain draws from @p src (null: @p v's
+     *         own source), made in place; @ref copied says whether the source served it. */
+    view_node(const wire::tlv_view_t& v, mem::block_source_t* src, flatten_seam_t* seam)
+        : v_(v.try_copy(src)), seam_(seam) {}
+    /** @brief Whether the root's copy was served (see the copying constructor). */
+    [[nodiscard]] bool copied() const noexcept { return v_.has_value(); }
 
     [[nodiscard]] type_t type() const noexcept { return v_->type(); }
     [[nodiscard]] opt_t opt() const noexcept { return v_->opt(); }
@@ -349,9 +355,8 @@ result_t<view::rope_t> op_resolver_t::resolve(const wire::tlv_view_t& fwd,
     // pinned or lent payload) is paid for by that link. A frame split across more links than a
     // rope holds inline needs a chain for the copy; a refusal drops the request as
     // BACKPRESSURE, which the router counts and answers.
-    std::optional<wire::tlv_view_t> frame = fwd.try_copy(inbound.walk);
-    if (!frame) return std::unexpected(status_t::BACKPRESSURE);
-    view_node root{std::move(*frame), &seam};
+    // The copy is made straight into the root node, with no second view on this frame.
+    const view_node root{fwd, inbound.walk, &seam};
     // `egress` is the reply head + mint seam (#795, ADR-0074), separate from the flatten seam
     // the walk's nodes carry: it is passed straight to `resolve_node` because only the reply
     // builders draw from it, never a node's `wire()`/`body()`. Default `heap_backend()` when
@@ -360,16 +365,19 @@ result_t<view::rope_t> op_resolver_t::resolve(const wire::tlv_view_t& fwd,
     // empty store places nothing, so a caller that passes none is byte-unchanged.
     mem::mem_backend_t& egress = egress_ != nullptr ? *egress_ : mem::heap_backend();
     reply_store_t ack(reply_store, egress);
+    // ONE returned object, built in place, so the result costs this frame no second copy.
     result_t<view::rope_t> reply =
-        resolve_node(graph_, root, inbound.link, subject, frame_view, root.backend(), egress, ack,
-                     retained_backend(root.backend()), reverse_ref_fn_, reverse_ref_ctx_,
-                     dst_target, link_token_seam(inbound), await_defer_seam(deferred));
+        root.copied()
+            ? resolve_node(graph_, root, inbound.link, subject, frame_view, root.backend(), egress,
+                           ack, retained_backend(root.backend()), reverse_ref_fn_, reverse_ref_ctx_,
+                           dst_target, link_token_seam(inbound), await_defer_seam(deferred))
+            : result_t<view::rope_t>(std::unexpect, status_t::BACKPRESSURE);
     // A refusal anywhere in the walk (a flatten, a child it could not carve, a payload chain)
     // answers BACKPRESSURE by value, whatever the walk built: the router counts it as a drop and
     // answers from the stack. A request parsed short of a refused child would otherwise read as
     // malformed, and an unacknowledged WRITE refused this way would go uncounted. No refusal
     // the seam records lets the walk reach the graph, so nothing was applied.
-    if (seam.refused) return std::unexpected(status_t::BACKPRESSURE);
+    if (seam.refused) reply = std::unexpected(status_t::BACKPRESSURE);
     return reply;
 }
 
