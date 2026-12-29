@@ -1,0 +1,175 @@
+/**
+ * @file
+ * @brief The per-operation sampling every shared arm set uses: the bracket, the spread of one
+ *        round, the best-of-rounds fold and the ns cell (#3560).
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+ *
+ * One operation is bracketed by two reads of the shim's counter (target.hpp) and the cost of
+ * the bracket itself, measured once, is subtracted. A round's samples give p50, p99 and max;
+ * the figures a row prints are the best of its rounds (contamination is one-sided), except
+ * `max, all rounds`, which keeps the worst single sample: the tail a deadline has to hold.
+ *
+ * @section result_line The result line
+ *
+ * Besides its Markdown table (the human view), every set prints one line per row in one format
+ * on every target, so two runs compare line by line and a reader parses nothing else:
+ *
+ *     TRB1 target=<chip> rev=<libtracer revision> placement=<iram|flash|n/a> set=<set>
+ *          row=<row> unit=<cyc|tsc> p50=<n> p99=<n> max=<n> allocs=<x.xx|-> frees=<x.xx|->
+ *          copies=<x.xx|-> limit=<limit> verdict=<pass|fail|report>
+ *
+ * (one line; wrapped here). `max` is `max, all rounds`. `allocs`, `frees` and `copies` are per
+ * operation, `-` where the set does not measure them. `limit` is the limit the row ships with:
+ * `zero-alloc` or `zero-alloc-copy` (hard: anything but 0, or not measured, fails),
+ * `budget-<N>ns` (a design budget on `max`; judged only where the counter has a fixed rate) or
+ * `-` (reported only, until it has a history). A refused row always fails. The run ends with
+ * `TRB1-END target=<chip> rev=<rev> rows=<n> fail=<n>` (@ref put_end).
+ */
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+
+#include "table.hpp"
+#include "target.hpp"
+
+namespace tr::bench {
+
+/** @brief Cost of two back-to-back counter reads, the minimum of many. */
+inline std::uint32_t measure_bracket() {
+    std::uint32_t best = UINT32_MAX;
+    for (int i = 0; i < 1000; ++i) {
+        const std::uint32_t t0 = target::read();
+        const std::uint32_t t1 = target::read();
+        best = std::min(best, t1 - t0);
+    }
+    return best;
+}
+
+/** @brief One round's spread, in counter units. */
+struct spread_t {
+    std::uint32_t p50 = 0; /**< @brief Median sample. */
+    std::uint32_t p99 = 0; /**< @brief 99th-percentile sample. */
+    std::uint32_t max = 0; /**< @brief Slowest sample. */
+};
+
+/** @brief Sort @p lat and read its spread; @p lat must not be empty. */
+inline spread_t spread_of(std::vector<std::uint32_t>& lat) {
+    std::sort(lat.begin(), lat.end());
+    return {lat[lat.size() / 2], lat[std::min(lat.size() - 1, lat.size() * 99 / 100)], lat.back()};
+}
+
+/** @brief A row's figures over its rounds. */
+struct best_t {
+    bool ran = false;           /**< @brief Some round produced samples. */
+    std::uint32_t p50 = 0;      /**< @brief Lowest round p50. */
+    std::uint32_t p99 = 0;      /**< @brief Lowest round p99. */
+    std::uint32_t max_best = 0; /**< @brief Lowest round max: `max, best round`. */
+    std::uint32_t max_all = 0;  /**< @brief Highest sample of every round: `max, all rounds`. */
+
+    /** @brief Fold one round in. */
+    void fold(const spread_t& s) noexcept {
+        max_all = std::max(max_all, s.max);
+        if (!ran) {
+            p50 = s.p50, p99 = s.p99, max_best = s.max, ran = true;
+            return;
+        }
+        p50 = std::min(p50, s.p50);
+        p99 = std::min(p99, s.p99);
+        max_best = std::min(max_best, s.max);
+    }
+};
+
+/** @brief @p count counter units as ns in @p out, or `-` when the counter has no fixed rate. */
+inline const char* ns_cell(char (&out)[16], std::uint64_t count) {
+    const std::uint32_t rate = target::ticks_per_us();
+    if (rate == 0)
+        std::snprintf(out, sizeof out, "-");
+    else
+        std::snprintf(out, sizeof out, "%llu",
+                      static_cast<unsigned long long>(count * 1000 / rate));
+    return out;
+}
+
+/** @brief The limit a row ships with (@ref result_line). */
+enum class limit_t : std::uint8_t {
+    REPORT,          /**< @brief None: reported only. */
+    ZERO_ALLOC,      /**< @brief 0 allocations and 0 frees per operation. */
+    ZERO_ALLOC_COPY, /**< @brief That, and 0 copies per operation. */
+};
+
+/** @brief One row's result, for @ref put_result. Counts are x100; -1 is not measured. */
+struct result_t {
+    const char* set = "";
+    const char* row = "";
+    bool refused = false;
+    best_t best;
+    std::int32_t allocs_x100 = -1;
+    std::int32_t frees_x100 = -1;
+    std::int32_t copies_x100 = -1;
+    limit_t limit = limit_t::REPORT;
+    std::uint32_t budget_ns = 0; /**< @brief A design budget on `max`; 0 for none. */
+};
+
+/** @brief The libtracer revision the build stamps in; `unknown` when it could not. */
+#ifndef LIBTRACER_BENCH_REV
+#define LIBTRACER_BENCH_REV "unknown"
+#endif
+
+/** @brief Print @p r's result line into @p out and count it (@ref result_line). */
+inline void put_result(table_t& out, const result_t& r) {
+    const auto x100 = [](char(&o)[16], std::int32_t v) -> const char* {
+        if (v < 0)
+            std::snprintf(o, sizeof o, "-");
+        else
+            std::snprintf(o, sizeof o, "%d.%02d", static_cast<int>(v / 100),
+                          static_cast<int>(v % 100));
+        return o;
+    };
+    bool fail = r.refused || !r.best.ran;
+    char limit[24] = "-";
+    if (r.limit != limit_t::REPORT) {
+        const bool copy = r.limit == limit_t::ZERO_ALLOC_COPY;
+        std::snprintf(limit, sizeof limit, "%s", copy ? "zero-alloc-copy" : "zero-alloc");
+        fail = fail || r.allocs_x100 != 0 || r.frees_x100 != 0 || (copy && r.copies_x100 != 0);
+    }
+    bool judged = r.limit != limit_t::REPORT;
+    if (r.budget_ns != 0) {
+        std::snprintf(limit, sizeof limit, "budget-%luns", static_cast<unsigned long>(r.budget_ns));
+        const std::uint32_t rate = target::ticks_per_us();
+        if (rate != 0) {
+            judged = true;
+            fail = fail || static_cast<std::uint64_t>(r.best.max_all) * 1000 / rate > r.budget_ns;
+        }
+    }
+    char a[16], f[16], c[16];
+    if (r.refused || !r.best.ran)
+        out.put(
+            "TRB1 target=%s rev=%s placement=%s set=%s row=%s unit=%s p50=- p99=- max=- "
+            "allocs=- frees=- copies=- limit=%s verdict=fail\n",
+            target::chip(), LIBTRACER_BENCH_REV, target::placement(), r.set, r.row, target::unit(),
+            limit);
+    else
+        out.put(
+            "TRB1 target=%s rev=%s placement=%s set=%s row=%s unit=%s p50=%lu p99=%lu "
+            "max=%lu allocs=%s frees=%s copies=%s limit=%s verdict=%s\n",
+            target::chip(), LIBTRACER_BENCH_REV, target::placement(), r.set, r.row, target::unit(),
+            static_cast<unsigned long>(r.best.p50), static_cast<unsigned long>(r.best.p99),
+            static_cast<unsigned long>(r.best.max_all), x100(a, r.allocs_x100),
+            x100(f, r.frees_x100), x100(c, r.copies_x100), limit,
+            fail ? "fail" : (judged ? "pass" : "report"));
+    out.count_row(fail);
+}
+
+/** @brief Close the run: `TRB1-END rows=<n> fail=<n>`, the line a reader takes as the verdict. */
+inline void put_end(table_t& out) {
+    out.put("TRB1-END target=%s rev=%s rows=%u fail=%u\n", target::chip(), LIBTRACER_BENCH_REV,
+            out.rows(), out.fails());
+}
+
+}  // namespace tr::bench

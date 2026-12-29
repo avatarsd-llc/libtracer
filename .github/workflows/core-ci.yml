@@ -3315,7 +3315,7 @@ jobs:
       # also mounts the persistent compiler cache — see COMPILER CACHE in the header; the
       # guard is the `runs-on` one verbatim, so hosted and fork runs get no mount.
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
-    # One bench target plus libtracer, then two sub-second runs. Short-job floor of 15.
+    # Two bench targets plus libtracer, then three short runs. Short-job floor of 15.
     timeout-minutes: 15
     steps:
       - name: Check the runner workspace has room
@@ -3383,7 +3383,7 @@ jobs:
         # runner the two jobs can share a workspace.
         run: |
           cmake -S cpp/bench -B cpp/bench/build-census -DCMAKE_BUILD_TYPE=Release
-          cmake --build cpp/bench/build-census --target bench_failable_census --parallel "$BUILD_JOBS"
+          cmake --build cpp/bench/build-census --target bench_failable_census bench_arms --parallel "$BUILD_JOBS"
       # Each gate is ONE command, not a pipeline. `container:` has no bash, so every `run:`
       # here is `sh -e {0}` — dash, whose `set` has no `-o pipefail`. A first cut wrote
       # `set -o pipefail && … | tee …` and the step died on `Illegal option -o pipefail`
@@ -3395,6 +3395,11 @@ jobs:
       # truncates the name — which it did, on the first cut.
       - name: "Allocation escape gate (guard) — #848"
         run: ./cpp/bench/build-census/bench_failable_census guard
+      # #3560: the shared arm sets the ESP32-C6 image runs, on the host shim. Its gate is the
+      # deterministic limits the rows ship with (zero-alloc, zero-copy, no refused row), judged
+      # in the binary itself; its cycle figures are printed, never gated, on a shared runner.
+      - name: "Shared arm limits (bench_arms) — #3560"
+        run: ./cpp/bench/build-census/bench_arms
       - name: Save the compiler cache (hosted)
         if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
         uses: actions/cache/save@v4
