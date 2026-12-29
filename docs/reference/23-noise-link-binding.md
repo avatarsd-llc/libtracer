@@ -87,10 +87,11 @@ The binding relies on these properties:
 RFC-0033 and RFC-0038 are silent on the following, and so is this page. None of them is a wire
 byte.
 
-- **Config spellings.** The PSK reference, the deadlines of §7, the retry cap, the static-key
-  reference and the accepted patterns are kind-private config (§2, §7). Their key names and
-  default values are the kind's own, under the lean rule
-  ([19](19-transports-are-vertices.md) §The lean rule), and are not fixed here.
+- **Config spellings.** The PSK reference, the static-key reference and the accepted patterns
+  are kind-private config (§2). Their key names and default values are the kind's own, under the
+  lean rule ([19](19-transports-are-vertices.md) §The lean rule), and are not fixed here. The
+  deadlines of §7 and the retry cap are provided by the host, in the units of `now`; their
+  values and how the host supplies them are not fixed here.
 - **Host seams.** The shape of the poll seam that takes `now` and reports the next deadline, the
   counter seam, the seam that clears the mark, the key-store seam that resolves the PSK
   reference, the seam that installs the node's static key and credential, the seam that hands an
@@ -606,7 +607,7 @@ a PSK holder at the address it used, so a forged source address draws nothing.
 **Normative.** A Noise link MUST NOT read a clock or arm a timer. Every deadline is checked only
 when the application passes `now`, a monotonic value in the application's own units, through the
 link's poll seam. The link reports its next deadline, so the application knows when to call
-again. The deadlines are kind-private config, in the same units as `now`:
+again. The deadlines are provided by the host, in the same units as `now`:
 
 | deadline | side | what happens when `now` passes it |
 | ---- | ---- | ---- |
