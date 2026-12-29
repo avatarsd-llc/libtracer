@@ -824,7 +824,11 @@ void run_eptype_stream(std::size_t S) {
     // The same fixture as the #1808 STREAM rows: a 16-deep ring, one counting subscriber.
     stream_fixture_t fx;
     const std::vector<std::byte> tlv = value_tlv(S);
-    const auto put = [&]() { (void)fx.g.write(fx.v, owned_view(tlv)); };  // heap view: lean parity
+    // SEEDED REGRESSION (proof for #3559, never to land): about 80 extra instructions a write.
+    const auto put = [&]() {
+        for (int k = 0; k < 40; ++k) asm volatile("" ::: "memory");
+        (void)fx.g.write(fx.v, owned_view(tlv));
+    };
 
     const std::size_t MSGS = publishes_for(1, ladder_budget(S, kDeliveryBudget));
     const std::size_t LATN = publishes_for(1, ladder_budget(S, kLatencyDeliveryBudget));
