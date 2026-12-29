@@ -166,8 +166,8 @@ struct arena_node {
      */
     using lender_t = lent_bytes_t;
     /** @brief The trailer-excluded whole TLV lent for the call, through @p lent. One link, so
-     *         no chain to spill: the receiving link's source is not read. */
-    [[nodiscard]] view::rope_t lend_wire(lender_t& lent, mem::block_source_t* /*rx*/) const {
+     *         no chain to spill. */
+    [[nodiscard]] view::rope_t lend_wire(lender_t& lent) const {
         return view::rope_t(lent.lend(node().wire));
     }
 
@@ -387,18 +387,18 @@ template <class N>
         out = std::unexpected(status_t::INVALID_PATH);
         return out;
     }
-    p.dst = *dst;
+    p.dst = std::move(*dst);
 
     std::optional<N> next = ch.next();
     if (next && next->type() == type_t::FIELD) {
-        p.selector = *next;
+        p.selector = std::move(*next);
         next = ch.next();
     }
     if (!next || next->type() != type_t::PATH) {
         out = std::unexpected(status_t::INVALID_PATH);
         return out;
     }
-    p.src = *next;
+    p.src = std::move(*next);
 
     std::optional<N> tail = ch.next();
     if (p.op == fwd_op_t::WRITE) {
@@ -407,7 +407,7 @@ template <class N>
         // (RFC-0029 §7.1). A WRITE's payload is whatever stands here as long as it is not
         // that type.
         if (tail && tail->type() != type_t::PATH_REF_REVERSE) {
-            p.payload = *tail;
+            p.payload = std::move(*tail);
             tail = ch.next();
         }
     } else if (p.op == fwd_op_t::AWAIT && tail && tail->type() == type_t::VALUE) {
@@ -415,7 +415,7 @@ template <class N>
         // and a terminus reads no clock to run it (#2579), so it is skipped unread.
         tail = ch.next();
     }
-    if (tail && tail->type() == type_t::PATH_REF_REVERSE) p.reverse = *tail;
+    if (tail && tail->type() == type_t::PATH_REF_REVERSE) p.reverse = std::move(*tail);
     return out;
 }
 
@@ -968,8 +968,7 @@ template <class N, class ReplyError>
             typename N::lender_t lent;  // empty on the rope tier
             const stored_tlv_t value =
                 !field.empty() && trailer_less(payload_node)
-                    ? stored_tlv_t{payload_node.lend_wire(lent, link_token.inbound->walk),
-                                   value_ref_t{}}
+                    ? stored_tlv_t{payload_node.lend_wire(lent), value_ref_t{}}
                     : share_or_copy_tlv(payload_node, frame_view, graph.share_hint(v),
                                         graph.value_source(), flat);
             if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);

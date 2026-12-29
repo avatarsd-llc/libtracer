@@ -75,6 +75,7 @@ int main() {
 
     // The host half of the same rope still flattens — the refusal is about the link, not the
     // rope type.
-    check(ok, frame.subrope(0, 8).all_host(), "the host sub-range is host, and stays flattenable");
+    const std::optional<tr::view::rope_t> host = frame.subrope(0, 8);
+    check(ok, host && host->all_host(), "the host sub-range is host, and stays flattenable");
     return ok ? 0 : 1;
 }

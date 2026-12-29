@@ -2017,7 +2017,7 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
                     // control-plane precedent). Through the injected byte backend (#730), so
                     // a bounded node's memory bound covers this flatten too.
                     const std::expected<view_t, view::flatten_err_t> flat =
-                        frame.subrope(0, frame.total_length()).try_materialize(*flat_);
+                        frame.try_materialize(*flat_);
                     // Flatten REFUSED ⇒ drop the frame, counted (#1503 step 3). This arm is
                     // all-host-guarded above, so the refusal is the OOM — named by the error
                     // channel rather than inferred from an empty view a zero-byte success could
@@ -2045,7 +2045,7 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
                     // echoed src contiguous.
                     if (const std::optional<fwd_src_t> ref = peek_refused_route(cur, pre)) {
                         const std::expected<view_t, view::flatten_err_t> flat =
-                            frame.subrope(0, frame.total_length()).try_materialize(*flat_);
+                            frame.try_materialize(*flat_);
                         if (flat)
                             (void)graph_.evict_route_edges(
                                 inbound_name, inbound_pair(inbound_ctx, inbound_name, peer),
