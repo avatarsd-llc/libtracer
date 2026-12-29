@@ -374,7 +374,7 @@ class value_t {
      *
      * A lent link always copies. `DEFAULT` shares only when EVERY link passes the class test
      * (`tr::mem::share_fits`: a copy of that link would draw no smaller a block than the one it
-     * sits in), one link or many, so a reassembled group of small frames never holds one
+     * sits in), one link or many, so a rope of small windows into large blocks never holds one
      * receive block per frame. `COPY` and `SHARE` are the owner's overrides of that test. The
      * same rule on every build and on both paths, the local write and the received frame.
      */

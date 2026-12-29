@@ -463,10 +463,11 @@
       "target": "MID",
       "source": "static",
       "payload": 64,
-      "value": 72,
+      "value": 140,
+      "waiver": "RFC-0022 Am.4 (one copy-or-share rule on every build), maintainer ruling 2026-12-29 on #3585: a 64 B value in a frame segment that also holds the FWD envelope fails the class test, so the store copies the 68 B TLV out instead of holding the frame segment. The owner keeps the segment by declaring SHARE; the row returns to 72 if the terminus stores only the TLV's own bytes in a block of their class.",
       "goal": 64,
-      "moved_by": "#2143 (copy-or-share trait: the static arena shares, so the stored value keeps its receive segment; this row was re-read after it)",
-      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (8 B below 126 B, 6 B above, after the 6 or 8 B masked client header), the rest straight into that segment. The stored value keeps that segment and copies nothing: the component's static arena shares and its default share hint follows the block source (#2143, RFC-0022 Amendment 3; Kconfig LIBTRACER_DEFAULT_SHARE_HINT), as the WIDE ws-relay-srv rows measure on the host for the same ingress (8 and 6 B). Unfragmented frame. A static count read from the code: no CI run measures it. #3308 (lend the received pbuf to transient dispatch) is the change that moves it."
+      "moved_by": "#3563 (one copy-or-share rule on every build: the class test on every link, RFC-0022 Amendment 4)",
+      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (8 B below 126 B, 6 B above, after the 6 or 8 B masked client header), the rest straight into that segment. The store takes the class test on its one link (RFC-0022 Amendment 4, #3563): on rv32 the segment holds the whole frame, 32 B of header (sizeof(segment_t) 20, padded to max_align_t 16) plus the VALUE TLV (payload + 4 B) plus the FWD envelope E, and a copy would draw class_ceiling(44 + TLV) from the default ladder (16 B steps to 128, then 8 classes per doubling). At 64 B: TLV 68, copy 112, a class of its own, so the link shares only if E <= 12 B; a FWD envelope (op header and two PATH TLVs) is larger, so the TLV is copied once into an inline block: 72 + 68 = 140. Unfragmented frame. A static count read from the code: no CI run measures it. #3308 (lend the received pbuf to transient dispatch) is the change that moves it."
     },
     {
       "id": "ws-server rx @1024",
@@ -475,8 +476,8 @@
       "payload": 1024,
       "value": 1030,
       "goal": 1024,
-      "moved_by": "#2143 (copy-or-share trait: the static arena shares, so the stored value keeps its receive segment; this row was re-read after it)",
-      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (8 B below 126 B, 6 B above, after the 6 or 8 B masked client header), the rest straight into that segment. The stored value keeps that segment and copies nothing: the component's static arena shares and its default share hint follows the block source (#2143, RFC-0022 Amendment 3; Kconfig LIBTRACER_DEFAULT_SHARE_HINT), as the WIDE ws-relay-srv rows measure on the host for the same ingress (8 and 6 B). Unfragmented frame. A static count read from the code: no CI run measures it. #3308 (lend the received pbuf to transient dispatch) is the change that moves it."
+      "moved_by": "#3563 (one copy-or-share rule on every build: the class test on every link, RFC-0022 Amendment 4)",
+      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (8 B below 126 B, 6 B above, after the 6 or 8 B masked client header), the rest straight into that segment. The store takes the class test on its one link (RFC-0022 Amendment 4, #3563): on rv32 the segment holds the whole frame, 32 B of header (sizeof(segment_t) 20, padded to max_align_t 16) plus the VALUE TLV (payload + 4 B) plus the FWD envelope E, and a copy would draw class_ceiling(44 + TLV) from the default ladder (16 B steps to 128, then 8 classes per doubling). At 1 KiB: TLV 1028, copy 1072, class 1152, so the link shares while E <= 92 B, which covers a FWD write to a short path: no copy. Unfragmented frame. A static count read from the code: no CI run measures it. #3308 (lend the received pbuf to transient dispatch) is the change that moves it."
     },
     {
       "id": "ws-server rx @4096",
@@ -485,8 +486,8 @@
       "payload": 4096,
       "value": 4102,
       "goal": 4096,
-      "moved_by": "#2143 (copy-or-share trait: the static arena shares, so the stored value keeps its receive segment; this row was re-read after it)",
-      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (8 B below 126 B, 6 B above, after the 6 or 8 B masked client header), the rest straight into that segment. The stored value keeps that segment and copies nothing: the component's static arena shares and its default share hint follows the block source (#2143, RFC-0022 Amendment 3; Kconfig LIBTRACER_DEFAULT_SHARE_HINT), as the WIDE ws-relay-srv rows measure on the host for the same ingress (8 and 6 B). Unfragmented frame. A static count read from the code: no CI run measures it. #3308 (lend the received pbuf to transient dispatch) is the change that moves it."
+      "moved_by": "#3563 (one copy-or-share rule on every build: the class test on every link, RFC-0022 Amendment 4)",
+      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (8 B below 126 B, 6 B above, after the 6 or 8 B masked client header), the rest straight into that segment. The store takes the class test on its one link (RFC-0022 Amendment 4, #3563): on rv32 the segment holds the whole frame, 32 B of header (sizeof(segment_t) 20, padded to max_align_t 16) plus the VALUE TLV (payload + 4 B) plus the FWD envelope E, and a copy would draw class_ceiling(44 + TLV) from the default ladder (16 B steps to 128, then 8 classes per doubling). At 4 KiB: TLV 4100, copy 4144, class 4608, so it shares while E <= 476 B: no copy. Unfragmented frame. A static count read from the code: no CI run measures it. #3308 (lend the received pbuf to transient dispatch) is the change that moves it."
     },
     {
       "id": "ws-server rx @16384",
@@ -495,8 +496,8 @@
       "payload": 16384,
       "value": 16390,
       "goal": 16384,
-      "moved_by": "#2143 (copy-or-share trait: the static arena shares, so the stored value keeps its receive segment; this row was re-read after it)",
-      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (8 B below 126 B, 6 B above, after the 6 or 8 B masked client header), the rest straight into that segment. The stored value keeps that segment and copies nothing: the component's static arena shares and its default share hint follows the block source (#2143, RFC-0022 Amendment 3; Kconfig LIBTRACER_DEFAULT_SHARE_HINT), as the WIDE ws-relay-srv rows measure on the host for the same ingress (8 and 6 B). Unfragmented frame. A static count read from the code: no CI run measures it. #3308 (lend the received pbuf to transient dispatch) is the change that moves it."
+      "moved_by": "#3563 (one copy-or-share rule on every build: the class test on every link, RFC-0022 Amendment 4)",
+      "basis": "ws_server_transport_t on lwIP: lwip_recv copies the pbuf (1): the header and the first body bytes into the 14 B header slot, which frame ingress copies into the body's exact segment (8 B below 126 B, 6 B above, after the 6 or 8 B masked client header), the rest straight into that segment. The store takes the class test on its one link (RFC-0022 Amendment 4, #3563): on rv32 the segment holds the whole frame, 32 B of header (sizeof(segment_t) 20, padded to max_align_t 16) plus the VALUE TLV (payload + 4 B) plus the FWD envelope E, and a copy would draw class_ceiling(44 + TLV) from the default ladder (16 B steps to 128, then 8 classes per doubling). At 16 KiB: TLV 16388, copy 16432, class 18432, so it shares while E <= 2012 B: no copy. Unfragmented frame. A static count read from the code: no CI run measures it. #3308 (lend the received pbuf to transient dispatch) is the change that moves it."
     },
     {
       "id": "esp_ws_client send @64",
