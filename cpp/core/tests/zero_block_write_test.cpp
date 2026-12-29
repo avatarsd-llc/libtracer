@@ -395,12 +395,11 @@ void test_lent_rope_past_inline_bound_is_kept_as_a_copy() {
                 path_t("/k/relay"), role_t::STORED_VALUE, {}, {.retention = retention_t::NONE});
             const vertex_handle_t ring = g.register_vertex(path_t("/k/ring"), role_t::STREAM);
             tr::graph::value_ref_t kept;
+            auto keeper = [&](const tr::graph::value_t& val) {
+                kept = tr::graph::value_ref_t::keep(val);
+            };
             check(g.subscribe(path_t("/k/relay"), path_t("/k/ring")).has_value() &&
-                      g.subscribe(path_t("/k/relay"),
-                                  [&](const tr::graph::value_t& val) {
-                                      kept = tr::graph::value_ref_t::keep(val);
-                                  })
-                          .has_value(),
+                      g.subscribe(path_t("/k/relay"), keeper).has_value(),
                   "the keeper and the ring subscribe");
             const std::vector<std::byte> want = value_tlv_of(n);
             std::vector<std::byte> buffer(want);
