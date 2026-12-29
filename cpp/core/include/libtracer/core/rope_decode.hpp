@@ -76,7 +76,9 @@ class rope_cursor_t {
 
     /** @brief A cursor over the whole of rope @p r. */
     explicit rope_cursor_t(const view::rope_t& r) noexcept
-        : links_(r.links()), size_(r.total_length()) {}
+        : links_(r.links()), size_(r.total_length()) {
+        anchor_bytes();
+    }
 
     /**
      * @brief A cursor over @p len bytes of @p links starting at link @p li, byte
@@ -95,6 +97,7 @@ class rope_cursor_t {
         c.li_ = li;
         c.intra_ = intra;
         c.size_ = len;
+        c.anchor_bytes();
         return c;
     }
 
@@ -157,8 +160,10 @@ class rope_cursor_t {
         // even a short walk to every descent cost the 2-link hop ~3% before this branch
         // existed. Not merely an optimisation of the loop below — it is the case the loop
         // is amortised over.
-        if (c.li_ < c.links_.size() && off < c.links_[c.li_].length - c.intra_) {
+        if (off < c.room_) {
             c.intra_ += off;
+            c.base_ += off;
+            c.room_ -= off;
             return c;
         }
         // Advancing the anchor is the only walk the whole descent pays. `off` may land
@@ -169,6 +174,7 @@ class rope_cursor_t {
             c.intra_ -= c.links_[c.li_].length;
             ++c.li_;
         }
+        c.anchor_bytes();
         return c;
     }
 
@@ -182,6 +188,9 @@ class rope_cursor_t {
         // Precondition, enforced in debug builds (zero release cost; fuzz + sanitizer CI
         // catches a violation): the byte must lie inside this cursor's window.
         assert(off < size());
+        // A byte in the anchor's own link (every head byte of a frame whose head sits in its
+        // first link) is one load; only a byte past it walks the chain.
+        if (off < room_) return std::to_integer<std::uint8_t>(base_[off]);
         const auto [li, intra] = seek(off);
         return std::to_integer<std::uint8_t>(links_[li].bytes()[intra]);
     }
@@ -200,6 +209,12 @@ class rope_cursor_t {
         if (n == 0) return 0;
         std::uint64_t v = 0;
         unsigned shift = 0;
+        if (n <= room_ && off <= room_ - n) {
+            for (std::size_t k = 0; k < n; ++k, shift += 8u)
+                v |= static_cast<std::uint64_t>(std::to_integer<std::uint8_t>(base_[off + k]))
+                     << shift;
+            return v;
+        }
         std::size_t remaining = n;
         auto [li, intra] = seek(off);
         while (remaining > 0 && li < links_.size()) {
@@ -250,6 +265,10 @@ class rope_cursor_t {
         // feed calls this with n == 0 for an absent payload or trailer, at an offset
         // that is legitimately the end of the window.
         if (n == 0) return;
+        if (n <= room_ && off <= room_ - n) {
+            fn(std::span<const std::byte>(base_ + off, n));
+            return;
+        }
         std::size_t remaining = n;
         auto [li, intra] = seek(off);
         while (remaining > 0 && li < links_.size()) {
@@ -265,6 +284,19 @@ class rope_cursor_t {
     }
 
    private:
+    /** @brief Point @ref base_ and @ref room_ at the anchor's own link: the bytes the reads
+     *         above serve with no chain walk. */
+    void anchor_bytes() noexcept {
+        if (li_ < links_.size()) {
+            const std::span<const std::byte> b = links_[li_].bytes();
+            base_ = b.data() + intra_;
+            room_ = b.size() - intra_;
+        } else {
+            base_ = nullptr;
+            room_ = 0;
+        }
+    }
+
     // Window offset -> (link index, intra-link offset), walking FORWARD from this
     // cursor's own anchor. The reads that use it (header/trailer stitching) sit at
     // small offsets, so this is about one step; bulk payload goes through
@@ -290,6 +322,10 @@ class rope_cursor_t {
     std::size_t li_ = 0;     // link holding the cursor's first byte
     std::size_t intra_ = 0;  // offset of that byte within link li_
     std::size_t size_ = 0;   // bytes available from the anchor
+    // The anchor's first byte and the bytes from it to its link's end: what byte_at, load_le,
+    // for_each_span and region serve with no walk.
+    const std::byte* base_ = nullptr;
+    std::size_t room_ = 0;
     // Sticky window-truncation latch (#986). `mutable` because the reads that set it are
     // const and take the cursor by const&, which is exactly what lets a boundary holding
     // only a `const Cursor&` — parse_header — see its own feed's violation. Keeps the
