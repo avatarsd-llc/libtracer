@@ -16,9 +16,10 @@
 # unprivileged user namespaces. On the trusted route this job checks both are there and
 # FAILS, named, when they are not: that is broken infra, not a skip. The job runs on the
 # host itself, not in a container, because Docker's default seccomp profile denies the
-# user namespace. On the hosted fallback (CI_SELF_HOSTED=false; a fork PR runs no job at
-# all) there is no vcan module loaded and no one to load it, so the job says so and skips
-# the build and test.
+# user namespace. On the hosted route (CI_SELF_HOSTED=false; a fork PR runs no job at
+# all) the VM is the job's own and is discarded, so the job loads vcan and lifts the user
+# namespace block itself with the VM's sudo, then runs the same unprivileged test. If the
+# VM's kernel has no vcan module at all, the job says so and skips the build and test.
 name: can-vcan-e2e
 
 on:
@@ -56,6 +57,15 @@ jobs:
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
         run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      - name: Load vcan and allow user namespaces (hosted VM only)
+        # A GitHub-hosted VM is ours alone and discarded after the job, so here the job does
+        # what the self-hosted host does at boot: load `vcan` (from the kernel's extra
+        # modules when the image lacks it) and lift Ubuntu's AppArmor block on unprivileged
+        # user namespaces. The test itself still runs unprivileged, as on the host.
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo modprobe vcan 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe vcan; } || echo "::warning::vcan could not be loaded on this hosted VM ($(uname -r))"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: A private vcan0 can be made (host vcan module + user namespaces, no root)
         id: vcan
         run: |
@@ -65,7 +75,7 @@ jobs:
             echo "::error::this runner host cannot make a private vcan0: the host loads the vcan module at boot (modprobe vcan) and allows unprivileged user namespaces; this job never does either (#2348, #2523). Fix the host, this is not a test failure."
             exit 1
           else
-            echo "::notice::hosted fallback runner: no vcan module here, so the build and the vcan E2E test are skipped"
+            echo "::notice::hosted runner: vcan could not be loaded on this VM, so the build and the vcan E2E test are skipped"
           fi
       # Build parallelism (#1637): 2 on the self-hosted host (a host job, outside
       # runners-ci.slice, so it takes core-ci's floor), `nproc` on hosted runners.
