@@ -28,6 +28,11 @@
 
 #include "bench_common.hpp"
 
+#if defined(__linux__)
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 namespace {
 
 int g_failed = 0;
@@ -78,7 +83,48 @@ constexpr bool pow2(std::size_t n) { return n != 0 && (n & (n - 1)) == 0; }
 
 }  // namespace
 
+#if defined(__linux__)
+/**
+ * @brief A two-process latency is positive and sane (#3558 review): the child and this
+ *        process calibrate independently, the child stamps once told to go, and this process
+ *        ages the stamp. Per-process origins would read it off by the calibrations' offset
+ *        (about 120 ms either way, a negative one wrapping to ~1.8e19 ns).
+ */
+void expect_cross_process_stamp() {
+    int go[2], back[2];
+    if (pipe(go) != 0 || pipe(back) != 0) {
+        expect(false, "pipes for the cross-process stamp");
+        return;
+    }
+    const pid_t pid = fork();
+    if (pid == 0) {
+        (void)bench::wire_stamp();  // the child's own calibration
+        char c = 0;
+        std::uint64_t ts = 0;
+        if (read(go[0], &c, 1) == 1) ts = bench::wire_stamp();
+        const bool sent = write(back[1], &ts, sizeof(ts)) == static_cast<ssize_t>(sizeof(ts));
+        _exit(sent ? 0 : 1);
+    }
+    (void)bench::wire_stamp();  // this process's own calibration, concurrent with the child's
+    const char c = 1;
+    std::uint64_t ts = 0;
+    const bool ok = write(go[1], &c, 1) == 1 &&
+                    read(back[0], &ts, sizeof(ts)) == static_cast<ssize_t>(sizeof(ts));
+    const std::uint64_t age = bench::wire_ns(ts, bench::wire_stamp());
+    int status = 0;
+    waitpid(pid, &status, 0);
+    expect(ok && ts != 0, "the child sends its stamp");
+    expect(age > 0 && age < 50'000'000ULL,
+           "a stamp from another process ages to a positive figure under 50 ms");
+    std::printf("cross-process stamp aged %llu ns\n", static_cast<unsigned long long>(age));
+}
+#endif
+
 int main() {
+#if defined(__linux__)
+    // First, before this process has calibrated: the child must calibrate on its own.
+    expect_cross_process_stamp();
+#endif
     // --- The window calibrator: the batch is a function of the operation's cost. ----------
     // A 1 us operation needs 32 to fill a 20 us window (16 fall short by the window's own
     // definition). A stall can only make a batch look LONGER, so it can only pick a smaller

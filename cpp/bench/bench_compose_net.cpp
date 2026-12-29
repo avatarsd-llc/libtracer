@@ -128,7 +128,7 @@ int run_pub(int argc, char** argv) {
 
     // Paced groups: one 8-byte timestamp store per group, then one sendmsg.
     for (std::uint64_t i = 0; i < lat_groups; ++i) {
-        bench::compose::stamp(lat_recs[0], bench::now_ns());
+        bench::compose::stamp(lat_recs[0], bench::wire_stamp());
         t.send(std::span<const std::span<const std::byte>>(lat_iov));
         const auto until = bench::Clock::now() + std::chrono::nanoseconds(bench::compose::kPaceNs);
         while (bench::Clock::now() < until) {

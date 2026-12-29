@@ -9,13 +9,14 @@
  * each message's payload self-identifies its phase and carries a send timestamp,
  * so the subscriber needs no out-of-band coordination and tolerates UDP drops.
  *
- * payload = [ send_ts : 8 bytes LE CLOCK_MONOTONIC ns ][ phase : 1 byte ][ filler ]
+ * payload = [ send_ts : 8 bytes LE bench::wire_stamp() ][ phase : 1 byte ][ filler ]
  *   phase 0 = latency  (publisher paces these → no queueing; one-way latency)
  *   phase 1 = throughput (publisher blasts these; rate = count / span)
  *   phase 2 = EOF      (end of this size; subscriber prints the RESULT)
  *
- * CLOCK_MONOTONIC is system-wide on Linux, so one-way latency (recv_ts - send_ts)
- * is valid across the two processes on one machine.
+ * The stamp is the host's shared TSC (bench::wire_stamp), and the subscriber ages it with
+ * bench::wire_ns at its own calibrated rate, so one-way latency is valid across the two
+ * processes on one machine; a stamp later than its receipt refuses the run.
  */
 #pragma once
 
@@ -116,7 +117,7 @@ enum Phase : std::uint8_t { kLatency = 0, kThroughput = 1, kEof = 2 };
 /** @brief Fill `out` (size S) with a fresh message of the given phase. */
 inline void make_payload(std::vector<std::uint8_t>& out, std::size_t S, Phase phase) {
     out.assign(S, 0xAB);
-    const std::uint64_t ts = now_ns();
+    const std::uint64_t ts = wire_stamp();
     for (int i = 0; i < 8; ++i) out[static_cast<std::size_t>(i)] = (ts >> (8 * i)) & 0xFF;
     out[8] = static_cast<std::uint8_t>(phase);
 }
@@ -152,6 +153,7 @@ struct SubState {
     void on_payload(std::span<const std::byte> p) {
         if (p.size() < 9) return;
         const std::uint64_t now = now_ns();
+        const std::uint64_t wire_now = wire_stamp();
         const std::uint64_t ts = read_ts(p);
         const auto phase = static_cast<Phase>(std::to_integer<std::uint8_t>(p[8]));
         if (phase == kEof) {
@@ -173,8 +175,8 @@ struct SubState {
         }
         cur_size = p.size();
         if (phase == kLatency) {
-            lat.add(now - ts);  // one-way
-        } else {                // throughput
+            lat.add(wire_ns(ts, wire_now));  // one-way
+        } else {                             // throughput
             if (thru_count == 0) thru_first = now;
             thru_last = now;
             ++thru_count;

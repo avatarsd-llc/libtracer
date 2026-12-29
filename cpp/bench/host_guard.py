@@ -478,7 +478,7 @@ def timer_line(text: str) -> str:
     process that printed TIMER but no TIMER_EXIT failed the exit re-check or crashed; a
     refused process prints neither and exits non-zero, which the gate reads as
     INCONCLUSIVE. Returns e.g. `timer tsc reference rate 2600.000..2600.001 MHz · window spread <= 40 ppm ·
-    cross-CPU check ok on up to 4 CPU(s) · exit re-check ok in 3/3 process(es), drift <= 2
+    cross-CPU check ok on up to 4 CPUs · exit re-check ok in 3/3 process(es), drift <= 2
     ppm`, or `timer not verified (no TIMER line)` for a steady_clock target or a binary that
     predates the line.
     """
@@ -496,9 +496,11 @@ def timer_line(text: str) -> str:
     if not cal:
         return "timer not verified (no TIMER line)"
     mhz = [c[0] for c in cal]
+    cpus = max(c[2] for c in cal)
+    sync = (f"cross-CPU check ok on up to {cpus} CPUs" if cpus > 1
+            else "cross-CPU check not needed (one CPU each)")
     head = (f"timer tsc reference rate {min(mhz):.3f}..{max(mhz):.3f} MHz · window spread <= "
-            f"{max(c[1] for c in cal):.0f} ppm · cross-CPU check ok on up to "
-            f"{max(c[2] for c in cal)} CPU(s)")
+            f"{max(c[1] for c in cal):.0f} ppm · {sync}")
     drift = f", drift <= {max(abs(e[1]) for e in ends):.0f} ppm" if ends else ""
     state = "ok" if len(ends) >= len(cal) else "MISSING"
     return f"{head} · exit re-check {state} in {len(ends)}/{len(cal)} process(es){drift}"

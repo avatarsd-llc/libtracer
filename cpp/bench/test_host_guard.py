@@ -381,7 +381,7 @@ class Stamping(unittest.TestCase):
                 "TIMER\ttsc\t2599.999\t120\t4\nTIMER_EXIT\t2599.998\t-2\n")
         self.assertEqual(hg.timer_line(text),
                          "timer tsc reference rate 2599.999..2600.001 MHz · window spread <= 120 ppm · "
-                         "cross-CPU check ok on up to 4 CPU(s) · exit re-check ok in 2/2 "
+                         "cross-CPU check ok on up to 4 CPUs · exit re-check ok in 2/2 "
                          "process(es), drift <= 2 ppm")
 
     def test_timer_line_names_a_missing_exit_recheck(self):

@@ -2225,7 +2225,8 @@ int run_default_sweep(const char* argv0, const family_set_t* only = nullptr) {
         if (rc != 0) {
             std::fprintf(stderr, "error: family '%.*s' failed (status %d)\n",
                          static_cast<int>(f->name.size()), f->name.data(), rc);
-            return 1;
+            // A refused timer keeps its own code, so the gate names the refusal.
+            return rc == bench::kClockRefusedExit ? rc : 1;
         }
     }
     return 0;

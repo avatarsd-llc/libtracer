@@ -143,8 +143,8 @@ EXIT_INCONCLUSIVE = 3
 # every timed execution, summarized under the verdict by `host_guard.timer_line`.
 TIMER_LINES: list[str] = []
 # The exit code of a bench whose TSC failed verification (`kClockRefusedExit`): it printed
-# `BENCH_CLOCK_REFUSED` and no figure, so the verdict is INCONCLUSIVE like any non-zero exit.
-EXIT_CLOCK_REFUSED = 4
+# `BENCH_CLOCK_REFUSED`, so the verdict is INCONCLUSIVE like any non-zero exit.
+EXIT_CLOCK_REFUSED = bc.EXIT_CLOCK_REFUSED
 
 
 def timed_run(argv: list[str], timeout: float, score_pressure: bool = True,
@@ -154,7 +154,13 @@ def timed_run(argv: list[str], timeout: float, score_pressure: bool = True,
     @p cpus is the pin; None = `CPUS` (`BENCH_CPU`, or unpinned when that is unset)."""
     m = LEDGER.add(bc.measure(argv, cpus=CPUS if cpus is None else cpus, timeout=timeout,
                               log=print, score_pressure=score_pressure))
-    TIMER_LINES.extend(ln for ln in m.stdout.splitlines() if ln.startswith("TIMER"))
+    timer = [ln for ln in m.stdout.splitlines() if ln.startswith("TIMER")]
+    TIMER_LINES.extend(timer)
+    calibrated = sum(ln.startswith("TIMER\t") for ln in timer)
+    if m.returncode == 0 and calibrated > sum(ln.startswith("TIMER_EXIT\t") for ln in timer):
+        name = pathlib.Path(argv[0]).name
+        BENCH_ERRORS.append(f"{name} printed no TIMER_EXIT (its exit re-check did not report)")
+        print(f"perf_gate: {name} printed no TIMER_EXIT — the verdict will be INCONCLUSIVE")
     if m.returncode != 0:
         name = pathlib.Path(argv[0]).name + "".join(f" {a}" for a in argv[1:])
         refusal = [ln for ln in m.stderr.splitlines() if "BENCH_CLOCK_REFUSED" in ln]

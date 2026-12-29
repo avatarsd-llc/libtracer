@@ -1603,6 +1603,19 @@ class NonZeroBenchExitIsInconclusive(unittest.TestCase):
             self.assertNotIn("PERF: PASS", out.getvalue())
             self.assertIn("refused its timer", out.getvalue())
 
+    def test_a_calibrated_run_without_its_exit_recheck_is_inconclusive(self):
+        """A process that printed TIMER and exited 0 without TIMER_EXIT is not trusted."""
+        errors: list[str] = []
+        fake = pg.bc.Measurement(["./b"], "TIMER\ttsc\t2600.000\t40\t1\nRESULT\tx\n", "", 0, [])
+        with unittest.mock.patch.object(pg.bc, "measure", lambda *a, **k: fake), \
+                unittest.mock.patch.object(pg, "LEDGER", unittest.mock.Mock(add=lambda m: m)), \
+                unittest.mock.patch.object(pg, "BENCH_ERRORS", errors), \
+                unittest.mock.patch.object(pg, "TIMER_LINES", []), \
+                contextlib.redirect_stdout(io.StringIO()):
+            pg.timed(["./b"], timeout=1)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("printed no TIMER_EXIT", errors[0])
+
     def test_the_timer_lines_of_every_execution_reach_the_summary(self):
         """Each timed execution's TIMER/TIMER_EXIT lines are kept for the verdict's summary."""
         lines: list[str] = []

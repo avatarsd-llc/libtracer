@@ -35,8 +35,14 @@
 
 namespace bench {
 
-/** @brief The pacing and deadline clock of the untimed benches; no timed figure reads it. */
+/**
+ * @brief The pacing and deadline clock. No gated figure reads it; a few ungated benches
+ *        (reply dispatch, the TCP baselines) still time on it directly.
+ */
 using Clock = std::chrono::steady_clock;
+
+/** @brief Exit code of a bench whose TSC failed verification (perf_gate: INCONCLUSIVE). */
+inline constexpr int kClockRefusedExit = 4;
 
 #if defined(__x86_64__) && defined(__linux__)
 /**
@@ -62,13 +68,11 @@ using Clock = std::chrono::steady_clock;
  * - **Still constant at exit:** the rate over the whole process lifetime agrees with the
  *   calibrated one within @ref kTscSpread, so a run whose TSC drifted is thrown away
  *   instead of reported.
- * - **Monotonic:** consecutive reads on one CPU never go backwards (checked during
+ * - **Monotonic:** consecutive reads by the calibrating thread never go backwards (checked during
  *   calibration).
  * @{
  */
 
-/** @brief Exit code of a bench whose TSC failed verification (perf_gate: INCONCLUSIVE). */
-inline constexpr int kClockRefusedExit = 4;
 /** @brief Calibration windows the rate is measured over. */
 inline constexpr int kTscWindows = 3;
 /** @brief Length of one calibration window, in ns of `CLOCK_MONOTONIC_RAW`. */
@@ -149,11 +153,11 @@ inline void check_tsc_sync(int from, int to) {
     // The token carries the sender's stamp shifted left one bit; the low bit says whose turn.
     std::atomic<std::uint64_t> box{0};
     std::atomic<bool> behind{false};
-    const auto pin = [](int cpu) {
+    const auto pin = [&](int cpu) {
         cpu_set_t one;
         CPU_ZERO(&one);
         CPU_SET(cpu, &one);
-        sched_setaffinity(0, sizeof(one), &one);
+        if (sched_setaffinity(0, sizeof(one), &one) != 0) behind.store(true);
     };
     std::thread peer([&] {
         pin(to);
@@ -174,7 +178,10 @@ inline void check_tsc_sync(int from, int to) {
         if (tsc() < (v >> 1)) behind.store(true, std::memory_order_relaxed);
     }
     peer.join();
-    if (behind.load()) refuse_clock("the TSC is not synchronised across CPUs (cpu, cpu)", from, to);
+    if (behind.load())
+        refuse_clock(
+            "the TSC is not synchronised across CPUs, or a CPU could not be pinned (cpu, cpu)",
+            from, to);
 }
 
 /** @brief The calibrated conversion: ns = (ticks - origin) / rate. */
@@ -257,6 +264,31 @@ struct tsc_scale_t {
 
 }  // namespace detail
 
+/**
+ * @brief A stamp another process on this host can age: the raw TSC, which the machine
+ *        shares, rather than @ref now_ns, whose origin is this process's own calibration.
+ *
+ * A two-process latency (publisher stamps, subscriber ages) uses this pair and never
+ * subtracts two @ref now_ns readings taken in different processes.
+ */
+[[nodiscard]] inline std::uint64_t wire_stamp() {
+    (void)detail::tsc_scale();  // calibrated (and so verified) before the first stamp
+    return detail::tsc();
+}
+
+/**
+ * @brief Nanoseconds from @p sent (a @ref wire_stamp, possibly another process's) to @p recv
+ *        (this process's), at this process's calibrated rate. A stamp later than its receipt
+ *        means the two processes' CPUs do not share one TSC, and the bench refuses.
+ */
+[[nodiscard]] inline std::uint64_t wire_ns(std::uint64_t sent, std::uint64_t recv) {
+    if (recv < sent)
+        detail::refuse_clock("a cross-process stamp is later than its receipt (sent, received)",
+                             static_cast<double>(sent), static_cast<double>(recv));
+    return static_cast<std::uint64_t>(static_cast<double>(recv - sent) *
+                                      detail::tsc_scale().ns_per_tick);
+}
+
 /** @brief Nanoseconds on the verified TSC, from an arbitrary origin. */
 [[nodiscard]] inline std::uint64_t now_ns() {
     const detail::tsc_scale_t& s = detail::tsc_scale();
@@ -270,6 +302,12 @@ struct tsc_scale_t {
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch())
             .count());
+}
+/** @brief A cross-process stamp: `steady_clock` is system-wide on this target. */
+[[nodiscard]] inline std::uint64_t wire_stamp() { return now_ns(); }
+/** @brief Nanoseconds from @p sent to @p recv, clamped at zero. */
+[[nodiscard]] inline std::uint64_t wire_ns(std::uint64_t sent, std::uint64_t recv) {
+    return recv > sent ? recv - sent : 0;
 }
 #endif
 
