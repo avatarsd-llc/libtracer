@@ -27,7 +27,10 @@
 #include <vector>
 
 #if defined(__linux__)
+#include <linux/perf_event.h>
 #include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 #if defined(__x86_64__)
 #include <x86intrin.h>
@@ -318,6 +321,160 @@ struct tsc_scale_t {
     return recv > sent ? recv - sent : 0;
 }
 #endif
+
+/**
+ * @name The deciding instrument: user-mode instructions and core cycles per operation (#3559)
+ *
+ * The gates decide on **instructions per operation** (`instructions:u`), because a count does
+ * not move with the core clock: the bench host's cores run anywhere from 1.2 to 4.12 GHz, so a
+ * time A/B carries frequency noise that is not the code's. Core cycles (`cycles:u`) and the
+ * nanoseconds of @ref now_ns are recorded beside it and never decide. TSC ticks are neither:
+ * the TSC counts at a fixed reference rate whatever the core clock does.
+ *
+ * Two hardware events, opened once per process when it starts (`perf_event_open`, user mode
+ * only, so `perf_event_paranoid` 2 allows them), count the whole process: `inherit` folds in
+ * every thread the process starts after that, so a multi-threaded row's workers are counted
+ * as well as its main thread. Both events are pinned, so they are never multiplexed: an event
+ * the PMU cannot hold reads nothing, and the figure is then reported unavailable rather than
+ * as a partial count. A host that refuses the events (no virtual PMU, or a higher
+ * `perf_event_paranoid`) has every figure unavailable, and the gate is INCONCLUSIVE there; it
+ * never falls back to time.
+ *
+ * Every row that publishes a time also publishes a `RESULT_PMU` line (@ref emit_pmu) with the
+ * counts over the same work, divided by the operations that work held:
+ *
+ * - a batch row (@ref time_batches): the timed windows it kept, per operation (scope `window`);
+ * - a quantized row (@ref Latency): the sample loop, from @ref Latency::reserve to
+ *   @ref Latency::summarize, per sample (scope `sample`): each sample's operation plus the
+ *   loop's two timer reads and its sample store, the same code on both arms of a comparison;
+ * - a row whose samples are taken on worker threads: an explicit @ref pmu_span_t over the
+ *   workers' phase, per operation (scope `threads`).
+ * @{
+ */
+
+/** @brief The process's user-mode instructions and cycles so far. */
+struct pmu_count_t {
+    std::uint64_t instr = 0;  /**< @brief `instructions:u`. */
+    std::uint64_t cycles = 0; /**< @brief `cycles:u`: core cycles, not TSC ticks. */
+    bool ok = false;          /**< @brief Both events opened and read. */
+};
+
+/** @brief Counts over some work, divided by its operations. */
+struct pmu_per_op_t {
+    double instr = 0;            /**< @brief Instructions per operation. */
+    double cycles = 0;           /**< @brief Core cycles per operation. */
+    const char* scope = nullptr; /**< @brief What was counted; null: nothing was. */
+    bool ok = false;             /**< @brief The counters were available for all of it. */
+};
+
+namespace detail {
+
+/** @brief One process-wide user-mode hardware event; -1 when the host refuses it. */
+[[nodiscard]] inline int open_pmu_event(std::uint64_t config) {
+#if defined(__linux__) && defined(__NR_perf_event_open)
+    perf_event_attr attr{};
+    attr.type = PERF_TYPE_HARDWARE;
+    attr.size = sizeof(attr);
+    attr.config = config;
+    attr.inherit = 1;  // threads started later count into this event
+    attr.pinned = 1;   // never multiplexed: an event the PMU cannot hold reads nothing
+    attr.exclude_kernel = 1;
+    attr.exclude_hv = 1;
+    return static_cast<int>(syscall(__NR_perf_event_open, &attr, 0, -1, -1, PERF_FLAG_FD_CLOEXEC));
+#else
+    (void)config;
+    return -1;
+#endif
+}
+
+/** @brief The two events, opened on first use. */
+struct pmu_fds_t {
+#if defined(__linux__)
+    int instr = open_pmu_event(PERF_COUNT_HW_INSTRUCTIONS); /**< @brief `instructions:u`. */
+    int cycles = open_pmu_event(PERF_COUNT_HW_CPU_CYCLES);  /**< @brief `cycles:u`. */
+#else
+    int instr = -1;  /**< @brief No counter off Linux. */
+    int cycles = -1; /**< @brief No counter off Linux. */
+#endif
+};
+
+/** @brief The process's events. */
+[[nodiscard]] inline const pmu_fds_t& pmu_fds() {
+    static const pmu_fds_t f;
+    return f;
+}
+
+/** @brief Opens the events before `main`, so every thread a bench starts is counted. */
+inline const bool kPmuOpenedAtStart = (static_cast<void>(pmu_fds()), true);
+
+/** @brief One event's count; clears @p ok when it cannot be read. */
+[[nodiscard]] inline std::uint64_t read_pmu(int fd, bool& ok) {
+    std::uint64_t v = 0;
+#if defined(__linux__)
+    if (fd < 0 || read(fd, &v, sizeof(v)) != static_cast<long>(sizeof(v))) ok = false;
+#else
+    (void)fd;
+    ok = false;
+#endif
+    return v;
+}
+
+}  // namespace detail
+
+/** @brief Read both counters now. */
+[[nodiscard]] inline pmu_count_t pmu_read() {
+    const detail::pmu_fds_t& f = detail::pmu_fds();
+    pmu_count_t c;
+    c.ok = true;
+    c.instr = detail::read_pmu(f.instr, c.ok);
+    c.cycles = detail::read_pmu(f.cycles, c.ok);
+    return c;
+}
+
+/** @brief The counts between two reads, divided by @p ops, under @p scope. */
+[[nodiscard]] inline pmu_per_op_t pmu_per_op(const pmu_count_t& a, const pmu_count_t& b,
+                                             std::size_t ops, const char* scope) {
+    pmu_per_op_t p;
+    p.scope = scope;
+    p.ok = a.ok && b.ok && ops > 0;
+    if (p.ok) {
+        p.instr = static_cast<double>(b.instr - a.instr) / static_cast<double>(ops);
+        p.cycles = static_cast<double>(b.cycles - a.cycles) / static_cast<double>(ops);
+    }
+    return p;
+}
+
+/** @brief Counts from construction to @ref per_op: a row's own span (scope `threads`). */
+struct pmu_span_t {
+    pmu_count_t start = pmu_read(); /**< @brief The counters when the span began. */
+
+    /** @brief The counts since @ref start, per operation of the @p ops the span held. */
+    [[nodiscard]] pmu_per_op_t per_op(std::size_t ops, const char* scope = "threads") const {
+        return pmu_per_op(start, pmu_read(), ops, scope);
+    }
+};
+
+/**
+ * @brief Print a row's counts as one `RESULT_PMU` line; nothing when @p p counted nothing.
+ *
+ *     RESULT_PMU sys mode size fan ep instr_per_op cycles_per_op scope
+ *
+ * Keyed by the same tuple as the row it follows. `scope` is `window`, `sample` or `threads`
+ * (see the group above), or `unavailable` with both figures `-1` when the counters were not.
+ * Nine fields, and its own tag, so no 12-column RESULT parser reads it.
+ */
+inline void emit_pmu(const char* system, const char* mode, std::size_t size_bytes,
+                     std::size_t fanout, std::size_t endpoints, const pmu_per_op_t& p) {
+    if (p.scope == nullptr) return;
+    if (p.ok)
+        std::printf("RESULT_PMU\t%s\t%s\t%zu\t%zu\t%zu\t%.3f\t%.3f\t%s\n", system, mode, size_bytes,
+                    fanout, endpoints, p.instr, p.cycles, p.scope);
+    else
+        std::printf("RESULT_PMU\t%s\t%s\t%zu\t%zu\t%zu\t-1\t-1\tunavailable\n", system, mode,
+                    size_bytes, fanout, endpoints);
+    std::fflush(stdout);
+}
+/** @} */
 
 /**
  * @brief Make the compiler treat @p value as read, and every store before it as needed (#1805).
@@ -804,6 +961,9 @@ class Latency {
         samples_.reserve(had + n);
         samples_.resize(had + n);
         samples_.resize(had);
+        // The sample loop starts here (#3559): its counts run to summarize(), per sample.
+        pmu_start_ = pmu_read();
+        counting_ = true;
     }
 
     /** @brief Absorb another collector's samples — for pooling per-thread collectors.
@@ -832,10 +992,14 @@ class Latency {
         std::uint64_t max = 0; /**< The single worst sample; p999 degenerates to this at n<=1000. */
         std::size_t n = 0;     /**< Samples behind the figures above. */
         bool tail_ok = false;  /**< `n >= kTailSampleFloor` — is the p999 worth reporting? */
+        pmu_per_op_t pmu;      /**< Counts per sample of the loop (scope `sample`, #3559). */
     };
 
     [[nodiscard]] Summary summarize() {
         if (samples_.empty()) return {};
+        const pmu_per_op_t pmu = counting_
+                                     ? pmu_per_op(pmu_start_, pmu_read(), samples_.size(), "sample")
+                                     : pmu_per_op_t{};
         std::sort(samples_.begin(), samples_.end());
         const std::size_t n = samples_.size();
         const auto at = [&](double p) {
@@ -843,13 +1007,16 @@ class Latency {
         };
         const std::uint64_t sum =
             std::accumulate(samples_.begin(), samples_.end(), std::uint64_t{0});
-        return {at(0.50), at(0.99), sum / n, at(0.999), samples_[n - 1], n, n >= kTailSampleFloor};
+        return {at(0.50), at(0.99), sum / n, at(0.999), samples_[n - 1], n, n >= kTailSampleFloor,
+                pmu};
     }
 
     [[nodiscard]] std::size_t size() const { return samples_.size(); }
 
    private:
     std::vector<std::uint64_t> samples_;
+    pmu_count_t pmu_start_;  // the counters at the last reserve()
+    bool counting_ = false;  // reserve() has started a count
 };
 
 /** @brief Upper bound on a deadline loop's reservation: 32 MiB of samples. */
@@ -909,6 +1076,7 @@ struct batch_timing_t {
     std::size_t samples = 0;         /**< @brief Timed windows behind the figures. */
     std::uint64_t min_window_ns = 0; /**< @brief Shortest timed window (>= the floor). */
     std::size_t recalibrations = 0;  /**< @brief Times a short window doubled the batch. */
+    pmu_per_op_t pmu;                /**< @brief Counts over the kept windows (scope `window`). */
 };
 
 /**
@@ -978,11 +1146,14 @@ template <typename Op>
     std::size_t ops = 0;
     std::uint64_t total = 0;
     std::size_t recalibrations = 0;
+    pmu_count_t counted{0, 0, true};  // the kept windows' counts, read outside the timer reads
     std::uint64_t t0 = now_ns();
     while (ps.size() < kMinBatchSamples || (total < budget_ns && ops < max_ops)) {
+        const pmu_count_t c0 = pmu_read();
         const std::uint64_t a = now_ns();
         window();
         const std::uint64_t w = now_ns() - a;
+        const pmu_count_t c1 = pmu_read();
         if (w < kMinBatchWindowNs) {
             // The calibration was misled — one stall inside a short calibration window makes
             // a small batch look long enough. Re-calibrate upward and start the samples over,
@@ -995,12 +1166,15 @@ template <typename Op>
             min_window = std::numeric_limits<std::uint64_t>::max();
             ops = 0;
             total = 0;
+            counted = {0, 0, true};
             t0 = now_ns();
             continue;
         }
         min_window = std::min(min_window, w);
         ps.push_back(per_op_ps(w, batch));
         ops += batch;
+        counted = {counted.instr + (c1.instr - c0.instr), counted.cycles + (c1.cycles - c0.cycles),
+                   counted.ok && c0.ok && c1.ok};
         total = now_ns() - t0;
     }
 
@@ -1010,6 +1184,7 @@ template <typename Op>
     t.samples = ps.size();
     t.min_window_ns = min_window;
     t.ops_per_s = total > 0 ? static_cast<double>(ops) * 1e9 / static_cast<double>(total) : 0.0;
+    t.pmu = pmu_per_op({0, 0, true}, counted, ops, "window");
     t.mean_ps = std::accumulate(ps.begin(), ps.end(), 0.0) / static_cast<double>(ps.size());
     // Same order statistic as Latency::summarize (index floor(0.5 * n)), so a batch row's p50
     // keeps the convention its history was recorded under.
@@ -1043,11 +1218,16 @@ template <typename Stage, typename Op>
         for (std::size_t i = 0; i < batch; ++i) op();
         if (now_ns() - a >= kBatchWindowTargetNs) break;
     }
+    pmu_count_t c0;
+    pmu_count_t c1;
     const auto window = [&] {
         stage(batch);
+        c0 = pmu_read();
         const std::uint64_t a = now_ns();
         for (std::size_t i = 0; i < batch; ++i) op();
-        return now_ns() - a;
+        const std::uint64_t w = now_ns() - a;
+        c1 = pmu_read();
+        return w;
     };
     const std::size_t want =
         std::max(kMinBatchSamples, std::min(samples_for_budget(window, budget_ns),
@@ -1059,6 +1239,7 @@ template <typename Stage, typename Op>
     std::size_t ops = 0;
     std::uint64_t timed = 0;
     std::size_t recalibrations = 0;
+    pmu_count_t counted{0, 0, true};  // the kept windows' counts, as time_batches keeps them
     std::uint64_t t0 = now_ns();
     while (ps.size() < kMinBatchSamples || (now_ns() - t0 < budget_ns && ops < max_ops)) {
         const std::uint64_t w = window();
@@ -1070,6 +1251,7 @@ template <typename Stage, typename Op>
             min_window = std::numeric_limits<std::uint64_t>::max();
             ops = 0;
             timed = 0;
+            counted = {0, 0, true};
             t0 = now_ns();
             continue;
         }
@@ -1077,6 +1259,8 @@ template <typename Stage, typename Op>
         ps.push_back(per_op_ps(w, batch));
         ops += batch;
         timed += w;
+        counted = {counted.instr + (c1.instr - c0.instr), counted.cycles + (c1.cycles - c0.cycles),
+                   counted.ok && c0.ok && c1.ok};
     }
 
     batch_timing_t t;
@@ -1085,6 +1269,7 @@ template <typename Stage, typename Op>
     t.samples = ps.size();
     t.min_window_ns = min_window;
     t.ops_per_s = timed > 0 ? static_cast<double>(ops) * 1e9 / static_cast<double>(timed) : 0.0;
+    t.pmu = pmu_per_op({0, 0, true}, counted, ops, "window");
     t.mean_ps = std::accumulate(ps.begin(), ps.end(), 0.0) / static_cast<double>(ps.size());
     std::sort(ps.begin(), ps.end());
     t.p50_ps = ps[std::min(ps.size() - 1, ps.size() / 2)];  // Latency::summarize's convention
@@ -1209,6 +1394,7 @@ inline void emit(const char* system, const char* mode, std::size_t size_bytes, s
                 static_cast<unsigned long long>(lat.p50), static_cast<unsigned long long>(lat.p99),
                 static_cast<unsigned long long>(lat.mean));
     std::fflush(stdout);
+    emit_pmu(system, mode, size_bytes, fanout, endpoints, lat.pmu);
 }
 
 /**
@@ -1232,6 +1418,7 @@ inline void emit_batch(const char* system, const char* mode, std::size_t size_by
         mode, size_bytes, fanout, endpoints, t.batch, t.samples,
         static_cast<unsigned long long>(t.min_window_ns), t.recalibrations);
     std::fflush(stdout);
+    emit_pmu(system, mode, size_bytes, fanout, endpoints, t.pmu);
 }
 
 /**
