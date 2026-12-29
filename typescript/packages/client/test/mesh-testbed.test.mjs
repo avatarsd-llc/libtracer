@@ -399,8 +399,8 @@ test('mesh testbed: form a cyclic multi-node mesh in band, then route across it'
     await arrival(fromB, FROM_B);
     assert.equal(has(fromC, FROM_B), false, "c's handler never sees b's value");
 
-    // A local unsubscribe stops only its own handler: b's subscription keeps delivering.
-    unsubC();
+    // An unsubscribe stops only its own subscription: b's keeps delivering.
+    await unsubC();
     const before = fromC.length;
     await cli.c.write(['sensor', 'temp'], encodeValue(le32(SEEDED_TEMP)));
     await cli.b.write(['sensor', 'temp'], encodeValue(le32(SEEDED_TEMP)));

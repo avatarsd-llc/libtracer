@@ -25,6 +25,7 @@ import {
   encodeFwd,
   FWD_OP,
   FWD_KIND,
+  entryLevel,
 } from '../dist/index.js';
 
 /** @brief An in-memory ClientTransport: records sent frames, lets a test inject inbound ones. */
@@ -68,6 +69,28 @@ function resultReply(payload) {
     kind: FWD_KIND.RESULT,
     payload,
   });
+}
+
+/** @brief A source-routed FWD{REPLY, ERROR} carrying STATUS{ ERROR{ VALUE u16 code } }. */
+function errorReply(code) {
+  const node = (type, payload, children = []) => ({
+    type,
+    opt: { pl: children.length > 0, ts: false, cr: false, ll: false, cw: false, tf: false },
+    payload,
+    children,
+    trailer: null,
+  });
+  const status = encode(
+    node(TYPE.STATUS, new Uint8Array(0), [
+      node(TYPE.ERROR, new Uint8Array(0), [node(TYPE.VALUE, Uint8Array.of(code & 0xff, code >> 8))]),
+    ]),
+  );
+  return encodeFwd({ op: FWD_OP.REPLY, dst: ['client'], src: ['sensor', 'temp'], kind: FWD_KIND.ERROR, payload: status });
+}
+
+/** @brief The guarded clear `unsubscribe()` sends: the empty STATUS to the entry's own level. */
+function guardedClear(entry, src = ['client', 'q1'], dst = ['sensor', 'temp']) {
+  return encodeFwd({ op: FWD_OP.WRITE, dst, field: [entryLevel(entry)], src, payload: Uint8Array.of(TYPE.STATUS, 0, 0, 0) });
 }
 
 /**
@@ -186,7 +209,7 @@ test('subscribe emits a FWD{WRITE} to :subscribers[] and delivers injected VALUE
   );
 
   // Ack the subscribe-write with the entry it installed: subscribe() resolves with that
-  // identity and its local unsubscribe.
+  // identity and the unsubscribe that clears it.
   t.inject(resultReply(entryValue(0, 7)));
   const { entry, unsubscribe } = await subP;
   assert.deepEqual(entry, { slot: 0, generation: 7 });
@@ -198,10 +221,48 @@ test('subscribe emits a FWD{WRITE} to :subscribers[] and delivers injected VALUE
   assert.equal(got[0].type, TYPE.VALUE);
   assert.ok(sameBytes(got[0].value, new Uint8Array([0xde, 0xad])));
 
-  // unsubscribe() detaches locally: further deliveries do not fire the handler.
-  unsubscribe();
+  // unsubscribe() writes the guarded clear: the empty STATUS to :subscribers[0] carrying
+  // generation 7. The handler stays attached until the producer replies.
+  const unsubP = unsubscribe();
+  assert.equal(t.sent.length, 2);
+  assert.ok(
+    sameBytes(t.sent[1], guardedClear(entry)),
+    `sent ${Buffer.from(t.sent[1]).toString('hex')} != ${Buffer.from(guardedClear(entry)).toString('hex')}`,
+  );
+  t.inject(delivery(new Uint8Array([0xca, 0xfe])));
+  assert.equal(got.length, 2, 'a delivery before the reply still fires');
+  t.inject(resultReply());
+  await unsubP;
   t.inject(delivery(new Uint8Array([0xbe, 0xef])));
-  assert.equal(got.length, 1);
+  assert.equal(got.length, 2, 'detached once the clear was answered');
+});
+
+test('a stale unsubscribe rejects with the NOT_FOUND the producer answers', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const got = [];
+  const p = client.subscribe('/sensor/temp', (value) => got.push(value[0]));
+  t.inject(resultReply(entryValue(0, 3)));
+  const { entry, unsubscribe } = await p;
+  // The entry is gone (or its slot holds another): the producer clears nothing and says so.
+  const unsubP = unsubscribe();
+  assert.ok(sameBytes(t.sent[1], guardedClear(entry)), 'the clear names generation 3 only');
+  t.inject(errorReply(0x0020)); // tr::path::not_found
+  await assert.rejects(unsubP, (err) => err.name === 'FwdError' && err.codeName === 'NOT_FOUND');
+  t.inject(delivery(new Uint8Array([0x09])));
+  assert.deepEqual(got, [], 'the handler is detached all the same');
+});
+
+test('an unsubscribe with no reply keeps its handler attached', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t, { requestTimeoutMs: 20 });
+  const got = [];
+  const p = client.subscribe('/sensor/temp', (value) => got.push(value[0]));
+  t.inject(resultReply(entryValue(0, 1)));
+  const { unsubscribe } = await p;
+  await assert.rejects(unsubscribe(), /timed out/);
+  t.inject(delivery(new Uint8Array([0x0a])));
+  assert.deepEqual(got, [0x0a], 'the entry may still be live, so its deliveries still arrive');
 });
 
 test('a subscribe whose RESULT carries no entry identity rejects and detaches its handler', async () => {
@@ -252,8 +313,11 @@ test('two subscriptions to two producers: each handler gets only its own deliver
   assert.deepEqual(temp, [0x01], 'the temp handler saw only temp');
   assert.deepEqual(hum, [0x02], 'the hum handler saw only hum');
 
-  // A local unsubscribe stops only its own handler.
-  unsubTemp();
+  // An unsubscribe stops only its own handler.
+  const unsubP = unsubTemp();
+  assert.ok(sameBytes(t.sent[2], guardedClear(tempEntry, ['client', 'q1'])), 'it clears the temp entry');
+  t.inject(resultReply());
+  await unsubP;
   t.inject(delivery(new Uint8Array([0x03]), ['client', 'sub1'], ['sensor', 'temp']));
   t.inject(delivery(new Uint8Array([0x04]), ['client', 'sub2'], ['sensor', 'hum']));
   assert.deepEqual(temp, [0x01], 'the detached handler stays silent');
