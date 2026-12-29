@@ -281,7 +281,9 @@ terminus: **`wire::decode_into(span, tr::mem::block_source_t&) → tlv_arena_t`*
 (public header `tlv_arena.hpp`). It parses the same frames with the same
 validation — bounds, reserved bits, type `0x00`, the bound-path (`0x14`/`0x15`) body shape, trailer
 CRC, trailing bytes ⇒ `FRAME_INVALID` — but the result is a **flat, pre-order array of `arena_tlv_t`
-span-nodes**: `{type, opt, wire (trailer-excluded), body, end}`.
+span-nodes**: a header pointer, the body length, `end`, the type, the raw `opt` byte and
+the header length, read back as `type`, `opt()`, `wire()` (trailer-excluded), `body()` and `end`
+(16 B on ILP32, 24 B on LP64).
 Every span borrows the input frame; every node is drawn from the injected
 `block_source_t`.
 
@@ -329,7 +331,7 @@ Exhaustion answers `TLV_NESTING_TOO_DEEP`, never `std::bad_alloc` — which on a
   point into the decode input. Freeing or reusing that buffer while the tree is
   live is a dangling read; a `view_t` — and thus its segment — is what keeps the
   bytes alive.
-- **Storing an arena span.** `arena_tlv_t::wire` and `::body` point into an inbound
+- **Storing an arena span.** `arena_tlv_t::wire()` and `::body()` point into an inbound
   frame that the transport recycles. An implementation that stores one instead of
   copying it once to an owner reads another peer's later frame.
 - **Copying `wire` without clearing the trailer bits.** `wire` excludes the trailer

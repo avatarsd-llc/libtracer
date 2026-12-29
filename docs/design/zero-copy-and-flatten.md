@@ -142,11 +142,10 @@ structure-only scratch, drawn on every branch write regardless of link count. Un
 4 KiB stack array on the deepest thread, the WS receive task; it now draws from the graph's
 table source and is given back when the write returns.
 
-`sizeof(arena_tlv_t)` is **48 bytes on an LP64 host** (compiled against
-`cpp/core/include/libtracer/core/tlv_arena.hpp:arena_tlv_t`; the two `std::span` members dominate at 16
-bytes
-each), so a tree's draw grows with its node count. On a 32-bit target both spans halve and the node
-is correspondingly smaller; that figure has not been compiled here and is not asserted.
+`sizeof(arena_tlv_t)` is **24 bytes on an LP64 host and 16 bytes on ILP32**, asserted at compile
+time beside `cpp/core/include/libtracer/core/tlv_arena.hpp:arena_tlv_t`: one pointer to the
+node's header and three words, from which the two spans are rebuilt on read (#3431; it was 48 B and
+28 B as two `std::span` members and a decoded `opt_t`). A tree's draw grows with its node count.
 
 ### 3.2 Why the rope cursor does not remove the arena
 

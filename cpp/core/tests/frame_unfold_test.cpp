@@ -497,10 +497,10 @@ class tlv_walk_t {
     /** @brief Node @p i and its subtree, at @p depth, in the role @p role. */
     void node(std::uint32_t i, int depth, const std::string& role) {
         const tr::wire::arena_tlv_t& n = a_[i];
-        const auto head = n.wire.first(n.wire.size() - n.body.size());
-        const auto opt = std::to_integer<std::uint8_t>(n.wire[1]);
-        std::string what =
-            (role.empty() ? "" : role + ": ") + type_name(n.type) + fmt(", len %zu", n.body.size());
+        const auto head = n.wire().first(n.wire().size() - n.body().size());
+        const auto opt = std::to_integer<std::uint8_t>(n.wire()[1]);
+        std::string what = (role.empty() ? "" : role + ": ") + type_name(n.type) +
+                           fmt(", len %zu", n.body().size());
         if (opt != 0) what += fmt(", opt 0x%02x%s", unsigned(opt), (opt & 0x40) ? " (PL)" : "");
         if (opt & 0x40) {
             u_.add(head, depth, what);
@@ -556,8 +556,8 @@ class tlv_walk_t {
                 role = t == type_t::SETTINGS ? "settings" : "target";
             }
             if (t == type_t::NAME)
-                last_name.assign(reinterpret_cast<const char*>(a_[j].body.data()),
-                                 a_[j].body.size());
+                last_name.assign(reinterpret_cast<const char*>(a_[j].body().data()),
+                                 a_[j].body().size());
             node(j, depth, role);
         }
     }
@@ -565,7 +565,7 @@ class tlv_walk_t {
     /** @brief An opaque TLV: one row when it fits, else its header then its payload. */
     void leaf(const tr::wire::arena_tlv_t& n, std::span<const std::byte> head, int depth,
               const std::string& what, const std::string& role) {
-        const auto p = n.body;
+        const auto p = n.body();
         if (n.type == type_t::PATH || n.type == type_t::PATH_REF_REVERSE) {
             u_.add(head, depth, what);
             path_body(p, depth + 1);
@@ -595,8 +595,8 @@ class tlv_walk_t {
         } else {
             value = number(p);
         }
-        if (n.wire.size() <= 8) {
-            u_.add(n.wire, depth, what + " = " + value);
+        if (n.wire().size() <= 8) {
+            u_.add(n.wire(), depth, what + " = " + value);
         } else {
             u_.add(head, depth, what);
             u_.add(p, depth + 1, value);
@@ -652,7 +652,7 @@ void walk_frame(unfold_t& u, std::span<const std::byte> f, int depth, shape_t sh
         return;
     }
     tlv_walk_t(u, *a, shape).node(0, depth, "");
-    const std::size_t used = a->root().wire.size();
+    const std::size_t used = a->root().wire().size();
     if (used < f.size()) u.add(f.subspan(used), depth, "trailer");
 }
 

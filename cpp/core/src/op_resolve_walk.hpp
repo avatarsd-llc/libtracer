@@ -113,10 +113,10 @@ struct arena_node {
 
     [[nodiscard]] const arena_tlv_t& node() const noexcept { return (*a)[i]; }
     [[nodiscard]] type_t type() const noexcept { return node().type; }
-    [[nodiscard]] opt_t opt() const noexcept { return node().opt; }
-    [[nodiscard]] bool structured() const noexcept { return node().opt.pl; }
-    [[nodiscard]] std::span<const std::byte> wire() const noexcept { return node().wire; }
-    [[nodiscard]] std::span<const std::byte> body() const noexcept { return node().body; }
+    [[nodiscard]] opt_t opt() const noexcept { return node().opt(); }
+    [[nodiscard]] bool structured() const noexcept { return node().opt().pl; }
+    [[nodiscard]] std::span<const std::byte> wire() const noexcept { return node().wire(); }
+    [[nodiscard]] std::span<const std::byte> body() const noexcept { return node().body(); }
 
     /**
      * @brief The decoded trailer timestamp — ROOT node only on this tier (#1109).
@@ -168,7 +168,7 @@ struct arena_node {
     /** @brief The trailer-excluded whole TLV lent for the call, through @p lent. One link, so
      *         no chain to spill: the receiving link's source is not read. */
     [[nodiscard]] view::rope_t lend_wire(lender_t& lent, mem::block_source_t* /*rx*/) const {
-        return view::rope_t(lent.lend(node().wire));
+        return view::rope_t(lent.lend(node().wire()));
     }
 
     /**
@@ -225,7 +225,9 @@ struct arena_node {
      *        §3 store-decision size test; the rope reader answers it from its header + body_size
      *        without a flatten).
      */
-    [[nodiscard]] std::size_t wire_size() const noexcept { return node().wire.size(); }
+    [[nodiscard]] std::size_t wire_size() const noexcept {
+        return std::size_t{node().header} + node().length;
+    }
 
     /**
      * @brief The block this TLV already sits in, for @ref tr::mem::share_fits: the owning
@@ -255,7 +257,7 @@ struct arena_node {
         // No OWNING segment — a borrowed, span-delivered frame — means nothing to share: a
         // subview of an owner-less view would store bytes whose lifetime nobody holds.
         if (frame_view == nullptr || !frame_view->owner) return std::nullopt;
-        const std::span<const std::byte> w = node().wire;
+        const std::span<const std::byte> w = node().wire();
         const std::size_t off = static_cast<std::size_t>(w.data() - frame_view->bytes().data());
         return view::rope_t(frame_view->subview(off, w.size()));
     }
@@ -267,7 +269,7 @@ struct arena_node {
      * @retval true always on this tier.
      */
     [[nodiscard]] bool copy_wire_into(std::span<std::byte> out) const noexcept {
-        const std::span<const std::byte> w = node().wire;
+        const std::span<const std::byte> w = node().wire();
         std::memcpy(out.data(), w.data(), w.size());
         return true;
     }

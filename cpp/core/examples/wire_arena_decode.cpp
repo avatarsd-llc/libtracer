@@ -76,7 +76,7 @@ int main() {
           "and its sibling is one load away — next_sibling IS the subtree end");
     check(ok, arena->next_sibling(second) == arena->root().end,
           "walking off the last child lands exactly on the parent's end");
-    const std::span<const std::byte> body = (*arena)[second].body;
+    const std::span<const std::byte> body = (*arena)[second].body();
     check(ok, body.data() == frame.data() + (frame.size() - body.size()),
           "and the node's body is a span INTO the input buffer — no bytes were copied");
     return ok ? 0 : 1;

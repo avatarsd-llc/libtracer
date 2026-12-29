@@ -320,17 +320,17 @@ struct branch_node_t {
     const auto open = [&a, &stack, &src](
                           std::uint32_t node,
                           std::span<const std::byte> base) -> result_t<std::span<const std::byte>> {
-        if (!a[node].opt.pl || !trailer_less(a[node].opt))
+        if (!a[node].opt().pl || !trailer_less(a[node].opt()))
             return std::unexpected(status_t::TYPE_MISMATCH);
         const std::uint32_t cn = wire::tlv_arena_t::first_child(node);
         if (cn >= a[node].end || a[cn].type != type_t::NAME)
             return std::unexpected(status_t::TYPE_MISMATCH);
         if (!stack.push_back(
                 open_t{.node = node, .next = a.next_sibling(cn), .key = mem::bytes_t(src)}) ||
-            !stack.back().key.reserve(base.size() + 1 + a[cn].body.size()) ||
+            !stack.back().key.reserve(base.size() + 1 + a[cn].body().size()) ||
             !stack.back().key.append(base.data(), base.size()))
             return std::unexpected(status_t::BACKPRESSURE);
-        return a[cn].body;
+        return a[cn].body();
     };
     if (const auto o = open(root, key); !o) return std::unexpected(o.error());
 
@@ -342,7 +342,7 @@ struct branch_node_t {
             // choice; a value-free leaf's empty `store` doubles as its empty notify.
             const bool subtree_value = top.subtree_value;
             view::view_t notify = top.has_point_child && subtree_value
-                                      ? slice_of(frame_view, a[top.node].wire)
+                                      ? slice_of(frame_view, a[top.node].wire())
                                       : top.store;
             if (!out.push_back(branch_node_t{.key = std::move(top.key),
                                              .store = std::move(top.store),
@@ -360,10 +360,10 @@ struct branch_node_t {
         const wire::arena_tlv_t& c = a[ci];
         top.next = a.next_sibling(ci);
         if (c.type == type_t::VALUE) {
-            if (!top.store.empty() || !trailer_less(c.opt))
+            if (!top.store.empty() || !trailer_less(c.opt()))
                 return std::unexpected(status_t::TYPE_MISMATCH);
             top.subtree_value = true;
-            top.store = slice_of(frame_view, c.wire);
+            top.store = slice_of(frame_view, c.wire());
         } else if (c.type == type_t::POINT) {
             top.has_point_child = true;
             // The child key = parent key + one NAME record, composed failably (#477): open()
@@ -2866,7 +2866,7 @@ result_t<void> graph_t::write_branch(vertex_t* v, std::uint32_t gen, const view:
         // The root POINT's leading NAME, which the parse has just shape-checked, must name this
         // vertex; a mismatch is an addressing error, not a shape error, and it outranks the
         // value-free no-op below.
-        if (parsed && !std::ranges::equal((*arena)[wire::tlv_arena_t::first_child(0)].body,
+        if (parsed && !std::ranges::equal((*arena)[wire::tlv_arena_t::first_child(0)].body(),
                                           key_view_t{v->name()}.last_segment()))
             parsed = std::unexpected(status_t::INVALID_PATH);
     }
