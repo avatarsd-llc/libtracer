@@ -1,25 +1,40 @@
 /**
  * @file
- * @brief #3282 — the zero-block local write: a `retention_t::NONE` vertex with only callback
- *        subscribers, written through one long-lived borrowed segment, draws nothing per write.
+ * @brief #3282, #3563 — the zero-block local write and the lent view: a `retention_t::NONE`
+ *        vertex with only callback subscribers delivers a lent view by reference and draws
+ *        nothing per write, and nothing a slot or a ring retains outlives the lender.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * The pattern the graph module page documents: the caller borrows its own buffer once
- * (`view::borrow_const` over the graph's value source, one control block), then writes
- * `view_t::over(seg)` by handle per call. The relay delivers from the stack and keeps nothing,
- * so after setup the graph's injected source sees zero draws across `kWrites` writes, the
- * process-wide default value source is left holding nothing new and never passes its earlier
- * high-water mark, and every callback (the vertex's own and an ancestor's) sees every write. A
- * second case pins the caveat beside it: a retaining TARGET adopts the borrowed bytes by reference,
- * so the caller's buffer is what the target holds.
+ * The pattern the graph module page documents: the caller lends its own buffer once (a
+ * `view::lent_segment_t` it embeds, no draw at all, or `view::borrow_const` over the graph's
+ * value source, one control block), then writes the lent view by handle per call. The relay
+ * delivers from the stack and keeps nothing, so after setup the graph's injected source sees zero
+ * draws across `kWrites` writes, the process-wide default value source is left holding nothing new
+ * and never passes its earlier high-water mark, and every callback (the vertex's own and an
+ * ancestor's) sees every write at the caller's own address.
+ *
+ * The one store rule (#3563): a RETAINING vertex never holds lent bytes. A lent view written to a
+ * `STORED_VALUE` vertex, delivered into a retaining target, or into a STREAM target's ring is
+ * copied once into one inline block from the graph's source, at every payload size the counted
+ * rows cover (64 B, 1 KiB, 4 KiB, 16 KiB): one draw, one copy, and the caller may overwrite and
+ * free its buffer the moment `write` returns. An OWNING view is retained by reference: one link
+ * block, no copy. A lent descriptor that ends while a view of it is held is a checked-build
+ * fault reported through the fault sink.
  */
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <array>
+#include <csignal>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <memory>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "libtracer/tracer.hpp"
@@ -69,6 +84,22 @@ std::vector<std::byte> value_tlv() {
     tr::wire::emit_tlv(out, tr::wire::type_t::VALUE, tr::wire::opt_t{}, payload);
     return out;
 }
+
+/** @brief A VALUE TLV of exactly @p total bytes on the wire, its payload numbered. */
+std::vector<std::byte> value_tlv_of(std::size_t total) {
+    std::vector<std::byte> out;
+    // The header widens with the length; shrink the payload until the whole TLV fits exactly.
+    for (std::size_t payload = total; out.size() != total && payload > 0; --payload) {
+        std::vector<std::byte> body(payload);
+        for (std::size_t i = 0; i < payload; ++i) body[i] = std::byte(i * 7 + 3);
+        out.clear();
+        tr::wire::emit_tlv(out, tr::wire::type_t::VALUE, tr::wire::opt_t{}, body);
+    }
+    return out;
+}
+
+/** @brief The payload sizes the counted rows cover (#3563). */
+constexpr std::array<std::size_t, 4> kSizes{64, 1024, 4096, 16384};
 
 /** @brief Counts the deliveries a callback subscriber saw and the bytes it was shown. */
 struct sink_t {
@@ -131,34 +162,220 @@ void test_zero_draws() {
 }
 
 /**
- * @brief The caveat: a retaining TARGET adopts the borrowed bytes by reference, not by copy,
- *        so the caller must not reuse its buffer while the target holds the value.
+ * @brief #3563 — a caller-embedded lent segment: a 16 B lent view written to a `retention_t::NONE`
+ *        vertex with a callback subscriber makes 0 draws and 0 copies, setup included, and the
+ *        callback sees the caller's own address.
  */
-void test_retaining_target_references_borrowed_bytes() {
-    std::printf("  a retaining TARGET holds the caller's bytes by reference\n");
-    const std::vector<std::byte> buffer = value_tlv();
-    tr::mem::borrowed_backend_t borrowed(tr::mem::heap_source(), tr::mem::mem_space_t::HOST);
-    graph_t g;
-    const vertex_handle_t v = g.register_vertex(path_t("/r/relay"), role_t::STORED_VALUE, {},
-                                                {.retention = retention_t::NONE});
-    (void)g.register_vertex(path_t("/r/keep"), role_t::STORED_VALUE);
-    check(g.subscribe(path_t("/r/relay"), path_t("/r/keep")).has_value(),
-          "a retaining target subscribes");
-    const tr::view::segment_ptr_t seg = tr::view::borrow_const(buffer, borrowed);
-    check(g.write(v, tr::view::view_t::over(seg)).has_value(), "the write lands");
-    const auto held = g.read(path_t("/r/keep"));
-    check(held.has_value() && (*held)->link_count() == 1, "the target retains one link");
-    check(held.has_value() && (*held)->only().owner.get() == seg.get() &&
-              (*held)->only().bytes().data() == buffer.data(),
-          "... which is the caller's borrowed segment, not a copy");
+void test_lent_segment_zero_draws() {
+    std::printf("  a lent_segment_t over 16 B: no control block, no draw, no copy\n");
+    std::array<std::byte, 16> buffer{};
+    for (std::size_t i = 0; i < buffer.size(); ++i) buffer[i] = std::byte(i);
+    counting_source_t src;
+    {
+        graph_t g(src);
+        const vertex_handle_t v = g.register_vertex(path_t("/lent/relay"), role_t::STORED_VALUE, {},
+                                                    {.retention = retention_t::NONE});
+        sink_t own;
+        const auto sub = g.subscribe(path_t("/lent/relay"), own);
+        check(sub.has_value(), "a callback subscribes");
+        {
+            tr::view::lent_segment_t warm(buffer);
+            check(g.write(v, warm.view()).has_value(), "a warm write lands");
+        }
+        const std::size_t draws0 = src.draws;
+        const tr::mem::source_stats_t default0 = tr::mem::value_source().stats();
+        {
+            tr::view::lent_segment_t lent(buffer);
+            bool all_ok = true;
+            for (std::size_t i = 0; i < kWrites; ++i)
+                all_ok = g.write(v, lent.view()).has_value() && all_ok;
+            check(all_ok, "every write lands");
+        }
+        std::printf("    %zu writes: %zu draws\n", kWrites, src.draws - draws0);
+        check(src.draws == draws0, "0 draws from the graph's source, the descriptor included");
+        const tr::mem::source_stats_t default1 = tr::mem::value_source().stats();
+        check(default1.in_use == default0.in_use && default1.peak == default0.peak,
+              "... and none from the default value source");
+        check(own.seen == kWrites + 1 && own.last == buffer.data(),
+              "0 copies: the callback is shown the caller's own address");
+    }
+    check(src.live_allocs == 0, "graph destruction released every block it drew");
+}
+
+/** @brief Where a retaining vertex's value lives, and whether its block is an inline copy. */
+struct held_t {
+    const std::byte* at = nullptr; /**< @brief The first byte of the retained value. */
+    bool inline_copy = false;      /**< @brief The value's bytes live in its own block. */
+    std::vector<std::byte> bytes;  /**< @brief The retained bytes, read back. */
+};
+
+/** @brief Read back @p p's retained value. */
+held_t held_at(graph_t& g, const char* p) {
+    held_t h;
+    const auto r = g.read(path_t(p));
+    if (!r.has_value() || (*r)->link_count() != 1) return h;
+    h.at = (*r)->only().bytes().data();
+    h.inline_copy = (*r)->is_inline();
+    const std::span<const std::byte> b = (*r)->only().bytes();
+    h.bytes.assign(b.begin(), b.end());
+    return h;
+}
+
+/**
+ * @brief #3563 — a lent view written to a `STORED_VALUE` vertex, delivered through an edge into a
+ *        retaining target, or into a STREAM target's ring, is copied once: exactly 1 draw from
+ *        the graph's source and 1 copy at every payload size, and the caller then overwrites and
+ *        frees its buffer while `read` still returns the written bytes (the ASan leg checks the
+ *        freed buffer is never read).
+ */
+void test_lent_into_retaining_vertex_copies_once() {
+    std::printf("  a lent view into a retaining vertex: 1 draw, 1 copy, caller free after\n");
+    for (const std::size_t n : kSizes) {
+        counting_source_t src;
+        {
+            graph_t g(src);
+            const vertex_handle_t stored =
+                g.register_vertex(path_t("/c/stored"), role_t::STORED_VALUE);
+            const vertex_handle_t relay = g.register_vertex(
+                path_t("/c/relay"), role_t::STORED_VALUE, {}, {.retention = retention_t::NONE});
+            (void)g.register_vertex(path_t("/c/keep"), role_t::STORED_VALUE);
+            const vertex_handle_t ring = g.register_vertex(
+                path_t("/c/ring_src"), role_t::STORED_VALUE, {}, {.retention = retention_t::NONE});
+            const vertex_handle_t ring_rx = g.register_vertex(path_t("/c/ring"), role_t::STREAM);
+            check(g.subscribe(path_t("/c/relay"), path_t("/c/keep")).has_value() &&
+                      g.subscribe(path_t("/c/ring_src"), path_t("/c/ring")).has_value(),
+                  "the retaining targets subscribe");
+            const std::vector<std::byte> want = value_tlv_of(n);
+            // Warm each leg once with an unrelated value, so lazy state lands outside the window.
+            const std::vector<std::byte> warm = value_tlv_of(n);
+            for (const vertex_handle_t h : {stored, relay, ring}) {
+                tr::view::lent_segment_t w(warm);
+                (void)g.write(h, w.view());
+            }
+            bool one_each = true;
+            for (const vertex_handle_t h : {stored, relay, ring}) {
+                auto buffer = std::make_unique<std::vector<std::byte>>(want);
+                const std::size_t before = src.draws;
+                {
+                    tr::view::lent_segment_t lent(*buffer);
+                    one_each = g.write(h, lent.view()).has_value() && one_each;
+                }
+                one_each = (src.draws - before == 1) && one_each;
+                std::memset(buffer->data(), 0xEE, buffer->size());  // the caller reuses it ...
+                buffer.reset();                                     // ... and frees it
+            }
+            check(one_each, "each leg: the write lands and draws exactly 1 block");
+            const held_t s = held_at(g, "/c/stored");
+            const held_t k = held_at(g, "/c/keep");
+            check(s.inline_copy && s.bytes == want,
+                  "STORED_VALUE: 1 inline copy, the written bytes");
+            check(k.inline_copy && k.bytes == want,
+                  "retaining target: 1 inline copy, the written bytes");
+            std::array<tr::graph::value_ref_t, 1> entries;
+            const auto got = g.history(ring_rx, entries);
+            check(got.has_value() && *got == 1 && entries[0]->is_inline() &&
+                      entries[0]->only().bytes().size() == want.size() &&
+                      std::memcmp(entries[0]->only().bytes().data(), want.data(), want.size()) == 0,
+                  "STREAM ring: the entry is 1 inline copy of the written bytes");
+            std::printf("    %zu B: ok\n", n);
+        }
+        check(src.live_allocs == 0, "graph destruction released every block it drew");
+    }
+}
+
+/**
+ * @brief #3563 — an OWNING view written to a `STORED_VALUE` vertex is retained by reference:
+ *        0 copies and 1 link-block draw from the graph's source, at every payload size.
+ */
+void test_owning_into_stored_shares() {
+    std::printf("  an owning view into STORED_VALUE: 1 link block, 0 copies\n");
+    for (const std::size_t n : kSizes) {
+        counting_source_t src;
+        {
+            graph_t g(src);
+            const vertex_handle_t v = g.register_vertex(path_t("/o/stored"), role_t::STORED_VALUE);
+            const std::vector<std::byte> want = value_tlv_of(n);
+            tr::view::segment_ptr_t seg = tr::view::heap_alloc(want.size());
+            std::memcpy(seg->bytes.data(), want.data(), want.size());
+            const std::byte* const at = seg->bytes.data();
+            (void)g.write(v, tr::view::view_t::over(seg));  // warm
+            const std::size_t before = src.draws;
+            check(g.write(v, tr::view::view_t::over(seg)).has_value(), "the write lands");
+            const held_t h = held_at(g, "/o/stored");
+            check(src.draws - before == 1 && !h.inline_copy && h.at == at && h.bytes == want,
+                  "1 draw (the link block) and 0 copies: the slot holds the writer's own bytes");
+        }
+        check(src.live_allocs == 0, "graph destruction released every block it drew");
+    }
+}
+
+/** @brief Run @p body in a child; true iff it died of SIGABRT. Its stderr goes to @p err. */
+template <class Body>
+bool aborts_with(Body body, std::string& err) {
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    const pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], 2);
+        close(fds[0]);
+        body();
+        _exit(0);  // not reached when the body aborts
+    }
+    close(fds[1]);
+    char buf[512];
+    for (ssize_t r; (r = read(fds[0], buf, sizeof buf)) > 0;)
+        err.append(buf, static_cast<std::size_t>(r));
+    close(fds[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+}
+
+/**
+ * @brief #3563 — a lent descriptor that ends while a view of it is still held is a checked-build
+ *        fault, reported through the fault sink before the abort; one whose views are all gone
+ *        ends quietly.
+ */
+void test_lent_outlived_is_a_fault() {
+    std::printf("  a lent_segment_t ended under a held view is a checked-build fault\n");
+#ifdef NDEBUG
+    std::printf("    SKIP: a release build trusts the caller's contract\n");
+#else
+    std::array<std::byte, 8> buffer{};
+    std::string err;
+    const bool aborted = aborts_with(
+        [&] {
+            tr::view::view_t kept;
+            {
+                tr::view::lent_segment_t lent(buffer);
+                kept = lent.view();
+            }
+        },
+        err);
+    check(aborted, "the descriptor's end aborts");
+    check(err.find("lent segment ended with 1 references") != std::string::npos,
+          "... after the fault sink names it");
+    std::string quiet;
+    check(!aborts_with(
+              [&] {
+                  tr::view::lent_segment_t lent(buffer);
+                  const tr::view::view_t v = lent.view();
+                  (void)v;
+              },
+              quiet),
+          "a descriptor whose views are gone ends quietly");
+#endif
 }
 
 }  // namespace
 
 /** @brief Run the zero-block local write probes. */
 int main() {
-    std::printf("Zero-block local write (#3282):\n");
+    std::printf("Zero-block local write and the lent view (#3282, #3563):\n");
     test_zero_draws();
-    test_retaining_target_references_borrowed_bytes();
+    test_lent_segment_zero_draws();
+    test_lent_into_retaining_vertex_copies_once();
+    test_owning_into_stored_shares();
+    test_lent_outlived_is_a_fault();
     return tr::testing::summary("zero_block_write");
 }

@@ -537,6 +537,166 @@
       "goal": 16384,
       "moved_by": "#2171 (first pin)",
       "basis": "esp_ws_client_link.cpp send: gather_into copies every span of the frame once, into the tx_ slot when another send is writing or into tx_buf_ when this one writes (1). esp_transport_write then masks the buffer in place and unmasks it after the write: two XOR passes, no copy. Payload bytes only, as the other MID rows count them; the frame's FWD envelope is copied with it. The lwIP pbuf copy is the stack's, like the kernel's on WIDE. Goal from #2136 user story 16: gather and mask in one pass, so the copy stays and the two passes go. Retired by #2816 (one WebSocket dialer): the IDF client link is deleted, so nothing measures this row; it stays pinned at its final value."
+    },
+    {
+      "id": "local-write lent-relay @64",
+      "target": "MID",
+      "source": "static",
+      "payload": 64,
+      "value": 0,
+      "goal": 0,
+      "basis": "zero_block_write_test test_lent_segment_zero_draws: a lent view (view::lent_segment_t) written to a retention_t::NONE vertex is delivered from the writer's stack (graph.cpp relay_write, deliver_unstored); the callback sees the caller's own address. 0 copies, 0 draws. Same code on the C6.",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "local-write lent-relay @1024",
+      "target": "MID",
+      "source": "static",
+      "payload": 1024,
+      "value": 0,
+      "goal": 0,
+      "basis": "zero_block_write_test test_lent_segment_zero_draws: a lent view (view::lent_segment_t) written to a retention_t::NONE vertex is delivered from the writer's stack (graph.cpp relay_write, deliver_unstored); the callback sees the caller's own address. 0 copies, 0 draws. Same code on the C6.",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "local-write lent-relay @4096",
+      "target": "MID",
+      "source": "static",
+      "payload": 4096,
+      "value": 0,
+      "goal": 0,
+      "basis": "zero_block_write_test test_lent_segment_zero_draws: a lent view (view::lent_segment_t) written to a retention_t::NONE vertex is delivered from the writer's stack (graph.cpp relay_write, deliver_unstored); the callback sees the caller's own address. 0 copies, 0 draws. Same code on the C6.",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "local-write lent-relay @16384",
+      "target": "MID",
+      "source": "static",
+      "payload": 16384,
+      "value": 0,
+      "goal": 0,
+      "basis": "zero_block_write_test test_lent_segment_zero_draws: a lent view (view::lent_segment_t) written to a retention_t::NONE vertex is delivered from the writer's stack (graph.cpp relay_write, deliver_unstored); the callback sees the caller's own address. 0 copies, 0 draws. Same code on the C6.",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "local-write lent-stored @64",
+      "target": "MID",
+      "source": "static",
+      "payload": 64,
+      "value": 64,
+      "goal": 64,
+      "basis": "zero_block_write_test test_lent_into_retaining_vertex_copies_once: a lent view written to a STORED_VALUE vertex, delivered into a retaining target, or into a STREAM target's ring is copied once into one inline block (value.hpp value_t::make_stored): 1 copy of the payload, 1 draw, per retaining vertex.",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "local-write lent-stored @1024",
+      "target": "MID",
+      "source": "static",
+      "payload": 1024,
+      "value": 1024,
+      "goal": 1024,
+      "basis": "zero_block_write_test test_lent_into_retaining_vertex_copies_once: a lent view written to a STORED_VALUE vertex, delivered into a retaining target, or into a STREAM target's ring is copied once into one inline block (value.hpp value_t::make_stored): 1 copy of the payload, 1 draw, per retaining vertex.",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "local-write lent-stored @4096",
+      "target": "MID",
+      "source": "static",
+      "payload": 4096,
+      "value": 4096,
+      "goal": 4096,
+      "basis": "zero_block_write_test test_lent_into_retaining_vertex_copies_once: a lent view written to a STORED_VALUE vertex, delivered into a retaining target, or into a STREAM target's ring is copied once into one inline block (value.hpp value_t::make_stored): 1 copy of the payload, 1 draw, per retaining vertex.",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "local-write lent-stored @16384",
+      "target": "MID",
+      "source": "static",
+      "payload": 16384,
+      "value": 16384,
+      "goal": 16384,
+      "basis": "zero_block_write_test test_lent_into_retaining_vertex_copies_once: a lent view written to a STORED_VALUE vertex, delivered into a retaining target, or into a STREAM target's ring is copied once into one inline block (value.hpp value_t::make_stored): 1 copy of the payload, 1 draw, per retaining vertex.",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "local-write owned-stored @64",
+      "target": "MID",
+      "source": "static",
+      "payload": 64,
+      "value": 0,
+      "goal": 0,
+      "basis": "zero_block_write_test test_owning_into_stored_shares: an owning view written to a STORED_VALUE vertex is retained by reference (value_t::make_stored's owned arm, value_t::make): 0 copies, 1 link-block draw.",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "local-write owned-stored @1024",
+      "target": "MID",
+      "source": "static",
+      "payload": 1024,
+      "value": 0,
+      "goal": 0,
+      "basis": "zero_block_write_test test_owning_into_stored_shares: an owning view written to a STORED_VALUE vertex is retained by reference (value_t::make_stored's owned arm, value_t::make): 0 copies, 1 link-block draw.",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "local-write owned-stored @4096",
+      "target": "MID",
+      "source": "static",
+      "payload": 4096,
+      "value": 0,
+      "goal": 0,
+      "basis": "zero_block_write_test test_owning_into_stored_shares: an owning view written to a STORED_VALUE vertex is retained by reference (value_t::make_stored's owned arm, value_t::make): 0 copies, 1 link-block draw.",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "local-write owned-stored @16384",
+      "target": "MID",
+      "source": "static",
+      "payload": 16384,
+      "value": 0,
+      "goal": 0,
+      "basis": "zero_block_write_test test_owning_into_stored_shares: an owning view written to a STORED_VALUE vertex is retained by reference (value_t::make_stored's owned arm, value_t::make): 0 copies, 1 link-block draw.",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "noise rx share-stored @64",
+      "target": "MID",
+      "source": "static",
+      "payload": 64,
+      "value": 0,
+      "goal": 0,
+      "basis": "transport_noise.hpp noise_link_t::on_datagram: the datagram is decrypted in place in the UDP carrier's receive segment and handed up owning (rx_.deliver), so the terminus pins a vertex declared SHARE (op_resolve_walk.hpp share_or_copy_tlv, pin_wire) instead of copy_tlv: 0 copies. Before #3563 the frame was delivered borrowed and always copied (1).",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "noise rx share-stored @1024",
+      "target": "MID",
+      "source": "static",
+      "payload": 1024,
+      "value": 0,
+      "goal": 0,
+      "basis": "transport_noise.hpp noise_link_t::on_datagram: the datagram is decrypted in place in the UDP carrier's receive segment and handed up owning (rx_.deliver), so the terminus pins a vertex declared SHARE (op_resolve_walk.hpp share_or_copy_tlv, pin_wire) instead of copy_tlv: 0 copies. Before #3563 the frame was delivered borrowed and always copied (1).",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "noise rx share-stored @4096",
+      "target": "MID",
+      "source": "static",
+      "payload": 4096,
+      "value": 0,
+      "goal": 0,
+      "basis": "transport_noise.hpp noise_link_t::on_datagram: the datagram is decrypted in place in the UDP carrier's receive segment and handed up owning (rx_.deliver), so the terminus pins a vertex declared SHARE (op_resolve_walk.hpp share_or_copy_tlv, pin_wire) instead of copy_tlv: 0 copies. Before #3563 the frame was delivered borrowed and always copied (1).",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "noise rx share-stored @16384",
+      "target": "MID",
+      "source": "static",
+      "payload": 16384,
+      "value": 0,
+      "goal": 0,
+      "basis": "transport_noise.hpp noise_link_t::on_datagram: the datagram is decrypted in place in the UDP carrier's receive segment and handed up owning (rx_.deliver), so the terminus pins a vertex declared SHARE (op_resolve_walk.hpp share_or_copy_tlv, pin_wire) instead of copy_tlv: 0 copies. Before #3563 the frame was delivered borrowed and always copied (1).",
+      "moved_by": "#3563 (lent view: one store rule, owning receive view)"
     }
   ]
 }
