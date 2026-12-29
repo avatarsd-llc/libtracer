@@ -600,6 +600,33 @@ struct default_config_t {
     static constexpr std::size_t kThreadStackArenaBytes = 0;
 
     /**
+     * @brief Bytes of the static arena (@ref kArenaBytes) set aside as the LINK I/O pool behind
+     *        `tr::mem::io_source()` (#3093); 0 = none.
+     *
+     * `tr::mem::io_source()` is the default of every link's `link_memory_t::io` and of
+     * `transport_t::egress_source()`: what a link draws while an outbound frame is in flight
+     * (a waiting frame's head block, a gather table's overflow, a masked or sealed copy). A
+     * nonzero value carves that many bytes off the front of the arena into a recycling pool
+     * of power-of-two classes from 64 B, so a burst of sends cannot starve the value, table
+     * and net sub-pools, and the reverse. The arena keeps its size and the root gets the rest,
+     * so no static byte is added. At 0, `io_source()` is `tr::mem::net_source()`.
+     *
+     * **What a nonzero value means today.** A frame needs one block, so the largest class (or
+     * what is still uncarved of the region) is the per-frame ceiling, and a draw beyond it is
+     * refused: the frame is dropped, counted in the link's `dropped_tx` and in the pool's
+     * `stats().refused` and `largest_refused`. A block stays in the class it was first carved
+     * for and never merges with others, so once the region is carved a draw of another class
+     * is refused even with every block free. A WebSocket client copies each whole frame into
+     * one block to mask it, so its large sends drop.
+     *
+     * Not read where @ref kSlabPool is `true` or @ref kArenaBytes is 0. A multiple of 64 that
+     * leaves the arena at least its smallest size class. The ESP-IDF component binds
+     * `CONFIG_LIBTRACER_LINK_IO_BYTES`, 0 by default. Override fragment:
+     * `static constexpr std::size_t kLinkIoBytes = 4096;`.
+     */
+    static constexpr std::size_t kLinkIoBytes = 0;
+
+    /**
      * @brief The slab the host slab pool draws for a class, in bytes: the smallest unit it asks
      *        the root for (#1777). A power of two.
      *
@@ -1714,6 +1741,13 @@ inline constexpr std::size_t kThreadStackArenaBytes = tr::graph::config_t::kThre
  *        `tr::mem::default_root()` is `tr::mem::heap_source()`.
  */
 inline constexpr bool kHeapRoot = !kSlabPool && kArenaBytes == 0;
+/**
+ * @brief The bytes of the link I/O pool behind `tr::mem::io_source()` on this build (#3093):
+ *        @ref tr::graph::default_config_t::kLinkIoBytes on a static-arena build, 0 on a host
+ *        or a heap-rooted one, which has none.
+ */
+inline constexpr std::size_t kLinkIoBytes =
+    !kSlabPool && !kHeapRoot ? tr::graph::config_t::kLinkIoBytes : 0;
 /** @brief @ref tr::graph::default_config_t::kRxMaxSegment for this build. */
 inline constexpr std::size_t kRxMaxSegment = tr::graph::config_t::kRxMaxSegment;
 static_assert(kRxMaxSegment != 0, "kRxMaxSegment 0 would refuse every received frame");
