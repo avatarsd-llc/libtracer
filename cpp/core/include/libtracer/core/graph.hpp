@@ -937,9 +937,11 @@ struct vertex_policy_t {
      * inbound receive segment — no allocation for the bytes, no copy; copied, it lands in the
      * value's own block. `DEFAULT` takes the build's @ref default_config_t::kDefaultShareHint,
      * which by default is the class test on every link (@ref tr::mem::share_fits). `SHARE`
-     * shares whenever the block can be shared; `COPY` always copies. What sharing costs on a POOLED
-     * RX backend: the shared value BORROWS its receive block until it is displaced, so a long-lived
-     * value on a small pool is the case for `COPY`. Unset at registration ⇒ `DEFAULT`.
+     * is the zero-copy override; `COPY` always copies. What sharing costs is RAM at rest: the
+     * shared value keeps its whole receive block (up to 1 473 B on UDP) until it is displaced, so
+     * a long-lived value on a small pool is the case for `COPY`. The hint and the class test
+     * apply only where the vertex retains the value; a relay keeps nothing and copies nothing.
+     * Unset at registration ⇒ `DEFAULT`.
      */
     std::optional<share_hint_t> share_hint{};
 
