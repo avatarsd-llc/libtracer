@@ -1155,10 +1155,20 @@ class graph_t {
      *        that @ref derives_sub_pools, the injected root otherwise.
      *
      * The router and transport sources stay separately injectable (receiver-pays); this is
-     * only their default, and the census name a monitor reads it by.
+     * only their default, and the census name a monitor reads it by. A router's unset planes
+     * take it (#3486), so `graph_t g(root); fwd_router_t r(g);` keeps the router in `root`.
      */
     [[nodiscard]] mem::block_source_t& net_source() const noexcept {
         return derives_sub_pools() ? mem::net_source() : *ctl_;
+    }
+
+    /**
+     * @brief The byte backend a router on this graph defaults to for its flatten and egress
+     *        planes (#3486): @ref mem::net_backend on a graph that @ref derives_sub_pools, the
+     *        graph's own backend over the injected root otherwise (@ref value_backend).
+     */
+    [[nodiscard]] mem::mem_backend_t& net_backend() const noexcept {
+        return derives_sub_pools() ? mem::net_backend() : *value_backend_;
     }
 
     /**
