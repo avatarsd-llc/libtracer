@@ -378,8 +378,8 @@ flowchart LR
   comes from `transport_t::egress_source()`, a `mem::block_source_t` each built-in link
   wires in its constructor from its `link_memory_t::io`, the store its frames and rings use
   (#3359). The built-in factories pass `register_builtin_transports`' `egress_src` argument,
-  fed by `transport_vertex_t`'s, as that `io`; the default is the process net sub-pool
-  (#1777). Both the entry count and the
+  fed by `transport_vertex_t`'s, as that `io`; left null, it is `mem::io_source()`
+  (#3093). Both the entry count and the
   byte count are the *sending peer's* choice, so sizing that store is what bounds a
   node's egress allocation — [ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)'s
   "bounded node is a property the deployer injects". Exhaustion is unchanged: the frame
