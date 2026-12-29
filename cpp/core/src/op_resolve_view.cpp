@@ -201,7 +201,7 @@ class view_node {
 
     /**
      * @brief The block this TLV already sits in, for @ref tr::mem::share_fits: its one link's
-     *        segment block, or `SIZE_MAX` when it spans more than one link.
+     *        segment block, or 0 (shares on `DEFAULT`) when it spans more than one (#3563).
      */
     [[nodiscard]] std::size_t held_block(const view::view_t*) const noexcept {
         const std::span<const view::view_t> links = v_->wire().links();

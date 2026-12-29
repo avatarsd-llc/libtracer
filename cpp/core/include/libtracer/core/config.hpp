@@ -64,9 +64,11 @@ namespace tr::graph {
  * A vertex states only what its value is for. Owner-side and host-only, like
  * @ref retention_t, and no peer reads or writes it.
  *
- * Bytes the receive path does not own (a borrowed span) and a value whose TLV carries a CRC or
- * TS trailer are copied whatever the hint. A build states the hint an undeclared vertex answers
- * with @ref default_config_t::kDefaultShareHint.
+ * One rule for a local write and a received frame alike (`value_t::copies`, #3563): `COPY`
+ * copies on both, `DEFAULT` shares owned bytes (a multi-link value on every build, one link on
+ * the block source's answer), and lent bytes, a borrowed span and a value whose TLV carries a
+ * CRC or TS trailer are copied whatever the hint. A build states the hint an undeclared vertex
+ * answers with @ref default_config_t::kDefaultShareHint.
  */
 enum class share_hint_t : std::uint8_t {
     DEFAULT = 0, /**< @brief Follow the build: @ref default_config_t::kDefaultShareHint, whose

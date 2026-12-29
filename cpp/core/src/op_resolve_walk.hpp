@@ -73,12 +73,14 @@ constexpr std::span<std::byte> kNoBytes{};
 /**
  * @brief The block a stored value already sits in, for @ref tr::mem::share_fits: the one block
  *        of @p link's owning segment when @p link (null for none) is owned and covers @p need
- *        bytes, else `SIZE_MAX` (borrowed, or more than one link).
+ *        bytes, 0 (always fits) when it is owned and covers less, that is, the value spans more
+ *        than one link, which `DEFAULT` shares on every build (#3563), and `SIZE_MAX` when
+ *        there is no owner.
  *
  * On the slab build, where the class test is the store decision, it is branch-free so that
  * decision stays the one branch it was (#2143): a missing link or owner is replaced by a
- * sentinel through a select. The arena and heap-root builds only ask "one owned block?"
- * (`share_fits` reads no size there), so they answer 0 for yes with the plain tests.
+ * sentinel through a select. The arena and heap-root builds only ask "owned?" (`share_fits`
+ * reads no size there), so they answer 0 for yes with the plain tests.
  */
 template <bool Slab = mem::kSlabPool>
 [[nodiscard]] std::size_t held_block_of(const view_t* link, std::size_t need) noexcept {
@@ -86,10 +88,11 @@ template <bool Slab = mem::kSlabPool>
         const view_t& l = *(link != nullptr ? link : &kNoLink<>);
         const view::segment_t* const owner = l.owner.get();
         const std::size_t bytes = (owner != nullptr ? &owner->bytes : &kNoBytes)->size();
-        const bool one = (owner != nullptr) & (l.length >= need);
-        return one ? mem::segment_block_bytes(bytes, alignof(std::max_align_t)) : SIZE_MAX;
+        const std::size_t one =
+            l.length >= need ? mem::segment_block_bytes(bytes, alignof(std::max_align_t)) : 0;
+        return owner != nullptr ? one : SIZE_MAX;
     } else {
-        return link != nullptr && link->owner && link->length >= need ? 0 : SIZE_MAX;
+        return link != nullptr && link->owner ? 0 : SIZE_MAX;
     }
 }
 
