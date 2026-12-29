@@ -116,6 +116,7 @@
 #include <cstring>
 #include <expected>
 #include <new>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -299,15 +300,15 @@ struct cell_t {
 /** @brief One relay edge of `chain-4`: the vertex it re-emits to, and how its writes went. */
 struct relay_t {
     graph_t* g = nullptr;
-    vertex_handle_t next{};
-    std::uint64_t ok = 0;     /**< @brief Re-emits the next vertex accepted. */
-    std::uint64_t failed = 0; /**< @brief Re-emits it refused. */
+    std::optional<vertex_handle_t> next; /**< @brief Set before the edge is made. */
+    std::uint64_t ok = 0;                /**< @brief Re-emits the next vertex accepted. */
+    std::uint64_t failed = 0;            /**< @brief Re-emits it refused. */
 };
 
 /** @brief Re-emit the delivered value to the next vertex of the chain, sharing its bytes. */
 void relay(void* ctx, const tr::graph::value_t& value) {
     relay_t& r = *static_cast<relay_t*>(ctx);
-    if (r.g->write(r.next, value.rope()).has_value())
+    if (r.g->write(*r.next, value.rope()).has_value())
         ++r.ok;
     else
         ++r.failed;
@@ -369,7 +370,7 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat, bool tally) {
             h == 0 ? std::string("/bench/publish") : "/bench/c" + std::to_string(h);
         relays[h] = relay_t{&g, g.register_vertex(path_t("/bench/c" + std::to_string(h + 1)),
                                                   role_t::STORED_VALUE)};
-        chain_end = relays[h].next;
+        chain_end = *relays[h].next;
         if (!g.subscribe(path_t(from), &relay, &relays[h])) return c;
     }
 
