@@ -10,11 +10,6 @@
 #include "table.hpp"
 #include "tr_bench_delivery.h"
 
-namespace tr::bench {
-/** @brief The Noise-over-UDP set (noise_arms.cpp): ESP-only, over lwIP loopback and PSA. */
-void noise_arms(table_t& out);
-}  // namespace tr::bench
-
 extern "C" size_t tr_bench_delivery_run(char* out_table, size_t cap) {
     tr::bench::table_t out(out_table, cap);
     tr::bench::shared_arm_sets(out);
