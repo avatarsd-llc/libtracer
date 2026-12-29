@@ -243,7 +243,7 @@ void wiring_check() {
         std::vector<std::uint8_t> buf;
         const auto feed = [&](std::uint64_t back_ns, bench::net::Phase ph) {
             bench::net::make_payload(buf, 64, ph);
-            const std::uint64_t ts = bench::now_ns() - back_ns;
+            const std::uint64_t ts = bench::wire_stamp_ago(back_ns);
             for (int i = 0; i < 8; ++i) buf[static_cast<std::size_t>(i)] = (ts >> (8 * i)) & 0xFF;
             st.on_payload(std::as_bytes(std::span<const std::uint8_t>(buf)));
         };

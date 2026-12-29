@@ -545,6 +545,23 @@ class CLI(unittest.TestCase):
             self.assertEqual(s.returncode, 0)             # the verdict is data, not a crash
             self.assertIn("1 timed invocation(s)", s.stdout)
 
+    def test_a_refused_timer_leaves_no_transcript(self):
+        """@brief A bench that exits with the timer-refusal code after printing rows (the exit
+        re-check) leaves an empty transcript, so no `|| true` caller records its rows."""
+        tool = pathlib.Path(bc.__file__)
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d) / "raw.txt"
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("BENCH_CPU", "BENCH_CONDITIONS_RECORD", "GITHUB_OUTPUT",
+                                "GITHUB_STEP_SUMMARY")}
+            p = subprocess.run([sys.executable, str(tool), "run", "--attempts", "1",
+                                "--out", str(out), "--", sys.executable, "-c",
+                                "print('RESULT x'); raise SystemExit(4)"],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(p.returncode, bc.EXIT_CLOCK_REFUSED)
+            self.assertEqual(out.read_text(), "")
+            self.assertIn("refused its timer", p.stderr)
+
     def test_run_multi_takes_a_cpu_range_and_skips_pressure(self):
         """@brief `run --multi --cpu A-B` (#1906): the child runs on exactly that range, and
         the invocation is judged on foreign time only, as a MULTI family is."""

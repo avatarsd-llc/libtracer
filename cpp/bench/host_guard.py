@@ -454,7 +454,7 @@ def clock_floor(text: str) -> str | None:
     """@brief The clock floor a bench transcript recorded, as a stamped one-liner (#1804).
 
     Every gated bench prints `CLOCK <res_ns> <sample_ns>` ahead of its rows: the clock's
-    resolution (`clock_getres`) and the measured cost of the pair of clock reads one timed
+    resolution (its smallest observed step) and the measured cost of the pair of clock reads one timed
     sample pays. Returns e.g. `clock 1 ns res · 21.9 ns/sample`, or None when the transcript
     predates the line.
     """
@@ -467,6 +467,43 @@ def clock_floor(text: str) -> str | None:
                 continue
             return f"clock {res:g} ns res · {sample:.1f} ns/sample"
     return None
+
+
+def timer_line(text: str) -> str:
+    """@brief The bench timer's verification over every process in @p text, as one line.
+
+    Every timing process prints `TIMER tsc <TSC reference rate, MHz> <spread ppm> <CPUs>` when its TSC passes
+    calibration (one constant rate across the windows, synchronised across its CPUs), and
+    `TIMER_EXIT <rate over the run, MHz> <drift ppm>` when the exit re-check passes (bench_common.hpp). A
+    process that printed TIMER but no TIMER_EXIT failed the exit re-check or crashed; a
+    refused process prints neither and exits non-zero, which the gate reads as
+    INCONCLUSIVE. Returns e.g. `timer tsc reference rate 2600.000..2600.001 MHz · window spread <= 40 ppm ·
+    cross-CPU check ok on up to 4 CPUs · exit re-check ok in 3/3 process(es), drift <= 2
+    ppm`, or `timer not verified (no TIMER line)` for a steady_clock target or a binary that
+    predates the line.
+    """
+    cal: list[tuple[float, float, int]] = []
+    ends: list[tuple[float, float]] = []
+    for line in text.splitlines():
+        f = line.split("\t")
+        try:
+            if len(f) == 5 and f[0] == "TIMER":
+                cal.append((float(f[2]), float(f[3]), int(f[4])))
+            elif len(f) == 3 and f[0] == "TIMER_EXIT":
+                ends.append((float(f[1]), float(f[2])))
+        except ValueError:
+            continue
+    if not cal:
+        return "timer not verified (no TIMER line)"
+    mhz = [c[0] for c in cal]
+    cpus = max(c[2] for c in cal)
+    sync = (f"cross-CPU check ok on up to {cpus} CPUs" if cpus > 1
+            else "cross-CPU check not needed (one CPU each)")
+    head = (f"timer tsc reference rate {min(mhz):.3f}..{max(mhz):.3f} MHz · window spread <= "
+            f"{max(c[1] for c in cal):.0f} ppm · {sync}")
+    drift = f", drift <= {max(abs(e[1]) for e in ends):.0f} ppm" if ends else ""
+    state = "ok" if len(ends) >= len(cal) else "MISSING"
+    return f"{head} · exit re-check {state} in {len(ends)}/{len(cal)} process(es){drift}"
 
 
 def alloc_state(text: str) -> str | None:
@@ -499,6 +536,12 @@ def _cmd_stamp(args: argparse.Namespace) -> int:
         path = pathlib.Path(args.clock_from)
         floor = clock_floor(path.read_text()) if path.exists() else None
         desc += SEP + (floor or "clock floor not recorded")
+        timer = timer_line(path.read_text()) if path.exists() else "timer not recorded"
+        desc += SEP + timer
+        print(timer)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                summary.write(f"bench {timer}\n")
         alloc = alloc_state(path.read_text()) if path.exists() else None
         desc += SEP + (alloc or "allocator state not recorded")
     # Several verdicts can flag one sample (the A/A bracket, and since #1676 the

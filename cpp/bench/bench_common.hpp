@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Shared benchmark scaffolding: a steady-clock timer, a latency-percentile accumulator, the
+ * @brief Shared benchmark scaffolding: a verified TSC timer, a latency-percentile accumulator, the
  *        swept dimensions (payload size, subscriber fan-out, endpoint count), and a machine-
  *        parseable RESULT line that collate.py renders into a side-by-side table.
  *
@@ -13,12 +13,14 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <iterator>
 #include <limits>
 #include <numeric>
 #include <thread>
@@ -27,16 +29,295 @@
 #if defined(__linux__)
 #include <sched.h>
 #endif
+#if defined(__x86_64__)
+#include <x86intrin.h>
+#endif
 
 namespace bench {
 
+/**
+ * @brief The pacing and deadline clock. No gated figure reads it; a few ungated benches
+ *        (reply dispatch, the TCP baselines) still time on it directly.
+ */
 using Clock = std::chrono::steady_clock;
 
+/** @brief Exit code of a bench whose TSC failed verification (perf_gate: INCONCLUSIVE). */
+inline constexpr int kClockRefusedExit = 4;
+
+#if defined(__x86_64__) && defined(__linux__)
+/**
+ * @name The timer every timed figure reads: the TSC, verified before it is trusted
+ *
+ * A timed window used to be two `steady_clock` reads, which is whatever clocksource the
+ * kernel picked. On a host whose kernel has fallen back to `acpi_pm` (a guest that lost
+ * `kvm-clock` and had its TSC marked unstable by the clocksource watchdog), one read costs
+ * 20-32 us: a 1 us operation then cannot be timed at all, and the batch calibrator saturates.
+ * So the bench reads the TSC itself (`rdtscp`, then `lfence` so later work cannot start
+ * before the read), and converts ticks to nanoseconds by a rate it measures against
+ * `CLOCK_MONOTONIC_RAW`. The kernel clock's read cost does not matter there: each end of a
+ * calibration interval is the tightest of several TSC brackets around one kernel read, and
+ * the interval is long against that bracket.
+ *
+ * The TSC is trusted only after this process has checked it, and the bench REFUSES to run
+ * (exit @ref kClockRefusedExit, which perf_gate.py reads as INCONCLUSIVE) when a check fails:
+ *
+ * - **Synchronised:** for every other CPU of the process's affinity, a token passed back and
+ *   forth with the first one, each side stamping the TSC on receipt, never reads earlier
+ *   than the stamp the sender wrote before it sent it.
+ * - **Constant rate:** @ref kTscWindows calibration windows agree within @ref kTscSpread.
+ * - **Still constant at exit:** the rate over the whole process lifetime agrees with the
+ *   calibrated one within @ref kTscSpread, so a run whose TSC drifted is thrown away
+ *   instead of reported.
+ * - **Monotonic:** consecutive reads by the calibrating thread never go backwards (checked during
+ *   calibration).
+ * @{
+ */
+
+/** @brief Calibration windows the rate is measured over. */
+inline constexpr int kTscWindows = 3;
+/** @brief Length of one calibration window, in ns of `CLOCK_MONOTONIC_RAW`. */
+inline constexpr std::uint64_t kTscWindowNs = 40'000'000;
+/**
+ * @brief Largest tolerated relative spread between rate measurements (0.5%).
+ *
+ * The rate's own error is about two kernel reads over one window: at 32 us a read and 40 ms
+ * a window, 0.16%. A clocksource watchdog that disowns a TSC sees skews of several percent.
+ */
+inline constexpr double kTscSpread = 0.005;
+/** @brief Round trips of the cross-CPU synchronisation check, per CPU pair. */
+inline constexpr int kTscSyncTrips = 2000;
+
+namespace detail {
+
+/** @brief One fenced TSC read. */
+[[nodiscard]] inline std::uint64_t tsc() {
+    unsigned aux = 0;
+    const std::uint64_t t = __rdtscp(&aux);
+    _mm_lfence();
+    return t;
+}
+
+/** @brief `CLOCK_MONOTONIC_RAW`, the reference the TSC's rate is measured against. */
+[[nodiscard]] inline std::uint64_t raw_ns() {
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC_RAW, &t);
+    return static_cast<std::uint64_t>(t.tv_sec) * 1'000'000'000ULL +
+           static_cast<std::uint64_t>(t.tv_nsec);
+}
+
+/** @brief A kernel-clock instant and the TSC at it (the middle of its tightest bracket). */
+struct tsc_mark_t {
+    std::uint64_t ticks = 0; /**< @brief TSC at the kernel read. */
+    std::uint64_t ns = 0;    /**< @brief `CLOCK_MONOTONIC_RAW`, ns. */
+};
+
+/** @brief Print why the TSC is not trusted and stop the bench without a figure. */
+[[noreturn]] inline void refuse_clock(const char* why, double got, double want) {
+    std::fflush(stdout);
+    std::fprintf(stderr,
+                 "BENCH_CLOCK_REFUSED %s (%.6g vs %.6g): this host's TSC cannot be verified, "
+                 "so no timed figure is reported\n",
+                 why, got, want);
+    std::_Exit(kClockRefusedExit);
+}
+
+/** @brief The tightest of eight TSC brackets around one `CLOCK_MONOTONIC_RAW` read. */
+[[nodiscard]] inline tsc_mark_t tsc_mark() {
+    tsc_mark_t m;
+    std::uint64_t best = std::numeric_limits<std::uint64_t>::max();
+    for (int i = 0; i < 8; ++i) {
+        const std::uint64_t a = tsc();
+        const std::uint64_t n = raw_ns();
+        const std::uint64_t b = tsc();
+        if (b < a)
+            refuse_clock("the TSC went backwards on one CPU", static_cast<double>(b),
+                         static_cast<double>(a));
+        if (b - a < best) {
+            best = b - a;
+            m = {a + (b - a) / 2, n};
+        }
+    }
+    return m;
+}
+
+/** @brief TSC ticks per ns between two marks. */
+[[nodiscard]] inline double tsc_rate(const tsc_mark_t& a, const tsc_mark_t& b) {
+    return static_cast<double>(b.ticks - a.ticks) / static_cast<double>(b.ns - a.ns);
+}
+
+/**
+ * @brief Pass a token between @p from and @p to; refuse if a receipt stamp ever reads
+ *        earlier than the stamp its sender wrote before sending it.
+ */
+inline void check_tsc_sync(int from, int to) {
+    // The token carries the sender's stamp shifted left one bit; the low bit says whose turn.
+    std::atomic<std::uint64_t> box{0};
+    std::atomic<bool> behind{false};
+    const auto pin = [&](int cpu) {
+        cpu_set_t one;
+        CPU_ZERO(&one);
+        CPU_SET(cpu, &one);
+        if (sched_setaffinity(0, sizeof(one), &one) != 0) behind.store(true);
+    };
+    std::thread peer([&] {
+        pin(to);
+        for (int i = 0; i < kTscSyncTrips; ++i) {
+            std::uint64_t v = 0;
+            while (((v = box.load(std::memory_order_acquire)) & 1U) == 0) {
+            }
+            if (tsc() < (v >> 1)) behind.store(true, std::memory_order_relaxed);
+            box.store(tsc() << 1, std::memory_order_release);
+        }
+    });
+    pin(from);
+    for (int i = 0; i < kTscSyncTrips; ++i) {
+        box.store((tsc() << 1) | 1U, std::memory_order_release);
+        std::uint64_t v = 0;
+        while (((v = box.load(std::memory_order_acquire)) & 1U) != 0) {
+        }
+        if (tsc() < (v >> 1)) behind.store(true, std::memory_order_relaxed);
+    }
+    peer.join();
+    if (behind.load())
+        refuse_clock(
+            "the TSC is not synchronised across CPUs, or a CPU could not be pinned (cpu, cpu)",
+            from, to);
+}
+
+/** @brief The calibrated conversion: ns = (ticks - origin) / rate. */
+struct tsc_scale_t {
+    double ns_per_tick = 0; /**< @brief Calibrated inverse rate. */
+    tsc_mark_t origin;      /**< @brief The first calibration mark. */
+    double spread = 0;      /**< @brief Relative spread of the window rates. */
+    int cpus = 0;           /**< @brief CPUs the synchronisation check covered. */
+};
+
+/** @brief Verify the TSC (see the group above) and measure its rate; refuse on failure. */
+[[nodiscard]] inline tsc_scale_t calibrate_tsc() {
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    if (sched_getaffinity(0, sizeof(mask), &mask) != 0) refuse_clock("no affinity mask", 0, 0);
+    int first = -1;
+    int cpus = 0;
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (!CPU_ISSET(cpu, &mask)) continue;
+        ++cpus;
+        if (first < 0)
+            first = cpu;
+        else
+            check_tsc_sync(first, cpu);
+    }
+    sched_setaffinity(0, sizeof(mask), &mask);  // the sync check pinned this thread
+
+    double rate[kTscWindows] = {};
+    const tsc_mark_t origin = tsc_mark();
+    tsc_mark_t a = origin;
+    for (double& r : rate) {
+        const std::uint64_t until = a.ns + kTscWindowNs;
+        while (raw_ns() < until) {
+        }
+        const tsc_mark_t b = tsc_mark();
+        r = tsc_rate(a, b);
+        a = b;
+    }
+    const auto [lo, hi] = std::minmax_element(std::begin(rate), std::end(rate));
+    if (*lo <= 0.0 || *hi - *lo > kTscSpread * *lo)
+        refuse_clock("the TSC reference rate is not constant across windows (min, max, GHz)", *lo,
+                     *hi);
+    return {1.0 / tsc_rate(origin, a), origin, (*hi - *lo) / *lo, cpus};
+}
+
+/**
+ * @brief The verified conversion, calibrated on first use; at exit the rate over the whole
+ *        run is measured again, and a run whose TSC drifted exits refused.
+ *
+ * Each process states its verification on stdout, for the gate summaries to collect:
+ *
+ *     TIMER       tsc  <TSC reference rate, MHz>  <window spread, ppm>  <CPUs sync-checked>
+ *     TIMER_EXIT  <TSC reference rate over the run, MHz>  <drift from the calibrated rate, ppm>
+ *
+ * `TIMER` is printed when the calibration passes, `TIMER_EXIT` when the exit re-check does.
+ * A refused process prints neither, but `BENCH_CLOCK_REFUSED` on stderr, and exits
+ * @ref kClockRefusedExit. The TSC reference rate is not the core clock: cores run at
+ * their own, varying frequency.
+ */
+[[nodiscard]] inline const tsc_scale_t& tsc_scale() {
+    static const tsc_scale_t s = [] {
+        const tsc_scale_t c = calibrate_tsc();
+        std::fflush(stdout);
+        std::printf("TIMER\ttsc\t%.3f\t%.0f\t%d\n", 1e3 / c.ns_per_tick, c.spread * 1e6, c.cpus);
+        std::fflush(stdout);
+        std::atexit([] {
+            const tsc_scale_t& k = tsc_scale();
+            const double lifetime = tsc_rate(k.origin, tsc_mark());
+            const double cal = 1.0 / k.ns_per_tick;
+            if (lifetime > cal * (1.0 + kTscSpread) || lifetime < cal * (1.0 - kTscSpread))
+                refuse_clock("the TSC reference rate drifted (whole run, calibrated, GHz)",
+                             lifetime, cal);
+            std::printf("TIMER_EXIT\t%.3f\t%.0f\n", lifetime * 1e3, (lifetime / cal - 1.0) * 1e6);
+            std::fflush(stdout);
+        });
+        return c;
+    }();
+    return s;
+}
+
+}  // namespace detail
+
+/**
+ * @brief A stamp another process on this host can age: the raw TSC, which the machine
+ *        shares, rather than @ref now_ns, whose origin is this process's own calibration.
+ *
+ * A two-process latency (publisher stamps, subscriber ages) uses this pair and never
+ * subtracts two @ref now_ns readings taken in different processes.
+ */
+[[nodiscard]] inline std::uint64_t wire_stamp() {
+    (void)detail::tsc_scale();  // calibrated (and so verified) before the first stamp
+    return detail::tsc();
+}
+
+/** @brief The @ref wire_stamp of @p ns ago (a validator back-dates a stamp with it). */
+[[nodiscard]] inline std::uint64_t wire_stamp_ago(std::uint64_t ns) {
+    return wire_stamp() -
+           static_cast<std::uint64_t>(static_cast<double>(ns) / detail::tsc_scale().ns_per_tick);
+}
+
+/**
+ * @brief Nanoseconds from @p sent (a @ref wire_stamp, possibly another process's) to @p recv
+ *        (this process's), at this process's calibrated rate. A stamp later than its receipt
+ *        means the two processes' CPUs do not share one TSC, and the bench refuses.
+ */
+[[nodiscard]] inline std::uint64_t wire_ns(std::uint64_t sent, std::uint64_t recv) {
+    if (recv < sent)
+        detail::refuse_clock("a cross-process stamp is later than its receipt (sent, received)",
+                             static_cast<double>(sent), static_cast<double>(recv));
+    return static_cast<std::uint64_t>(static_cast<double>(recv - sent) *
+                                      detail::tsc_scale().ns_per_tick);
+}
+
+/** @brief Nanoseconds on the verified TSC, from an arbitrary origin. */
+[[nodiscard]] inline std::uint64_t now_ns() {
+    const detail::tsc_scale_t& s = detail::tsc_scale();
+    return static_cast<std::uint64_t>(static_cast<double>(detail::tsc() - s.origin.ticks) *
+                                      s.ns_per_tick);
+}
+/** @} */
+#else
+/** @brief Nanoseconds on `steady_clock` (no TSC path on this target). */
 [[nodiscard]] inline std::uint64_t now_ns() {
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch())
             .count());
 }
+/** @brief A cross-process stamp: `steady_clock` is system-wide on this target. */
+[[nodiscard]] inline std::uint64_t wire_stamp() { return now_ns(); }
+/** @brief The @ref wire_stamp of @p ns ago. */
+[[nodiscard]] inline std::uint64_t wire_stamp_ago(std::uint64_t ns) { return now_ns() - ns; }
+/** @brief Nanoseconds from @p sent to @p recv, clamped at zero. */
+[[nodiscard]] inline std::uint64_t wire_ns(std::uint64_t sent, std::uint64_t recv) {
+    return recv > sent ? recv - sent : 0;
+}
+#endif
 
 /**
  * @brief Make the compiler treat @p value as read, and every store before it as needed (#1805).
@@ -863,10 +1144,10 @@ struct dce_canary_t {
  * @brief The clock floor of this host: the clock's resolution and what one sample costs.
  *
  * Recorded with every run (#1804) so a reader can judge how fine a row can be at all.
- * `res_ns` is `clock_getres(CLOCK_MONOTONIC)`, the clock `std::chrono::steady_clock` reads
- * on Linux. `sample_ns` is measured: the cost of the two @ref now_ns reads that bracket one
- * timed sample, averaged over a run of back-to-back pairs, best of eight runs. A per-op row
- * pays it once per operation; a batch row pays it once per window.
+ * `res_ns` is the smallest step two back-to-back @ref now_ns reads were seen to take: the
+ * timer's grain or one read's cost, whichever is larger. `sample_ns` is measured: the cost of the
+ * two @ref now_ns reads that bracket one timed sample, averaged over a run of back-to-back pairs,
+ * best of eight runs. A per-op row pays it once per operation; a batch row pays it once per window.
  */
 struct clock_floor_t {
     double res_ns = 0;    /**< @brief Reported clock resolution. */
@@ -876,9 +1157,14 @@ struct clock_floor_t {
 /** @brief Measure @ref clock_floor_t on this host, now. */
 [[nodiscard]] inline clock_floor_t measure_clock_floor() {
     clock_floor_t f;
-    timespec res{};
-    if (clock_getres(CLOCK_MONOTONIC, &res) == 0)
-        f.res_ns = static_cast<double>(res.tv_sec) * 1e9 + static_cast<double>(res.tv_nsec);
+    std::uint64_t step = std::numeric_limits<std::uint64_t>::max();
+    for (int i = 0; i < 4096; ++i) {
+        const std::uint64_t a = now_ns();
+        std::uint64_t b = now_ns();
+        while (b == a) b = now_ns();
+        step = std::min(step, b - a);
+    }
+    f.res_ns = static_cast<double>(step);
     constexpr std::size_t kPairs = 4096;
     volatile std::uint64_t sink = 0;
     double best = std::numeric_limits<double>::max();
