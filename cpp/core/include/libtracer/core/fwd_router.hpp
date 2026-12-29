@@ -192,8 +192,8 @@ struct router_planes_t {
      * receive context, the bus token caches, the bound-path scratch and each deferred AWAIT's
      * waiter (#2902) — the library holds no buffer of its own. A bounded node injects a @ref
      * mem::pool_source_t over its static slab (one slab, whole stack — ADR-0039 §2); the default
-     * (null) is the bound graph's @ref graph::graph_t::net_source: its injected root, else the
-     * process net sub-pool (the static arena on an MCU build). Must
+     * (null) is the bound graph's net source (@ref graph::graph_t::net_source), which is its
+     * injected root, else the process net sub-pool (the static arena on an MCU build). Must
      * outlive the router, and must be thread-safe: several transport receive threads draw from
      * it, and a writer's thread releases a deferred AWAIT's waiter to it (and draws that reply's
      * scatter table from it) when the write answers the AWAIT. A remote subscription's retained
@@ -264,9 +264,9 @@ struct router_planes_t {
      * before injection: `mem::synchronized_pool_t<>` guards it with the build's one reader
      * guard — the host `mutex_guard_t`, or `tr::mem::critical_pool_t`'s interrupt-masked
      * `critical_guard_t` on an MCU. A bounded node points this at the same slab as @p link_src /
-     * @p rx only through such a composition. The default (null) is the bound graph's @ref
-     * graph::graph_t::net_backend: a backend over its injected root, else the process net
-     * sub-pool's. Must outlive the router.
+     * @p rx only through such a composition. The default (null) is the bound graph's net
+     * backend (@ref graph::graph_t::net_backend), which is a backend over its injected root,
+     * else the process net sub-pool's. Must outlive the router.
      */
     mem::mem_backend_t* flat = nullptr;
 

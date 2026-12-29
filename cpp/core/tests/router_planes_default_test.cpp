@@ -11,10 +11,15 @@
  *
  * 1. every plane the router resolved is the root (`link_src`, `rx`) or the graph's backend over
  *    it (`flat`, `egress`), so no router draw can land anywhere else;
- * 2. the root sees router draws: attaching a link, binding a remote subscription and delivering
- *    a write across the link each add draws, so (1) is not vacuous;
- * 3. on a build whose net pool keeps a census, the process net pool holds no more bytes while
- *    both routers are live than before they were built;
+ * 2. the root sees router draws: attaching a link, binding a remote subscription, delivering
+ *    a write across the link and taking an originated READ's reply each add draws, so (1) is
+ *    not vacuous. The reply arm covers the borrowed-span reply copy, which drew from the
+ *    process heap until it took `flat`;
+ * 3. the complement: no block source but the roots reaches the platform heap while both nodes
+ *    live. Every library source that ends on the heap draws through the NOTHROW `operator
+ *    new` (the heap source, the slab pools' growth), which this binary counts; the roots draw
+ *    through the throwing form, so a nothrow count of zero says every draw was a root's. On a
+ *    build whose net pool keeps a census, it also holds no more bytes than before;
  * 4. both roots balance to zero once the nodes are gone;
  * 5. an explicitly injected plane is still the router's: the default only fills null members.
  *
@@ -26,6 +31,7 @@
  */
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -39,21 +45,49 @@
 #include "libtracer/core/transport.hpp"
 #include "test_support.hpp"
 
+/** @brief Global nothrow `operator new` calls: every heap-ending source's draws. */
+std::atomic<std::size_t> g_nothrow_news{0};
+
+/** @brief Counted, then the throwing form, so the default `operator delete` matches it. */
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    g_nothrow_news.fetch_add(1, std::memory_order_relaxed);
+    try {
+        return ::operator new(size);
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+}
+
+/** @brief The aligned twin of the form above. */
+void* operator new(std::size_t size, std::align_val_t align, const std::nothrow_t&) noexcept {
+    g_nothrow_news.fetch_add(1, std::memory_order_relaxed);
+    try {
+        return ::operator new(size, align);
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+}
+
 namespace {
 
 using tr::graph::graph_t, tr::graph::path_t, tr::graph::role_t;
 using tr::testing::check;
 
-/** @brief A heap-backed root that counts every block it serves and every one it gets back. */
+/** @brief A heap-backed root that counts every block it serves and every one it gets back.
+ *         It draws through the THROWING `operator new`, so the nothrow count stays the other
+ *         sources' alone. */
 class counting_root_t final : public tr::mem::block_source_t {
    public:
     explicit counting_root_t(const char* name) noexcept : block_source_t(name) {}
     [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
-        void* const p = ::operator new(bytes, std::align_val_t{align}, std::nothrow);
-        if (p != nullptr) {
-            ++draws;
-            ++out;
+        void* p = nullptr;
+        try {
+            p = ::operator new(bytes, std::align_val_t{align});
+        } catch (const std::bad_alloc&) {
+            return nullptr;
         }
+        ++draws;
+        ++out;
         return p;
     }
     void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
@@ -99,11 +133,15 @@ void check_planes(const tr::net::fwd_router_t& r, const graph_t& g,
 void unset_planes_draw_from_the_root() {
     std::printf("unset planes draw from the graph's root\n");
     counting_root_t root_a("root-a"), root_b("root-b");
+    // Every path is parsed before the window: a path literal's block is the process table
+    // source's, not a router draw.
+    const path_t sensor("/sensor/temp"), mirror_path("/mirror/temp"), remote("/b/mirror/temp");
     const std::size_t net_before = net_pool_in_use();
+    const std::size_t heap_before = g_nothrow_news.load();
     {
         graph_t node_a(root_a), node_b(root_b);
-        const auto temp = node_a.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
-        const auto mirror = node_b.register_vertex(path_t("/mirror/temp"), role_t::STORED_VALUE);
+        const auto temp = node_a.register_vertex(sensor, role_t::STORED_VALUE);
+        const auto mirror = node_b.register_vertex(mirror_path, role_t::STORED_VALUE);
         tr::net::fwd_router_t router_a(node_a), router_b(node_b);
         check_planes(router_a, node_a, root_a);
         check_planes(router_b, node_b, root_b);
@@ -117,7 +155,7 @@ void unset_planes_draw_from_the_root() {
         check(root_a.draws > before, "attaching a link draws router state from the root");
 
         before = root_a.draws + root_b.draws;
-        check(router_a.subscribe_toward(path_t("/sensor/temp"), path_t("/b/mirror/temp")),
+        check(router_a.subscribe_toward(sensor, remote).has_value(),
               "the remote subscription binds");
         check(root_a.draws + root_b.draws > before, "binding it draws from the roots");
 
@@ -128,6 +166,21 @@ void unset_planes_draw_from_the_root() {
         check(seen && (*seen)->only().bytes()[4] == std::byte{22}, "node B sees the write");
         check(root_b.draws > before, "the delivery draws from node B's root");
 
+        // An originated READ: B's reply comes back over the in-process link as a BORROWED
+        // span, so router A copies it into an owned segment before the sink sees it.
+        struct reply_t {
+            int replies = 0;
+        } got;
+        tr::net::fwd_router_t::origin_t slot(
+            [](void* c, const tr::view::rope_t&) { ++static_cast<reply_t*>(c)->replies; }, &got);
+        before = root_a.draws;
+        check(router_a.originate(slot, tr::graph::fwd_op_t::READ, remote).has_value(),
+              "node A originates a READ of B's vertex");
+        check(got.replies == 1, "…and its reply arrives");
+        check(root_a.draws > before, "the request and the reply copy draw from node A's root");
+
+        check(g_nothrow_news.load() == heap_before,
+              "no source but the roots reached the platform heap while both nodes lived");
         check(net_pool_in_use() <= net_before,
               "the process net pool holds nothing more while both routers are live");
     }
