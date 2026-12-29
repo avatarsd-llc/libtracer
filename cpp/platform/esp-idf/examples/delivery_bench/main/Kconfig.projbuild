@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+
+menu "delivery_bench"
+
+    config TR_BENCH_LIBTRACER_IRAM
+        bool "Run libtracer's write and delivery path from IRAM"
+        default n
+        help
+            Places the libtracer objects a write and its delivery run through (graph, frame,
+            rope, TLV view, path, block sources, LKV node pool, QSBR) in IRAM rather than in
+            flash behind the cache, with this example's own linker fragment
+            (main/libtracer_iram.lf). The bench's `placement=` field reports which an image
+            runs. It is the bench's IRAM variant, not a library option; the library's own
+            Kconfig-gated fragment is #3288.
+
+endmenu

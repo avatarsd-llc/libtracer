@@ -234,7 +234,7 @@ void tr::bench::spelling_arms(table_t& out) {
     out.put(
         "cpu %u MHz, payload %u B, %d rounds x %u timed writes per row (best of rounds), "
         "cycle-counter bracket %" PRIu32 " cycles (subtracted)\n\n",
-        static_cast<unsigned>(target::ticks_per_us()), static_cast<unsigned>(kPayload), kRounds,
+        static_cast<unsigned>(target::cpu_mhz()), static_cast<unsigned>(kPayload), kRounds,
         static_cast<unsigned>(kIters), bracket);
     out.put("| row | dst bytes | p50 %s | p99 %s | p50 ns | p99 ns | lookups/write |\n", u, u);
     out.put("|---|--:|--:|--:|--:|--:|--:|\n");

@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# The delivery_bench IRAM variant (#3560): with CONFIG_TR_BENCH_LIBTRACER_IRAM=y the objects a
+# write and its delivery run through are placed in IRAM (`noflash`), so the bench prices the
+# path without flash-cache misses. Off, everything keeps its default placement.
+
+[mapping:tr_bench_libtracer_iram]
+archive: liblibtracer.a
+entries:
+    if TR_BENCH_LIBTRACER_IRAM = y:
+        graph (noflash)
+        graph_fields (noflash)
+        frame (noflash)
+        rope (noflash)
+        rope_decode (noflash)
+        tlv_view (noflash)
+        path (noflash)
+        mem_source (noflash)
+        mem_source_backend (noflash)
+        mem_heap (noflash)
+        lkv_node_pool (noflash)
+        qsbr (noflash)
+    else:
+        * (default)

@@ -46,6 +46,9 @@ inline std::uint32_t ticks_per_us() noexcept {
     return static_cast<std::uint32_t>(1e3 / ::bench::detail::tsc_scale().ns_per_tick + 0.5);
 }
 
+/** @brief No trustworthy CPU clock: the core boosts, and the TSC rate is not it. */
+inline std::uint32_t cpu_mhz() noexcept { return 0; }
+
 /** @brief The machine. */
 inline const char* chip() noexcept { return "x86-64 host"; }
 
