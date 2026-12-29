@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import pathlib
 import re
 import sys
@@ -96,6 +97,15 @@ def parse(text: str) -> list[dict]:
     tails: dict[tuple, dict] = {}
     for line in text.splitlines():
         f = line.rstrip("\n").split("\t")
+        # run_compose.sh's per-point loss line (#3424): `COMPOSE_LOSS engine K sent=N
+        # observed=N loss=F`, where sent is the values the publisher sent and observed the
+        # values the receiver counted. It joins the point's compose-udp row as `delivered`.
+        if f[0] == "COMPOSE_LOSS" and len(f) == 6:
+            kv = dict(x.split("=", 1) for x in f[3:])
+            sent, seen = int(kv["sent"]), int(kv["observed"])
+            tails.setdefault((f[1], "compose-udp", f[2]), {})["delivered"] = (
+                seen / sent if sent > 0 else 0.0)
+            continue
         if len(f) != 12:
             continue
         key = (f[1], f[2], f[3], f[4], f[5])
@@ -110,6 +120,8 @@ def parse(text: str) -> list[dict]:
                               tail_ok=f[11] == "1")
     for row, key in zip(rows, keys):
         row.update(tails.get(key, {}))
+        if row["mode"] == "compose-udp":
+            row.update(tails.get((row["sys"], row["mode"], str(row["fan"])), {}))
     return rows
 
 
@@ -486,11 +498,23 @@ def build(rows: list[dict], hist: dict | None = None) -> dict:
     if lt_k and lt_k == zn_k:
         vb = sorted({r["size"] for r in rows if r["mode"] == "compose-udp"})
         vbytes = " / ".join(f_bytes(v) for v in vb)
+
+        def delivered(sys_: str, name: str) -> str:
+            """@brief The engine's share of sent values the receiver counted, over K."""
+            got = [r["delivered"] for r in rows
+                   if r["sys"] == sys_ and r["mode"] == "compose-udp" and "delivered" in r]
+            if len(got) != len(lt_k):
+                return f"{name}'s delivery was not reported at every width"
+            lo, hi = (math.floor(100 * v) for v in (min(got), max(got)))
+            pct = f"{lo} %" if lo == hi else f"{lo}–{hi} %"
+            return f"{name} delivered {pct} of the values sent"
+        loss = delivered("libtracer", "libtracer") + "; " + delivered("zenoh", "Zenoh")
         add("ltz-net-compose-udp", "UDP — composed throughput vs composition width K",
             f"K values of {vbytes} per group · libtracer sends a group as ONE composite "
             "datagram; Zenoh has no composite send, so it sends K messages · two processes "
             "per engine over loopback UDP · the rate is counted by the receiver on its own "
-            "clock · every point passed the wire-use audit (publisher under strace)",
+            "clock · every point passed the wire-use audit (publisher under strace) · "
+            + loss,
             comp, {"log": True, "fmt": "count", "label": "values per group (K)"}, "rate",
             "values / second at the receiver", True,
             reading(comp, f_rate, label_x=lambda k: f"K={k}"),

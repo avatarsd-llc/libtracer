@@ -842,7 +842,9 @@ of work per operation*.
   runs it in the same step and on the same runner as the other comparison rows, after
   `run_net.sh`, once per build (not best of rounds). The chart is drawn only when both
   engines have the same widths, so a failed point never leaves one engine alone on the
-  axes; it keeps no history, because the store banks no compose rows.
+  axes. Its caption states each engine's share of the sent values that the receiver counted
+  (the harness's `COMPOSE_LOSS` line), because a rate taken over a lossy stream is a rate of
+  what arrived. It keeps no history, because the store banks no compose rows.
 - **Network latency is the other network comparison**, and it is fair: a
   single-value, two-process, same-clock measurement over the real loopback kernel path,
   identical topology for both engines. **p50**, the **p99 tail** and the **p999 deep

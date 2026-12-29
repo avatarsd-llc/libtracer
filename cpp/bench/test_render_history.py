@@ -249,6 +249,9 @@ def _compose_rows(widths: dict[str, tuple[int, ...]]) -> list[dict]:
             lines.append(f"RESULT_TAIL\t{sys_}\tcompose-udp\t64\t{k}\t1\t4000\t5000\t9000"
                          "\t12000\t20000\t1")
             lines.append(f"RESULT_COMPOSE\t{sys_}\tcompose-udp\t{k}\t64\t1\t{k}\t1.0\t1.0\t1")
+            seen = 400000 if sys_ == "libtracer" else (340000 if k == ks[0] else 344000)
+            lines.append(f"COMPOSE_LOSS\t{sys_}\t{k}\tsent=400000\tobserved={seen}"
+                         f"\tloss={1 - seen / 400000:.4f}")
     return rc.parse("\n".join(lines))
 
 
@@ -292,6 +295,21 @@ class ComposedThroughputChart(unittest.TestCase):
                        "every point passed the wire-use audit"):
             self.assertIn(phrase, cond)
         self.assertEqual(chart["ylabel"], "values / second at the receiver")
+
+    def test_the_caption_states_each_engines_delivery(self):
+        # Zenoh's observed counts are 340 000 and 344 000 of 400 000 (85 % and 86 %).
+        chart, _ = self._chart(_compose_rows({"libtracer": (1, 8), "zenoh": (1, 8)}))
+        self.assertIn("libtracer delivered 100 % of the values sent; "
+                      "Zenoh delivered 85–86 % of the values sent", chart["cond"])
+
+    def test_a_point_without_its_loss_line_says_so(self):
+        import render_compare as rc
+        rows = [r for r in _compose_rows({"libtracer": (1, 8), "zenoh": (1, 8)})]
+        for r in rows:
+            if r["sys"] == "zenoh" and r["fan"] == 8:
+                del r["delivered"]
+        cond = next(c for c in rc.build(rows)["charts"] if c["id"] == "ltz-net-compose-udp")["cond"]
+        self.assertIn("Zenoh's delivery was not reported at every width", cond)
 
 
 def _sweep_store(moved: float = 2.0) -> dict:
