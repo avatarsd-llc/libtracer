@@ -215,7 +215,10 @@ alone (any other writer's subscribe naming one is refused): the edge delivers to
 by the pair it stores, and leaves when the session does
 ([#3512](https://github.com/avatarsd-llc/libtracer/issues/3512),
 `cpp/core/src/fwd_router.cpp:fwd_router_t::split_subscriber_target`). So one connection serves
-both ways: the node that accepted it can subscribe toward the dialer's vertices.
+both ways: the node that accepted it can subscribe toward the dialer's vertices. Only a link
+that answers a session for each peer takes such an edge: the TCP and WebSocket servers do. A bus
+that keeps the default peer route, CAN among them, answers no session, so a target below one of
+its peers is refused with `tr::path::invalid`, as before: the edge could only broadcast.
 
 ### 4. There is no cross-node atomicity, and no cross-node order
 

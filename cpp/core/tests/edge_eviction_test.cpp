@@ -974,6 +974,34 @@ void test_mount_down_leaves_bus_peers() {
 }
 
 /**
+ * @brief #3512: on a bus that keeps the default `bus_link_t::peer_route` (CAN does), the
+ *        owner's subscription toward a peer's vertex is refused with `INVALID_PATH`.
+ *
+ * Such a bus answers no session for a peer, so the edge's pair would name no peer: each
+ * delivery would leave by the bus's undirected send, reaching every node, and the peer's
+ * departure would not match the edge. The TCP and WebSocket servers, which answer a session,
+ * take the same subscribe (`peer_push_tenancy_test`). `peer_link` resolves the peer here, so
+ * the refusal is the missing session's and not an unknown name's.
+ */
+void test_default_route_bus_peer_hop_is_refused() {
+    std::printf("a peer hop on a default-peer_route bus is refused (#3512):\n");
+    graph_t g;
+    fwd_router_t router(g);
+    fake_bus_t bus;
+    (void)router.attach_link("bus", bus);
+    bus.peer_arrive("n5");
+    bus.peer_arrive("n9");
+    check(bus.peer_link("n5") != nullptr, "the bus resolves n5 to an endpoint");
+    const vertex_handle_t v = g.register_vertex(path_t("/v"), role_t::STORED_VALUE);
+    const auto bound = g.subscribe(path_t("/v"), path_t("/bus/n5/x"));
+    check(!bound && bound.error() == status_t::INVALID_PATH,
+          "the owner's subscribe toward /bus/n5/x answers INVALID_PATH");
+    (void)g.write(v, make_value(b_value_u8(0x5a)));
+    check(bus.peer("n5").count() == 0 && bus.peer("n9").count() == 0,
+          "and a write to /v reaches no peer");
+}
+
+/**
  * @brief #943 — a FIELD-WRITE-admitted subscriber edge is reclaimed by its link's teardown.
  *
  * `graph_t::field_write`'s `:subscribers[N]` arm (RFC-0009 §D.1 replace) admits an edge whose
@@ -1836,6 +1864,7 @@ int main() {
     test_departure_notifier_seam();
     test_public_peer_door();
     test_mount_down_leaves_bus_peers();
+    test_default_route_bus_peer_hop_is_refused();
     test_refused_route_reclaims_the_edge();
     test_reverse_mint_closes_the_disclosure();
     test_chain_delivery_carries_the_edges_token();
