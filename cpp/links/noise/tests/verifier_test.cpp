@@ -159,6 +159,12 @@ struct plain_host_t {
     }
     /** @brief The initiator counter. */
     std::uint64_t next_counter() { return ++counter; }
+    /** @brief The deadlines of every case: retry 10 to 40, attempt 1000, pending 500. */
+    [[nodiscard]] const noise::timing_t& timing() const {
+        static constexpr noise::timing_t kTiming{
+            .retry = 10, .retry_cap = 40, .attempt = 1000, .pending_expiry = 500};
+        return kTiming;
+    }
 };
 
 /** @brief A link host with identity: the fake policy (a key-to-subject table that records what
@@ -287,14 +293,8 @@ class mem_carrier_t final : public tr::net::transport_t {
 template <class H>
 using mem_link_t = tr::net::noise_link_t<noise::default_crypto_t, H, mem_carrier_t>;
 
-/** @brief The config of every case: retry 10, attempt 1000, pending 500. */
-noise_config_t mem_config() {
-    return noise_config_t{.psk_ref = "link-psk",
-                          .retry = 10,
-                          .retry_cap = 40,
-                          .attempt = 1000,
-                          .pending_expiry = 500};
-}
+/** @brief The config of every case; the deadlines are the host's. */
+noise_config_t mem_config() { return noise_config_t{.psk_ref = "link-psk"}; }
 
 /** @brief Two Noise links of host @p H over one in-memory wire, A dialing B. */
 template <class H>

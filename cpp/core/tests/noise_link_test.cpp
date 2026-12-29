@@ -130,13 +130,20 @@ static std::atomic<std::size_t> g_allocations{0};
 #endif
 /** @} */
 
-/** @brief A nonce limit is unreachable by sending, so a test moves the send nonce there. */
+/** @brief A nonce limit is unreachable by sending, so a test moves the send nonce there; and a
+ *         session's subject is fixed, so a test replaces it. */
 namespace tr::net {
 struct noise_link_test_door_t {
     /** @brief Set the send nonce of @p l's current session to @p n. */
     template <class L>
     static void set_send_nonce(L& l, std::uint64_t n) {
-        l.current_->send_nonce = n;
+        l.st_->current.send_nonce = n;
+    }
+    /** @brief Replace the subject @p l's session carries: the next frame it decrypts arrives
+     *         under @p s. */
+    template <class L>
+    static void set_subject(L& l, std::string_view s) {
+        l.st_->subject = *noise::subject_t::of(s);
     }
 };
 }  // namespace tr::net
@@ -319,6 +326,15 @@ std::vector<std::byte> value_frame(std::string_view payload) {
     return out;
 }
 
+/** @brief The deadlines of the in-memory cases: retry 10 to 40, attempt 1000, pending 500. */
+constexpr noise::timing_t kMemTiming{
+    .retry = 10, .retry_cap = 40, .attempt = 1000, .pending_expiry = 500};
+/** @brief The deadlines of the UDP cases, in nanoseconds: retry 20 ms, attempt 2 s. */
+constexpr noise::timing_t kUdpTiming{.retry = 20'000'000,
+                                     .retry_cap = 200'000'000,
+                                     .attempt = 2'000'000'000,
+                                     .pending_expiry = 2'000'000'000};
+
 /**
  * @brief The application's seams for a test: one PSK under one name, the node's ed25519 key
  *        and credential, the peer key for an IKpsk2 link-up, a verifier policy that accepts or
@@ -329,8 +345,9 @@ std::vector<std::byte> value_frame(std::string_view payload) {
  */
 struct test_host_t {
     /** @brief A host whose node key is device @p device's (0 = A, 1 = B), or, for 2, the
-     *         vectors' bare X25519 client key (device C here). */
-    explicit test_host_t(int device = 0) {
+     *         vectors' bare X25519 client key (device C here), and whose links run on
+     *         @p timing. */
+    explicit test_host_t(int device = 0, noise::timing_t timing = kMemTiming) : deadlines(timing) {
         (void)B::init();
         if (device == 2) {
             installed = key_.install_x25519(key(kDeviceCPrivate));
@@ -355,8 +372,9 @@ struct test_host_t {
     bool refuse_all = false;                              /**< @brief `verify` refuses every key. */
     std::vector<key32_t> refused{};                       /**< @brief Keys `verify` refuses. */
     std::vector<std::pair<key32_t, std::vector<std::byte>>> asked{}; /**< @brief verify calls. */
-    std::mutex mu;          /**< @brief Guards the policy's state. */
-    bool installed = false; /**< @brief The node key installed. */
+    std::mutex mu;             /**< @brief Guards the policy's state. */
+    bool installed = false;    /**< @brief The node key installed. */
+    noise::timing_t deadlines; /**< @brief What `timing()` answers; set before any link. */
 
     /** @brief Present @p c in every handshake that carries this node's key. */
     void set_credential(std::string_view c) {
@@ -402,6 +420,8 @@ struct test_host_t {
     }
     /** @brief The list `revoke` walks. */
     noise::link_list_t& link_list() { return list_; }
+    /** @brief The deadlines every link of this host runs on. */
+    [[nodiscard]] const noise::timing_t& timing() const { return deadlines; }
     /** @brief The ephemeral source. */
     bool ephemeral(key32_t& out) {
         if (used < fixed.size()) {
@@ -444,6 +464,8 @@ struct no_policy_host_t {
     bool ephemeral(key32_t&) { return false; }
     /** @brief The initiator counter. */
     std::uint64_t next_counter() { return 0; }
+    /** @brief The deadlines. */
+    [[nodiscard]] const noise::timing_t& timing() const { return kMemTiming; }
 };
 static_assert(!noise::link_host<no_policy_host_t, B>,
               "a host without verify does not build a Noise link: no default policy, no open "
@@ -559,14 +581,8 @@ struct sink_t {
     }
 };
 
-/** @brief The config every in-memory case starts from: retry 10, attempt 1000, pending 500. */
-noise_config_t mem_config() {
-    return noise_config_t{.psk_ref = "link-psk",
-                          .retry = 10,
-                          .retry_cap = 40,
-                          .attempt = 1000,
-                          .pending_expiry = 500};
-}
+/** @brief The config every in-memory case starts from; its deadlines are @ref kMemTiming. */
+noise_config_t mem_config() { return noise_config_t{.psk_ref = "link-psk"}; }
 
 /** @brief Two Noise links over one in-memory wire, A (device A) dialing B (device B). */
 struct mem_pair_t {
@@ -578,9 +594,14 @@ struct mem_pair_t {
     sink_t sink_a;         /**< @brief What A delivered. */
     sink_t sink_b;         /**< @brief What B delivered. */
 
-    /** @brief Build the pair with configs @p ca and @p cb. */
-    explicit mem_pair_t(noise_config_t ca = mem_config(), noise_config_t cb = mem_config())
-        : a(conn_role_t::DIAL, host_a, ca, wire, 0), b(conn_role_t::LISTEN, host_b, cb, wire, 1) {
+    /** @brief Build the pair with configs @p ca and @p cb, A's links on @p ta and B's on
+     *         @p tb. */
+    explicit mem_pair_t(noise_config_t ca = mem_config(), noise_config_t cb = mem_config(),
+                        noise::timing_t ta = kMemTiming, noise::timing_t tb = kMemTiming)
+        : host_a(0, ta),
+          host_b(1, tb),
+          a(conn_role_t::DIAL, host_a, ca, wire, 0),
+          b(conn_role_t::LISTEN, host_b, cb, wire, 1) {
         a.set_receiver(sink_a);
         b.set_receiver(sink_b);
     }
@@ -1275,10 +1296,10 @@ void rekey_under_traffic() {
  *         subject goes with the link's last session. */
 void session_deadlines() {
     std::printf("session deadlines run on the application's now:\n");
-    noise_config_t cfg = mem_config();
-    cfg.rekey_after = 50;
-    cfg.reject_after = 200;
-    mem_pair_t n(cfg, noise_config_t{mem_config()});
+    noise::timing_t ta = kMemTiming;
+    ta.rekey_after = 50;
+    ta.reject_after = 200;
+    mem_pair_t n(mem_config(), mem_config(), ta);
     bring_up(n);
     int downs = 0;
     (void)n.a.set_link_state_notifier(&count_down, &downs);
@@ -1945,14 +1966,8 @@ std::optional<stats_read_t> stats_block(graph_t& g, const char* path) {
     return out;
 }
 
-/** @brief The config of the UDP cases, in nanoseconds: retry 20 ms, attempt 2 s. */
-noise_config_t udp_config() {
-    return noise_config_t{.psk_ref = "link-psk",
-                          .retry = 20'000'000,
-                          .retry_cap = 200'000'000,
-                          .attempt = 2'000'000'000,
-                          .pending_expiry = 2'000'000'000};
-}
+/** @brief The config of the UDP cases; their deadlines are @ref kUdpTiming. */
+noise_config_t udp_config() { return noise_config_t{.psk_ref = "link-psk"}; }
 
 /**
  * @brief Two graph nodes over real UDP: node A reads `/sensor/temp` on node B through a Noise
@@ -1964,8 +1979,8 @@ void two_nodes_over_udp() {
     graph_t gb;
     tr::net::fwd_router_t ra(ga);
     tr::net::fwd_router_t rb(gb);
-    test_host_t host_a{0};
-    test_host_t host_b{1};
+    test_host_t host_a{0, kUdpTiming};
+    test_host_t host_b{1, kUdpTiming};
     // The links after the routers, so they are destroyed first (their carriers' threads join).
     udp_link_t b(conn_role_t::LISTEN, host_b, udp_config(), std::uint16_t{0}, std::string_view{},
                  std::uint16_t{0});
@@ -2041,8 +2056,8 @@ void two_nodes_over_udp() {
 /** @brief A wrong PSK over UDP: the responder counts it, and the initiator never comes up. */
 void wrong_key_over_udp() {
     std::printf("a wrong PSK over UDP:\n");
-    test_host_t host_a{0};
-    test_host_t host_b{1};
+    test_host_t host_a{0, kUdpTiming};
+    test_host_t host_b{1, kUdpTiming};
     host_b.psk_key[31] ^= std::byte{0x80};
     udp_link_t b(conn_role_t::LISTEN, host_b, udp_config(), std::uint16_t{0}, std::string_view{},
                  std::uint16_t{0});
@@ -2077,8 +2092,8 @@ struct count_sink_t {
  */
 void revoke_under_traffic_over_udp() {
     std::printf("revoke against frames in flight, over UDP:\n");
-    test_host_t host_a{0};
-    test_host_t host_b{1};
+    test_host_t host_a{0, kUdpTiming};
+    test_host_t host_b{1, kUdpTiming};
     host_a.peer = key(kDeviceB.x_public);
     udp_link_t b(conn_role_t::LISTEN, host_b, udp_config(), std::uint16_t{0}, std::string_view{},
                  std::uint16_t{0});
@@ -2124,7 +2139,9 @@ std::uint64_t now_ms() { return now_ns() / 1'000'000; }
 
 /** @brief One node of the config-created cases: graph, router, `/net`, its host. */
 struct spec_node_t {
-    test_host_t host;  // first, so it outlives the links `/net` holds
+    /** @brief First, so it outlives the links `/net` holds; deadlines in milliseconds. */
+    test_host_t host{
+        0, noise::timing_t{.retry = 20, .retry_cap = 200, .attempt = 2000, .pending_expiry = 2000}};
     tr::net::udp_config_t carrier{};
     graph_t g;
     tr::net::fwd_router_t router{g};
@@ -2157,8 +2174,8 @@ bool drive_nodes(spec_node_t& a, spec_node_t& b, Pred pred) {
 }
 /**
  * @brief Two nodes whose Noise links are created by connection SPECs: the factory parses `psk`
- *        and the deadlines (#2064), refuses a SPEC without `psk`, and a READ and its reply
- *        cross the session the SPECs built.
+ *        (#2064; the deadlines are the host's, #3412), refuses a SPEC without `psk`, and a READ and
+ * its reply cross the session the SPECs built.
  */
 void config_created_over_udp() {
     std::printf("two nodes, Noise links created from connection SPECs:\n");
@@ -2173,12 +2190,8 @@ void config_created_over_udp() {
                   tr::net::conn_spec_t("y").port(0).kind("noise").text("psk", "no-such-key").view())
                .has_value(),
           "  a SPEC naming a key the store does not hold is refused");
-    check(b.g.write(path_t("/net/noise-server/conn"), tr::net::conn_spec_t("a")
-                                                          .port(0)
-                                                          .kind("noise")
-                                                          .text("psk", "link-psk")
-                                                          .u32("pending_expiry", 2000)
-                                                          .view())
+    check(b.g.write(path_t("/net/noise-server/conn"),
+                    tr::net::conn_spec_t("a").port(0).kind("noise").text("psk", "link-psk").view())
               .has_value(),
           "  B: a LISTEN SPEC with psk builds the link");
     udp_link_t* const lb = b.link("net/noise-server/a");
@@ -2189,12 +2202,9 @@ void config_created_over_udp() {
                                                           .kind("noise")
                                                           .addr("127.0.0.1")
                                                           .text("psk", "link-psk")
-                                                          .u32("retry", 20)
-                                                          .u32("retry_cap", 200)
-                                                          .u64("attempt", 2000)
                                                           .view())
               .has_value(),
-          "  A: a DIAL SPEC with psk and deadlines builds the link");
+          "  A: a DIAL SPEC with psk builds the link, on its host's deadlines");
     udp_link_t* const la = a.link("net/noise-client/b");
     const auto s = a.net.settings_of("net/noise-client/b");
     check(la != nullptr && s.has_value() && s->kind == "noise" && s->port == port,
@@ -2617,15 +2627,24 @@ void reentrant_delivery_keeps_the_outer_subject() {
     check(to_b.size() == 2, "  (setup: two frames queued for B)");
     datagram_t inner = std::move(to_b.back());
     to_b.pop_back();
+    std::string during_inner;
     std::string after_inner;
     int calls = 0;
     n.sink_b.then = [&](std::span<const std::byte>) {
-        if (++calls != 1) return;
+        if (++calls != 1) {
+            during_inner = subject_of(n.b);
+            return;
+        }
+        // The inner frame arrives under another subject, so only a link that restores the
+        // outer frame's capture reads dev-a again once the inner delivery returns.
+        tr::net::noise_link_test_door_t::set_subject(n.b, "dev-x");
         n.b.carrier().inject(inner.bytes, kAddrA);  // delivered re-entrantly, on this thread
         after_inner = subject_of(n.b);
     };
     n.b.carrier().pump();
-    check(calls == 2 && after_inner == "dev-a",
+    check(calls == 2 && during_inner == "dev-x",
+          "  the inner frame is judged under the subject it arrived with, dev-x");
+    check(after_inner == "dev-a",
           "  after the inner delivery returns, the outer frame is still judged as dev-a");
 }
 

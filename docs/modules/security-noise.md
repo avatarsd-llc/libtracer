@@ -63,7 +63,7 @@ ones its carrier would carry without it (reference/23 §1). It owns its carrier,
 | parameter | what | |
 | --- | --- | --- |
 | `B` | the crypto backend | `default_crypto_t` |
-| `Host` | the application's seams (`noise::link_host`) | `psk(ref)`, the key store: a pointer to the application's `noise::psk_t` (the PSK and its first-message MAC key, filled once with `psk_t::set<B>(key)` and held at a stable address for the link's life), or null for an unknown name; `node_key()`, the node's static key; `peer_key(address, key)`, the responder's key when the application holds one; `verify(key, credential)` and `link_list()`, the verifier seam (`noise::identity_host`); `ephemeral(key)`, a fresh random private key per call; `next_counter()`, strictly increasing across attempts; optionally `restore_mark` and `persist_mark` (`noise::mark_store`, below) |
+| `Host` | the application's seams (`noise::link_host`) | `psk(ref)`, the key store: a pointer to the application's `noise::psk_t` (the PSK and its first-message MAC key, filled once with `psk_t::set<B>(key)` and held at a stable address for the link's life), or null for an unknown name; `node_key()`, the node's static key; `peer_key(address, key)`, the responder's key when the application holds one; `verify(key, credential)` and `link_list()`, the verifier seam (`noise::identity_host`); `ephemeral(key)`, a fresh random private key per call; `next_counter()`, strictly increasing across attempts; `timing()`, the deadlines every link of the host runs on (`noise::timing_t`); optionally `restore_mark` and `persist_mark` (`noise::mark_store`, below) |
 | `Carrier` | the datagram link underneath (`noise::datagram_carrier`) | `send_to(address, iov)`, `inbound_source()`, `peer_address()` |
 
 Every Noise link carries identity, so a host without `verify` does not compile: there is no
@@ -115,12 +115,13 @@ link.send(request);
 **Time.** `sweep(now, deadline)`, the one seam every link takes the application's clock
 through (a node's `transport_vertex_t::sweep` calls it on each connection's link), runs every
 deadline `now` has passed and returns the next one, 0 when none is armed. Noise ignores
-`deadline`, since its windows are its own configured spans: the initiator's retry (the stored
-first message, or, while the session is unacknowledged, a first contact's stored third message and
-an empty confirmation, the interval doubling to `retry_cap`) and attempt deadlines, and the
-responder's handshake expiry (`pending_expiry`, from the first message). A deadline of 0 is never
-due, and deadlines count from the
-last `now` the link was given, so an application sweeps once before its first demand. A
+`deadline`, since its windows are its own configured spans, the host's `timing()`: one immutable
+`noise::timing_t` that every link of the host shares, so no link keeps a copy. A host that returns
+a `static constexpr` set lets the build fold the spans into the code. They are the initiator's
+retry (the stored first message, or, while the session is unacknowledged, a first contact's
+stored third message and an empty confirmation, the interval doubling to `retry_cap`) and attempt
+deadlines, and the responder's handshake expiry (`pending_expiry`, from the first message). A
+deadline of 0 is never due, and deadlines count from the last `now` the link was given, so an application sweeps once before its first demand. A
 return of 0 means nothing is armed *now*: a demand, or a peer that starts owing bytes after the
 call, can arm something sooner, so an application caps its sleep at about one deadline window
 (or wakes on its own events) rather than sleeping forever.
@@ -180,24 +181,19 @@ keys they began with across `replace_psk`; a session's next rekey needs the new 
 **A link created from a connection SPEC.** `noise_transport_factory<Carrier>(host, carrier)` is
 the link's transport factory, so a node can create Noise links the way it creates any other
 kind: register the factory under a kind name it picks and declare a module per role. The
-factory parses the link's kind-private keys from the raw config, and the shared connection
-settings carry none of them (reference/19, the lean rule):
+factory parses the link's kind-private key from the raw config, and the shared connection
+settings carry none of it (reference/19, the lean rule):
 
 | key | type | `noise_config_t` field |
 | --- | --- | --- |
 | `psk` | NAME, required | `psk_ref`: the key-store name the host resolves; never the key |
-| `retry`, `retry_cap`, `attempt` | u64 (a u32 is read too) | the initiator's deadlines |
-| `pending_expiry` | u64 (a u32 is read too) | the responder's handshake, from its first message |
-| `rekey_after`, `reject_after` | u64 (a u32 is read too) | the session deadlines |
 
-The deadlines are in the unit of the application's `now`, the one it passes to the node's
-`transport_vertex_t::sweep`, and the library never converts them. Each is a little-endian u64
-`VALUE` (`conn_spec_t::u64`); a u32 one is read too, but caps a nanosecond deadline at about
-4.29 s.
+The deadlines are not SPEC keys: every link the factory builds runs on its host's `timing()`.
+They are in the units of the `now` the application passes to the node's
+`transport_vertex_t::sweep`, whatever unit that clock counts in; the library never converts it.
 A node with self-heal links passes milliseconds, because their `backoff` key is in milliseconds and
 reads the same `now`; a node without them may pass nanoseconds, as the ESP-IDF example does, and
-then writes these deadlines in nanoseconds. A key that is
-absent is 0, never due. The universal `max_frame` is the largest Tracer frame, and the carrier
+then writes these deadlines in nanoseconds. The universal `max_frame` is the largest Tracer frame, and the carrier
 admits `max_frame + 25` bytes. A SPEC without `psk` is refused with `TYPE_MISMATCH`, and a name the
 key store does not hold, or a node key not installed, with `TRANSPORT_DOWN`. The node key, the
 peer key and the verifier are the host's, never SPEC keys. The link runs its own attempts on
@@ -213,7 +209,6 @@ net.register_transport_type(
     "noise", tr::net::noise_transport_factory<tr::net::udp_transport_t>(host, carrier));
 (void)net.register_module("noise-server", "noise", tr::net::conn_role_t::LISTEN);
 // SPEC: conn_spec_t("peer").port(47400).kind("noise").text("psk", "site-key")
-//           .u32("pending_expiry", 2000)
 ```
 
 On ESP-IDF, `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` turns the module on, and the
@@ -419,6 +414,11 @@ with libsodium. The `ws-*` cases carry the WebSocket carrier's framing over `ikp
 ```
 
 ```{doxygenstruct} tr::net::noise_config_t
+:project: libtracer
+:members:
+```
+
+```{doxygenstruct} tr::net::noise::timing_t
 :project: libtracer
 :members:
 ```

@@ -219,6 +219,11 @@ struct bench_host_t {
     }
     /** @brief The initiator counter. */
     std::uint64_t next_counter() { return counter.next(); }
+    /** @brief Every deadline 0, never due: the arm sweeps nothing. */
+    [[nodiscard]] const noise::timing_t& timing() const {
+        static constexpr noise::timing_t kTiming{};
+        return kTiming;
+    }
 };
 
 using link_t =
@@ -274,7 +279,7 @@ struct pair_t {
     sink_t at_listen;
     sink_t at_dial;
 
-    /** @brief The link config: every deadline 0, `memory.state` the host's counting source. */
+    /** @brief The link config: `memory.state` the host's counting source. */
     static tr::net::noise_config_t config(bench_host_t& h) {
         tr::net::noise_config_t c{.psk_ref = "bench-psk"};
         c.memory.state = &h.state;
