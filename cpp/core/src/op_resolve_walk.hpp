@@ -415,7 +415,13 @@ template <class N>
         // and a terminus reads no clock to run it (#2579), so it is skipped unread.
         tail = ch.next();
     }
-    if (tail && tail->type() == type_t::PATH_REF_REVERSE) p.reverse = std::move(*tail);
+    if (tail && tail->type() == type_t::PATH_REF_REVERSE) {
+        // Its body is read HERE, ahead of the walk's guards (the rope tier materializes it), so
+        // a refused flatten is answered BACKPRESSURE before anything is installed rather than
+        // read later as an empty list.
+        p.reverse = std::move(*tail);
+        static_cast<void>(p.reverse->body());
+    }
     return out;
 }
 
@@ -903,9 +909,11 @@ template <class N, class ReplyError>
             // the subscribe arrived on, supplied by the injected transport-plane seam. A `PATH`
             // body of path elements, stored VERBATIM behind this node's own record: every
             // delivery consumes element 0 locally and puts the rest on the wire as its `dst`,
-            // so no delivery re-spells anything. No supplier answer, an empty (or refused)
-            // body, or one a 16-bit length cannot carry with one more record degrades to the
-            // canonical-only subscription (no reverse window), never to an error.
+            // so no delivery re-spells anything. No supplier answer, an empty body, or one a
+            // 16-bit length cannot carry with one more record degrades to the canonical-only
+            // subscription (no reverse window), never to an error. A REFUSED body is not
+            // empty: `parse_fwd` reads it up front, so a refusal is answered BACKPRESSURE by
+            // the guards before anything is installed, and the body here is intact.
             const std::span<const std::byte> rbody =
                 req.reverse ? req.reverse->body() : std::span<const std::byte>{};
             // One range test: an empty body wraps to the top of `size_t` and fails it too.
@@ -979,8 +987,8 @@ template <class N, class ReplyError>
             // its PAIR (#1941) so the edge leaves with that session, whatever subject it bound,
             // and one that names its link with no pair is refused there. (A field write interns
             // its link's token as a subscribe would; the link's departure releases it.)
-            // The rope is MOVED in: `write` takes it by value, and a copy of a chain a peer
-            // split across many links would grow it again with no failure channel.
+            // The rope is MOVED in: `write` takes it by value, and copying a chain split
+            // across many links would grow it again with no way to refuse.
             w = graph.write(v, field, std::move(value.rope), subject, link_token.link_kind,
                             inbound_link, carried.link, &id);
         }

@@ -46,6 +46,7 @@
 #include "libtracer/tracer.hpp"
 #include "peer_link_by_name.hpp"
 #include "test_support.hpp"
+#include "tlv_tree.hpp"  // host-only owning tree: decodes the replies
 
 namespace {
 
@@ -76,10 +77,12 @@ class arming_backend_t final : public tr::mem::mem_backend_t {
 
     [[nodiscard]] tr::view::segment_t* alloc(
         std::size_t size, tr::mem::alloc_hint_t hint = tr::mem::alloc_hint_t::NONE) override {
-        if (armed_) {
+        if (armed_ || budget_ == 0) {
             ++refusals_;
             return nullptr;
         }
+        if (budget_ > 0) --budget_;
+        ++draws_;
         return tr::mem::heap_backend().alloc(size, hint);
     }
     void destroy(tr::view::segment_t* seg) noexcept override {
@@ -89,12 +92,22 @@ class arming_backend_t final : public tr::mem::mem_backend_t {
     /** @brief Refuse every subsequent allocation (the exhaustion stand-in). */
     void arm() noexcept { armed_ = true; }
     /** @brief Serve again — the positive control's precondition. */
-    void disarm() noexcept { armed_ = false; }
+    void disarm() noexcept {
+        armed_ = false;
+        budget_ = -1;
+    }
+    /** @brief Serve the next @p k allocations, then refuse EVERY one after them (not only the
+     *         next): a refusal step of a sweep stands for exhaustion from that draw on. */
+    void serve_only(int k) noexcept { budget_ = k; }
+    /** @brief How many allocations were SERVED. */
+    [[nodiscard]] int draws() const noexcept { return draws_; }
     /** @brief How many allocations were REFUSED — the instrument check. */
     [[nodiscard]] int refusals() const noexcept { return refusals_; }
 
    private:
     bool armed_ = false;
+    int budget_ = -1;  // allocations left before refusing; negative: no limit
+    int draws_ = 0;
     int refusals_ = 0;
 };
 
@@ -124,7 +137,8 @@ class arming_source_t final : public tr::mem::block_source_t {
 
     /** @brief Refuse every subsequent draw. */
     void arm() noexcept { armed_ = true; }
-    /** @brief Serve the next @p k draws, then refuse every one after them. */
+    /** @brief Serve the next @p k draws, then refuse EVERY one after them (not only the next):
+     *         a refusal step of a sweep stands for exhaustion from that draw on. */
     void serve_only(int k) noexcept { budget_ = k; }
     /** @brief Serve again, without limit. */
     void disarm() noexcept {
@@ -643,53 +657,96 @@ std::vector<std::byte> b_value_48(std::uint32_t seq) {
     return out;
 }
 
+/** @brief The registered u16 code of the reply's `STATUS{ ERROR{ VALUE u16 } }`, 0 if none. */
+std::uint16_t reply_status(std::span<const std::byte> frame) {
+    const auto dec = tr::wire::decode(frame);
+    if (!dec || dec->children.size() <= 4) return 0;
+    const tr::wire::tlv_t& st = dec->children[4];
+    if (st.type != type_t::STATUS || st.children.size() != 1) return 0;
+    const tr::wire::tlv_t& err = st.children[0];
+    if (err.children.empty() || err.children[0].payload.size() != 2) return 0;
+    return tr::detail::load_le<std::uint16_t>(err.children[0].payload);
+}
+
+/** @brief Whether @p t holds, anywhere below it, a `VALUE` carrying one pair (an identity). */
+bool holds_identity(const tr::wire::tlv_t& t) {
+    if (t.type == type_t::VALUE && t.payload.size() == tr::wire::kPairBytes) return true;
+    return std::any_of(t.children.begin(), t.children.end(), holds_identity);
+}
+
+constexpr std::uint16_t kBackpressure = 0x0040;  // tr::flow::backpressure
+
 /**
- * @brief Refuse the receiving link's source at EVERY draw a terminus request takes, one sweep
- *        step per draw: step k serves the first k draws and refuses the next.
+ * @brief Refuse a seam at EVERY draw a terminus request takes from it, one sweep step per
+ *        draw: step k serves the first k draws and refuses every draw after them.
  *
  * The request is split into twelve links, so its 48-byte payload spans three or more of them.
- * Every step must end one of two ways: the request lands and no counter moves (the refused
- * draw had a fallback, as a pinned value has its copy arm), or it is not applied and exactly
- * one `assemble_dropped` is counted. The process stays up at every step, the sweep refuses at
- * least once with a counted drop, and the link serves the next request afterwards.
+ * Every step must end one of two ways, never both: the request is applied, no counter moves
+ * and a requester that asked for a reply gets one that is not BACKPRESSURE (the refused draw
+ * had a fallback, as a pinned value has its copy arm); or nothing is applied, exactly one
+ * `assemble_dropped` is counted and the requester gets BACKPRESSURE (nothing at all with an
+ * empty `src`). The process stays up at every step, the sweep refuses at least once with a
+ * counted drop, and the link serves the next request afterwards.
  *
- * @param make   The request for sequence number `seq`.
- * @param landed Whether the request for `seq` was applied.
+ * @param seam    The refusing seam: the receiving link's source or the flatten backend.
+ * @param replies Whether the request asks for a reply (a non-empty `src`).
+ * @param make    The request for sequence number `seq`.
+ * @param landed  Whether the request for `seq` was applied.
+ * @param ok_answer Whether an applied request's reply is the right one.
  */
-template <class Make, class Landed>
-void sweep_rx_refusals(std::string_view arm, fwd_router_t& router, rec_link_t& up,
-                       arming_source_t& rx, Make make, Landed landed) {
+template <class Seam, class Make, class Landed, class Answer>
+void sweep_refusals(std::string_view arm, fwd_router_t& router, rec_link_t& up, Seam& seam,
+                    bool replies, Make make, Landed landed, Answer ok_answer) {
     constexpr std::size_t kLinks = 12;
+    const std::string name(arm);
     std::uint32_t seq = 1;
-    const int from = rx.draws();
+    const int from = seam.draws();
+    up.sent.clear();
     up.inject(as_rope(make(seq), kLinks));
-    const int whole = rx.draws() - from;
-    check(landed(seq), std::string(arm) + ": control: the request lands when served whole");
-    check(whole >= 1, std::string(arm) + ": instrument: the request draws the link's source");
+    const int whole = seam.draws() - from;
+    check(landed(seq), name + ": control: the request lands when served whole");
+    check(up.sent.size() == (replies ? 1u : 0u) && (!replies || ok_answer(up.sent.back())),
+          name + ": control: and is answered as asked");
+    check(whole >= 1, name + ": instrument: the request draws the seam");
 
     bool every_step_settles = true;
     int drops = 0;
     for (int k = 0; k < whole; ++k) {
         ++seq;
         const router_stats_t before = router.drop_stats();
-        rx.serve_only(k);
+        up.sent.clear();
+        seam.serve_only(k);
         up.inject(as_rope(make(seq), kLinks));
-        rx.disarm();
+        seam.disarm();
         const router_stats_t after = router.drop_stats();
         const bool lands = landed(seq);
         const bool dropped = only_moved(before, after, &router_stats_t::assemble_dropped, 1);
         const bool quiet = only_moved(before, after, &router_stats_t::assemble_dropped, 0);
-        every_step_settles = every_step_settles && ((lands && quiet) || (!lands && dropped));
+        const bool answered = replies ? up.sent.size() == 1 &&
+                                            (dropped ? reply_status(up.sent.back()) == kBackpressure
+                                                     : ok_answer(up.sent.back()))
+                                      : up.sent.empty();
+        every_step_settles =
+            every_step_settles && answered && ((lands && quiet) || (!lands && dropped));
         drops += dropped ? 1 : 0;
     }
-    std::printf("  %.*s: %d draws per request, %d of %d refusal steps dropped\n",
-                static_cast<int>(arm.size()), arm.data(), whole, drops, whole);
+    std::printf("  %s: %d draws per request, %d of %d refusal steps dropped\n", name.c_str(), whole,
+                drops, whole);
     check(every_step_settles,
-          std::string(arm) + ": every refusal step lands uncounted or drops counted once");
-    check(drops > 0, std::string(arm) + ": and at least one step is a counted drop");
+          name + ": every step is applied and answered, or dropped, counted and refused");
+    check(drops > 0, name + ": and at least one step is a counted drop");
     ++seq;
     up.inject(as_rope(make(seq), kLinks));
-    check(landed(seq), std::string(arm) + ": the link still serves the next request");
+    check(landed(seq), name + ": the link still serves the next request");
+}
+
+/** @brief The sweep on the receiving link's source, for a write answered with an ack. */
+template <class Make, class Landed>
+void sweep_rx_refusals(std::string_view arm, fwd_router_t& router, rec_link_t& up,
+                       arming_source_t& rx, bool replies, Make make, Landed landed) {
+    // An applied write is acknowledged, never with an ERROR.
+    sweep_refusals(arm, router, up, rx, replies, make, landed,
+                   [](std::span<const std::byte> f) { return reply_status(f) == 0; });
 }
 
 /** @brief The creation hook's state: the graph, and the parent the children land under. */
@@ -722,7 +779,7 @@ void test_terminus_refusal_at_every_draw() {
     check(g.set_policy(shared, {.share_hint = tr::graph::share_hint_t::SHARE}).has_value(),
           "(setup: /shared is declared SHARE)");
     sweep_rx_refusals(
-        "pinned value write", router, up, rx,
+        "pinned value write", router, up, rx, /*replies=*/true,
         [](std::uint32_t seq) {
             return b_fwd(fwd_op_t::WRITE, b_path({"shared"}), b_path({"origin"}), {},
                          b_value_48(seq));
@@ -743,7 +800,7 @@ void test_terminus_refusal_at_every_draw() {
     for (const char* n : {"settings", "app", "kp"})
         (void)kp.steps.push_back(tr::graph::field_step_t{.name = n});
     sweep_rx_refusals(
-        "lent field write", router, up, rx,
+        "lent field write", router, up, rx, /*replies=*/true,
         [&](std::uint32_t seq) {
             return b_fwd(fwd_op_t::WRITE, b_path({"dev"}), b_path({"origin"}), selector,
                          b_value_48(seq));
@@ -763,7 +820,7 @@ void test_terminus_refusal_at_every_draw() {
     check(g.set_creation_hook(dir, {&create_child, &creator}).has_value(),
           "(setup: /dir creates its children)");
     sweep_rx_refusals(
-        "creating write", router, up, rx,
+        "creating write", router, up, rx, /*replies=*/true,
         [&](std::uint32_t seq) {
             creator.made = static_cast<int>(seq);
             const std::string child = "c" + std::to_string(seq);
@@ -773,6 +830,70 @@ void test_terminus_refusal_at_every_draw() {
         [&](std::uint32_t seq) {
             const auto v = g.find(path_t::parse("/dir/c" + std::to_string(seq))->key());
             return v.has_value() && stored(g, *v) == b_value_48(seq);
+        });
+
+    // An unacknowledged write (empty `src`): no reply either way, and a refusal still counts.
+    sweep_rx_refusals(
+        "unacknowledged write", router, up, rx, /*replies=*/false,
+        [](std::uint32_t seq) {
+            return b_fwd(fwd_op_t::WRITE, b_path({"shared"}), b_path({}), {}, b_value_48(seq));
+        },
+        [&](std::uint32_t seq) { return stored(g, shared) == b_value_48(seq); });
+}
+
+/**
+ * @brief A remote subscribe whose reverse-direction list spans links, swept over the flatten
+ *        backend: every refusal is either no edge and one counted drop, or the edge with an
+ *        acknowledgement that carries its identity, never both.
+ */
+void test_subscribe_refusal_at_every_flatten() {
+    std::printf("remote subscribe refusal at every flatten:\n");
+    graph_t g;
+    arming_backend_t flat;
+    fwd_router_t router(g, {.flat = &flat});
+    rec_link_t up(/*ropes=*/true);
+    (void)router.attach_link("rope", up);
+    const vertex_handle_t sensor =
+        g.register_vertex(*path_t::parse("/sensor"), role_t::STORED_VALUE);
+
+    // The reverse list: two pair records, so it is wide enough to straddle the request's links.
+    std::array<std::byte, 2 * tr::wire::kPathPairRecordBytes> records{};
+    tr::wire::path_pair_store(std::span(records).subspan<0, tr::wire::kPathPairRecordBytes>(),
+                              tr::wire::path_pair_t{.index = 3, .generation = 7});
+    tr::wire::path_pair_store(
+        std::span(records)
+            .subspan<tr::wire::kPathPairRecordBytes, tr::wire::kPathPairRecordBytes>(),
+        tr::wire::path_pair_t{.index = 4, .generation = 9});
+    std::vector<std::byte> reverse;
+    tr::wire::emit_tlv(reverse, type_t::PATH_REF_REVERSE, opt_t{}, records);
+
+    // The installed edges, counted by what one write delivers back over the link.
+    std::size_t edges = 0;
+    std::uint32_t tick = 0;
+    const auto deliveries = [&] {
+        const std::size_t sent = up.sent.size();
+        (void)g.write(sensor, as_rope(b_value_u32(++tick), 1));
+        return up.sent.size() - sent;
+    };
+    sweep_refusals(
+        "remote subscribe", router, up, flat, /*replies=*/true,
+        [&](std::uint32_t seq) {
+            std::vector<std::byte> tail = b_subscriber(b_path({"s", std::to_string(seq)}));
+            append(tail, reverse);
+            return b_fwd(fwd_op_t::WRITE, b_path({"sensor"}), b_path({"origin"}),
+                         b_field_subscribers_append(), tail);
+        },
+        [&](std::uint32_t) {
+            const std::vector<std::vector<std::byte>> replies = up.sent;  // keep the answer
+            const std::size_t now = deliveries();
+            up.sent = replies;
+            const bool added = now == edges + 1;
+            edges = now;
+            return added;
+        },
+        [](std::span<const std::byte> f) {
+            const auto dec = tr::wire::decode(f);
+            return reply_status(f) == 0 && dec && holds_identity(*dec);
         });
 }
 
@@ -801,6 +922,8 @@ int main() {
     test_terminus_rope_growth_refused();
     std::printf("\n");
     test_terminus_refusal_at_every_draw();
+    std::printf("\n");
+    test_subscribe_refusal_at_every_flatten();
     std::printf("\n");
 
     return tr::testing::summary("router_drop_stats");
