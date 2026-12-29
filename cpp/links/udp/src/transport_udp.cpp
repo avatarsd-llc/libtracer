@@ -44,11 +44,6 @@ udp_transport_t::udp_transport_t(std::uint16_t bind_port, std::string_view peer_
     // datagrams' source addresses (see the header note).
     learn_peer_ = peer_ip == 0 || peer_port == 0;
 
-    // The receive loop keeps its stack scratch on the thread this spawns (#2142): a stack
-    // too small to hold it is refused here, before any socket, never clamped.
-    recv_stack_refused_ = recv_stack != 0 && recv_stack < kMinRecvStack;
-    if (recv_stack_refused_) return;
-
     fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
     if (fd_ < 0) return;
 
@@ -203,33 +198,19 @@ void udp_transport_t::on_ready(void* ctx, wait_source_t& self, std::uint8_t read
     // The accepted length, on either path: the cap, and the backend's bound too, so an
     // injected bounded backend refuses a datagram too long for its slot whole (#1783).
     const std::size_t span_cap = std::min(frame_cap, rx_cap);
-    // The datagram adapter of frame ingress (ADR-0087 §1, #2142). A borrowed sink with a cap
-    // inside kUdpStackScratchBytes receives on this thread's stack: nothing held at rest,
-    // one recvmsg per datagram, no copy. Every other link receives into a segment of
-    // `alloc_cap` from its own `memory.rx`, drawn in the readable turn that fills it and handed
-    // up or released before the turn ends, so the link holds none at rest (#2209) and an owning
-    // sink gets the datagram with no copy. The stack array also drains a datagram that has no
-    // segment to land in.
-    std::array<std::byte, graph::kUdpStackScratchBytes + 1> stack;
-    const bool fits_stack = span_cap <= graph::kUdpStackScratchBytes;
-    view::segment_ptr_t rx_seg;
-
-    // The owning-vs-span RECEIVE STRATEGY is decided per iteration off the slot's
-    // link.rx_.has_rope() — BEFORE the recvmsg (the segment must exist to
-    // receive into); a stack receive re-checks AFTER it so a rope sink
-    // installed DURING the call still delivers that datagram owning.
-    // Sink snapshot/tier-select itself lives in the slot (receiver_slot.hpp).
-    // One datagram per readiness turn: the wait reports the rest again.
-    const bool on_stack = fits_stack && !link.rx_.has_rope();
-    // Exhaustion is backpressure: the datagram drains through the stack array and is
-    // dropped and counted, never an OOM.
-    if (!on_stack) rx_seg = view::segment_ptr_t::adopt(link.backend_->alloc(alloc_cap));
-    const bool drained = !on_stack && !rx_seg;
-    // A drawn segment takes the datagram; otherwise the stack array does, for a stack
-    // receive (span_cap + 1 fits, by fits_stack) or a drain.
-    const std::span<std::byte> buf =
-        rx_seg ? rx_seg->bytes
-               : std::span<std::byte>(stack.data(), std::min(span_cap + 1, stack.size()));
+    // The datagram adapter of frame ingress (ADR-0087 §1, #2142). Every datagram is received
+    // into a segment of `alloc_cap` from the link's own `memory.rx`, drawn in the readable turn
+    // that fills it and handed up or released before the turn ends, so the link holds none at
+    // rest (#2209), and handed up OWNING whatever sink is installed (#3563): a rope sink pins,
+    // subropes or forwards it, a span sink reads it for the call, and nothing is ever copied
+    // out of a stack scratch.
+    view::segment_ptr_t rx_seg = view::segment_ptr_t::adopt(link.backend_->alloc(alloc_cap));
+    // Exhaustion is backpressure: the datagram is drained into one byte (a datagram socket
+    // discards what does not fit) and dropped and counted, never an OOM. One datagram per
+    // readiness turn: the wait reports the rest again.
+    const bool drained = !rx_seg;
+    std::byte drain[1];
+    const std::span<std::byte> buf = rx_seg ? rx_seg->bytes : std::span<std::byte>(drain);
     // recvmsg, not recvfrom, for MSG_TRUNC: a segment bounded by a tight backend can
     // be smaller than the cap plus one, and a datagram it truncated must be refused, not
     // delivered short (#1783). Linux returns the truncated length, lwIP the whole one;
@@ -259,28 +240,11 @@ void udp_transport_t::on_ready(void* ctx, wait_source_t& self, std::uint8_t read
         link.drops_.count_malformed_rx();
         return;
     }
-    if (rx_seg) {
-        // A drawn segment (an owning sink, or a cap above the stack bound) is handed up
-        // whole. Narrow the whole-segment view to the received length and hand it up
-        // owning. Built by aggregate init, NOT over().subview(): `subview` copies the handle,
-        // so a second reference would live across the receiver callback (#845).
-        link.rx_.deliver(view::view_t{std::move(rx_seg), 0, len});
-        return;
-    }
-    // A rope sink installed since the receive strategy was picked takes this one
-    // datagram owning, by a one-time copy into a segment; every later one is received
-    // into a segment above.
-    if (link.rx_.has_rope()) {
-        view::segment_ptr_t seg = view::segment_ptr_t::adopt(link.backend_->alloc(alloc_cap));
-        if (!seg) {
-            link.drops_.count_dropped_rx();
-            return;
-        }
-        std::memcpy(seg->bytes.data(), stack.data(), len);
-        link.rx_.deliver(view::view_t{std::move(seg), 0, len});
-        return;
-    }
-    link.rx_.deliver_borrowed(std::span<const std::byte>(stack.data(), len));
+    // Narrow the whole-segment view to the received length and hand it up owning. Built by
+    // aggregate init, NOT over().subview(): `subview` copies the handle, so a second
+    // reference would live across the receiver callback (#845), and the Noise link decrypts
+    // in place in a segment it must hold alone.
+    link.rx_.deliver(view::view_t{std::move(rx_seg), 0, len});
 }
 
 }  // namespace tr::net

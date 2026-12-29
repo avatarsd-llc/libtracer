@@ -17,8 +17,9 @@
  * receivers are destroyed — it joins the receive threads so no frame is
  * delivered to a dead receiver.
  *
- * Memory (#2288): each queued frame is ONE block drawn from the channel's source (an
- * intrusive FIFO; the link lives in the block), and each receive thread is a
+ * Memory (#2288): each queued frame is ONE segment drawn from the channel's source (an
+ * intrusive FIFO; the link lives in the segment, ahead of the frame), handed up OWNING (#3563),
+ * so a stored value can share it rather than copy it; and each receive thread is a
  * @ref tr::static_thread_t spawned from the same source. Nothing comes from the platform
  * heap. A frame whose block the source refuses is dropped and counted in
  * `drop_stats().dropped_tx` of the sending endpoint.
@@ -34,6 +35,7 @@
 
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
 
@@ -65,24 +67,30 @@ class loopback_endpoint_t final : public transport_t {
         return drops_.snapshot();
     }
 
+    /** @brief True: every frame is handed up owning, in the segment it was gathered into. */
+    [[nodiscard]] bool delivers_ropes() const override { return true; }
+
    private:
     friend class loopback_channel_t;
-    /** @brief One queued frame: this header, then its bytes, in one block from `src_`. */
+    /** @brief One queued frame's header, at the head of its segment's bytes; the frame follows. */
     struct frame_t {
-        frame_t* next;   /**< @brief The inbox FIFO's link. */
-        std::size_t len; /**< @brief The frame's byte count. */
+        frame_t* next;        /**< @brief The inbox FIFO's link. */
+        view::segment_t* seg; /**< @brief The segment this header and its frame live in. */
+        std::size_t len;      /**< @brief The frame's byte count. */
     };
 
-    explicit loopback_endpoint_t(mem::block_source_t& src) noexcept : src_(src) {}
+    explicit loopback_endpoint_t(mem::block_source_t& src) noexcept : src_(src), backend_(src) {}
 
     void start();
     void stop();                    // idempotent: join the recv thread
     bool enqueue(frame_t* f);       // called by the peer's send(); false = not running
     void run();                     // receive thread
     static void entry(void* self);  // the static_thread_t trampoline into run()
-    void release(frame_t* f) noexcept;
 
     mem::block_source_t& src_;
+    /** @brief Draws this endpoint's inbound segments from `src_`; detached, so a frame a stored
+     *         value shares may outlive the endpoint (only the source must outlive it). */
+    mem::detached_source_backend_t backend_;
     loopback_endpoint_t* peer_ = nullptr;
     frame_t* head_ = nullptr;  // the inbox FIFO, guarded by m_
     frame_t* tail_ = nullptr;

@@ -31,7 +31,6 @@ struct ci_lwip_raw_config_t : default_config_t {
     static constexpr bool kBusLinks = true;
     static constexpr bool kSelfHealLinks = true;
     /** @brief A host receives a borrowed UDP datagram on the stack (#2142). */
-    static constexpr std::size_t kUdpStackScratchBytes = 16384;
 };
 
 using config_t = ci_lwip_raw_config_t;

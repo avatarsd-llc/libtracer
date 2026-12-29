@@ -557,8 +557,9 @@ class node_t {
      * (`cpp/core/src/graph.cpp`'s `store_value`), which since #873 phase 1 is the graph's own
      * adapter over the injected source. The value is a BORROWED view over the lane's own
      * stable buffer, so the value backend contributes nothing here: this leg's draws are the
-     * value's control block and the borrowed segment's, both from the graph's value source
-     * (#2660). A refused borrow is BACKPRESSURE, and the leg then does not write.
+     * borrowed segment's control block and the value's block, which holds one copy of the lent
+     * bytes (#3563), both from the graph's value source (#2660). A refused borrow is
+     * BACKPRESSURE, and the leg then does not write.
      */
     void step_write(lane_t& l) {
         tr::view::segment_ptr_t seg = tr::view::borrow_const(l.value, *borrowed_);
