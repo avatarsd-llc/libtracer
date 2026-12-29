@@ -226,9 +226,8 @@ template <class Cfg>
         return class_lookup_t<Cfg::kSizeClasses>::ceiling(bytes);
     } else {
         // The static arena and the heap root: the search the arena pool already runs
-        // (`class_of`) over the rows it already links, so no code or table is added for it. It
-        // runs on a receive (`rx_loan_free`), never on the store decision, where `share_fits`
-        // reads no class on these builds.
+        // (`class_of`) over the rows it already links, so no table is added for it. It runs on
+        // a receive (`rx_loan_free`) and on the store decision (`share_fits`).
         const auto& t = Cfg::kSizeClasses;
         const auto* const it = std::lower_bound(std::begin(t), std::end(t), bytes);
         return it == std::end(t) ? bytes : *it;
@@ -245,36 +244,27 @@ template <class Cfg>
  * On the slab build, O(1) and branch-free: the default ladder's own arithmetic
  * (`size_class_ladder_t::ceiling`, no table), or, for a table the build binds itself, a
  * compile-time 16 B lookup of it (two loads). On the arena and heap-root builds, a search of
- * the rows the arena pool already links: it runs only on a receive there.
+ * the rows the arena pool already links.
  */
 [[nodiscard]] constexpr std::size_t class_ceiling(std::size_t bytes) noexcept {
     return detail::class_ceiling_in<graph::config_t>(bytes);
 }
 
 /**
- * @brief Whether this build's composed block source shares a stored value by default
- *        (RFC-0022 Amendment 3): the copy-or-share trait, decided at compile time.
+ * @brief The class test of the copy-or-share rule (RFC-0022 Amendment 3, #2143, #3563): whether
+ *        a link held in a @p held_block -byte block may be shared, rather than copied into a
+ *        @p copy_block -byte block.
  *
- * - **Static arena and heap root: always.** The heap draws every block at its exact size, so a
- *   copy never draws a block smaller than the one the value already sits in (the heap-root
- *   default, resolved in #2143); the arena's fixed RAM is what both draws share.
- * - **Slab pool: on a class fit.** It shares when a copy, a @p copy_block -byte block, would
- *   draw a block no smaller than the @p held_block -byte block the value already sits in (a
- *   class no smaller inside the table; above the last row, where blocks are exact, no fewer
- *   bytes), and copies otherwise.
- *
- * On every source, `SIZE_MAX` for @p held_block means the value sits in no owned block: it
- * copies. A value that spans several owned links is not asked: `DEFAULT` shares it on every
- * build (`value_t::copies`, #3563). Branch-free: the slab build adds @ref class_ceiling's
- * arithmetic and a compare, and the arena and heap builds keep the one `SIZE_MAX` compare.
+ * It shares when the copy would draw a block no smaller than the one already held: a class no
+ * smaller inside `config_t::kSizeClasses`, and above the last row, where blocks are exact, no
+ * fewer bytes. So a small value in a large receive block is copied out and the block goes back,
+ * and a value that fills its block is kept by reference. The same test on every build: a block
+ * drawn at the value's exact size (the heap root, frame ingress on the static arena) always
+ * passes it. `SIZE_MAX` for @p held_block means the link sits in no owned block: it copies.
+ * `value_t::copies` applies it to every link of a value.
  */
 [[nodiscard]] constexpr bool share_fits(std::size_t held_block, std::size_t copy_block) noexcept {
-    if constexpr (kSlabPool) {
-        return (held_block != SIZE_MAX) & (held_block <= class_ceiling(copy_block));
-    } else {
-        (void)copy_block;
-        return held_block != SIZE_MAX;
-    }
+    return (held_block != SIZE_MAX) & (held_block <= class_ceiling(copy_block));
 }
 
 /**

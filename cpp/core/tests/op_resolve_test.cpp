@@ -803,8 +803,8 @@ void test_non_canonical_dst() {
 /**
  * @brief RFC-0022 Amendment 3, conformance vector `store/share-hint`: a `COPY` vertex stores a
  *        copy, a `SHARE` vertex stores a reference to its receive block, and a default vertex
- *        follows the build's block source (arena and heap root: shared; slab pool: shared on a
- *        class fit, copied otherwise). A trailered payload and a borrowed frame are copied
+ *        takes the class test on every build (shared on a class fit, copied otherwise, #3563).
+ *        A trailered payload and a borrowed frame are copied
  *        whatever the hint; a copy lands INLINE in the value's own block (RFC-0028 §5.1).
  */
 void test_share_hint_store() {
@@ -852,11 +852,9 @@ void test_share_hint_store() {
     }
     {
         const auto rd = store(fwd_big, &loose);
-        check(rd.has_value() &&
-                  ((*rd)->only().owner.get() == loose.owner.get()) == !tr::mem::kSlabPool,
-              "DEFAULT, oversized block => copied on the slab pool, shared elsewhere");
-        if constexpr (tr::mem::kSlabPool)
-            check(copied_inline(rd, big_tlv.size()), "... the slab copy is one inline block");
+        check(rd.has_value() && (*rd)->only().owner.get() != loose.owner.get(),
+              "DEFAULT, oversized block => copied on every build (#3563)");
+        check(copied_inline(rd, big_tlv.size()), "... the copy is one inline block");
         check(holds(rd, big_tlv), "... holding the payload TLV bytes");
     }
 

@@ -322,10 +322,10 @@ Copy-or-share is no longer a knob
 ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)
 Amendment 3, #2143). The byte threshold `kShareThresholdBytes` was deleted: whether a trailer-less
 written value is stored as a subview of its inbound receive block (shared, zero copy) or copied
-into the value's own block is a trait of the block source the build composes, read from
-`kSlabPool`, `kArenaBytes` and `kSizeClasses` (`tr::mem::share_fits`). The static arena and the
-heap root always share; the slab pool shares when a copy would draw a block no smaller than the one
-the value already sits in (above the last class row, where blocks are exact, no fewer bytes). An owner whose value is long-lived declares
+into the value's own block is a class test read from
+`kSizeClasses` (`tr::mem::share_fits`), the same on every build: a value is shared when a copy of
+each of its links would draw a block no smaller than the one that link already sits in (above the
+last class row, where blocks are exact, no fewer bytes), and copied once otherwise (#3563). An owner whose value is long-lived declares
 `vertex_policy_t::share_hint = COPY` (or `SHARE`), the one per-vertex say in it.
 
 The ESP-IDF component exposes exactly six options — `LIBTRACER_TRANSPORT_{UDP,TCP,CAN}`,
