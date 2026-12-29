@@ -20,6 +20,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -29,6 +30,7 @@
 #include <expected>
 #include <limits>
 #include <new>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -86,9 +88,11 @@ class rope_t {
     /** @brief Implicitly adopt a single view as a one-link rope. */
     rope_t(view_t v) noexcept : n_(1) { ::new (static_cast<void*>(inline_)) view_t(std::move(v)); }
 
-    /** @brief Copy: the links are cloned (refcount bumps) into a chain from the same source. */
+    /** @brief Copy: the links are cloned (refcount bumps) into a chain from the same source.
+     *         A refused growth here has no failure channel (`failed_growth`); a caller that
+     *         must survive exhaustion copies with @ref try_copy. */
     rope_t(const rope_t& o) : src_(o.src_) {
-        if (o.n_ > kInline) grow_or_die(o.n_);
+        if (o.n_ > kInline && !grow(o.n_)) failed_growth();
         const view_t* from = o.data();
         for (std::uint32_t i = 0; i < o.n_; ++i)
             ::new (static_cast<void*>(data() + i)) view_t(from[i]);
@@ -113,14 +117,42 @@ class rope_t {
     /** @brief Drops every link and returns a spilled chain's block to its source. */
     ~rope_t() { clear(); }
 
-    /** @brief Append a link (chaining — no copy). */
+    /** @brief Append a link (chaining — no copy). A refused growth here has no failure
+     *         channel (`failed_growth`); a caller that must survive exhaustion calls
+     *         @ref try_append or reserves with @ref try_reserve first. */
     void append(view_t v) {
-        // The first kInline links fill the small buffer and allocate nothing; the next one
-        // spills the chain into a block from the source, and a full block grows. A refused
-        // growth here has no failure channel: see `failed_growth`.
-        if (n_ == cap_) grow_or_die(n_ + 1);
+        if (!try_append(std::move(v))) failed_growth();
+    }
+
+    /**
+     * @brief @ref append that refuses instead of ending the process: the first kInline links
+     *        fill the small buffer and allocate nothing; the next one spills the chain into a
+     *        block from the source, and a full block grows.
+     * @retval false The source refused the growth; the rope is unchanged.
+     */
+    [[nodiscard]] bool try_append(view_t v) noexcept {
+        if (n_ == cap_ && !grow(n_ + 1)) return false;
         ::new (static_cast<void*>(data() + n_)) view_t(std::move(v));
         ++n_;
+        return true;
+    }
+
+    /**
+     * @brief A copy whose chain, if it spills, is drawn from @p src, or `std::nullopt` when
+     *        @p src refuses it: the copy that can fail by value.
+     *
+     * A receive path passes the receiving link's own source, so a frame split across many
+     * links is copied out of that link's budget, and an exhausted budget drops the frame
+     * rather than ending the process. Up to `kInline` links the copy draws nothing.
+     * @param src Where the copy's chain spills; null for this rope's own source.
+     * @note @p src must outlive the copy and every rope copied or moved from it.
+     */
+    [[nodiscard]] std::optional<rope_t> try_copy(mem::block_source_t* src = nullptr) const {
+        rope_t out;
+        out.src_ = src != nullptr ? src : src_;
+        if (!out.try_reserve(n_)) return std::nullopt;
+        for (const view_t& l : links()) out.append(l);  // reserved: no growth
+        return out;
     }
     /**
      * @brief Chain @p other's links onto this rope (no copy).
@@ -280,35 +312,50 @@ class rope_t {
     }
 
     /**
-     * @brief The `[off, off + len)` sub-range as its own rope (chaining — no copy).
+     * @brief The `[off, off + len)` sub-range as its own rope (chaining — no copy), or
+     *        `std::nullopt` when its chain cannot be drawn.
      *
      * Trims the covering links with @ref view_t::subview, so the result shares
      * (refcounts) exactly the segments its window touches and keeps only those
      * alive — the region primitive of the lazy decode tier (ADR-0053 §1): a
      * child TLV, a routed path suffix, or a payload handed onward is a subrope
      * of the inbound frame, never a copy of it.
+     *
+     * A window covering more than `kInline` links spills the result's chain into a block
+     * from THIS rope's source, so a sub-range of a frame the receiving link's source holds
+     * is paid for by that link (#3297). When the source refuses, the answer is
+     * `std::nullopt`, never a shorter rope and never the end of the process.
      * @note Precondition: `off + len <= total_length()` (debug-asserted via the
      *       subview window invariant; a shorter tail yields a shorter rope).
-     * @param src Where the result's link chain spills when the window covers more than
-     *            `kInline` links; null for `mem::table_source()`, the default rope's. A
-     *            sub-range a peer provoked passes the receiving link's own source (#3297).
      */
-    [[nodiscard]] rope_t subrope(std::size_t off, std::size_t len,
-                                 mem::block_source_t* src = nullptr) const {
+    [[nodiscard]] std::optional<rope_t> subrope(std::size_t off, std::size_t len) const {
+        const std::span<const view_t> ls = links();
+        std::size_t li = 0;
+        for (; li < ls.size() && off >= ls[li].length; ++li) off -= ls[li].length;
+        return subrope_at(li, off, len);
+    }
+
+    /**
+     * @brief @ref subrope resuming from a known link anchor (#917): @p len bytes starting
+     *        @p intra bytes into link @p li.
+     *
+     * @ref subrope reaches its offset by walking from link 0, so carving one child per call
+     * costs Θ(children × links). The lazy child iterator already holds the anchor of the
+     * child it is about to yield, so it carves from there and a whole sweep costs O(links).
+     * Same result and the same refusal as @ref subrope.
+     */
+    [[nodiscard]] std::optional<rope_t> subrope_at(std::size_t li, std::size_t intra,
+                                                   std::size_t len) const {
         rope_t out;
-        out.src_ = src;
-        std::size_t skip = off;
-        std::size_t remaining = len;
-        for (const view_t& l : links()) {
-            if (remaining == 0) break;
-            if (skip >= l.length) {
-                skip -= l.length;
-                continue;
-            }
-            const std::size_t take = std::min(remaining, l.length - skip);
-            if (take > 0) out.append(l.subview(skip, take));
-            remaining -= take;
-            skip = 0;
+        out.src_ = src_;
+        const std::span<const view_t> ls = links();
+        for (; len > 0 && li < ls.size(); ++li, intra = 0) {
+            // A zero-length link (or an anchor sitting exactly at a link's end) contributes
+            // nothing and is stepped over.
+            const std::size_t avail = ls[li].length > intra ? ls[li].length - intra : 0;
+            const std::size_t take = std::min(len, avail);
+            if (take > 0 && !out.try_append(ls[li].subview(intra, take))) return std::nullopt;
+            len -= take;
         }
         return out;
     }
@@ -464,16 +511,12 @@ class rope_t {
         return true;
     }
 
-    /** @brief `grow`, for the callers with no failure channel (@ref append, the copy). */
-    void grow_or_die(std::size_t want) {
-        if (!grow(want)) failed_growth();
-    }
-
     /**
      * @brief The end of a growth that cannot fail by value: `std::bad_alloc` where exceptions
      *        exist (what the `std::vector` chain before #2284 threw), `std::abort()` where they
-     *        do not (what that throw became there). A caller that must survive exhaustion
-     *        calls @ref try_reserve first.
+     *        do not (what that throw became there), for @ref append and the copy constructor.
+     *        A caller that must survive exhaustion calls @ref try_append, @ref try_copy,
+     *        @ref subrope or @ref try_reserve instead.
      */
     [[noreturn]] [[gnu::cold]] [[gnu::noinline]] static void failed_growth() {
 #if defined(__cpp_exceptions)
