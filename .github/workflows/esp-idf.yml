@@ -1949,7 +1949,6 @@ jobs:
             # placement= field reads) sits in IRAM (0x408xxxxx on the C6) or in flash (0x42xxxxxx).
             if grep -q '^CONFIG_TR_BENCH_LIBTRACER_IRAM=y' "$b/sdkconfig.$placement"; then got=iram; else got=flash; fi
             [ "$got" = "$placement" ] || { echo "::error::the $placement image was configured as $got"; exit 1; }
-            grep -n 'liblibtracer' "$b/$placement/esp-idf/esp_system/ld/sections.ld" | head -n 20 || true
             addr=$(riscv32-esp-elf-nm -C "$b/$placement/delivery_bench.elf" | grep -m1 'tr::wire::tlv_node_t::over(std::span' | cut -d' ' -f1)
             case "$addr" in 408*) at=iram ;; 42*) at=flash ;; *) at="unknown ($addr)" ;; esac
             echo "tlv_node_t::over at 0x$addr: $at"
