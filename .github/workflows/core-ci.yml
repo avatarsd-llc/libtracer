@@ -40,7 +40,8 @@
 # there is no preinstalled tool set. Every migrated job therefore runs inside the CI
 # base image `ghcr.io/avatarsd-llc/libtracer-ci` — `ubuntu:24.04` plus the jobs' tool set,
 # baked once (.github/ci-image/Dockerfile, published by ci-image.yml) instead of
-# apt-installed per job. Steps run as root (no `sudo` anywhere). The container applies on
+# apt-installed per job. Steps run as root (no `sudo` in a container job; a host step
+# may use sudo only on a GitHub-hosted VM, docs/agents/pr-review.md). The container applies on
 # BOTH routes, so the hosted fallback compiles in exactly the same environment — hermetic
 # parity, not a second configuration. The image tag is the Dockerfile's content hash, and
 # tools/check_ci_image_tag.py (run by `ci-paths`) fails the build if a reference drifts.
