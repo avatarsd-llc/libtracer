@@ -583,10 +583,13 @@ jobs:
     # after another (~66 min) and each still fits; a push costs one (~22 min). Advisory tier, so a false trip is cheap to ignore and therefore
     # especially corrosive — set loose on purpose.
     timeout-minutes: 45
-    # The baseline lookup reads this workflow's runs and compares commits (#2466).
+    # The baseline lookup reads this workflow's runs and compares commits (#2466). An
+    # instruction regression is tracked in one issue per row (#3559): this job alone may write
+    # issues, with its own GITHUB_TOKEN.
     permissions:
       actions: read
       contents: read
+      issues: write
     strategy:
       fail-fast: false
       # One replica at a time: the nightly's three are repeats on one host by construction,
@@ -756,7 +759,8 @@ jobs:
             echo "== gate HEAD against the last benched commit, interleaved on this runner =="
             python3 cpp/bench/perf_gate.py --tier advisory \
               --baseline-bench "$RATCHET_BENCH/build/bench_libtracer" \
-              --baseline-bench-fwd "$RATCHET_BENCH/build/bench_forward_heap"
+              --baseline-bench-fwd "$RATCHET_BENCH/build/bench_forward_heap" \
+              --regressions-out "$RUNNER_TEMP/ratchet-regressions.json"
           else
             # The gate compares two builds; with no baseline there is nothing to compare.
             echo "::warning::no baseline build (a root commit): the ratchet compares nothing this run"
@@ -770,6 +774,17 @@ jobs:
       # nothing to download. That is how #385's merge produced a chart that jumps
       # straight from its parent to the next commit, and why the regression was
       # misattributed to a later PR.
+      # The verdict stays advisory (a wiring error aside, the step above exits 0), but a row
+      # that regressed on instructions per op turns this run red and is tracked (#3559):
+      # one issue per row, titled exactly `perf ratchet: <row> instructions`;
+      # a later run that sees it again comments on that issue instead of opening another.
+      - name: Track each instruction regression in one issue per row
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -s "$RUNNER_TEMP/ratchet-regressions.json" ] || exit 0
+          python3 cpp/bench/ratchet_issue.py "$RUNNER_TEMP/ratchet-regressions.json"
       # Put the runner's processes back (#1890), whatever the ratchet did: see gate-pr.
       - name: Restore the runner's own processes' CPU affinity
         if: always() && runner.environment == 'self-hosted'
