@@ -136,6 +136,32 @@ class DeriveKeys(unittest.TestCase):
         for src in ('cfg.has("ca"); cfg.name("ca");', 'cfg.name("ca"); cfg.has("ca");'):
             keys = cck.derive_keys("const config_reader_t cfg(c);\n" + src)
             self.assertEqual(keys, {"ca": "name"}, src)
+    def test_u64_is_an_accessor(self):
+        src = """
+            const config_reader_t cfg(c);
+            if (const auto v = cfg.u64("span")) ...;
+        """
+        self.assertEqual(cck.derive_keys(src), {"span": "u64"})
+
+    def test_a_key_forwarding_lambda_reads_each_key_it_is_called_with(self):
+        # One lambda reads a u64 and falls back to a u32, and each call names a key.
+        src = """
+            const wire::config_reader_t reader(raw_config);
+            const auto deadline = [&reader](std::string_view key) -> std::uint64_t {
+                return reader.u64(key).value_or(reader.u32(key).value_or(0));
+            };
+            const cfg_t c{.retry = deadline("retry"), .attempt = deadline("attempt")};
+        """
+        self.assertEqual(cck.derive_keys(src), {"retry": "u64/u32", "attempt": "u64/u32"})
+        self.assertEqual(cck.VALUE_SPELLING["u64/u32"], "`VALUE` u64 or u32")
+
+    def test_a_forwarding_lambda_over_a_non_reader_reads_nothing(self):
+        src = """
+            const config_reader_t cfg(c);
+            const auto get = [&other](std::string_view key) { return other.u64(key); };
+            const auto v = get("phantom");
+        """
+        self.assertEqual(cck.derive_keys(src), {})
 
     def test_flag_and_u8_are_distinguishable(self):
         src = """
