@@ -316,8 +316,7 @@ void test_owning_into_stored_shares() {
  *        a `SHARE` vertex still copies a lent view. Each is exactly 1 draw at every size.
  */
 void test_one_rule_on_local_writes() {
-    std::printf("  one rule on a local write: COPY copies, DEFAULT shares a rope, lent copies
-");
+    std::printf("  one rule on a local write: COPY copies, DEFAULT shares a rope, lent copies\n");
     using tr::graph::share_hint_t;
     for (const std::size_t n : kSizes) {
         counting_source_t src;
