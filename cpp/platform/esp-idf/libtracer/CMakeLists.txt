@@ -231,8 +231,8 @@ endif()
 # is found from the component's own sources AND from every dependent (`REQUIRES libtracer`) —
 # one file per build means every TU agrees, which is what the old PUBLIC compile definition
 # existed to guarantee.
-# Copy-or-share (RFC-0022 Amendment 3) is a trait of the block source the build composes, and
-# this build's static arena always shares. CONFIG_LIBTRACER_DEFAULT_SHARE_HINT (#2226) binds
+# Copy-or-share (RFC-0022 Amendment 3, #3563) is one class test on every link, the same on every
+# build: a frame the static arena draws at its own length passes it and is shared. CONFIG_LIBTRACER_DEFAULT_SHARE_HINT (#2226) binds
 # `kDefaultShareHint`, the hint a vertex that declares none answers; a vertex whose value is
 # long-lived and should not hold its receive block declares `share_hint_t::COPY` in its
 # `vertex_policy_t`, or the build chooses COPY for every such vertex.
