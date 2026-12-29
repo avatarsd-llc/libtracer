@@ -670,10 +670,14 @@ link or many, and otherwise copies it once into one block of the graph's value s
 
 `COPY` and `SHARE` are the owner's overrides of the test. A vertex declares `COPY` where the value
 is long-held, whatever the class. `SHARE` is the **zero-copy override**, and its cost is RAM at
-rest: a shared value keeps its whole receive block, up to 1 473 B on UDP (`max_frame` plus one),
-for as long as it is stored. The test applies only where a vertex retains the value: a relay, a
-handler or a delivery that keeps nothing passes the receive block's bytes on with zero copies and
-zero draws, whatever the block size. Lent
+rest: a shared value keeps its whole receive block (on UDP a `max_frame` plus one, 1 473 B
+segment, a 1 505 B block on rv32) for as long as it is stored. The test applies only where the
+value is retained. A relay, a handler or a delivery that keeps nothing passes the receive block's
+bytes on with zero copies and zero draws, whatever the block size, and the block is free when the
+write returns. A delivery that waits (an app's `value_ref_t::keep`, a frame a TCP or WebSocket
+link queues for a stalled peer) retains the value too, so its keep takes the class test: one
+right-sized copy, drawn only when something keeps or queues the value, never the receive
+block. Lent
 bytes (a borrowed span or a lent view) and a trailered TLV are copied whatever the hint.
 
 Copied, the value costs **one** allocation: the bytes land inline in the value's own

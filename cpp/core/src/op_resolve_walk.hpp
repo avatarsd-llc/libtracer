@@ -202,7 +202,7 @@ struct arena_node {
      *        `nullopt` when the frame is borrowed (no owning view to pin).
      *
      * The eligibility test
-     * (size, trailer-less) is `share_or_copy_tlv`'s — this only produces the rope.
+     * (trailer-less) is `pin_or_copy_tlv`'s — this only produces the rope.
      */
     [[nodiscard]] std::optional<view::rope_t> pin_wire(const view::view_t* frame_view) const {
         // No OWNING segment — a borrowed, span-delivered frame — means nothing to share: a
@@ -644,7 +644,7 @@ template <class N>
  *
  * The rope over an inline value's bytes pins the BLOCK (through the embedded segment) but not
  * the VALUE; `value_t::make` adopts the value only while a reference is still held, so the
- * terminus holds one across the write. On the share arm @ref inline_value is empty.
+ * terminus holds one across the write. On the pin arm @ref inline_value is empty.
  */
 struct stored_tlv_t {
     view::rope_t rope;        /**< @brief What `graph_t::write` stores (empty ⇒ BACKPRESSURE). */
@@ -688,9 +688,8 @@ template <class N>
  * payload keeps its segments.
  */
 template <class N>
-[[nodiscard]] stored_tlv_t share_or_copy_tlv(const N& node, const view::view_t* frame_view,
-                                             mem::block_source_t& source,
-                                             mem::mem_backend_t& flat) {
+[[nodiscard]] stored_tlv_t pin_or_copy_tlv(const N& node, const view::view_t* frame_view,
+                                           mem::block_source_t& source, mem::mem_backend_t& flat) {
     if (trailer_less(node)) {
         if (std::optional<view::rope_t> shared = node.pin_wire(frame_view)) {
             instrument::tick_pin();
@@ -967,7 +966,7 @@ template <class N, class ReplyError>
             stored_tlv_t value =
                 !field.empty() && trailer_less(payload_node)
                     ? stored_tlv_t{payload_node.lend_wire(lent), value_ref_t{}}
-                    : share_or_copy_tlv(payload_node, frame_view, graph.value_source(), flat);
+                    : pin_or_copy_tlv(payload_node, frame_view, graph.value_source(), flat);
             if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);
             w = graph.write(v, field, std::move(value.rope), subject, link_token.link_kind,
                             inbound_link, nullptr, &id);
@@ -1072,7 +1071,7 @@ template <class N>
     if (!field.empty() || !req.payload) return std::unexpected(status_t::NOT_FOUND);
     std::optional<stored_tlv_t> held;
     return graph.find_or_create(key, subject, [&]() -> const view::rope_t& {
-        if (!held) held = share_or_copy_tlv(*req.payload, frame_view, graph.value_source(), flat);
+        if (!held) held = pin_or_copy_tlv(*req.payload, frame_view, graph.value_source(), flat);
         return held->rope;
     });
 }

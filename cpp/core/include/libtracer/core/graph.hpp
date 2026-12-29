@@ -926,8 +926,8 @@ struct vertex_policy_t {
     std::optional<std::uint32_t> depth{};
 
     /**
-     * @brief The copy-or-share hint (RFC-0022 Amendment 3): whether a written value is stored
-     *        by reference to its inbound receive block or as a copy.
+     * @brief The copy-or-share hint (RFC-0022 Amendments 3 and 4): whether a written value is
+     * stored by reference to its inbound receive block or as a copy.
      *
      * The same rule governs a local write's own bytes (`value_t::copies`, #3563), on every
      * build: `DEFAULT` shares when every link passes the class test, one link or many, `COPY`
@@ -938,9 +938,11 @@ struct vertex_policy_t {
      * value's own block. `DEFAULT` takes the build's @ref default_config_t::kDefaultShareHint,
      * which by default is the class test on every link (@ref tr::mem::share_fits). `SHARE`
      * is the zero-copy override; `COPY` always copies. What sharing costs is RAM at rest: the
-     * shared value keeps its whole receive block (up to 1 473 B on UDP) until it is displaced, so
-     * a long-lived value on a small pool is the case for `COPY`. The hint and the class test
-     * apply only where the vertex retains the value; a relay keeps nothing and copies nothing.
+     * shared value keeps its whole receive block (a 1 505 B block on rv32 UDP) until it is
+     * displaced, so a long-lived value on a small pool is the case for `COPY`. The hint and
+     * the class test apply only where the value is retained: a relay that delivers and keeps
+     * nothing copies nothing, and a keep that outlives the delivery (`value_ref_t::keep`, a
+     * queued egress frame) takes the class test with the build's default hint.
      * Unset at registration ⇒ `DEFAULT`.
      */
     std::optional<share_hint_t> share_hint{};
@@ -3363,7 +3365,7 @@ class graph_t {
     [[nodiscard]] result_t<void> retire(const path_object_t& p);
 
     /**
-     * @brief @p v's copy-or-share hint (RFC-0022 Amendment 3): the `SHARE` or `COPY` it
+     * @brief @p v's copy-or-share hint (RFC-0022 Amendments 3 and 4): the `SHARE` or `COPY` it
      *        declared with @ref vertex_policy_t::share_hint, else the build's
      *        @ref default_config_t::kDefaultShareHint (`DEFAULT` unless the build binds another).
      *

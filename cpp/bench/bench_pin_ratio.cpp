@@ -2,7 +2,7 @@
  * @file
  * @brief The WRITE store leg, copy versus shared subview, over a (payload_bytes x
  *        segment_bytes) grid, with every copy-or-share hint arm interleaved inside one process
- *        (RFC-0022 §6; arms re-cut as RFC-0022 Amendment 3 hints).
+ *        (RFC-0022 §6; arms re-cut as the RFC-0022 Amendment 3 and 4 hints).
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -11,8 +11,9 @@
  * D3 then replaced the ratio with an absolute copy-or-share threshold, because the variable this
  * grid showed to matter is the absolute payload size, and RFC-0022 Amendment 3 replaced the
  * threshold with a trait of the build's block source plus a per-vertex hint
- * (`vertex_policy_t::share_hint`). The arms are now hints. This is the host half's store-leg
- * microbench; `bench_pin_net` is the two-process delivery-counted half.
+ * (`vertex_policy_t::share_hint`), and Amendment 4 replaced the trait with one class test on
+ * every link and every build, applied by the store. The arms are now hints. This is the host half's
+ * store-leg microbench; `bench_pin_net` is the two-process delivery-counted half.
  *
  * @section pin_bench_unit What one timed sample is
  *
@@ -50,7 +51,7 @@
  * on the same binary the sharing arms run on; the standing interleave rule exists because
  * cross-invocation comparisons on identical code swung 2.8x.
  *
- * Arms B (`COPY`), D (`DEFAULT`, the build's trait) and C (`SHARE`) therefore all live in this
+ * Arms B (`COPY`), D (`DEFAULT`, the class test) and C (`SHARE`) therefore all live in this
  * one process and rotate per round. The hint reaches the decision site through the
  * owner-declared per-vertex `vertex_policy_t::share_hint`; the transcript's third column is
  * the hint's value (0 `DEFAULT`, 1 `SHARE`, 2 `COPY`).
@@ -164,7 +165,7 @@ tr::view::view_t frame_view_over(std::span<const std::byte> frame, std::size_t s
 constexpr tr::graph::share_hint_t kCopyAlways = tr::graph::share_hint_t::COPY;
 /** @brief Share whatever can be shared. */
 constexpr tr::graph::share_hint_t kShareAlways = tr::graph::share_hint_t::SHARE;
-/** @brief Follow the build's block source. */
+/** @brief The class test (RFC-0022 Amendment 4). */
 constexpr tr::graph::share_hint_t kTrait = tr::graph::share_hint_t::DEFAULT;
 
 /** @brief One arm: a label and the hint it drives the decision site with. */
@@ -178,8 +179,8 @@ struct cell_result_t {
     bench::Latency::Summary lat{};
     std::uint64_t pins = 0;         /**< stores whose segment IS the frame's (outcome instrument) */
     std::uint64_t copies = 0;       /**< stores whose segment is a fresh one */
-    std::uint64_t site_pins = 0;    /**< the decision site's own pin counter */
-    std::uint64_t site_copies = 0;  /**< ... and its copy counter */
+    std::uint64_t site_pins = 0;    /**< the store rule's pin counter (`value_t::make_stored`) */
+    std::uint64_t site_copies = 0;  /**< ... and its copy counter (store rule or terminus) */
     std::uint64_t site_refused = 0; /**< predicate said share, reader could not */
 };
 
@@ -318,13 +319,20 @@ int calibrate() {
     expect("span-delivered (borrowed) frame never shares", borrowed.pins, 0);
 
     // --- the predicate's own declining direction ------------------------------------------
-    // The slab pool's trait: a 64 B payload in a 64 KiB receive segment is copied, because a
-    // copy draws a far smaller class than the block it would otherwise hold.
-    if constexpr (tr::mem::kSlabPool)
-        expect("DEFAULT on the slab pool never shares a 64 B payload in a 64 KiB segment",
-               run_cell(64, 65536, kTrait).pins, 0);
+    // The class test on every build (RFC-0022 Amendment 4): a 64 B payload in a 64 KiB receive
+    // segment is copied, because a copy draws a far smaller class than the block it would hold.
+    const cell_result_t declined = run_cell(64, 65536, kTrait);
+    expect("DEFAULT never shares a 64 B payload in a 64 KiB segment", declined.pins, 0);
 
     if constexpr (tr::graph::kInstrumentCounters) {
+        // The store rule counts its own branch (#3563): the terminus pins the payload, and the
+        // store, not the terminus, decides whether that pin is kept or copied.
+        expect("copy-always: the store counts every store as a copy", control.site_copies,
+               control.lat.n);
+        expect("copy-always: the store counts no pin", control.site_pins, 0);
+        expect("DEFAULT declining: the store counts every store as a copy", declined.site_copies,
+               declined.lat.n);
+        expect("DEFAULT declining: the store counts no pin", declined.site_pins, 0);
         expect("decision-site counter agrees with the outcome (positive)", pos.site_pins, pos.pins);
         expect("decision-site counter agrees with the outcome (CRC)", crc.site_pins, 0);
         // A borrowed frame on a SHARE arm makes the predicate ask `pin_wire` — which has no
