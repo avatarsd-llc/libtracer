@@ -2201,10 +2201,10 @@ void config_created_over_udp() {
                                                             .text("psk", "link-psk")
                                                             .u32(key, 2000)
                                                             .view());
-        check(!refused.has_value() && refused.error() == tr::graph::status_t::TYPE_MISMATCH &&
+        check(!refused.has_value() && refused.error() == tr::graph::status_t::SCHEMA_NOT_FOUND &&
                   b.link("net/noise-server/r") == nullptr,
               std::string("  a SPEC carrying the removed key ") + std::string(key) +
-                  " is refused with TYPE_MISMATCH");
+                  " is refused with SCHEMA_NOT_FOUND");
     }
     check(b.g.write(path_t("/net/noise-server/conn"),
                     tr::net::conn_spec_t("a").port(0).kind("noise").text("psk", "link-psk").view())
