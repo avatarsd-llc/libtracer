@@ -757,9 +757,6 @@ void run_inproc_mt(std::size_t T) {
     const double mb_s = deliv_s * static_cast<double>(S) / 1e6;
 
     // --- Latency phase: per-op timing under the same parallel load. ---
-    // Its samples are taken on the workers, so its instructions and cycles are counted over
-    // the whole phase, every worker included, per write (scope `threads`, #3559).
-    const bench::pmu_span_t span;
     std::atomic<std::size_t> ready2{0};
     std::atomic<bool> go2{false};
     std::vector<std::thread> lthreads;
@@ -781,6 +778,10 @@ void run_inproc_mt(std::size_t T) {
     }
     while (ready2.load(std::memory_order_acquire) < T) { /* wait */
     }
+    // The samples are taken on the workers, so the instructions and cycles are counted over
+    // the whole released phase, every worker included, per write (scope `threads`, #3559).
+    // The span starts at the release: a worker's spin while it waits for it is not counted.
+    const bench::pmu_span_t span;
     go2.store(true, std::memory_order_release);
     for (auto& th : lthreads) th.join();
 
@@ -1051,8 +1052,6 @@ void run_acl_gated_mt(std::size_t T, std::size_t S = 64) {
     constexpr std::size_t MSGS = 1'000'000;  // per-thread fixed work (throughput phase)
     constexpr std::size_t LATN = 100'000;    // per-thread samples (latency phase)
 
-    // Every get of every worker, warm-up included, is counted (scope `threads`, #3559).
-    const bench::pmu_span_t span;
     std::atomic<std::size_t> ready{0};
     std::atomic<bool> go{false};
     std::vector<std::vector<std::uint64_t>> lats(T);
@@ -1082,6 +1081,9 @@ void run_acl_gated_mt(std::size_t T, std::size_t S = 64) {
     }
     while (ready.load(std::memory_order_acquire) < T) { /* wait for warmup */
     }
+    // Every timed get of every worker is counted from the release on (scope `threads`, #3559);
+    // the warm-up and the spin before the release are not.
+    const bench::pmu_span_t span;
     const auto t0 = now_ns();
     go.store(true, std::memory_order_release);
     for (std::thread& th : threads) th.join();
@@ -1094,7 +1096,7 @@ void run_acl_gated_mt(std::size_t T, std::size_t S = 64) {
     for (const std::vector<std::uint64_t>& per : lats)
         for (std::uint64_t ns : per) lat.add(ns);
     Latency::Summary sum = lat.summarize();
-    sum.pmu = span.per_op(T * (1000 + MSGS + LATN));
+    sum.pmu = span.per_op(T * (MSGS + LATN));
     const std::string mode = "acl-inherit-d4-mt" + std::to_string(T);
     emit("libtracer", mode.c_str(), S, 1, T, ops_s, ops_s, ops_s * static_cast<double>(S) / 1e6,
          sum);
