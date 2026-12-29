@@ -276,6 +276,12 @@ struct tsc_scale_t {
     return detail::tsc();
 }
 
+/** @brief The @ref wire_stamp of @p ns ago (a validator back-dates a stamp with it). */
+[[nodiscard]] inline std::uint64_t wire_stamp_ago(std::uint64_t ns) {
+    return wire_stamp() -
+           static_cast<std::uint64_t>(static_cast<double>(ns) / detail::tsc_scale().ns_per_tick);
+}
+
 /**
  * @brief Nanoseconds from @p sent (a @ref wire_stamp, possibly another process's) to @p recv
  *        (this process's), at this process's calibrated rate. A stamp later than its receipt
@@ -305,6 +311,8 @@ struct tsc_scale_t {
 }
 /** @brief A cross-process stamp: `steady_clock` is system-wide on this target. */
 [[nodiscard]] inline std::uint64_t wire_stamp() { return now_ns(); }
+/** @brief The @ref wire_stamp of @p ns ago. */
+[[nodiscard]] inline std::uint64_t wire_stamp_ago(std::uint64_t ns) { return now_ns() - ns; }
 /** @brief Nanoseconds from @p sent to @p recv, clamped at zero. */
 [[nodiscard]] inline std::uint64_t wire_ns(std::uint64_t sent, std::uint64_t recv) {
     return recv > sent ? recv - sent : 0;

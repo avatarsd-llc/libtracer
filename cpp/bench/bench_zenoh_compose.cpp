@@ -217,6 +217,9 @@ int run_pub(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Calibrate the timer here, before any socket or receive thread: a lazy calibration on
+    // the receive thread at the first probe would stall it for 120 ms of paced probes.
+    (void)bench::wire_stamp();
     zenoh::init_log_from_env_or("error");
     if (argc >= 8 && std::string_view(argv[1]) == "sub") return run_sub(argc, argv);
     if (argc >= 8 && std::string_view(argv[1]) == "pub") return run_pub(argc, argv);
