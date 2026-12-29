@@ -119,9 +119,9 @@ void tr::bench::plain_value_arms(table_t& out) {
 
     out.put("\n## Plain VALUE payload read (#3286): plain_value_payload vs tlv_node_t::over\n\n");
     out.put(
-        "cpu %u MHz, trailer-less VALUE, %d rounds x %u timed reads per row (best of rounds), "
-        "cycle-counter bracket %" PRIu32 " cycles (subtracted)\n\n",
-        static_cast<unsigned>(target::cpu_mhz()), kRounds, static_cast<unsigned>(kIters), bracket);
+        "%s, trailer-less VALUE, %d rounds x %u timed reads per row (best of rounds), "
+        "counter bracket %" PRIu32 " %s (subtracted)\n\n",
+        cpu_text(), kRounds, static_cast<unsigned>(kIters), bracket, unit_words());
     out.put("| arm | payload B | p50 %s | p99 %s | p50 ns | p99 ns |\n", u, u);
     out.put("|---|--:|--:|--:|--:|--:|\n");
     char n50[16], n99[16];

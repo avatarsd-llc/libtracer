@@ -89,8 +89,15 @@ struct node_t {
     tr::net::fwd_router_t router;
 };
 
-/** @brief The 16 KiB rows' own source: an arena root of this size, on the build's class table. */
-constexpr std::size_t kOwnBytes = 65536;
+/**
+ * @brief The 16 KiB rows' own source: an arena root of this size, on the build's class table.
+ *
+ * 64 KiB on a 32-bit target, where it was sized on the ESP32-C6. A 64-bit host's ladder puts a
+ * 16 KiB value in the 18432 B class and the rows hold up to three such blocks at once (about
+ * 55 KiB), which leaves too little of 64 KiB for a 64-bit graph, router and link: 128 KiB
+ * there.
+ */
+constexpr std::size_t kOwnBytes = sizeof(void*) > 4 ? 131072 : 65536;
 /** @brief Rows of the class table that root keeps: those no larger than @ref kOwnBytes. */
 constexpr std::size_t kOwnClasses = static_cast<std::size_t>(
     std::upper_bound(std::begin(tr::graph::config_t::kSizeClasses),
@@ -308,9 +315,9 @@ void tr::bench::field_write_arms(table_t& out) {
         "\n## Acknowledged field write and field read (#3284): WRITE / READ /dev/ctl "
         ":settings.app.kp, request in, reply out\n\n");
     out.put(
-        "cpu %u MHz, src client/q1, %d rounds x %u timed requests per row (best of rounds), "
-        "cycle-counter bracket %" PRIu32 " cycles (subtracted)\n\n",
-        static_cast<unsigned>(target::cpu_mhz()), kRounds, static_cast<unsigned>(kIters), bracket);
+        "%s, src client/q1, %d rounds x %u timed requests per row (best of rounds), "
+        "counter bracket %" PRIu32 " %s (subtracted)\n\n",
+        cpu_text(), kRounds, static_cast<unsigned>(kIters), bracket, unit_words());
     out.put("| row | payload B | request B | p50 %s | p99 %s | p50 ns | p99 ns |\n", u, u);
     out.put("|---|--:|--:|--:|--:|--:|--:|\n");
     char n50[16], n99[16];

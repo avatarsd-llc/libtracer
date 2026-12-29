@@ -1635,8 +1635,9 @@ an arm set knows about the machine:
 | --- | --- | --- |
 | `read()` | PMU `cycles:u` read with `rdpmc` from the perf mmap page (`pmu_read.hpp`) when the kernel allows it, otherwise the TSC | `esp_cpu_get_cycle_count()` (RISC-V `mcycle` on the C6) |
 | `unit()` | `cyc` (PMU), or `tsc` (TSC ticks, a reference clock, NOT core cycles) | `cyc` |
-| `ticks_per_us()` | 0 for `cyc` (no fixed rate, ns print `-`); the TSC rate for `tsc` | the CPU MHz the ROM reports |
-| `chip()`, `platform()`, `heap_name()` | `x86-64 host`, the compiler, `malloc` | `ESP32-C6`, `ESP-IDF <version>`, `multi_heap` |
+| `ticks_per_us()` | 0: the host prints no ns (`-`) and never reads the wall clock, so #3558's clock check cannot end a run | the CPU MHz the ROM reports |
+| `cpu_mhz()` | 0: no trustworthy CPU clock (headers print `cpu MHz -`, budgets read `inconclusive`) | the CPU MHz the ROM reports |
+| `chip()`, `platform()`, `heap_name()` | `x86_64-host` (one token, as the result line needs), the compiler, `malloc` | `ESP32-C6`, `ESP-IDF <version>`, `multi_heap` |
 | `placement()` | `n/a` | `iram` or `flash`: where libtracer's core code runs, read from a function's address |
 | `yield()` | `sched_yield()` | `vTaskDelay(1)` |
 | `heap_free()`, `heap_min_free()` | 0 | `heap_caps_get_free_size` / `_minimum_free_size` |
@@ -1654,7 +1655,10 @@ TRB1 target=ESP32-C6 rev=<commit> placement=flash mhz=160 set=plain-value row=ov
 TRB1-END target=ESP32-C6 rev=<commit> mhz=160 rows=<n> fail=<n>
 ```
 
-`max` is the slowest operation of every round. `allocs`, `frees` and `copies` are per
+`rev` is stamped when the component is configured, from `git -C` on its directory: with a
+submodule that is the pinned libtracer commit; with a copy vendored into the consumer's own
+repository it is the consumer's commit, and `unknown` without git. It goes stale if HEAD moves
+without a reconfigure. `max` is the slowest operation of every round. `allocs`, `frees` and `copies` are per
 operation, `-` where a set does not measure them. **The limits ship with the rows**, and the run
 judges them itself:
 
@@ -1691,7 +1695,7 @@ Or build the example itself against your own configuration:
 
 ```sh
 idf.py -C third_party/libtracer/cpp/platform/esp-idf/examples/delivery_bench -B build-bench \
-    -D SDKCONFIG=build-bench/sdkconfig \
+    -D SDKCONFIG="$PWD/build-bench/sdkconfig" \
     -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;$PWD/my_board.defaults" set-target esp32c6 build
 ```
 

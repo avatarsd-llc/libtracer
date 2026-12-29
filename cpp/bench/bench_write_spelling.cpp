@@ -33,11 +33,10 @@
  * server draws per message is not in the timed cost of either spelling. Read the rows with
  * best-of-rounds (`best_of_rounds.py`), never a median of rounds.
  *
- * The node, the frames and the checks are `arms/session_scene.hpp`'s, which every target's
- * per-request arms (`arms/spelling_arms.cpp`) use too (#3560).
+ * The node, the frames and the checks are `tr_bench_arms/session_scene.hpp`'s, which every target's
+ * per-request arms (`tr_bench_arms/spelling_arms.cpp`) use too (#3560).
  */
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -47,7 +46,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include "bench_common.hpp"
 #include "instr_count.hpp"

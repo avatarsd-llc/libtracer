@@ -37,8 +37,8 @@
  * `run_resolve_profile.sh` runs under callgrind, toggling collection on that one function so
  * the profile holds those writes and no set-up.
  *
- * The node, the requests and the checks are `arms/session_scene.hpp`'s, which every target's
- * per-request arms (`arms/field_write_arms.cpp`) use too (#3560).
+ * The node, the requests and the checks are `tr_bench_arms/session_scene.hpp`'s, which every
+ * target's per-request arms (`tr_bench_arms/field_write_arms.cpp`) use too (#3560).
  */
 
 #include <charconv>
@@ -110,8 +110,8 @@ enum class arm_t : std::uint8_t { FIELD, VALUE, FIELD_NOACK, FIELD_PEER, FIELD_R
     return request_t::FIELD_WRITE;
 }
 
-/** @brief One node with the target declared (`arms/session_scene.hpp`), and the request one
- *         arm sends it. */
+/** @brief One node with the target declared (`tr_bench_arms/session_scene.hpp`), and the request
+ * one arm sends it. */
 struct point_t {
     graph_t g;
     session_link_t link;  // before the router, so the router is destroyed first
@@ -161,8 +161,8 @@ struct point_t {
 void run_point(arm_t arm, std::size_t payload) {
     point_t p(arm, payload);
     if (!p.warm_and_check(arm)) {
-        std::printf("WARN mode=%s size=%zu acks=%zu — not the point it names\n", arm_name(arm),
-                    payload, p.link.sends);
+        std::printf("WARN mode=%s size=%zu acks=%u — not the point it names\n", arm_name(arm),
+                    payload, static_cast<unsigned>(p.link.sends));
         return;
     }
     const auto write_once = [&] { (void)p.link.arrive(tr::mem::as_span(p.request)); };

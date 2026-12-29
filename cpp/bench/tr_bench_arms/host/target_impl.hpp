@@ -40,17 +40,22 @@ inline const ::bench::pmu_counter_t& cycle_counter() {
 /** @brief `cyc` for PMU cycles, `tsc` for the fallback. */
 inline const char* unit() noexcept { return cycle_counter().available() ? "cyc" : "tsc"; }
 
-/** @brief 0 for core cycles (no fixed rate); the calibrated TSC reference rate otherwise. */
-inline std::uint32_t ticks_per_us() noexcept {
-    if (cycle_counter().available()) return 0;
-    return static_cast<std::uint32_t>(1e3 / ::bench::detail::tsc_scale().ns_per_tick + 0.5);
-}
+/**
+ * @brief Always 0: the host prints no ns, and its rows are reported only.
+ *
+ * PMU cycles have no fixed rate. The TSC has one, but turning ticks into ns would run #3558's
+ * clock verification (`tsc_scale()`), which ends the process when the clock is refused, and a
+ * host ns figure from a shared runner is not one anything may read (ruling 436). So the ns
+ * columns print `-` and the bench never reads the wall clock: what `bench_arms` gates in
+ * core-ci is only the zero-alloc and zero-copy rows.
+ */
+inline std::uint32_t ticks_per_us() noexcept { return 0; }
 
 /** @brief No trustworthy CPU clock: the core boosts, and the TSC rate is not it. */
 inline std::uint32_t cpu_mhz() noexcept { return 0; }
 
 /** @brief The machine. */
-inline const char* chip() noexcept { return "x86-64 host"; }
+inline const char* chip() noexcept { return "x86_64-host"; }
 
 /** @brief The heap behind `malloc`. */
 inline const char* heap_name() noexcept { return "malloc"; }

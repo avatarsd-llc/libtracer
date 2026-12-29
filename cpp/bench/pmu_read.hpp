@@ -9,7 +9,7 @@
  * of event (`perf_event_open`, user mode only, the calling thread), maps the event's control
  * page, and reads the counter with `rdpmc` under the page's sequence lock, as the kernel's
  * perf documentation describes for self-monitoring. It is what the shared arm sets'
- * host shim (`arms/host/target_impl.hpp`) samples one operation with.
+ * host shim (`tr_bench_arms/host/target_impl.hpp`) samples one operation with.
  *
  * Where the kernel or the hypervisor does not allow user `rdpmc` (`cap_user_rdpmc` clear, a
  * guest without a virtual PMU, `perf_event_paranoid` 3), @ref pmu_counter_t::available is

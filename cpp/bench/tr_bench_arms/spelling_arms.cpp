@@ -232,10 +232,10 @@ void tr::bench::spelling_arms(table_t& out) {
 
     out.put("\n## Remote write by dst spelling (#3186): request in, acknowledgement out\n\n");
     out.put(
-        "cpu %u MHz, payload %u B, %d rounds x %u timed writes per row (best of rounds), "
-        "cycle-counter bracket %" PRIu32 " cycles (subtracted)\n\n",
-        static_cast<unsigned>(target::cpu_mhz()), static_cast<unsigned>(kPayload), kRounds,
-        static_cast<unsigned>(kIters), bracket);
+        "%s, payload %u B, %d rounds x %u timed writes per row (best of rounds), "
+        "counter bracket %" PRIu32 " %s (subtracted)\n\n",
+        cpu_text(), static_cast<unsigned>(kPayload), kRounds, static_cast<unsigned>(kIters),
+        bracket, unit_words());
     out.put("| row | dst bytes | p50 %s | p99 %s | p50 ns | p99 ns | lookups/write |\n", u, u);
     out.put("|---|--:|--:|--:|--:|--:|--:|\n");
     char n50[16], n99[16];

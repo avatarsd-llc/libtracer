@@ -58,7 +58,7 @@
  * Each row prints p50, p99 and mean as the best of the rounds, and the slowest single timed
  * write twice: `max, best round` (the lowest of the rounds' maxima, the best-of-rounds rule,
  * since contamination is one-sided) and `max, all rounds` (the worst write of every round: the
- * tail a deadline has to hold). Neither is gated.
+ * tail a deadline has to hold). Only a design budget judges `max, all rounds` (`chain-4`).
  *
  * @section db_attr How the cycles are attributed
  *
@@ -569,15 +569,15 @@ void tr::bench::delivery_arms(table_t& out) {
     out.put(tr::graph::kInstrumentCounters
                 ? "instrument counters: compiled in (tick_resolve and ancestor_walks are live)\n\n"
                 : "instrument counters: NOT compiled in. tick_resolve and ancestor_walks read 0 "
-                  "by construction and prove nothing; rebuild with "
-                  "CONFIG_LIBTRACER_INSTRUMENT_COUNTERS=y\n\n");
+                  "by construction and prove nothing; rebuild with kInstrumentCounters on "
+                  "(CONFIG_LIBTRACER_INSTRUMENT_COUNTERS=y on ESP-IDF)\n\n");
     out.put(
-        "cpu %u MHz, %s, payload %u B, %d rounds x %u timed writes per arm "
-        "(best of rounds), heap free %u B at start, cycle-counter bracket %" PRIu32
-        " cycles (subtracted), allocator: platform heap (%s)\n\n",
-        static_cast<unsigned>(target::cpu_mhz()), target::platform(),
-        static_cast<unsigned>(kPayload), kRounds, static_cast<unsigned>(kIters),
-        static_cast<unsigned>(target::heap_free()), g_bracket, target::heap_name());
+        "%s, %s, payload %u B, %d rounds x %u timed writes per arm "
+        "(best of rounds), heap free %u B at start, counter bracket %" PRIu32
+        " %s (subtracted), allocator: platform heap (%s)\n\n",
+        cpu_text(), target::platform(), static_cast<unsigned>(kPayload), kRounds,
+        static_cast<unsigned>(kIters), static_cast<unsigned>(target::heap_free()), g_bracket,
+        unit_words(), target::heap_name());
 
     // Static, not on the caller's task stack (see arm_graph_t); reset for every run.
     static cell_t best[kArmCount];
@@ -633,7 +633,7 @@ void tr::bench::delivery_arms(table_t& out) {
     const cell_t& tgt = best[kTgt];
     const cell_t& acl = best[kAcl];
     const cell_t& ring = best[kRing];
-    out.put("\n### Where a target-vertex delivery's cycles go (mean cycles per write)\n\n");
+    out.put("\n### Where a target-vertex delivery's %s go (mean per write)\n\n", unit_words());
     if (refused[kTgt] || refused[kAcl] || refused[kRing] || !tgt.tallied || !acl.tallied) {
         out.put("not computed: a target-vertex arm did not run\n");
     } else {
@@ -642,7 +642,7 @@ void tr::bench::delivery_arms(table_t& out) {
         const std::int64_t ring_d = static_cast<std::int64_t>(ring.mean) - tgt.mean;
         const std::int64_t rc_d = rc;  // one pair per target delivery
         char s[24];
-        out.put("| span | cycles | ns | share of write-tgt-1 | how it is measured |\n");
+        out.put("| span | %s | ns | share of write-tgt-1 | how it is measured |\n", u);
         out.put("|---|--:|--:|--:|---|\n");
         out.put("| write-tgt-1, whole write | %lld | %s | 100 %% | mean of the timed writes |\n",
                 static_cast<long long>(total), sns(n1, total));
@@ -662,10 +662,10 @@ void tr::bench::delivery_arms(table_t& out) {
         out.put(
             "| refcount, target adopt + drop only | %lld | %s | %s | one retain + non-final "
             "release pair, calibrated (%" PRIu32
-            " cycles), x the 1 pair the target leg takes "
+            " %s), x the 1 pair the target leg takes "
             "(from the code); the source swap's release and segment refcounts are in rest, so "
             "this is a floor |\n",
-            static_cast<long long>(rc_d), sns(n1, rc_d), s, rc);
+            static_cast<long long>(rc_d), sns(n1, rc_d), s, rc, u);
         share(s, sizeof s, ring_d, total);
         out.put(
             "| ring (STREAM target only) | %lld | %s | %s | write-tgt-stream minus "
