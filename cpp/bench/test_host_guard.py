@@ -380,7 +380,7 @@ class Stamping(unittest.TestCase):
         text = ("TIMER\ttsc\t2600.001\t40\t1\nRESULT\tx\nTIMER_EXIT\t2600.002\t1\n"
                 "TIMER\ttsc\t2599.999\t120\t4\nTIMER_EXIT\t2599.998\t-2\n")
         self.assertEqual(hg.timer_line(text),
-                         "timer tsc 2599.999..2600.001 MHz · window spread <= 120 ppm · "
+                         "timer tsc reference rate 2599.999..2600.001 MHz · window spread <= 120 ppm · "
                          "cross-CPU check ok on up to 4 CPU(s) · exit re-check ok in 2/2 "
                          "process(es), drift <= 2 ppm")
 

@@ -215,7 +215,7 @@ struct tsc_scale_t {
     }
     const auto [lo, hi] = std::minmax_element(std::begin(rate), std::end(rate));
     if (*lo <= 0.0 || *hi - *lo > kTscSpread * *lo)
-        refuse_clock("the TSC rate is not constant across calibration windows (min, max GHz)", *lo,
+        refuse_clock("the TSC reference rate is not constant across windows (min, max, GHz)", *lo,
                      *hi);
     return {1.0 / tsc_rate(origin, a), origin, (*hi - *lo) / *lo, cpus};
 }
@@ -226,12 +226,13 @@ struct tsc_scale_t {
  *
  * Each process states its verification on stdout, for the gate summaries to collect:
  *
- *     TIMER       tsc  <calibrated MHz>  <window spread, ppm>  <CPUs sync-checked>
- *     TIMER_EXIT  <lifetime MHz>  <drift from the calibrated rate, ppm>
+ *     TIMER       tsc  <TSC reference rate, MHz>  <window spread, ppm>  <CPUs sync-checked>
+ *     TIMER_EXIT  <TSC reference rate over the run, MHz>  <drift from the calibrated rate, ppm>
  *
  * `TIMER` is printed when the calibration passes, `TIMER_EXIT` when the exit re-check does.
  * A refused process prints neither, but `BENCH_CLOCK_REFUSED` on stderr, and exits
- * @ref kClockRefusedExit. A row's ns figure times the `TIMER` rate is its TSC tick count.
+ * @ref kClockRefusedExit. The TSC reference rate is not the core clock: cores run at
+ * their own, varying frequency.
  */
 [[nodiscard]] inline const tsc_scale_t& tsc_scale() {
     static const tsc_scale_t s = [] {
@@ -244,7 +245,7 @@ struct tsc_scale_t {
             const double lifetime = tsc_rate(k.origin, tsc_mark());
             const double cal = 1.0 / k.ns_per_tick;
             if (lifetime > cal * (1.0 + kTscSpread) || lifetime < cal * (1.0 - kTscSpread))
-                refuse_clock("the TSC rate drifted during the run (lifetime, calibrated GHz)",
+                refuse_clock("the TSC reference rate drifted (whole run, calibrated, GHz)",
                              lifetime, cal);
             std::printf("TIMER_EXIT\t%.3f\t%.0f\n", lifetime * 1e3, (lifetime / cal - 1.0) * 1e6);
             std::fflush(stdout);

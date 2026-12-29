@@ -743,7 +743,7 @@ jobs:
           # and the A/A verdict, so a suspect point declares itself in the store, and the
           # CLOCK FLOOR the transcript recorded (#1804): clock resolution and per-sample
           # timer cost, so a reader can judge how fine a row could be on this host, and the
-          # timer's verification (TIMER lines: calibrated MHz, window spread, cross-CPU check,
+          # timer's verification (TIMER lines: TSC reference rate, window spread, cross-CPU check,
           # exit re-check), printed to the log and the step summary as well.
           python3 cpp/bench/host_guard.py stamp \
             --json cpp/bench/benchmark_output.json \

@@ -1591,7 +1591,7 @@ class NonZeroBenchExitIsInconclusive(unittest.TestCase):
     def test_a_refused_timer_is_named_and_inconclusive_never_pass(self):
         """A bench whose TSC failed verification exits `EXIT_CLOCK_REFUSED` with no figure:
         the gate names the refusal and the verdict is INCONCLUSIVE in both tiers."""
-        why = "BENCH_CLOCK_REFUSED the TSC rate drifted during the run (2.6, 2.75)"
+        why = "BENCH_CLOCK_REFUSED the TSC reference rate drifted (whole run, calibrated, GHz)"
         errors = self.timed_with_rc(pg.EXIT_CLOCK_REFUSED, f"{why}\n")
         self.assertEqual(errors, [f"bench_forward_demux refused its timer ({why})"])
         for tier, code in (("blocking", pg.EXIT_INCONCLUSIVE), ("advisory", 0)):
