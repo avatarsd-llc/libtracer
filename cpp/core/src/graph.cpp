@@ -1196,7 +1196,15 @@ std::optional<vertex_handle_t> graph_t::deref_vertex_slot(std::uint32_t index,
     return handle_of(v);
 }
 
-result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved) {
+result_t<graph_t::retire_room_t> graph_t::reserve_retire(std::size_t key_bytes,
+                                                         std::size_t vertices) {
+    retire_room_t room(*tables_);
+    if (!room.key_.reserve(key_bytes) || !room.gone_.reserve(vertices))
+        return std::unexpected(status_t::BACKPRESSURE);
+    return room;
+}
+
+result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved, retire_room_t* room) {
     vertex_t* root = vh.get();
     // A handle from an earlier registration names one already retired: retiring it again is
     // the idempotent no-op RFC-0009 §B makes it, and the vertex's new tenant, if any, is not
@@ -1204,15 +1212,18 @@ result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved) {
     if (root == nullptr) return {};
     if (root->parent() == nullptr) return std::unexpected(status_t::INVALID_PATH);
 
+    // The caller's room, drawn ahead (`reserve_retire`), else one drawn now.
+    retire_room_t own(*tables_);
+    retire_room_t& r = room != nullptr ? *room : own;
     // The subtree's keys are exactly the sweep-set entries that start with its root's key (a
     // parent's key is a byte-prefix of every descendant's), so one rendered key is the whole
     // cleanup list — rendered BEFORE anything changes, so a refusal retires nothing (#1778).
-    mem::bytes_t lo(*tables_);
+    mem::bytes_t& lo = r.key_;
     if (!try_build_key(root, lo)) {
         refused_retire_.fetch_add(1, std::memory_order_relaxed);
         return std::unexpected(status_t::BACKPRESSURE);
     }
-    gone_edges_t gone(*tables_);  // the slot tables the retirement dropped (#1816, #1778)
+    gone_edges_t& gone = r.gone_;  // the slot tables the retirement dropped (#1816, #1778)
     {
         const auto lock = lock_map_exclusive();
         // The caller's reserved park slots become this retirement's room; a refusal below
@@ -1244,7 +1255,7 @@ result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved) {
     }
     // Each dropped edge gives its admission record back (#2814), outside every graph lock: an
     // edge is reported exactly twice over its life, and retirement is one of its ends (#1816).
-    // The tables themselves are destroyed when `gone` leaves scope — outside the locks too.
+    // The tables themselves are destroyed with the room — outside the locks too.
     // The walk above already unwound the listener count, so what goes back here is its link
     // hold and its session charge (#1841), the producer having just retired, so the
     // event names none. An edge with no link or no session gives back nothing on that side.

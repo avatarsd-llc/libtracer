@@ -936,16 +936,19 @@ class transport_vertex_t {
         void destroy_link(transport_ptr_t link, mem::bytes_t config);
 
         /**
-         * @brief `graph_t::retire(vertex, reserved)`, run at once with `ctl_m_` down for the
-         *        call and taken again after it: the connection's identity goes.
+         * @brief `graph_t::retire(vertex, reserved, room)`, run at once with `ctl_m_` down for
+         *        the call and taken again after it: the connection's identity goes.
          *
          * A teardown's first step, and the only one that can be refused, so a refusal is
          * known while everything else about the connection is still in place. `ctl_m_` is
          * down because a retirement gives back link holds through the `LOOKUP` doors;
-         * `ops_m_` stays held, so no other operation changes `conns_` meanwhile.
+         * `ops_m_` stays held, so no other operation changes `conns_` meanwhile. A creation's
+         * rollback passes the @p room it drew before registering the vertex, so its retire
+         * draws nothing; a removal passes none.
          */
         [[nodiscard]] graph::result_t<void> retire(graph::vertex_handle_t vertex,
-                                                   std::size_t reserved);
+                                                   std::size_t reserved,
+                                                   graph::graph_t::retire_room_t* room = nullptr);
 
         /** @brief Collect @p park: the collected link is shut down into it and it is handed
          *         to the graph to free, instead of the link being destroyed. @p retired says

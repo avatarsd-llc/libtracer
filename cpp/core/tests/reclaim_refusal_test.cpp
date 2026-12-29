@@ -404,6 +404,49 @@ void test_null_hook_is_never_freed() {
 
 }  // namespace
 
+/**
+ * @brief A refused connection creation always rolls back completely, whichever of its draws
+ *        is refused, with the router on the swept source too (its default since #3486): the
+ *        creation answers BACKPRESSURE, its address does not resolve, a retry under the same
+ *        name succeeds once the source serves again, and nothing is left behind.
+ */
+void test_refused_creation_rolls_back_whole() {
+    std::printf("a refused connection creation rolls back whole, and a retry succeeds:\n");
+    bool answered = true, unresolved = true, retried = true, no_leak = true, done = false;
+    std::size_t refusals = 0;
+    for (std::size_t allow = 0; allow < 512 && !done; ++allow) {
+        gate_source_t src;
+        {
+            graph_t g{src};
+            fwd_router_t router(g);
+            transport_vertex_t net(g, router);
+            p2p_link_t link;
+            if (!net.register_module("ws-client", "", tr::net::conn_role_t::DIAL)) continue;
+            net.provide_link("ws-client", "c", link);
+            const auto p = path_t::parse("/net/ws-client/conn");
+            src.arm(allow);
+            const auto r = g.write(*p, tr::net::conn_spec_t("c").view());
+            src.disarm();
+            if (r) {
+                done = true;
+                continue;
+            }
+            ++refusals;
+            answered = answered && r.error() == status_t::BACKPRESSURE;
+            unresolved = unresolved && !exists_at(g, "/net/ws-client/c");
+            retried = retried && g.write(*p, tr::net::conn_spec_t("c").view()).has_value() &&
+                      exists_at(g, "/net/ws-client/c");
+        }
+        no_leak = no_leak && src.live() == 0;
+    }
+    check(done, "some budget lets the creation complete");
+    check(refusals > 0, "and every budget short of it was refused");
+    check(answered, "every refused creation answered BACKPRESSURE");
+    check(unresolved, "no refused creation left its address registered");
+    check(retried, "a retry under the same name succeeded once the source served again");
+    check(no_leak, "and every block went back once the node was gone");
+}
+
 int main() {
     test_park_refusals();
     test_retire_refusal();
@@ -411,5 +454,6 @@ int main() {
     test_link_teardown_cannot_be_refused_its_park();
     test_creation_refused_its_reservation();
     test_null_hook_is_never_freed();
+    test_refused_creation_rolls_back_whole();
     return tr::testing::summary("reclaim_refusal");
 }

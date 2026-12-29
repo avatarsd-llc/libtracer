@@ -1246,6 +1246,8 @@ class graph_t {
         std::span<const std::byte> key, role_t role, handlers_t handlers = {},
         vertex_policy_t policy = {}, std::span<const std::byte> schema_catalog = {});
 
+    class retire_room_t;
+
     /**
      * @brief Retire a vertex and its whole subtree — the owner-facing mirror of
      *        @ref register_vertex
@@ -1273,13 +1275,47 @@ class graph_t {
      * park's bound (`kParkEntries`) reserves those entries ahead with @ref reserve_park and
      * names them here.
      *
+     * An owner whose retire must not be refused memory draws its room ahead with
+     * @ref reserve_retire and names it here.
+     *
      * @param reserved Park slots the caller reserved with @ref reserve_park for this
      *        retirement's seams. Consumed when the call succeeds (a no-op success included);
      *        still the caller's, to park or give back, when it fails.
+     * @param room     The room @ref reserve_retire drew for this retirement, or null to draw it
+     *        now. With room for the vertex's key and its subtree, the call draws nothing.
      * @retval BACKPRESSURE A table could not grow, or the park would pass `kParkEntries`;
      *         nothing is retired. Counted in @ref reclaim_refusals_t::retire_refused.
      */
-    [[nodiscard]] result_t<void> retire(vertex_handle_t vh, std::size_t reserved = 0);
+    [[nodiscard]] result_t<void> retire(vertex_handle_t vh, std::size_t reserved = 0,
+                                        retire_room_t* room = nullptr);
+
+    /**
+     * @brief The memory one later @ref retire draws, drawn ahead: room for the retired
+     *        vertex's rendered key and one subscriber-table entry per retired vertex.
+     *
+     * An owner that registers a vertex and may have to take it straight back (a creation that
+     * a later step refuses) draws this BEFORE the registration, where a refusal still changes
+     * nothing, so the rollback's retire cannot be refused memory. It holds its blocks only
+     * while it lives: drop it once the vertex is kept. It serves one retire.
+     */
+    class retire_room_t {
+       public:
+        /** @brief An empty room over @p src: holds nothing, draws nothing yet. */
+        explicit retire_room_t(mem::block_source_t& src) noexcept : key_(src), gone_(src) {}
+
+       private:
+        friend class graph_t;
+        mem::bytes_t key_;                          /**< @brief The rendered key. */
+        mem::block_array_t<detached_edges_t> gone_; /**< @brief The moved-out tables. */
+    };
+
+    /**
+     * @brief Draw a @ref retire_room_t for a vertex whose key is @p key_bytes long and whose
+     *        subtree is @p vertices vertices, from this graph's table source.
+     * @retval BACKPRESSURE The table source refused; nothing is held.
+     */
+    [[nodiscard]] result_t<retire_room_t> reserve_retire(std::size_t key_bytes,
+                                                         std::size_t vertices = 1);
 
     /**
      * @brief The retirement generation the vertex @p vh addresses holds now (ADR-0062), for
