@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0022 |
 | **Title** | Delivery policy is per-subscription; `settings_t` dissolves |
-| **Status** | **accepted** — maintainer ruling 2026-08-01; comment window waived by sole maintainer per [GOVERNANCE](../../../.github/GOVERNANCE.md) §Errata, amendments, and the comment window. **Amendment 1** (2026-08-01, below) replaced §3.B–§3.D before any implementation landed; **Amendment 2** (2026-08-02, below — accepted) answers §6's measurement demand, fixes `kPinPayloadRatio`'s shipped default at the sentinel, and renames the owner-side knob. To be implemented and tested **before v0.7.0**. **Amended by [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md)** (accepted 2026-10-07): bit 8 assigned. **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3** (accepted 2026-12-30): bit 10, `permanent`, assigned; bits 11–15 stay reserved. **Amendment 3** (2026-10-14, below — accepted) makes the copy-or-share decision a compile-time backend trait plus a per-vertex `SHARE` / `COPY` / default hint; no wire change. |
+| **Status** | **accepted** — maintainer ruling 2026-08-01; comment window waived by sole maintainer per [GOVERNANCE](../../../.github/GOVERNANCE.md) §Errata, amendments, and the comment window. **Amendment 1** (2026-08-01, below) replaced §3.B–§3.D before any implementation landed; **Amendment 2** (2026-08-02, below — accepted) answers §6's measurement demand, fixes `kPinPayloadRatio`'s shipped default at the sentinel, and renames the owner-side knob. To be implemented and tested **before v0.7.0**. **Amended by [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md)** (accepted 2026-10-07): bit 8 assigned. **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3** (accepted 2026-12-30): bit 10, `permanent`, assigned; bits 11–15 stay reserved. **Amendment 3** (2026-10-14, below — accepted) makes the copy-or-share decision a compile-time backend trait plus a per-vertex `SHARE` / `COPY` / default hint; no wire change. **Amendment 4** (2026-12-29, below — accepted) replaces Amendment 3's per-backend default with one class test on every link and every build; no wire change. |
 | **Amends** | [RFC-0004](0004-remote-operation-addressing.md) §E (delivery/fanout), [RFC-0010](0010-owner-app-fields-and-schema.md) §B.2 (the synthesized `:schema` protocol part), §A.4 (the `:settings` read container) |
 | **Supersedes** | [#617](https://github.com/avatarsd-llc/libtracer/issues/617) (intern the QoS profile) — the struct it proposed to intern ceases to exist |
 | **Dissolves** | [#706](https://github.com/avatarsd-llc/libtracer/issues/706) (`:schema` under-reports knobs) — there is nothing left to under-report |
@@ -226,7 +226,7 @@ exactly as predicted and remains tracked separately.
 **What changes.**
 
 1. **The threshold becomes a trait of the backend, chosen at compile time** (Q3). `config_t::kShareThresholdBytes` (a per-target byte count: 4 096 on the host, `SIZE_MAX`, copy always, on ESP-IDF) is deleted. The block source the build composes answers the question instead:
-   - **static arena: always share;**
+   - **static arena: always share;** *(replaced by Amendment 4, below: the class test on every link, every build)*
    - **slab pool: share on an exact class fit**, that is, when the received block is in the size class a copy of the value would draw, and copy otherwise.
 2. **A vertex may declare a hint: `SHARE`, `COPY` or default** (Q13). The hint replaces RFC-0028 §5.3's per-vertex `share_threshold_bytes`. Default follows the backend trait. `SHARE` shares whenever the value sits in a shareable block. `COPY` always copies; it is the owner's lever for a long-lived value that would otherwise hold a receive block (the retention hazard recorded in §6 and Amendment 2). Like the rest of the owner-side storage declaration (§3.C), the hint is set host-side and has **no wire surface**. It is a declaration, not a number, on the pattern of the `RETAINED` hint of [#1610](https://github.com/avatarsd-llc/libtracer/issues/1610) (mark subscription-retained allocations apart from transient ones): the owner states what the value is for, and the build decides what that costs.
 3. **Bytes the backend does not own never share.** A borrowed span, or on MID an lwIP `pbuf` (a Wi-Fi receive buffer), is copied when the value is stored, whatever the hint (ADR-0087 §1).
@@ -241,7 +241,7 @@ exactly as predicted and remains tracked separately.
 
 The byte threshold existed to bound what a shared value holds beyond its payload. Once the receive block is exact, the backend can answer that from its own size classes. **§7 alternative 6 is therefore revisited, not reversed.** It rejected asking an allocator about frame economics. The question now put to the backend is a narrower one about its own classes: would a copy draw a block no smaller than the one already held? The placement module of [ADR-0083](../../adr/0083-one-allocation-seam.md) already owns that answer.
 
-**Conformance vector 8 is replaced:** `store/share-hint`. A `COPY` vertex stores a copy; a `SHARE` vertex stores a reference to its receive block; a default vertex follows the backend trait (arena: shared; slab: shared on an exact class fit, copied otherwise). The vector is observable only through the host API.
+**Conformance vector 8 is replaced:** `store/share-hint`. A `COPY` vertex stores a copy; a `SHARE` vertex stores a reference to its receive block; a default vertex follows the backend trait (arena: shared; slab: shared on an exact class fit, copied otherwise). The vector is observable only through the host API. *Amendment 4 restates the default's expectation: shared when every link passes the class test, copied once otherwise, on every build.*
 
 **Wire surface: unchanged.** No frame shape, TLV, type code, error, `:settings` key or `:schema` entry is added or altered. Every frame valid before is valid after, byte for byte.
 
@@ -249,5 +249,25 @@ The byte threshold existed to bound what a shared value holds beyond its payload
 
 **Open.** Two questions are left to the implementing ticket. Both were resolved in implementation ([#2143](https://github.com/avatarsd-llc/libtracer/issues/2143)); neither resolution changes the normative text above:
 
-- The ruling names the arena and the slab pool. What the heap-rooted build (`kArenaBytes = 0`) defaults to is not ruled. *Resolved in implementation (#2143):* the heap root always shares, as the arena does. It draws every block at its exact size, so a copy never draws a smaller block than the one the value already holds.
+- The ruling names the arena and the slab pool. What the heap-rooted build (`kArenaBytes = 0`) defaults to is not ruled. *Resolved in implementation (#2143):* the heap root always shares, as the arena does. It draws every block at its exact size, so a copy never draws a smaller block than the one the value already holds. *Replaced by Amendment 4, below: the heap root takes the same class test, which a block drawn at the value's exact size passes.*
 - [RFC-0028](0028-lean-value-path.md) §6.9's `kRxLoanBytes` reserve was keyed on the deleted threshold, so what now triggers it is not ruled. Read literally, an always-share arena would reserve 32 B on every MID receive block [est]. *Resolved in implementation (#2143):* the reserve is drawn only where it costs nothing, when the frame plus `kRxLoanBytes` lands in the same size class as the frame alone (`tr::mem::rx_loan_free`), and never on the heap root. The `loan_min` byte floor is dropped.
+
+## Amendment 4 — 2026-12-29: one copy-or-share rule on every build
+
+**Status: accepted** (maintainer ruling 2026-12-29 on [#3585](https://github.com/avatarsd-llc/libtracer/pull/3585)). The comment window is waived by default per [GOVERNANCE](../../../.github/GOVERNANCE.md) §Errata, amendments, and the comment window, and was not invoked. It is an **amendment**: it changes what the reference implementation does at the store decision on the static arena and heap-root builds. Implemented by [#3563](https://github.com/avatarsd-llc/libtracer/issues/3563).
+
+**What Amendment 3 said.** The default followed a compile-time trait of the composed block source: the static arena and the heap root always shared, and the slab pool shared on a class fit. A value that spanned more than one link was copied on every build.
+
+**What replaces it.** One rule, the same on every build and for a local write and a received frame alike:
+
+1. **The class test applies to every link.** A link passes when a copy of its bytes would draw a block no smaller than the one it already sits in: a class no smaller inside the build's size-class table, and above the last row, where blocks are exact, no fewer bytes.
+2. **`DEFAULT` shares a value only when every link passes,** one link or many, and otherwise copies it once into one block. So a small value in a large receive block, or a rope of small windows into large blocks, never holds those blocks. A block drawn at the value's exact size (frame ingress on the static arena, every heap-root block) passes, so those builds still share what they shared under Amendment 3 in that case.
+3. **`COPY` and `SHARE` are the owner's overrides of the test.** `COPY` copies, on a local write as on a received frame. `SHARE` shares owned bytes whatever block they sit in.
+4. **Bytes the store does not own are copied whatever the hint,** as before: a borrowed span, a lent view, a trailered TLV.
+
+**Conformance vector `store/share-hint`:** a `COPY` vertex stores a copy; a `SHARE` vertex stores a reference to its receive block; a default vertex shares when every link passes the class test and copies once otherwise, on every build. It stays observable only through the host API.
+
+**Wire surface: unchanged.** No frame shape, TLV, type code, error, `:settings` key or `:schema` entry is added or altered. **Host-API only.**
+
+**`docs/spec/v1.md` §3 check.** [05-protocol-tlvs](../../reference/05-protocol-tlvs.md)'s `store_ref_min_bytes` row describes the host call and restated Amendment 3's per-backend default; it is corrected to this rule. No wire byte, field or clause meaning on the wire changes.
+

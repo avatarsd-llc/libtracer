@@ -36,7 +36,7 @@
  * — a reflash changes heap layout, and heap layout is half of what this app measures.
  *
  * **The control arm is `A-copy`, the `COPY` hint on this same image** — the one-copy store
- * branch. `D-default` follows this build's block source (the static arena shares), and
+ * branch. `D-default` takes the class test (a frame drawn at its own length shares), and
  * `C-share` declares `SHARE`. Every arm's figure is read as a paired per-round delta against
  * `A-copy` on the same boot. Rows report the hint as its value: 0 `DEFAULT`, 1 `SHARE`,
  * 2 `COPY`.

@@ -664,7 +664,7 @@ link or many, and otherwise copies it once into one block of the graph's value s
 | ---- | ---- | ---- |
 | a block drawn at the value's size (the heap root; frame ingress on the static arena, ADR-0087 §1) | share | a copy would draw no smaller a block, so sharing holds no more than a copy would |
 | a small value inside a large receive block | copy | the copy draws a smaller block, and the receive block goes back |
-| a reassembled group of small frames (a CAN group, for one), each in its own receive slot | copy, once, into one block | every link fails the test, so the value never holds one receive slot per frame |
+| a rope of small windows, each in a larger block (8-byte pieces each left in its own 1 KiB receive slot, for one) | copy, once, into one block | every link fails the test, so the value never holds one large block per piece; a CAN group is not this case, since the CAN link reassembles it into one segment of its own size ([reference/14](14-can-transport.md)) |
 | several links, each filling its block | share, as a multi-link subrope | every link passes |
 
 `COPY` and `SHARE` are the owner's overrides of the test. A vertex declares `COPY` where the value

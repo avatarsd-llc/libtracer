@@ -62,8 +62,8 @@ namespace tr::graph {
  * on every build (`value_t::copies`, #3563). On `DEFAULT` it shares when every link passes the
  * class test (@ref tr::mem::share_fits, whether a copy of that link would draw no smaller a block
  * than the one it sits in), one link or many, and copies once into one block otherwise, so a small
- * value, or a reassembled group of small frames, never holds a large receive block. `COPY` and
- * `SHARE` are the owner's overrides of that test. Lent bytes, a borrowed span and a value whose
+ * value, or a rope of small windows into large blocks, never holds a large receive block. `COPY`
+ * and `SHARE` are the owner's overrides of that test. Lent bytes, a borrowed span and a value whose
  * TLV carries a CRC or TS trailer are copied whatever the hint. A vertex states only what its
  * value is for. Owner-side and host-only, like @ref retention_t, and no peer reads or writes it. A
  * build states the hint an undeclared vertex answers with @ref default_config_t::kDefaultShareHint.

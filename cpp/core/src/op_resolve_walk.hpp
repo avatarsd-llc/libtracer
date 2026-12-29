@@ -73,7 +73,7 @@ constexpr std::span<std::byte> kNoBytes{};
  *        bytes, 0 when it is owned and covers less, and `SIZE_MAX` when there is no owner.
  *
  * 0 means the payload spans more than one link: the terminus pins it, and the store applies
- * the class test to every link (`value_t::copies`, #3563), so a group of small frames in large
+ * the class test to every link (`value_t::copies`, #3563), so a rope of small windows into large
  * receive blocks is copied there, once. Branch-free so the store decision stays the one branch
  * it was (#2143): a missing link or owner is replaced by a sentinel through a select. The same
  * on every build.
