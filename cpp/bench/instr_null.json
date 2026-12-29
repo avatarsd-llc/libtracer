@@ -2,14 +2,16 @@
  "meta": {
   "floor": 0.005,
   "k": 3.0,
+  "note": "worst of both runs per row, except inproc-mt4 and acl-inherit-d4-mt4, whose span moved to the release between the runs: those two from 52567194659 alone",
   "sources": [
-   "gate-samples.json"
+   "A/A gate run 52561813475 (8 pairs)",
+   "A/A gate run 52567194659 (8 pairs)"
   ],
   "statistic": "worst per-pair |cand/base - 1| of an A/A gate run (main against main)"
  },
  "rows": {
   "acl-inherit-d4-mt4/64/1/4": {
-   "instr": 0.042241
+   "instr": 0.000614
   },
   "chain-forward/16384/1/1": {
    "instr": 7.5e-05
@@ -27,7 +29,7 @@
    "instr": 9.3e-05
   },
   "cliff-alloc-heap/1016/1/1": {
-   "instr": 0.0
+   "instr": 9.3e-05
   },
   "cliff-alloc-heap/1024/1/1": {
    "instr": 9.3e-05
@@ -51,7 +53,7 @@
    "instr": 0.0
   },
   "cliff-alloc-heap/1080/1/1": {
-   "instr": 0.0
+   "instr": 9.3e-05
   },
   "cliff-alloc-heap/1088/1/1": {
    "instr": 9.3e-05
@@ -78,13 +80,13 @@
    "instr": 8.6e-05
   },
   "cliff-alloc-heap/176/1/1": {
-   "instr": 0.0
+   "instr": 9.3e-05
   },
   "cliff-alloc-heap/2000/1/1": {
    "instr": 9.3e-05
   },
   "cliff-alloc-heap/2048/1/1": {
-   "instr": 0.0
+   "instr": 9.3e-05
   },
   "cliff-alloc-heap/208/1/1": {
    "instr": 9.3e-05
@@ -93,7 +95,7 @@
    "instr": 0.0
   },
   "cliff-alloc-heap/256/1/1": {
-   "instr": 0.0
+   "instr": 9.3e-05
   },
   "cliff-alloc-heap/304/1/1": {
    "instr": 9.3e-05
@@ -108,13 +110,13 @@
    "instr": 8e-05
   },
   "cliff-alloc-heap/4048/1/1": {
-   "instr": 0.0
+   "instr": 9.3e-05
   },
   "cliff-alloc-heap/4096/1/1": {
    "instr": 8e-05
   },
   "cliff-alloc-heap/4144/1/1": {
-   "instr": 0.0
+   "instr": 8e-05
   },
   "cliff-alloc-heap/464/1/1": {
    "instr": 9.3e-05
@@ -129,10 +131,10 @@
    "instr": 9.3e-05
   },
   "cliff-alloc-heap/65488/1/1": {
-   "instr": 0.0
+   "instr": 8.5e-05
   },
   "cliff-alloc-heap/65536/1/1": {
-   "instr": 0.0
+   "instr": 8.5e-05
   },
   "cliff-alloc-heap/65584/1/1": {
    "instr": 7.5e-05
@@ -171,7 +173,7 @@
    "instr": 0.000112
   },
   "cliff-alloc-pool/1008/1/1": {
-   "instr": 0.0
+   "instr": 0.000112
   },
   "cliff-alloc-pool/1016/1/1": {
    "instr": 0.000112
@@ -189,7 +191,7 @@
    "instr": 0.000112
   },
   "cliff-alloc-pool/1056/1/1": {
-   "instr": 0.0
+   "instr": 0.000112
   },
   "cliff-alloc-pool/1064/1/1": {
    "instr": 0.0
@@ -201,7 +203,7 @@
    "instr": 0.000112
   },
   "cliff-alloc-pool/1088/1/1": {
-   "instr": 0.0
+   "instr": 0.000112
   },
   "cliff-alloc-pool/1096/1/1": {
    "instr": 0.000112
@@ -210,10 +212,10 @@
    "instr": 0.000112
   },
   "cliff-alloc-pool/128/1/1": {
-   "instr": 0.0
+   "instr": 0.000112
   },
   "cliff-alloc-pool/16/1/1": {
-   "instr": 1.2e-05
+   "instr": 0.000112
   },
   "cliff-alloc-pool/16336/1/1": {
    "instr": 0.000112
@@ -246,7 +248,7 @@
    "instr": 0.000112
   },
   "cliff-alloc-pool/32720/1/1": {
-   "instr": 0.0
+   "instr": 0.000112
   },
   "cliff-alloc-pool/32768/1/1": {
    "instr": 0.000112
@@ -276,10 +278,10 @@
    "instr": 0.000112
   },
   "cliff-alloc-pool/65488/1/1": {
-   "instr": 0.0
+   "instr": 0.000112
   },
   "cliff-alloc-pool/65536/1/1": {
-   "instr": 0.0
+   "instr": 0.000112
   },
   "cliff-alloc-pool/65584/1/1": {
    "instr": 0.000112
@@ -288,7 +290,7 @@
    "instr": 0.000112
   },
   "cliff-alloc-pool/8144/1/1": {
-   "instr": 0.0
+   "instr": 0.000112
   },
   "cliff-alloc-pool/8192/1/1": {
    "instr": 0.000112
@@ -300,10 +302,10 @@
    "instr": 0.000112
   },
   "cliff-alloc-pool/968/1/1": {
-   "instr": 0.0
+   "instr": 0.000112
   },
   "cliff-alloc-pool/976/1/1": {
-   "instr": 0.0
+   "instr": 0.000112
   },
   "cliff-alloc-pool/984/1/1": {
    "instr": 0.000112
@@ -321,7 +323,7 @@
    "instr": 0.0
   },
   "fold-b4/512/1/1": {
-   "instr": 0.0
+   "instr": 7e-05
   },
   "fwd-demux-fixed/61/1/1": {
    "instr": 0.0001
@@ -339,7 +341,7 @@
    "instr": 0.0
   },
   "inproc-mt4/64/1/4": {
-   "instr": 0.163154
+   "instr": 0.002904
   },
   "inproc-path/64/1/8192": {
    "instr": 0.0
@@ -372,7 +374,7 @@
    "instr": 7.2e-05
   },
   "lkv-store-pool/16384/1/1": {
-   "instr": 0.0
+   "instr": 0.001057
   },
   "lkv-store-pool/64/1/1": {
    "instr": 7.7e-05
@@ -381,7 +383,7 @@
    "instr": 0.0
   },
   "poolalloc-mt4/64/1/1": {
-   "instr": 0.051341
+   "instr": 0.070081
   },
   "store-lat-narrow-full/32/1/1": {
    "instr": 0.000151
