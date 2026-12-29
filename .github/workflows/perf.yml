@@ -25,12 +25,13 @@
 #  2. PR gate (`gate-pr`) — main's bench_libtracer and the PR's bench_libtracer are BOTH
 #     built on the SAME runner and then timed INTERLEAVED, family by family (A B / B A / …,
 #     8 ABBA pairs each), in one job, so a drift window in the machine is shared by the two
-#     arms instead of landing on whichever one happened to be running (#763). A fail needs
-#     the median per-pair ratio past the row's threshold — 3x its banked A/A-null spread,
-#     floor 3%, capped at the flat +15% / +12% / -12% (cpp/bench/aa_null.json; flat for a row
-#     the null lacks) — AND
-#     a bootstrap 95% interval on that median that excludes 1 (#1807) — AND the arms'
-#     second-best samples past it too, so a bimodal row's slow mode cannot fail it (#2168).
+#     arms instead of landing on whichever one happened to be running (#763). Each row is
+#     DECIDED on user-mode instructions per operation (#3559), counted by perf_event_open in
+#     the bench: a fail needs the median per-pair instruction ratio past the row's threshold
+#     (3x its spread in an A/A run of main against main, floor 0.5%, cpp/bench/instr_null.json)
+#     AND a bootstrap 95% interval on that median that excludes 1 AND the arms' second-best
+#     samples past it too. Core cycles and ns are printed beside every row and never decide;
+#     a counter that cannot be opened makes the verdict INCONCLUSIVE, never a time fallback.
 #     No Actions cache feeds the gate.
 #  3. Ratchet (`ratchet`) — re-runs the same gate, HEAD against the LAST BENCHED main commit
 #     (cpp/bench/ratchet_baseline.py, #2466; HEAD's parent only when the lookup fails), on the
@@ -365,15 +366,23 @@ jobs:
             fi
           done
       - name: Performance gate (INTERLEAVED same-runner A/B vs main) — BLOCKING tier
-        # The self-hosted bench runner has the instruction counter and must keep it: the
-        # layout-bound allocator rows have no other 10% guard (#2030). A hosted fallback runner
-        # may lack it and keeps print-and-pass.
-        env:
-          PERF_GATE_REQUIRE_INSTR: ${{ runner.environment == 'self-hosted' && '1' || '' }}
+        # Decides on instructions per operation (#3559); a runner without the counters (a
+        # hosted fallback with no virtual PMU) gets INCONCLUSIVE, never a time verdict. Every
+        # pair's figures go to the artifact below: an A/A run's file is what
+        # `perf_gate.py bank-null` banks into cpp/bench/instr_null.json.
         run: |
           python3 cpp/bench/perf_gate.py --tier blocking \
             --baseline-bench "$BASE_BENCH/build/bench_libtracer" \
-            --baseline-bench-fwd "$BASE_BENCH/build/bench_forward_heap"
+            --baseline-bench-fwd "$BASE_BENCH/build/bench_forward_heap" \
+            --samples-out "$RUNNER_TEMP/gate-samples.json"
+      - name: Upload every pair's figures (instructions, cycles, ns)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-samples-${{ github.run_id }}
+          path: ${{ runner.temp }}/gate-samples.json
+          if-no-files-found: warn
+          retention-days: 30
       # Put the runner's processes back where the move above found them (#1890), whatever
       # the gate did. Runner.Listener outlives this job: left on CPU 2, every later job's
       # Runner.Worker inherited CPU 2, which is the one CPU perf-local measures on, and from
@@ -735,8 +744,8 @@ jobs:
               --baseline-bench "$RATCHET_BENCH/build/bench_libtracer" \
               --baseline-bench-fwd "$RATCHET_BENCH/build/bench_forward_heap"
           else
-            echo "== no baseline build — absolute floors only =="
-            python3 cpp/bench/perf_gate.py --tier advisory --update-baseline
+            # The gate compares two builds; with no baseline there is nothing to compare.
+            echo "::warning::no baseline build (a root commit): the ratchet compares nothing this run"
           fi
       # if: always() is load-bearing, not defensive. Under the ADVISORY tier the ratchet
       # step above no longer exits non-zero on a regression — but it still can on a

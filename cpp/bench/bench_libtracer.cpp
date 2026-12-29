@@ -757,6 +757,9 @@ void run_inproc_mt(std::size_t T) {
     const double mb_s = deliv_s * static_cast<double>(S) / 1e6;
 
     // --- Latency phase: per-op timing under the same parallel load. ---
+    // Its samples are taken on the workers, so its instructions and cycles are counted over
+    // the whole phase, every worker included, per write (scope `threads`, #3559).
+    const bench::pmu_span_t span;
     std::atomic<std::size_t> ready2{0};
     std::atomic<bool> go2{false};
     std::vector<std::thread> lthreads;
@@ -785,8 +788,10 @@ void run_inproc_mt(std::size_t T) {
     lat.reserve(T * LATN);
     for (auto& w : ws)
         for (std::uint64_t ns : w->lat) lat.add(ns);
+    Latency::Summary sum = lat.summarize();
+    sum.pmu = span.per_op(T * LATN);
 
-    emit("libtracer", mode.c_str(), S, 1, T, pub_s, deliv_s, mb_s, lat.summarize());
+    emit("libtracer", mode.c_str(), S, 1, T, pub_s, deliv_s, mb_s, sum);
 }
 
 // ep-type (endpoint-dispatch-class) axis (#96 / ADR-0032). On ONE fixed workload
@@ -1046,6 +1051,8 @@ void run_acl_gated_mt(std::size_t T, std::size_t S = 64) {
     constexpr std::size_t MSGS = 1'000'000;  // per-thread fixed work (throughput phase)
     constexpr std::size_t LATN = 100'000;    // per-thread samples (latency phase)
 
+    // Every get of every worker, warm-up included, is counted (scope `threads`, #3559).
+    const bench::pmu_span_t span;
     std::atomic<std::size_t> ready{0};
     std::atomic<bool> go{false};
     std::vector<std::vector<std::uint64_t>> lats(T);
@@ -1086,9 +1093,11 @@ void run_acl_gated_mt(std::size_t T, std::size_t S = 64) {
     lat.reserve(T * LATN);
     for (const std::vector<std::uint64_t>& per : lats)
         for (std::uint64_t ns : per) lat.add(ns);
+    Latency::Summary sum = lat.summarize();
+    sum.pmu = span.per_op(T * (1000 + MSGS + LATN));
     const std::string mode = "acl-inherit-d4-mt" + std::to_string(T);
     emit("libtracer", mode.c_str(), S, 1, T, ops_s, ops_s, ops_s * static_cast<double>(S) / 1e6,
-         lat.summarize());
+         sum);
 }
 
 /**
