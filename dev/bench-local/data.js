@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798581310926,
+  "lastUpdate": 1798581319958,
   "repoUrl": "https://github.com/avatarsd-llc/libtracer",
   "entries": {
     "libtracer bench-local latency (ns, smaller is better, fixed pinned host)": [
@@ -405328,6 +405328,2190 @@ window.BENCHMARK_DATA = {
             "value": 11306811,
             "unit": "deliveries/s",
             "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.5%, bench.slice psi <=3.6 (host psi <=77.2, info), nivcsw 13319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.7 ns/sample · timer tsc reference rate 2600.001..2600.012 MHz · window spread <= 12 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8 · CONTAMINATED (host load 27.9 > bar 4.2)"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "15184545+AvatarSD@users.noreply.github.com",
+            "name": "avatarsd",
+            "username": "AvatarSD"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "8ead78a288b2351c9da2f8403c6d9555aacfdd06",
+          "message": "Merge pull request #3539 from avatarsd-llc/noise/deadline-keys-u64\n\nnoise: read deadline keys as u64",
+          "timestamp": "2026-12-29T23:26:39+02:00",
+          "tree_id": "59a6a057bf9daac21d465d5f4f291e71782adf94",
+          "url": "https://github.com/avatarsd-llc/libtracer/commit/8ead78a288b2351c9da2f8403c6d9555aacfdd06"
+        },
+        "date": 1798581318020,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "inproc 64B/fan8/1ep throughput",
+            "value": 53546215,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 64B/fan128/1ep throughput",
+            "value": 117159901,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 64B/fan1024/1ep throughput",
+            "value": 129167692,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 64B/fan8192/1ep throughput",
+            "value": 130159642,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 1B/fan1/1ep throughput",
+            "value": 10005281,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 8B/fan1/1ep throughput",
+            "value": 10126109,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 64B/fan1/1ep throughput",
+            "value": 10331959,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 1024B/fan1/1ep throughput",
+            "value": 11307314,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 8192B/fan1/1ep throughput",
+            "value": 11405430,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 984B/fan1/1ep throughput",
+            "value": 9238250,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 985B/fan1/1ep throughput",
+            "value": 9193672,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 4096B/fan1/1ep throughput",
+            "value": 11314773,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 16384B/fan1/1ep throughput",
+            "value": 11219299,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 65536B/fan1/1ep throughput",
+            "value": 11506802,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 2B/fan1/1ep throughput",
+            "value": 10121046,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 3B/fan1/1ep throughput",
+            "value": 9948985,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 4B/fan1/1ep throughput",
+            "value": 10000453,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 6B/fan1/1ep throughput",
+            "value": 10079302,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 11B/fan1/1ep throughput",
+            "value": 10108457,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 16B/fan1/1ep throughput",
+            "value": 10251088,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 23B/fan1/1ep throughput",
+            "value": 10229350,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 32B/fan1/1ep throughput",
+            "value": 10236465,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 45B/fan1/1ep throughput",
+            "value": 10340030,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 91B/fan1/1ep throughput",
+            "value": 10211238,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 128B/fan1/1ep throughput",
+            "value": 10238520,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 181B/fan1/1ep throughput",
+            "value": 10139703,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 256B/fan1/1ep throughput",
+            "value": 9978196,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 362B/fan1/1ep throughput",
+            "value": 9842610,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 512B/fan1/1ep throughput",
+            "value": 9945249,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 724B/fan1/1ep throughput",
+            "value": 9646558,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 1448B/fan1/1ep throughput",
+            "value": 11429155,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 2048B/fan1/1ep throughput",
+            "value": 11321365,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 2896B/fan1/1ep throughput",
+            "value": 11437083,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 5793B/fan1/1ep throughput",
+            "value": 11230828,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 11585B/fan1/1ep throughput",
+            "value": 11227691,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 23170B/fan1/1ep throughput",
+            "value": 11340768,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 32768B/fan1/1ep throughput",
+            "value": 11211172,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 46341B/fan1/1ep throughput",
+            "value": 11401904,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-borrow 1B/fan1/1ep throughput",
+            "value": 10261743,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-borrow 8B/fan1/1ep throughput",
+            "value": 10215321,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-borrow 64B/fan1/1ep throughput",
+            "value": 10137693,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-borrow 1024B/fan1/1ep throughput",
+            "value": 10133691,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-borrow 8192B/fan1/1ep throughput",
+            "value": 10250872,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-borrow 984B/fan1/1ep throughput",
+            "value": 10156231,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-borrow 985B/fan1/1ep throughput",
+            "value": 10272680,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-borrow 4096B/fan1/1ep throughput",
+            "value": 10195859,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-borrow 16384B/fan1/1ep throughput",
+            "value": 10079647,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-borrow 65536B/fan1/1ep throughput",
+            "value": 10279652,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-path 64B/fan1/1ep throughput",
+            "value": 8450966,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-path 64B/fan1/8ep throughput",
+            "value": 8207865,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-path 64B/fan1/128ep throughput",
+            "value": 7616748,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-path 64B/fan1/1024ep throughput",
+            "value": 7589768,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-path 64B/fan1/8192ep throughput",
+            "value": 7038684,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "mixed 0B/fan6/128ep throughput",
+            "value": 38855455,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "path-parse 2B/fan1/1ep throughput",
+            "value": 42028897,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "path-parse 12B/fan2/1ep throughput",
+            "value": 33570699,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "path-parse 23B/fan4/1ep throughput",
+            "value": 27912415,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "path-parse 16B/fan8/1ep throughput",
+            "value": 20935082,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "eptype-lean 64B/fan1/1ep throughput",
+            "value": 10209713,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "eptype-lean-cached 64B/fan1/1ep throughput",
+            "value": 10409115,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "eptype-stream 64B/fan1/1ep throughput",
+            "value": 8076653,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "eptype-stream 984B/fan1/1ep throughput",
+            "value": 7556068,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "eptype-stream 985B/fan1/1ep throughput",
+            "value": 7614818,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "eptype-stream 1024B/fan1/1ep throughput",
+            "value": 7607666,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "eptype-stream 4096B/fan1/1ep throughput",
+            "value": 6144791,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "eptype-stream 16384B/fan1/1ep throughput",
+            "value": 4127753,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "eptype-stream 65536B/fan1/1ep throughput",
+            "value": 1265014,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fold-b1 512B/fan1/1ep throughput",
+            "value": 533593158,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fold-b2 512B/fan1/1ep throughput",
+            "value": 354438868,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fold-b4 512B/fan1/1ep throughput",
+            "value": 186591637,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fold-b8 512B/fan1/1ep throughput",
+            "value": 124410481,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-deliver 64B/fan1/1ep throughput",
+            "value": 15439833,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-deliver 64B/fan8/1ep throughput",
+            "value": 68734920,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-deliver 64B/fan128/1ep throughput",
+            "value": 121970259,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-deliver 64B/fan1024/1ep throughput",
+            "value": 131522991,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-deliver 64B/fan8192/1ep throughput",
+            "value": 130769668,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-heap 64B/fan1/1ep throughput",
+            "value": 209597688,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-pool 64B/fan1/1ep throughput",
+            "value": 211781623,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-heap 64B/fan1/1ep throughput",
+            "value": 87378713,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-pool 64B/fan1/1ep throughput",
+            "value": 92701732,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-heap 1024B/fan1/1ep throughput",
+            "value": 209056538,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-pool 1024B/fan1/1ep throughput",
+            "value": 212675683,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-heap 1024B/fan1/1ep throughput",
+            "value": 60401519,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-pool 1024B/fan1/1ep throughput",
+            "value": 61368970,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-heap 984B/fan1/1ep throughput",
+            "value": 214670818,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-pool 984B/fan1/1ep throughput",
+            "value": 237693706,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-heap 984B/fan1/1ep throughput",
+            "value": 71785525,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-pool 984B/fan1/1ep throughput",
+            "value": 58772087,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-heap 985B/fan1/1ep throughput",
+            "value": 208314021,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-pool 985B/fan1/1ep throughput",
+            "value": 208864415,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-heap 985B/fan1/1ep throughput",
+            "value": 68763117,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-pool 985B/fan1/1ep throughput",
+            "value": 58412307,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-heap 4096B/fan1/1ep throughput",
+            "value": 110010517,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-pool 4096B/fan1/1ep throughput",
+            "value": 207346494,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-heap 4096B/fan1/1ep throughput",
+            "value": 24944032,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-pool 4096B/fan1/1ep throughput",
+            "value": 31069737,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-heap 16384B/fan1/1ep throughput",
+            "value": 114822691,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-pool 16384B/fan1/1ep throughput",
+            "value": 234187101,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-heap 16384B/fan1/1ep throughput",
+            "value": 7807295,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-pool 16384B/fan1/1ep throughput",
+            "value": 8014154,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-heap 65536B/fan1/1ep throughput",
+            "value": 76529831,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-pool 65536B/fan1/1ep throughput",
+            "value": 238074832,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-heap 65536B/fan1/1ep throughput",
+            "value": 1634213,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-pool 65536B/fan1/1ep throughput",
+            "value": 1612544,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool 1B/fan1/1ep throughput",
+            "value": 10624154,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool 8B/fan1/1ep throughput",
+            "value": 10480061,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool 64B/fan1/1ep throughput",
+            "value": 10418214,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool 1024B/fan1/1ep throughput",
+            "value": 11763467,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool 8192B/fan1/1ep throughput",
+            "value": 11640414,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool-borrow 1B/fan1/1ep throughput",
+            "value": 10460952,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool-borrow 8B/fan1/1ep throughput",
+            "value": 10442055,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool-borrow 64B/fan1/1ep throughput",
+            "value": 10421439,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool-borrow 1024B/fan1/1ep throughput",
+            "value": 10421455,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool-borrow 8192B/fan1/1ep throughput",
+            "value": 10484637,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool 984B/fan1/1ep throughput",
+            "value": 9697601,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool 985B/fan1/1ep throughput",
+            "value": 9664811,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool 4096B/fan1/1ep throughput",
+            "value": 11906001,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool 16384B/fan1/1ep throughput",
+            "value": 11813860,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool 65536B/fan1/1ep throughput",
+            "value": 12433487,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool-borrow 984B/fan1/1ep throughput",
+            "value": 10458791,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool-borrow 985B/fan1/1ep throughput",
+            "value": 10458502,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool-borrow 4096B/fan1/1ep throughput",
+            "value": 10555450,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool-borrow 16384B/fan1/1ep throughput",
+            "value": 10462227,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-pool-borrow 65536B/fan1/1ep throughput",
+            "value": 10126385,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan1/1ep throughput",
+            "value": 7735774,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan8/1ep throughput",
+            "value": 18839973,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan128/1ep throughput",
+            "value": 22980804,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan1024/1ep throughput",
+            "value": 23410903,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan8192/1ep throughput",
+            "value": 18532097,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan1/1ep throughput",
+            "value": 9048751,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan8/1ep throughput",
+            "value": 29286427,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan128/1ep throughput",
+            "value": 41316316,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan1024/1ep throughput",
+            "value": 42466290,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan8192/1ep throughput",
+            "value": 29040422,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 64B/fan16/1ep throughput",
+            "value": 77250894,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 64B/fan32/1ep throughput",
+            "value": 98655323,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 64B/fan64/1ep throughput",
+            "value": 110412647,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 64B/fan256/1ep throughput",
+            "value": 124736283,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc 64B/fan512/1ep throughput",
+            "value": 124891447,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-heap-aged 64B/fan1/1ep throughput",
+            "value": 240263906,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-heap-aged 64B/fan1/1ep throughput",
+            "value": 83299493,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-alloc-heap-aged 1024B/fan1/1ep throughput",
+            "value": 210693096,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "lkv-store-heap-aged 1024B/fan1/1ep throughput",
+            "value": 63415301,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 16B/fan1/1ep throughput",
+            "value": 278099018,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 64B/fan1/1ep throughput",
+            "value": 281604720,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 80B/fan1/1ep throughput",
+            "value": 279695253,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 112B/fan1/1ep throughput",
+            "value": 278999706,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 128B/fan1/1ep throughput",
+            "value": 278440570,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 176B/fan1/1ep throughput",
+            "value": 277316951,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 208B/fan1/1ep throughput",
+            "value": 279820542,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 256B/fan1/1ep throughput",
+            "value": 278436951,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 304B/fan1/1ep throughput",
+            "value": 274788731,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 464B/fan1/1ep throughput",
+            "value": 276126420,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 512B/fan1/1ep throughput",
+            "value": 279181352,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 560B/fan1/1ep throughput",
+            "value": 275918921,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 960B/fan1/1ep throughput",
+            "value": 277128355,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 968B/fan1/1ep throughput",
+            "value": 280495994,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 976B/fan1/1ep throughput",
+            "value": 277460196,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 984B/fan1/1ep throughput",
+            "value": 277694499,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 985B/fan1/1ep throughput",
+            "value": 277461305,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 992B/fan1/1ep throughput",
+            "value": 280038422,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1000B/fan1/1ep throughput",
+            "value": 280606641,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1008B/fan1/1ep throughput",
+            "value": 277958879,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1016B/fan1/1ep throughput",
+            "value": 275535707,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1024B/fan1/1ep throughput",
+            "value": 278396040,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1032B/fan1/1ep throughput",
+            "value": 278005211,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1040B/fan1/1ep throughput",
+            "value": 278773484,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1048B/fan1/1ep throughput",
+            "value": 279484458,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1056B/fan1/1ep throughput",
+            "value": 278560545,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1064B/fan1/1ep throughput",
+            "value": 273586125,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1072B/fan1/1ep throughput",
+            "value": 277476275,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1080B/fan1/1ep throughput",
+            "value": 278978530,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1088B/fan1/1ep throughput",
+            "value": 276348096,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 1096B/fan1/1ep throughput",
+            "value": 276671306,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 2000B/fan1/1ep throughput",
+            "value": 276308412,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 2048B/fan1/1ep throughput",
+            "value": 277917415,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 2096B/fan1/1ep throughput",
+            "value": 277014740,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 4048B/fan1/1ep throughput",
+            "value": 278775213,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 4096B/fan1/1ep throughput",
+            "value": 114851015,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 4144B/fan1/1ep throughput",
+            "value": 114223687,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 8144B/fan1/1ep throughput",
+            "value": 122685421,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 8192B/fan1/1ep throughput",
+            "value": 120263652,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 8240B/fan1/1ep throughput",
+            "value": 118901400,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 16336B/fan1/1ep throughput",
+            "value": 116316164,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 16384B/fan1/1ep throughput",
+            "value": 126584096,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 16432B/fan1/1ep throughput",
+            "value": 126226850,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 32720B/fan1/1ep throughput",
+            "value": 114629023,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 32768B/fan1/1ep throughput",
+            "value": 108987725,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 32816B/fan1/1ep throughput",
+            "value": 108888702,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 65488B/fan1/1ep throughput",
+            "value": 114433671,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 65536B/fan1/1ep throughput",
+            "value": 111745037,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-heap 65584B/fan1/1ep throughput",
+            "value": 50372460,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 16B/fan1/1ep throughput",
+            "value": 207251439,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 64B/fan1/1ep throughput",
+            "value": 207755485,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 80B/fan1/1ep throughput",
+            "value": 209522617,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 112B/fan1/1ep throughput",
+            "value": 207306776,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 128B/fan1/1ep throughput",
+            "value": 208218748,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 176B/fan1/1ep throughput",
+            "value": 207769696,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 208B/fan1/1ep throughput",
+            "value": 205395288,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 256B/fan1/1ep throughput",
+            "value": 208835730,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 304B/fan1/1ep throughput",
+            "value": 209078938,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 464B/fan1/1ep throughput",
+            "value": 207086515,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 512B/fan1/1ep throughput",
+            "value": 206708974,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 560B/fan1/1ep throughput",
+            "value": 207593398,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 960B/fan1/1ep throughput",
+            "value": 208666759,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 968B/fan1/1ep throughput",
+            "value": 208602267,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 976B/fan1/1ep throughput",
+            "value": 207894549,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 984B/fan1/1ep throughput",
+            "value": 205965791,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 985B/fan1/1ep throughput",
+            "value": 206962141,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 992B/fan1/1ep throughput",
+            "value": 208434713,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1000B/fan1/1ep throughput",
+            "value": 207601786,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1008B/fan1/1ep throughput",
+            "value": 207953982,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1016B/fan1/1ep throughput",
+            "value": 206548488,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1024B/fan1/1ep throughput",
+            "value": 208685520,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1032B/fan1/1ep throughput",
+            "value": 207745114,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1040B/fan1/1ep throughput",
+            "value": 208423425,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1048B/fan1/1ep throughput",
+            "value": 208475484,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1056B/fan1/1ep throughput",
+            "value": 205888965,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1064B/fan1/1ep throughput",
+            "value": 207563682,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1072B/fan1/1ep throughput",
+            "value": 207991399,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1080B/fan1/1ep throughput",
+            "value": 206091836,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1088B/fan1/1ep throughput",
+            "value": 207746462,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 1096B/fan1/1ep throughput",
+            "value": 207805904,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 2000B/fan1/1ep throughput",
+            "value": 207551777,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 2048B/fan1/1ep throughput",
+            "value": 209831339,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 2096B/fan1/1ep throughput",
+            "value": 208034881,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 4048B/fan1/1ep throughput",
+            "value": 206231416,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 4096B/fan1/1ep throughput",
+            "value": 208364130,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 4144B/fan1/1ep throughput",
+            "value": 208422443,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 8144B/fan1/1ep throughput",
+            "value": 207372645,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 8192B/fan1/1ep throughput",
+            "value": 207522432,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 8240B/fan1/1ep throughput",
+            "value": 208882297,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 16336B/fan1/1ep throughput",
+            "value": 207632653,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 16384B/fan1/1ep throughput",
+            "value": 209327505,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 16432B/fan1/1ep throughput",
+            "value": 208739529,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 32720B/fan1/1ep throughput",
+            "value": 207807554,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 32768B/fan1/1ep throughput",
+            "value": 207732048,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 32816B/fan1/1ep throughput",
+            "value": 208061383,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 65488B/fan1/1ep throughput",
+            "value": 209531525,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 65536B/fan1/1ep throughput",
+            "value": 207660731,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "cliff-alloc-pool 65584B/fan1/1ep throughput",
+            "value": 208493264,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "stream-spill 64B/fan1/1ep throughput",
+            "value": 6656423,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "stream-defer 64B/fan1/1ep throughput",
+            "value": 6337445,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-class-c1 64B/fan1/1ep throughput",
+            "value": 260315627,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-class-c8 64B/fan1/1ep throughput",
+            "value": 260237069,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-class-c32 64B/fan1/1ep throughput",
+            "value": 259474946,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-direct 64B/fan1/1ep throughput",
+            "value": 260627091,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-fallback 64B/fan1/1ep throughput",
+            "value": 180923614,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-values 64B/fan1/1ep throughput",
+            "value": 246225869,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-values 984B/fan1/1ep throughput",
+            "value": 245165144,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-values 985B/fan1/1ep throughput",
+            "value": 246192167,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-values 1024B/fan1/1ep throughput",
+            "value": 244676349,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-values 4096B/fan1/1ep throughput",
+            "value": 246251603,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-values 16384B/fan1/1ep throughput",
+            "value": 113038748,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-values 65536B/fan1/1ep throughput",
+            "value": 121378907,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-values 65552B/fan1/1ep throughput",
+            "value": 116730932,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-values 65600B/fan1/1ep throughput",
+            "value": 49960749,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-tables 64B/fan1/1ep throughput",
+            "value": 62396559,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-tables 984B/fan1/1ep throughput",
+            "value": 62686255,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-tables 985B/fan1/1ep throughput",
+            "value": 62828933,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-tables 1024B/fan1/1ep throughput",
+            "value": 62631697,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-tables 4096B/fan1/1ep throughput",
+            "value": 62315770,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-tables 16384B/fan1/1ep throughput",
+            "value": 54822587,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-tables 65536B/fan1/1ep throughput",
+            "value": 56259632,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-tables 65552B/fan1/1ep throughput",
+            "value": 55041147,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "seam-tables 65600B/fan1/1ep throughput",
+            "value": 51643224,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "topics-bound 64B/fan1/1ep throughput",
+            "value": 10386727,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "topics-addr 64B/fan1/1ep throughput",
+            "value": 8302911,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "topics-bound 64B/fan1/100ep throughput",
+            "value": 10276873,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "topics-addr 64B/fan1/100ep throughput",
+            "value": 7776739,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "topics-bound 64B/fan1/10000ep throughput",
+            "value": 9657563,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "topics-addr 64B/fan1/10000ep throughput",
+            "value": 7025133,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-mt1 64B/fan1/1ep throughput",
+            "value": 10662660,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-mt2 64B/fan1/2ep throughput",
+            "value": 21496815,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "inproc-mt4 64B/fan1/4ep throughput",
+            "value": 42162398,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "acl-inherit-d4 64B/fan1/1ep throughput",
+            "value": 30018979,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "acl-inherit-d4-mt4 64B/fan1/4ep throughput",
+            "value": 95793930,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "poolalloc-mt1 64B/fan1/1ep throughput",
+            "value": 11777048,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "heapalloc-mt1 64B/fan1/1ep throughput",
+            "value": 13374126,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "poolalloc-mt2 64B/fan1/1ep throughput",
+            "value": 11683299,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "heapalloc-mt2 64B/fan1/1ep throughput",
+            "value": 19048894,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "poolalloc-mt4 64B/fan1/1ep throughput",
+            "value": 12547820,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "heapalloc-mt4 64B/fan1/1ep throughput",
+            "value": 37158571,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "stream-w1 64B/fan1/1ep throughput",
+            "value": 7159262,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "stream-w2 64B/fan1/1ep throughput",
+            "value": 6221708,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "stream-w4 64B/fan1/1ep throughput",
+            "value": 4534993,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan1/1ep throughput",
+            "value": 9854356,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan2/1ep throughput",
+            "value": 9881218,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan4/1ep throughput",
+            "value": 9631935,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan8/1ep throughput",
+            "value": 9282480,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan16/1ep throughput",
+            "value": 8660587,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan32/1ep throughput",
+            "value": 7713753,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan64/1ep throughput",
+            "value": 5757811,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan1/1ep throughput",
+            "value": 9990572,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan2/2ep throughput",
+            "value": 9921458,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan4/4ep throughput",
+            "value": 9674456,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan8/8ep throughput",
+            "value": 9323747,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan16/16ep throughput",
+            "value": 8521068,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan32/32ep throughput",
+            "value": 7352940,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan64/64ep throughput",
+            "value": 5726393,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan1/1ep throughput",
+            "value": 7456903,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan2/1ep throughput",
+            "value": 7432173,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan4/1ep throughput",
+            "value": 7294932,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan8/1ep throughput",
+            "value": 7102906,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan16/1ep throughput",
+            "value": 6648809,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan32/1ep throughput",
+            "value": 6072428,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan64/1ep throughput",
+            "value": 4820034,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan1/1ep throughput",
+            "value": 11453267,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan2/2ep throughput",
+            "value": 11441810,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan4/4ep throughput",
+            "value": 11419436,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan8/8ep throughput",
+            "value": 11353464,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan16/16ep throughput",
+            "value": 11256751,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan32/32ep throughput",
+            "value": 11116198,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan64/64ep throughput",
+            "value": 10400415,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan1/1ep throughput",
+            "value": 8791412,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan2/2ep throughput",
+            "value": 8800603,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan4/4ep throughput",
+            "value": 8786710,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan8/8ep throughput",
+            "value": 8758264,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan16/16ep throughput",
+            "value": 8693584,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan32/32ep throughput",
+            "value": 8598590,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan64/64ep throughput",
+            "value": 8089572,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-value 64B/fan1/1ep throughput",
+            "value": 10078125,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-value 984B/fan1/1ep throughput",
+            "value": 10103234,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-value 985B/fan1/1ep throughput",
+            "value": 10083583,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-value 1024B/fan1/1ep throughput",
+            "value": 10049442,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-value 4096B/fan1/1ep throughput",
+            "value": 10098433,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-value 16384B/fan1/1ep throughput",
+            "value": 10058599,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-value 65536B/fan1/1ep throughput",
+            "value": 9763622,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl-value 64B/fan1/1ep throughput",
+            "value": 7864320,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl-value 984B/fan1/1ep throughput",
+            "value": 7894616,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl-value 985B/fan1/1ep throughput",
+            "value": 7892162,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl-value 1024B/fan1/1ep throughput",
+            "value": 7892424,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl-value 4096B/fan1/1ep throughput",
+            "value": 7816579,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl-value 16384B/fan1/1ep throughput",
+            "value": 7683987,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-acl-value 65536B/fan1/1ep throughput",
+            "value": 7791663,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 64B/fan1/1ep throughput",
+            "value": 8615303,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 984B/fan1/1ep throughput",
+            "value": 8817464,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 985B/fan1/1ep throughput",
+            "value": 8837706,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 1024B/fan1/1ep throughput",
+            "value": 8153375,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 4096B/fan1/1ep throughput",
+            "value": 8823479,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 16384B/fan1/1ep throughput",
+            "value": 8825130,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 65536B/fan1/1ep throughput",
+            "value": 8710392,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-terminus 4B/fan1/1ep throughput",
+            "value": 3677755,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-forward 4B/fan1/1ep throughput",
+            "value": 11690607,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-terminus 64B/fan1/1ep throughput",
+            "value": 3669149,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-forward 64B/fan1/1ep throughput",
+            "value": 11713964,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-terminus 512B/fan1/1ep throughput",
+            "value": 3643323,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-forward 512B/fan1/1ep throughput",
+            "value": 11725452,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-terminus 984B/fan1/1ep throughput",
+            "value": 3593042,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-forward 984B/fan1/1ep throughput",
+            "value": 11690725,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-terminus 985B/fan1/1ep throughput",
+            "value": 3604062,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-forward 985B/fan1/1ep throughput",
+            "value": 11693840,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-terminus 1024B/fan1/1ep throughput",
+            "value": 3590358,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-forward 1024B/fan1/1ep throughput",
+            "value": 11685822,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-terminus 4096B/fan1/1ep throughput",
+            "value": 3190546,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-forward 4096B/fan1/1ep throughput",
+            "value": 11736831,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-terminus 16384B/fan1/1ep throughput",
+            "value": 2376870,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-forward 16384B/fan1/1ep throughput",
+            "value": 11680285,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-terminus 65536B/fan1/1ep throughput",
+            "value": 1099710,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
+          },
+          {
+            "name": "chain-forward 65536B/fan1/1ep throughput",
+            "value": 11365285,
+            "unit": "deliveries/s",
+            "extra": "studio · pinned cpu2 (multi-threaded: cpus 2-5) · AMD EPYC 9115 16-Core Processor · 1 cpus · governor not-exposed · 7.2.6-76070206-generic · bench cpu2: foreign <=0.1%, bench.slice psi <=2.1 (host psi <=2.1, info), nivcsw 2319, 7/7 clean (0 re-run) · c++ 13.3.0 · clock 20 ns res · 50.8 ns/sample · timer tsc reference rate 2600.002..2600.011 MHz · window spread <= 9 ppm · cross-CPU check ok on up to 4 CPUs · exit re-check ok in 27/27 process(es), drift <= 2 ppm · alloc pinned mmap_threshold=131072:trim_threshold=33554432:arena_max=8"
           }
         ]
       }
