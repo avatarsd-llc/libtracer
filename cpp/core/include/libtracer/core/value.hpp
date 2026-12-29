@@ -794,7 +794,8 @@ class value_ref_t {
      *        `handlers_t::on_admit`) retains it (RFC-0028 D10).
      *
      * A value drawn from a source (a published block — what a subscription edge delivers) is
-     * SHARED: one refcount bump, no allocation. A value with no source is caller-owned storage
+     * SHARED: one refcount bump, no allocation, unless a link is LENT, which is copied once
+     * into a block from @p source (#3563). A value with no source is caller-owned storage
      * on the writer's stack (`value_storage_t`, the relay and local-handler shape), which dies
      * when the call returns, so its links are cloned into ONE block — the payload bytes are
      * never copied, only the links' references — unless a link is LENT, which the one store rule
@@ -816,7 +817,13 @@ class value_ref_t {
      */
     [[nodiscard]] static value_ref_t keep(
         const value_t& v, mem::block_source_t& source = mem::value_source()) noexcept {
-        if (v.source() != nullptr) return share(&v);
+        if (v.source() != nullptr) {
+            // A sourced block whose links are LENT (a rope past the inline bound delivered in a
+            // block of its own) is copied once, as the store copies it: kept, it would outlive
+            // its lender.
+            if (!value_t::lends(v.links())) return share(&v);
+            return value_ref_t{value_t::make_stored(v.links(), share_hint_t::SHARE, source)};
+        }
         // The storage's promotion word sits right before its value (`value_storage_t`): the
         // source to draw from, or the promoted block tagged in bit 0, or 0 for no source.
         auto& word = *reinterpret_cast<std::atomic<std::uintptr_t>*>(

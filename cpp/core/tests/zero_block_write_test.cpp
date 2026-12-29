@@ -27,6 +27,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <csignal>
 #include <cstddef>
@@ -376,6 +377,64 @@ void test_one_rule_on_local_writes() {
     }
 }
 
+/**
+ * @brief #3563 — a LENT rope past the inline bound (`kUnstoredInline`, 8 links) through a
+ *        `retention_t::NONE` vertex is delivered in a block of its own; a callback that keeps it
+ *        (`value_ref_t::keep`) and a STREAM target each hold a copy, never the lender's bytes.
+ *        The lenders end (a checked build aborts if any view of them is still held), the buffer
+ *        is zeroed, and both read back the written bytes.
+ */
+void test_lent_rope_past_inline_bound_is_kept_as_a_copy() {
+    std::printf("  a 9-link lent rope through a relay: the keeper and the ring hold copies\n");
+    constexpr std::size_t kLinks = 9;
+    for (const std::size_t n : kSizes) {
+        counting_source_t src;
+        {
+            graph_t g(src);
+            const vertex_handle_t relay = g.register_vertex(
+                path_t("/k/relay"), role_t::STORED_VALUE, {}, {.retention = retention_t::NONE});
+            const vertex_handle_t ring = g.register_vertex(path_t("/k/ring"), role_t::STREAM);
+            tr::graph::value_ref_t kept;
+            check(g.subscribe(path_t("/k/relay"), path_t("/k/ring")).has_value() &&
+                      g.subscribe(path_t("/k/relay"),
+                                  [&](const tr::graph::value_t& val) {
+                                      kept = tr::graph::value_ref_t::keep(val);
+                                  })
+                          .has_value(),
+                  "the keeper and the ring subscribe");
+            const std::vector<std::byte> want = value_tlv_of(n);
+            std::vector<std::byte> buffer(want);
+            {
+                std::vector<std::unique_ptr<tr::view::lent_segment_t>> lenders;
+                tr::view::rope_t rope;
+                for (std::size_t k = 0; k < kLinks; ++k) {
+                    const std::size_t from = k * buffer.size() / kLinks;
+                    const std::size_t to = (k + 1) * buffer.size() / kLinks;
+                    lenders.push_back(std::make_unique<tr::view::lent_segment_t>(
+                        std::span<const std::byte>(buffer).subspan(from, to - from)));
+                    rope.append(lenders.back()->view());
+                }
+                check(rope.link_count() == kLinks, "the rope is past the inline bound");
+                check(g.write(relay, std::move(rope)).has_value(), "the write lands");
+            }  // every lender ends here
+            std::memset(buffer.data(), 0xEE, buffer.size());
+            const auto reads = [&](const tr::graph::value_t& val) {
+                const tr::view::view_t flat = val.flatten();
+                return flat.bytes().size() == want.size() &&
+                       std::memcmp(flat.bytes().data(), want.data(), want.size()) == 0;
+            };
+            check(kept && reads(*kept), "the kept value is a copy: it reads the written bytes");
+            std::array<tr::graph::value_ref_t, 1> entries;
+            const auto got = g.history(ring, entries);
+            check(got.has_value() && *got == 1 && reads(*entries[0]),
+                  "the STREAM ring's entry is a copy: it reads the written bytes");
+            kept = {};
+            std::printf("    %zu B: ok\n", n);
+        }
+        check(src.live_allocs == 0, "graph destruction released every block it drew");
+    }
+}
+
 /** @brief Run @p body in a child; true iff it died of SIGABRT. Its stderr goes to @p err. */
 template <class Body>
 bool aborts_with(Body body, std::string& err) {
@@ -444,6 +503,7 @@ int main() {
     test_lent_into_retaining_vertex_copies_once();
     test_owning_into_stored_shares();
     test_one_rule_on_local_writes();
+    test_lent_rope_past_inline_bound_is_kept_as_a_copy();
     test_lent_outlived_is_a_fault();
     return tr::testing::summary("zero_block_write");
 }
