@@ -45,7 +45,7 @@ inline const char* unit() noexcept { return cycle_counter().available() ? "cyc" 
  *
  * PMU cycles have no fixed rate. The TSC has one, but turning ticks into ns would run #3558's
  * clock verification (`tsc_scale()`), which ends the process when the clock is refused, and a
- * host ns figure from a shared runner is not one anything may read (ruling 436). So the ns
+ * host ns figure from a shared runner is not one anything may read. So the ns
  * columns print `-` and the bench never reads the wall clock: what `bench_arms` gates in
  * core-ci is only the zero-alloc and zero-copy rows.
  */
