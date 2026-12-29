@@ -372,12 +372,12 @@ void own_memory_wins() {
         net.register_transport_type(
             "tcp", [&own, &own_rx](const tr::net::conn_settings_t& s, const tr::wire::tlv_node_t*,
                                    tr::mem::block_source_t& src) {
-                return tr::net::with_egress_source(
-                    tr::net::make_checked<tr::net::tcp_server_transport_t>(
-                        src, s.port,
-                        tr::net::tcp_server_config_t{
-                            .memory = {.rx = &own_rx, .io = &own, .state = &own, .stack = &own}}),
-                    &own);
+                // No setter after construction: the server wires its base's egress store to
+                // `memory.io` itself (#3359).
+                return tr::net::make_checked<tr::net::tcp_server_transport_t>(
+                    src, s.port,
+                    tr::net::tcp_server_config_t{
+                        .memory = {.rx = &own_rx, .io = &own, .state = &own, .stack = &own}});
             });
         (void)net.register_module(std::string(tr::net::kTcpServerSuggestedModule), "tcp",
                                   tr::net::conn_role_t::LISTEN);
