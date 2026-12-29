@@ -53,11 +53,12 @@ It also lands the discrimination in **one function**. `observing_subscriptions(c
 
 ## Amendment 1 (2026-12-27): every door reports ([#3447](https://github.com/avatarsd-llc/libtracer/issues/3447), [#3459](https://github.com/avatarsd-llc/libtracer/issues/3459))
 
-Ruling 413 reverses the Decision's "for EXTERNAL mutations only". The observer now fires for every
-door: the owner's own `:subscribers[]` field write, both `subscribe()` sugars, the owner's `[N]`
-clear and `unsubscribe()`, as well as a peer's subscribe and clear. `observing_subscriptions` loses
-its `!caller.empty()` term and is now the installed check alone. That costs 0 B per edge. With an
-observer installed, an owner subscribe builds one event more; with none installed, nothing changes.
+The maintainer decision of 2026-12-27 on #3447 reverses the Decision's "for EXTERNAL mutations
+only". The observer now fires for every door: the owner's own `:subscribers[]` field write, both
+`subscribe()` sugars, the owner's `[N]` clear and `unsubscribe()`, as well as a peer's subscribe
+and clear. `observing_subscriptions` loses its `!caller.empty()` term and is now the installed
+check alone. That costs 0 B per edge. With an observer installed, an owner subscribe builds one
+event more; with none installed, nothing changes.
 
 The re-entrancy hazard in the Context and in the third rejected alternative is covered by the
 observer's existing contract: it runs outside every graph lock and must not re-enter the graph, and

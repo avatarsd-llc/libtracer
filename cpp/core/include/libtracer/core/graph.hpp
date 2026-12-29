@@ -488,7 +488,7 @@ struct wire_target_split_t {
     bool unroutable = false;
     /**
      * @brief The first hop is a bus PEER, so @ref pair names that peer's session (#3512). A
-     *        bus-peer first hop binds only for the producer's owner (ruling 426): any other
+     *        bus-peer first hop binds only for the producer's owner: any other
      *        writer's subscribe naming one is refused with `INVALID_PATH`.
      */
     bool peer_hop = false;
