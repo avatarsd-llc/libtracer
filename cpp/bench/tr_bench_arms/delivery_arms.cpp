@@ -648,7 +648,7 @@ void tr::bench::delivery_arms(table_t& out) {
                 static_cast<long long>(total), sns(n1, total));
         share(s, sizeof s, tgt.heap, total);
         out.put("| %s alloc + free | %" PRIu32
-                " | %s | %s | cycle bracket inside "
+                " | %s | %s | counter bracket inside "
                 "the graph's block source, %" PRIu32 ".%02" PRIu32 " allocs + %" PRIu32
                 ".%02" PRIu32 " frees per write |\n",
                 target::heap_name(), tgt.heap, sns(n1, tgt.heap), s, tgt.allocs_x100 / 100,
