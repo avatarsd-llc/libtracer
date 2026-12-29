@@ -71,8 +71,9 @@ namespace tr::graph {
 enum class share_hint_t : std::uint8_t {
     DEFAULT = 0, /**< @brief Follow the build: @ref default_config_t::kDefaultShareHint, whose
                   *          own default is the class test on every link. */
-    SHARE = 1,   /**< @brief The owner's override: share owned bytes whatever block they sit
-                  *          in. */
+    SHARE = 1,   /**< @brief The zero-copy override: share owned bytes whatever block they sit
+                  *          in. Its cost is RAM at rest: a shared value keeps its whole receive
+                  *          block (up to 1 473 B on UDP) for as long as it is stored. */
     COPY = 2,    /**< @brief The owner's override: always copy, for a long-lived value that
                   *          would otherwise hold a receive block for its whole lifetime. */
 };

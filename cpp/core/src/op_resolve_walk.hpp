@@ -62,31 +62,6 @@ using wire::type_t;
 
 namespace {
 
-/** @brief What @ref held_block_of reads in place of a missing link: no owner, no bytes. */
-constinit const view_t kNoLink{};
-/** @brief What @ref held_block_of reads in place of a missing owner's bytes: none. */
-constexpr std::span<std::byte> kNoBytes{};
-
-/**
- * @brief The block a stored value already sits in, for @ref tr::mem::share_fits: the one block
- *        of @p link's owning segment when @p link (null for none) is owned and covers @p need
- *        bytes, 0 when it is owned and covers less, and `SIZE_MAX` when there is no owner.
- *
- * 0 means the payload spans more than one link: the terminus pins it, and the store applies
- * the class test to every link (`value_t::copies`, #3563), so a rope of small windows into large
- * receive blocks is copied there, once. Branch-free so the store decision stays the one branch
- * it was (#2143): a missing link or owner is replaced by a sentinel through a select. The same
- * on every build.
- */
-[[nodiscard]] inline std::size_t held_block_of(const view_t* link, std::size_t need) noexcept {
-    const view_t& l = *(link != nullptr ? link : &kNoLink);
-    const view::segment_t* const owner = l.owner.get();
-    const std::size_t bytes = (owner != nullptr ? &owner->bytes : &kNoBytes)->size();
-    const std::size_t one =
-        l.length >= need ? mem::segment_block_bytes(bytes, alignof(std::max_align_t)) : 0;
-    return owner != nullptr ? one : SIZE_MAX;
-}
-
 /**
  * @brief The node-reader concept (ADR-0053 §7): the terminus resolves through ONE templated walk
  *        over a decoded-TLV node, so the span arena and the lazy rope view share the resolver
@@ -220,14 +195,6 @@ struct arena_node {
      *        without a flatten).
      */
     [[nodiscard]] std::size_t wire_size() const noexcept { return node().wire.size(); }
-
-    /**
-     * @brief The block this TLV already sits in, for @ref tr::mem::share_fits: the owning
-     *        frame segment's one block, or `SIZE_MAX` when the frame is borrowed.
-     */
-    [[nodiscard]] std::size_t held_block(const view::view_t* frame_view) const noexcept {
-        return held_block_of(frame_view, 0);
-    }
 
     /**
      * @brief Pin this TLV as a subrope of the owning delivery instead of copying it (ADR-0042 §3):
@@ -709,36 +676,22 @@ template <class N>
 }
 
 /**
- * @brief The copy-or-share decision for a stored WRITE value (RFC-0022 Amendment 3): SHARE the
- *        payload as a subrope of the owning delivery (refcount, zero copy) when the vertex's
- *        @p hint and the build's block source allow it, the TLV is trailer-less, AND the reader
- *        can share (`pin_wire`) — the span tier shares a subview of the contiguous owning
- *        `frame_view`, the rope tier a subrope of its own scatter-gather segments. Otherwise
- *        the copy arm, @ref copy_tlv: one block.
+ * @brief The payload a WRITE hands the graph: a subrope of the owning delivery (refcount, zero
+ *        copy) whenever the TLV is trailer-less AND the reader can share (`pin_wire`) — the span
+ *        tier a subview of the contiguous owning `frame_view`, the rope tier a subrope of its
+ *        own scatter-gather segments. Otherwise the copy arm, @ref copy_tlv: one block.
  *
- * @param hint The target vertex's @ref share_hint_t (the build's `kDefaultShareHint` unless
- *             declared). `COPY` never
- *             shares; `SHARE` shares whatever can be shared; `DEFAULT` asks @ref
- *             tr::mem::share_fits whether a copy would draw a block no smaller than the one
- *             the value already sits in; a payload over several links is pinned, and the store
- *             applies that test to every link (`value_t::copies`).
- *
- * What sharing HOLDS — the whole receive block, for the value's lifetime — is the retention
- * hazard `COPY` exists for, and it is the owner's call (RFC-0022 Amendment 2).
- *
- * The test lives HERE, one locus for both readers; each reader only produces its shared rope or
- * its copy. Returns a rope so a multi-link shared payload keeps its segments.
+ * The copy-or-share rule is NOT applied here (#3563): it is the store's, and only a vertex that
+ * retains the value takes it (`value_t::copies`, through `graph_t::store_value`), with the
+ * vertex's own hint. A relay, a handler or a delivery that keeps nothing passes the subrope on
+ * with zero copies and zero draws, whatever block it sits in. Returns a rope so a multi-link
+ * payload keeps its segments.
  */
 template <class N>
 [[nodiscard]] stored_tlv_t share_or_copy_tlv(const N& node, const view::view_t* frame_view,
-                                             share_hint_t hint, mem::block_source_t& source,
+                                             mem::block_source_t& source,
                                              mem::mem_backend_t& flat) {
-    // One branch, as the threshold compare it replaces was: every operand is computed and
-    // combined with `&` / `|`, so the hint and the trait add selects, not branches.
-    const bool fits =
-        mem::share_fits(node.held_block(frame_view), value_t::inline_bytes_for(node.wire_size()));
-    if (trailer_less(node) & (hint != share_hint_t::COPY) &
-        ((hint == share_hint_t::SHARE) | fits)) {
+    if (trailer_less(node)) {
         if (std::optional<view::rope_t> shared = node.pin_wire(frame_view)) {
             instrument::tick_pin();
             return {std::move(*shared), value_ref_t{}};
@@ -960,12 +913,12 @@ template <class N, class ReplyError>
         // address a record with no `PATH` takes its target from.
         const bool subscribe = !inbound_link.empty() & names_subscriber_slot(field) &&
                                payload_node.type() == type_t::SUBSCRIBER;
-        // A value write stores what it is handed, by the vertex's copy-or-share hint and the
-        // build's block source (RFC-0022 Amendment 3): copied, ONE inline block holding a
-        // trailer-sliced copy (RFC-0028 §4 — an arriving CRC/TS trailer is NOT stored;
-        // stored TLVs are trailer-less at rest, ADR-0035); shared, an ADR-0042 §3 subrope
-        // of the frame (refcount, zero copy; multi-link on the rope tier). An empty rope is
-        // an allocation failure.
+        // A value write hands the graph the payload pinned (the store, if the vertex retains
+        // it, applies the copy-or-share rule, RFC-0022 Amendment 4), or, when it cannot be
+        // pinned, copied: ONE inline block holding a trailer-sliced copy (RFC-0028 §4 — an
+        // arriving CRC/TS trailer is NOT stored; stored TLVs are trailer-less at rest, ADR-0035);
+        // shared, an ADR-0042 §3 subrope of the frame (refcount, zero copy; multi-link on the
+        // rope tier). An empty rope is an allocation failure.
         //
         // Any other field write stores no value: the field surface copies what it keeps, so it is
         // lent the payload's own wire bytes for the call (#3297), with nothing drawn and
@@ -1014,8 +967,7 @@ template <class N, class ReplyError>
             stored_tlv_t value =
                 !field.empty() && trailer_less(payload_node)
                     ? stored_tlv_t{payload_node.lend_wire(lent), value_ref_t{}}
-                    : share_or_copy_tlv(payload_node, frame_view, graph.share_hint(v),
-                                        graph.value_source(), flat);
+                    : share_or_copy_tlv(payload_node, frame_view, graph.value_source(), flat);
             if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);
             w = graph.write(v, field, std::move(value.rope), subject, link_token.link_kind,
                             inbound_link, nullptr, &id);
@@ -1120,9 +1072,7 @@ template <class N>
     if (!field.empty() || !req.payload) return std::unexpected(status_t::NOT_FOUND);
     std::optional<stored_tlv_t> held;
     return graph.find_or_create(key, subject, [&]() -> const view::rope_t& {
-        if (!held)
-            held = share_or_copy_tlv(*req.payload, frame_view, share_hint_t::SHARE,
-                                     graph.value_source(), flat);
+        if (!held) held = share_or_copy_tlv(*req.payload, frame_view, graph.value_source(), flat);
         return held->rope;
     });
 }

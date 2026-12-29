@@ -345,10 +345,12 @@ menu "libtracer"
 
             The class test (the default, libtracer #3563): a value is shared
             when a copy of each of its links would draw a block no smaller
-            than the one that link sits in, and copied once otherwise. A frame
-            the static arena draws at its own length passes, so a trailer-less
-            value received on an owning RX source keeps its receive block; a
-            small value in a larger block is copied out.
+            than the one that link sits in, and copied once otherwise. A
+            received value shares only when its receive block is within the
+            class ceiling of a copy of its own bytes. The block also holds the
+            frame's envelope, and a UDP block is max_frame plus one, so a
+            received value is usually copied once; declare SHARE on the vertex
+            to keep it zero-copy.
 
             Copy: every vertex copies unless it declares SHARE. Choose it on a
             small receive pool whose long-lived values (knobs, settings) would
@@ -356,7 +358,12 @@ menu "libtracer"
             SHARE on the vertices whose large, short-lived values should keep
             theirs. This is the posture the component had before #2143.
 
-            Share: every vertex shares owned bytes whatever block they sit in.
+            Share: every vertex shares owned bytes whatever block they sit in,
+            the zero-copy override. Its cost is RAM at rest: a shared value
+            keeps its whole receive block, up to 1473 B on UDP, for as long as
+            it is stored. The class test only ever applies to a vertex that
+            retains the value; a relay or delivery that keeps nothing copies
+            nothing.
 
             Binds tr::graph::config_t::kDefaultShareHint, a compile-time
             constant: the stock choice compiles to the same code as before the

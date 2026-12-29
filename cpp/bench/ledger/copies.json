@@ -666,7 +666,7 @@
       "payload": 64,
       "value": 0,
       "goal": 0,
-      "basis": "transport_noise.hpp noise_link_t::on_datagram: the datagram is decrypted in place in the UDP carrier's receive segment and handed up owning (rx_.deliver), so the terminus pins a vertex declared SHARE (op_resolve_walk.hpp share_or_copy_tlv, pin_wire) instead of copy_tlv: 0 copies. Before #3563 the frame was delivered borrowed and always copied (1).",
+      "basis": "transport_noise.hpp noise_link_t::on_datagram: the datagram is decrypted in place in the UDP carrier's receive segment and handed up owning (rx_.deliver), so the terminus pins the payload (op_resolve_walk.hpp share_or_copy_tlv, pin_wire) and a vertex declared SHARE keeps it (value.hpp value_t::copies): 0 copies. Before #3563 the frame was delivered borrowed and always copied (1).",
       "moved_by": "#3563 (lent view: one store rule, owning receive view)"
     },
     {
@@ -676,7 +676,7 @@
       "payload": 1024,
       "value": 0,
       "goal": 0,
-      "basis": "transport_noise.hpp noise_link_t::on_datagram: the datagram is decrypted in place in the UDP carrier's receive segment and handed up owning (rx_.deliver), so the terminus pins a vertex declared SHARE (op_resolve_walk.hpp share_or_copy_tlv, pin_wire) instead of copy_tlv: 0 copies. Before #3563 the frame was delivered borrowed and always copied (1).",
+      "basis": "transport_noise.hpp noise_link_t::on_datagram: the datagram is decrypted in place in the UDP carrier's receive segment and handed up owning (rx_.deliver), so the terminus pins the payload (op_resolve_walk.hpp share_or_copy_tlv, pin_wire) and a vertex declared SHARE keeps it (value.hpp value_t::copies): 0 copies. Before #3563 the frame was delivered borrowed and always copied (1).",
       "moved_by": "#3563 (lent view: one store rule, owning receive view)"
     },
     {
@@ -686,7 +686,7 @@
       "payload": 4096,
       "value": 0,
       "goal": 0,
-      "basis": "transport_noise.hpp noise_link_t::on_datagram: the datagram is decrypted in place in the UDP carrier's receive segment and handed up owning (rx_.deliver), so the terminus pins a vertex declared SHARE (op_resolve_walk.hpp share_or_copy_tlv, pin_wire) instead of copy_tlv: 0 copies. Before #3563 the frame was delivered borrowed and always copied (1).",
+      "basis": "transport_noise.hpp noise_link_t::on_datagram: the datagram is decrypted in place in the UDP carrier's receive segment and handed up owning (rx_.deliver), so the terminus pins the payload (op_resolve_walk.hpp share_or_copy_tlv, pin_wire) and a vertex declared SHARE keeps it (value.hpp value_t::copies): 0 copies. Before #3563 the frame was delivered borrowed and always copied (1).",
       "moved_by": "#3563 (lent view: one store rule, owning receive view)"
     },
     {
@@ -696,8 +696,41 @@
       "payload": 16384,
       "value": 0,
       "goal": 0,
-      "basis": "transport_noise.hpp noise_link_t::on_datagram: the datagram is decrypted in place in the UDP carrier's receive segment and handed up owning (rx_.deliver), so the terminus pins a vertex declared SHARE (op_resolve_walk.hpp share_or_copy_tlv, pin_wire) instead of copy_tlv: 0 copies. Before #3563 the frame was delivered borrowed and always copied (1).",
+      "basis": "transport_noise.hpp noise_link_t::on_datagram: the datagram is decrypted in place in the UDP carrier's receive segment and handed up owning (rx_.deliver), so the terminus pins the payload (op_resolve_walk.hpp share_or_copy_tlv, pin_wire) and a vertex declared SHARE keeps it (value.hpp value_t::copies): 0 copies. Before #3563 the frame was delivered borrowed and always copied (1).",
       "moved_by": "#3563 (lent view: one store rule, owning receive view)"
+    },
+    {
+      "id": "udp rx default-stored @64",
+      "target": "MID",
+      "source": "static",
+      "payload": 64,
+      "value": 68,
+      "goal": 0,
+      "basis": "udp_transport_t on lwIP receives every datagram into its held segment of max_frame + 1 = 1473 B (the lwIP receive copy is the ingress's and is not counted here). The terminus pins the 68 B VALUE TLV (op_resolve_walk.hpp share_or_copy_tlv); a DEFAULT STORED_VALUE vertex takes the class test (value.hpp value_t::copies): on rv32 the held block is 32 + 1473 = 1505 B and a copy draws class_ceiling(44 + 68) = 112 B, so the TLV is copied once into an inline block: 68 B, 1 draw. A vertex declared SHARE keeps the receive block instead: 0 copies, 1473 B held at rest. A relay or delivery that retains nothing copies nothing (op_resolve_test test_non_retaining_write_is_zero_copy).",
+      "moved_by": "#3563 (one copy-or-share rule on every build: the class test on every link, RFC-0022 Amendment 4)",
+      "waiver": "RFC-0022 Am.4, maintainer ruling 2026-12-29 on #3585: the UDP default-stored copy is accepted; SHARE is the zero-copy override, at the cost of the whole receive block at rest. C6 cycles come from the #3580 (one bench arm source) arms; one copy under 1 KiB costing more than about 5% of a delivery's cycles goes back to the maintainer."
+    },
+    {
+      "id": "udp rx default-stored @512",
+      "target": "MID",
+      "source": "static",
+      "payload": 512,
+      "value": 516,
+      "goal": 0,
+      "basis": "udp_transport_t on lwIP receives every datagram into its held segment of max_frame + 1 = 1473 B (the lwIP receive copy is the ingress's and is not counted here). The terminus pins the 516 B VALUE TLV (op_resolve_walk.hpp share_or_copy_tlv); a DEFAULT STORED_VALUE vertex takes the class test (value.hpp value_t::copies): on rv32 the held block is 32 + 1473 = 1505 B and a copy draws class_ceiling(44 + 516) = 576 B, so the TLV is copied once into an inline block: 516 B, 1 draw. A vertex declared SHARE keeps the receive block instead: 0 copies, 1473 B held at rest. A relay or delivery that retains nothing copies nothing (op_resolve_test test_non_retaining_write_is_zero_copy).",
+      "moved_by": "#3563 (one copy-or-share rule on every build: the class test on every link, RFC-0022 Amendment 4)",
+      "waiver": "RFC-0022 Am.4, maintainer ruling 2026-12-29 on #3585: the UDP default-stored copy is accepted; SHARE is the zero-copy override, at the cost of the whole receive block at rest. C6 cycles come from the #3580 (one bench arm source) arms; one copy under 1 KiB costing more than about 5% of a delivery's cycles goes back to the maintainer."
+    },
+    {
+      "id": "udp rx default-stored @1024",
+      "target": "MID",
+      "source": "static",
+      "payload": 1024,
+      "value": 1028,
+      "goal": 0,
+      "basis": "udp_transport_t on lwIP receives every datagram into its held segment of max_frame + 1 = 1473 B (the lwIP receive copy is the ingress's and is not counted here). The terminus pins the 1028 B VALUE TLV (op_resolve_walk.hpp share_or_copy_tlv); a DEFAULT STORED_VALUE vertex takes the class test (value.hpp value_t::copies): on rv32 the held block is 32 + 1473 = 1505 B and a copy draws class_ceiling(44 + 1028) = 1152 B, so the TLV is copied once into an inline block: 1028 B, 1 draw. A vertex declared SHARE keeps the receive block instead: 0 copies, 1473 B held at rest. A relay or delivery that retains nothing copies nothing (op_resolve_test test_non_retaining_write_is_zero_copy).",
+      "moved_by": "#3563 (one copy-or-share rule on every build: the class test on every link, RFC-0022 Amendment 4)",
+      "waiver": "RFC-0022 Am.4, maintainer ruling 2026-12-29 on #3585: the UDP default-stored copy is accepted; SHARE is the zero-copy override, at the cost of the whole receive block at rest. C6 cycles come from the #3580 (one bench arm source) arms; one copy under 1 KiB costing more than about 5% of a delivery's cycles goes back to the maintainer."
     }
   ]
 }
