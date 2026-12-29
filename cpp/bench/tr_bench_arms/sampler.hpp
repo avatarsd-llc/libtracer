@@ -137,7 +137,7 @@ inline void put_result(table_t& out, const result_t& r) {
         return o;
     };
     bool fail = r.refused || !r.best.ran;
-    char limit[24] = "-";
+    char limit[40] = "-";  // `budget-` + 20 digits + `cyc`, with room
     if (r.limit != limit_t::REPORT) {
         const bool copy = r.limit == limit_t::ZERO_ALLOC_COPY;
         std::snprintf(limit, sizeof limit, "%s", copy ? "zero-alloc-copy" : "zero-alloc");
