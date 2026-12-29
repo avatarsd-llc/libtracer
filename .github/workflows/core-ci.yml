@@ -868,7 +868,9 @@ jobs:
     # One leg at a time (#2975): each leg's tree is several GB on the shared runner
     # workspace; legs only wait, nothing is cancelled.
     strategy:
-      max-parallel: 1
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 1 }}
       matrix:
         # WIDE = acl_full=ON + hazard_slot_t (presets/wide); NARROW = root=heap + reclaim=strict
         # (presets/narrow); nightly adds acl-full, hazard-slot and heap-root (the heap-rooted MCU
@@ -2197,7 +2199,9 @@ jobs:
     # A leg runs as shards that each build only the targets their tests run (header,
     # SHARDED SANITIZER LEGS), so two shards at once hold about one leg's tree.
     strategy:
-      max-parallel: 2
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 2 }}
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.sanitizer_legs) }}
     name: sanitizers (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }} shard ${{ matrix.shard }}/${{ matrix.shards }}
@@ -2391,7 +2395,9 @@ jobs:
     # workspace; legs only wait, nothing is cancelled.
     strategy:
       # Two shards at once hold about one leg's tree (header, SHARDED SANITIZER LEGS).
-      max-parallel: 2
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 2 }}
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.sanitizer_legs) }}
     name: tsan (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }} shard ${{ matrix.shard }}/${{ matrix.shards }}
@@ -2726,7 +2732,9 @@ jobs:
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     strategy:
       # Its shards, two at once (header, SHARDED SANITIZER LEGS).
-      max-parallel: 2
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 2 }}
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.membarrier_shards) }}
     name: tsan (fence=membarrier) shard ${{ matrix.shard }}/${{ matrix.shards }}
