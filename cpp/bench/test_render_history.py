@@ -238,8 +238,10 @@ class LadderFamiliesAreCharted(_NoGit):
             self.assertEqual(pvs, [float(s) for s in self.LADDER], fam)
 
 
-def _compose_rows(widths: dict[str, tuple[int, ...]]) -> list[dict]:
-    """@brief run_compose.sh's subscriber rows: a RESULT and a RESULT_TAIL per engine and K."""
+def _compose_rows(widths: dict[str, tuple[int, ...]],
+                  no_loss: tuple[tuple[str, int], ...] = ()) -> list[dict]:
+    """@brief run_compose.sh's rows: a RESULT, RESULT_TAIL, RESULT_COMPOSE and COMPOSE_LOSS
+    per engine and K, with no COMPOSE_LOSS line for the (engine, K) pairs in @p no_loss."""
     import render_compare as rc
     lines = []
     for sys_, ks in widths.items():
@@ -249,6 +251,8 @@ def _compose_rows(widths: dict[str, tuple[int, ...]]) -> list[dict]:
             lines.append(f"RESULT_TAIL\t{sys_}\tcompose-udp\t64\t{k}\t1\t4000\t5000\t9000"
                          "\t12000\t20000\t1")
             lines.append(f"RESULT_COMPOSE\t{sys_}\tcompose-udp\t{k}\t64\t1\t{k}\t1.0\t1.0\t1")
+            if (sys_, k) in no_loss:
+                continue
             seen = 400000 if sys_ == "libtracer" else (340000 if k == ks[0] else 344000)
             lines.append(f"COMPOSE_LOSS\t{sys_}\t{k}\tsent=400000\tobserved={seen}"
                          f"\tloss={1 - seen / 400000:.4f}")
@@ -302,12 +306,17 @@ class ComposedThroughputChart(unittest.TestCase):
         self.assertIn("libtracer delivered 100 % of the values sent; "
                       "Zenoh delivered 85–86 % of the values sent", chart["cond"])
 
+    def test_the_delivered_share_is_an_exact_integer_floor(self):
+        import render_compare as rc
+        for seen, pct in ((29, 29), (57, 57), (58, 58), (999, 99), (100, 100)):
+            rows = rc.parse("RESULT\tzenoh\tcompose-udp\t64\t1\t1\t1\t1\t1\t1\t1\t1\n"
+                            f"COMPOSE_LOSS\tzenoh\t1\tsent={1000 if seen == 999 else 100}"
+                            f"\tobserved={seen}\tloss=0")
+            self.assertEqual(rows[0]["delivered"], pct, seen)
+
     def test_a_point_without_its_loss_line_says_so(self):
         import render_compare as rc
-        rows = [r for r in _compose_rows({"libtracer": (1, 8), "zenoh": (1, 8)})]
-        for r in rows:
-            if r["sys"] == "zenoh" and r["fan"] == 8:
-                del r["delivered"]
+        rows = _compose_rows({"libtracer": (1, 8), "zenoh": (1, 8)}, no_loss=(("zenoh", 8),))
         cond = next(c for c in rc.build(rows)["charts"] if c["id"] == "ltz-net-compose-udp")["cond"]
         self.assertIn("Zenoh's delivery was not reported at every width", cond)
 

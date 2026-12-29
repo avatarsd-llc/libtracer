@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import pathlib
 import re
 import sys
@@ -99,12 +98,13 @@ def parse(text: str) -> list[dict]:
         f = line.rstrip("\n").split("\t")
         # run_compose.sh's per-point loss line (#3424): `COMPOSE_LOSS engine K sent=N
         # observed=N loss=F`, where sent is the values the publisher sent and observed the
-        # values the receiver counted. It joins the point's compose-udp row as `delivered`.
+        # values the receiver counted. It joins the point's compose-udp row as `delivered`,
+        # a whole percent floored in integers: a float floor of 100 * 29 / 100 prints 28.
         if f[0] == "COMPOSE_LOSS" and len(f) == 6:
             kv = dict(x.split("=", 1) for x in f[3:])
             sent, seen = int(kv["sent"]), int(kv["observed"])
             tails.setdefault((f[1], "compose-udp", f[2]), {})["delivered"] = (
-                seen / sent if sent > 0 else 0.0)
+                100 * seen // sent if sent > 0 else 0)
             continue
         if len(f) != 12:
             continue
@@ -505,7 +505,7 @@ def build(rows: list[dict], hist: dict | None = None) -> dict:
                    if r["sys"] == sys_ and r["mode"] == "compose-udp" and "delivered" in r]
             if len(got) != len(lt_k):
                 return f"{name}'s delivery was not reported at every width"
-            lo, hi = (math.floor(100 * v) for v in (min(got), max(got)))
+            lo, hi = min(got), max(got)
             pct = f"{lo} %" if lo == hi else f"{lo}–{hi} %"
             return f"{name} delivered {pct} of the values sent"
         loss = delivered("libtracer", "libtracer") + "; " + delivered("zenoh", "Zenoh")
