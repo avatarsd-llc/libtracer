@@ -181,6 +181,8 @@ inline void check_tsc_sync(int from, int to) {
 struct tsc_scale_t {
     double ns_per_tick = 0; /**< @brief Calibrated inverse rate. */
     tsc_mark_t origin;      /**< @brief The first calibration mark. */
+    double spread = 0;      /**< @brief Relative spread of the window rates. */
+    int cpus = 0;           /**< @brief CPUs the synchronisation check covered. */
 };
 
 /** @brief Verify the TSC (see the group above) and measure its rate; refuse on failure. */
@@ -189,8 +191,10 @@ struct tsc_scale_t {
     CPU_ZERO(&mask);
     if (sched_getaffinity(0, sizeof(mask), &mask) != 0) refuse_clock("no affinity mask", 0, 0);
     int first = -1;
+    int cpus = 0;
     for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
         if (!CPU_ISSET(cpu, &mask)) continue;
+        ++cpus;
         if (first < 0)
             first = cpu;
         else
@@ -213,16 +217,28 @@ struct tsc_scale_t {
     if (*lo <= 0.0 || *hi - *lo > kTscSpread * *lo)
         refuse_clock("the TSC rate is not constant across calibration windows (min, max GHz)", *lo,
                      *hi);
-    return {1.0 / tsc_rate(origin, a), origin};
+    return {1.0 / tsc_rate(origin, a), origin, (*hi - *lo) / *lo, cpus};
 }
 
 /**
  * @brief The verified conversion, calibrated on first use; at exit the rate over the whole
  *        run is measured again, and a run whose TSC drifted exits refused.
+ *
+ * Each process states its verification on stdout, for the gate summaries to collect:
+ *
+ *     TIMER       tsc  <calibrated MHz>  <window spread, ppm>  <CPUs sync-checked>
+ *     TIMER_EXIT  <lifetime MHz>  <drift from the calibrated rate, ppm>
+ *
+ * `TIMER` is printed when the calibration passes, `TIMER_EXIT` when the exit re-check does.
+ * A refused process prints neither, but `BENCH_CLOCK_REFUSED` on stderr, and exits
+ * @ref kClockRefusedExit. A row's ns figure times the `TIMER` rate is its TSC tick count.
  */
 [[nodiscard]] inline const tsc_scale_t& tsc_scale() {
     static const tsc_scale_t s = [] {
         const tsc_scale_t c = calibrate_tsc();
+        std::fflush(stdout);
+        std::printf("TIMER\ttsc\t%.3f\t%.0f\t%d\n", 1e3 / c.ns_per_tick, c.spread * 1e6, c.cpus);
+        std::fflush(stdout);
         std::atexit([] {
             const tsc_scale_t& k = tsc_scale();
             const double lifetime = tsc_rate(k.origin, tsc_mark());
@@ -230,6 +246,8 @@ struct tsc_scale_t {
             if (lifetime > cal * (1.0 + kTscSpread) || lifetime < cal * (1.0 - kTscSpread))
                 refuse_clock("the TSC rate drifted during the run (lifetime, calibrated GHz)",
                              lifetime, cal);
+            std::printf("TIMER_EXIT\t%.3f\t%.0f\n", lifetime * 1e3, (lifetime / cal - 1.0) * 1e6);
+            std::fflush(stdout);
         });
         return c;
     }();

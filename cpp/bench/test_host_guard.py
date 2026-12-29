@@ -375,6 +375,24 @@ class Stamping(unittest.TestCase):
         """A transcript that predates the CLOCK line stamps nothing rather than a guess."""
         self.assertIsNone(hg.clock_floor("RESULT\tlibtracer\tinproc\t64\t1\t1\t1\t1\t0\t9\t9\t9\n"))
 
+    def test_timer_line_states_every_check(self):
+        """Each process's TIMER and TIMER_EXIT lines fold into one verification line."""
+        text = ("TIMER\ttsc\t2600.001\t40\t1\nRESULT\tx\nTIMER_EXIT\t2600.002\t1\n"
+                "TIMER\ttsc\t2599.999\t120\t4\nTIMER_EXIT\t2599.998\t-2\n")
+        self.assertEqual(hg.timer_line(text),
+                         "timer tsc 2599.999..2600.001 MHz · window spread <= 120 ppm · "
+                         "cross-CPU check ok on up to 4 CPU(s) · exit re-check ok in 2/2 "
+                         "process(es), drift <= 2 ppm")
+
+    def test_timer_line_names_a_missing_exit_recheck(self):
+        """A process that calibrated but printed no TIMER_EXIT is named, never passed over."""
+        line = hg.timer_line("TIMER\ttsc\t2600.000\t40\t1\nTIMER\ttsc\t2600.000\t40\t1\n"
+                             "TIMER_EXIT\t2600.000\t0\n")
+        self.assertIn("exit re-check MISSING in 1/2", line)
+
+    def test_timer_line_without_a_timer_says_unverified(self):
+        self.assertEqual(hg.timer_line("CLOCK\t1\t20\n"), "timer not verified (no TIMER line)")
+
     def test_alloc_state_is_read_off_the_transcript(self):
         """The ALLOC lines every family process prints become one stamped fragment (#1903)."""
         tun = ("glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=33554432:"
