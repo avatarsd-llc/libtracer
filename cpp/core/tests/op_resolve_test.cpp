@@ -814,30 +814,36 @@ struct draw_counting_source_t final : tr::mem::block_source_t {
 };
 
 /**
- * @brief #3563 — the copy-or-share rule is the store's alone: a 64 B value received in a
- *        1 473 B UDP receive block (`max_frame` + 1), written to a `retention_t::NONE` vertex
- *        whose subscriber keeps nothing, is delivered with zero copies (the callback sees the
- *        receive block's own bytes) and zero draws from the graph's value source.
+ * @brief #3563 — the copy-or-share rule applies only where the value is retained. A 64 B value
+ *        received in a 1 473 B UDP receive block (`max_frame` + 1), written to a
+ *        `retention_t::NONE` vertex:
+ *        - released after the write: a subscriber that keeps nothing is handed the receive
+ *          block's own bytes, the graph's value source sees 0 draws, and the block is free
+ *          (only the frame's own reference left) when the write returns;
+ *        - kept: a subscriber that keeps the value (`value_ref_t::keep`) holds one right-sized
+ *          inline copy (1 draw), never the receive block, which is again free on return.
  */
 void test_non_retaining_write_is_zero_copy() {
-    std::printf("a non-retaining WRITE target: 0 copies, 0 draws, whatever the block:\n");
-    draw_counting_source_t src;
-    {
+    std::printf("a non-retaining WRITE target: released 0 draws, kept one right-sized copy:\n");
+    const std::vector<std::byte> tlv = b_value(std::vector<std::byte>(64, std::byte{0x5A}));
+    const auto fwd =
+        b_fwd(fwd_op_t::WRITE, b_path({"sensor", "relay"}), b_path({"reply-ep"}), {}, tlv);
+    constexpr std::size_t kUdpBlock = 1473;
+    for (const bool keeps : {false, true}) {
+        draw_counting_source_t src;
         graph_t g(src);
         op_resolver_t resolver(g);
         (void)g.register_vertex(path_t("/sensor/relay"), role_t::STORED_VALUE, {},
                                 {.retention = tr::graph::retention_t::NONE});
         const std::byte* seen = nullptr;
         std::size_t seen_len = 0;
+        tr::graph::value_ref_t kept;
         auto cb = [&](const tr::graph::value_t& val) {
             seen = val.links()[0].bytes().data();
             seen_len = val.total_length();
+            if (keeps) kept = tr::graph::value_ref_t::keep(val);
         };
         check(g.subscribe(path_t("/sensor/relay"), cb).has_value(), "the observer subscribes");
-        const std::vector<std::byte> tlv = b_value(std::vector<std::byte>(64, std::byte{0x5A}));
-        const auto fwd =
-            b_fwd(fwd_op_t::WRITE, b_path({"sensor", "relay"}), b_path({"reply-ep"}), {}, tlv);
-        constexpr std::size_t kUdpBlock = 1473;
         tr::view::view_t udp{tr::view::heap_alloc(kUdpBlock), 0, fwd.size()};
         std::memcpy(udp.owner->bytes.data(), fwd.data(), fwd.size());
         const auto arena = tr::wire::decode_into(udp.bytes(), tr::mem::heap_source());
@@ -846,8 +852,16 @@ void test_non_retaining_write_is_zero_copy() {
               "the WRITE replied");
         const std::byte* const lo = udp.owner->bytes.data();
         check(seen_len == tlv.size() && seen >= lo && seen < lo + kUdpBlock,
-              "0 copies: the subscriber is handed the receive block's own bytes");
-        check(src.draws == before, "0 draws from the graph's value source");
+              "0 copies on delivery: the subscriber is handed the receive block's own bytes");
+        check(udp.owner.use_count() == 1, "the receive block is free when the write returns");
+        if (!keeps) {
+            check(src.draws == before, "released: 0 draws from the graph's value source");
+        } else {
+            check(src.draws - before == 1 && kept && kept->is_inline() &&
+                      kept->block_bytes() == tr::graph::value_t::inline_bytes_for(tlv.size()) &&
+                      std::memcmp(kept->only().bytes().data(), tlv.data(), tlv.size()) == 0,
+                  "kept: 1 draw, one right-sized inline copy, not the receive block");
+        }
     }
 }
 

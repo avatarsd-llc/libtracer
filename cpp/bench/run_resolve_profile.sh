@@ -128,7 +128,7 @@ PHASES = [
     ("      subject_for (peer subject)", RESOLVE, r"peer_subject"),
     ("      apply_op", RESOLVE, APPLY),
     ("        link token ask x2 (link_id_of)", APPLY, r"link_id_of"),
-    ("        share_or_copy_tlv", APPLY, r"share_or_copy_tlv"),
+    ("        pin_or_copy_tlv", APPLY, r"pin_or_copy_tlv"),
     ("        stored-value release", APPLY, r"value_t::destroy|destroy_dispatch"),
     ("        graph_t::write", APPLY, r"graph_t::write\("),
     ("          field_write", r"graph_t::write\(", r"graph_t::field_write"),

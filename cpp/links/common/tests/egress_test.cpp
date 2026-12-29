@@ -152,6 +152,39 @@ egress_result_t flush(egress_t& eg, egress_peer_t& p, fake_sock_t& sock) {
         [&] { ++sock.condemned; });
 }
 
+/**
+ * @brief #3563 — a queued frame keeps a right-sized copy, never the receive block: a relayed
+ *        64 B value whose bytes sit in a 1 473 B UDP receive block (`max_frame` + 1), held in the
+ *        relay's stack storage, is queued on a stalled subscriber's egress frame. The frame's
+ *        `value_ref_t::keep` takes the class test, so it holds one inline copy of the 68 B TLV
+ *        and the receive block is free when the storage dies.
+ */
+void test_queued_relay_value_is_right_sized() {
+    std::printf("a queued relay value: one right-sized copy, not the receive block\n");
+    counting_source_t src;
+    tr::view::segment_ptr_t block = tr::view::heap_alloc(1473);
+    std::memset(block->bytes.data(), 0x5A, 68);
+    egress_frame_t* f = nullptr;
+    {
+        const tr::view::view_t window{tr::view::segment_ptr_t::retain(block.get()), 0, 68};
+        const tr::graph::value_storage_t<1> relay{window, &src};
+        f = egress_frame_t::make(
+            src, 4,
+            [](std::span<std::byte> head) {
+                std::memset(head.data(), 0, head.size());
+                return head.size();
+            },
+            &relay.get());
+    }
+    check(f != nullptr && f->value() != nullptr && f->value()->is_inline() &&
+              f->value()->total_length() == 68 &&
+              f->value()->block_bytes() == tr::graph::value_t::inline_bytes_for(68),
+          "the queued frame holds one inline copy of the value");
+    check(block.use_count() == 1, "the receive block is not held by the queued frame");
+    if (f != nullptr) egress_frame_t::release(f);
+    check(src.live.load() == 0, "releasing the frame returns every block");
+}
+
 /** @brief The marks of the 8-byte frames in @p got, in order (0 for a torn frame). */
 [[nodiscard]] std::vector<std::uint8_t> marks(const bytes_t& got) {
     std::vector<std::uint8_t> out;
@@ -988,5 +1021,6 @@ int main() {
     test_with_role_leaves_a_push_to_the_flush();
     test_a_held_role_rearms_after_release();
     test_a_waiter_mark_rearms_the_holder();
+    test_queued_relay_value_is_right_sized();
     return tr::testing::summary("egress_test");
 }

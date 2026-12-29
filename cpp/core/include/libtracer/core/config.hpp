@@ -55,7 +55,7 @@ namespace tr::graph {
 
 /**
  * @brief What an owner declares about storing a written value by reference or by copy
- *        (RFC-0022 Amendment 3): a declaration, not a number.
+ *        (RFC-0022 Amendments 3 and 4): a declaration, not a number.
  *
  * Whether a stored value SHARES the blocks its bytes sit in (refcount, zero copy) or is COPIED
  * into a block of its own is one rule for a local write and a received frame alike, the same
@@ -73,7 +73,9 @@ enum class share_hint_t : std::uint8_t {
                   *          own default is the class test on every link. */
     SHARE = 1,   /**< @brief The zero-copy override: share owned bytes whatever block they sit
                   *          in. Its cost is RAM at rest: a shared value keeps its whole receive
-                  *          block (up to 1 473 B on UDP) for as long as it is stored. */
+                  *          block (a 1 505 B block on rv32 UDP) for as long as it is
+                  *          stored. A keep or a queued frame of a relayed value takes the
+                  *          class test instead (RAM at rest, receiver pays). */
     COPY = 2,    /**< @brief The owner's override: always copy, for a long-lived value that
                   *          would otherwise hold a receive block for its whole lifetime. */
 };
@@ -410,8 +412,8 @@ struct default_config_t {
     static constexpr std::size_t kMaxVertexBytes32 = 40;
 
     /**
-     * @brief The copy-or-share hint a vertex that declares none answers (RFC-0022 Amendment 3,
-     *        #2226): a build-wide @ref share_hint_t.
+     * @brief The copy-or-share hint a vertex that declares none answers (RFC-0022 Amendments 3 and
+     * 4, #2226): a build-wide @ref share_hint_t.
      *
      * `DEFAULT`, the default, shares a trailer-less written value when every link passes the
      * class test (`tr::mem::share_fits`), on every build. `COPY` makes copy the build's posture, so

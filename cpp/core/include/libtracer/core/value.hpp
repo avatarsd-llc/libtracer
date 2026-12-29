@@ -97,6 +97,7 @@
 #include "libtracer/core/backend.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/pin_instrument.hpp"
 #include "libtracer/core/placement.hpp"
 #include "libtracer/core/rope.hpp"
 #include "libtracer/core/segment.hpp"
@@ -332,7 +333,8 @@ class value_t {
      *
      * @return The value holding ONE reference, or `nullptr` when @p source refused the block,
      *         or when a lent link is in DEVICE space (the CPU cannot copy it; such a value can be
-     *         delivered, never retained). Owned DEVICE bytes the hint would copy are shared.
+     *         delivered, never retained). Owned DEVICE bytes the rule copies are copied to host
+     *         memory, as the terminus's ownership copy (`own_wire`) always did: `COPY` copies.
      */
     [[nodiscard]] static value_t* make_stored(std::span<const view::view_t> links,
                                               share_hint_t hint,
@@ -347,8 +349,12 @@ class value_t {
             total += l.length;
             host &= l.is_host();
         }
-        if (!copies(links, hint) || (!host && !lends(links))) return make(links, source);
-        if (!host) return nullptr;
+        if (!copies(links, hint)) {
+            instrument::tick_pin();  // the block retained is the one the links already sit in
+            return make(links, source);
+        }
+        if (!host && lends(links)) return nullptr;
+        instrument::tick_copy();
         value_t* const v = make_inline(total, source);
         if (v == nullptr) return nullptr;
         std::byte* out = v->inline_bytes().data();
@@ -365,11 +371,12 @@ class value_t {
                                               mem::block_source_t& source) noexcept {
         const std::span<const view::view_t> in = std::as_const(links).links();
         if (copies(in, hint)) return make_stored(in, hint, source);
+        instrument::tick_pin();
         return make(std::move(links), source);
     }
 
     /**
-     * @brief THE copy-or-share rule (RFC-0022 Amendment 3, #3563): whether a retaining store
+     * @brief THE copy-or-share rule (RFC-0022 Amendment 4, #3563): whether a retaining store
      *        copies @p links rather than referencing them, under the vertex's effective @p hint.
      *
      * A lent link always copies. `DEFAULT` shares only when EVERY link passes the class test
@@ -807,10 +814,12 @@ class value_ref_t {
      * SHARED: one refcount bump, no allocation, unless a link is LENT, which is copied once
      * into a block from @p source (#3563). A value with no source is caller-owned storage
      * on the writer's stack (`value_storage_t`, the relay and local-handler shape), which dies
-     * when the call returns, so its links are cloned into ONE block — the payload bytes are
-     * never copied, only the links' references — unless a link is LENT, which the one store rule
-     * (@ref value_t::make_stored) copies once into that block, so a kept value never outlives
-     * its lender (#3563).
+     * when the call returns, so it takes ONE block under the store rule with the build's default
+     * hint (@ref value_t::make_stored, #3563): its links' references are cloned into the block
+     * when every link passes the class test, and otherwise the bytes are copied once into it, as
+     * they are when a link is LENT. So a keep that outlives the call (an app keep, a frame a link
+     * queues) never holds a large receive block for a small value: the receiver pays one
+     * right-sized block, and only when something keeps or queues the value.
      *
      * Storage the graph built carries the graph's value source, and that block is PROMOTED
      * once per storage: the first keep draws it from that source and records it in the
@@ -839,10 +848,9 @@ class value_ref_t {
         auto& word = *reinterpret_cast<std::atomic<std::uintptr_t>*>(
             reinterpret_cast<std::uintptr_t>(&v) - sizeof(std::atomic<std::uintptr_t>));
         std::uintptr_t w = word.load(std::memory_order_acquire);
-        if (w == 0)
-            return value_ref_t{value_t::make_stored(v.links(), share_hint_t::SHARE, source)};
+        if (w == 0) return value_ref_t{value_t::make_stored(v.links(), kDefaultShareHint, source)};
         if ((w & 1U) == 0) {
-            value_t* const mine = value_t::make_stored(v.links(), share_hint_t::SHARE,
+            value_t* const mine = value_t::make_stored(v.links(), kDefaultShareHint,
                                                        *reinterpret_cast<mem::block_source_t*>(w));
             if (mine == nullptr) {
                 w = word.load(std::memory_order_acquire);  // refused: another keep may have won

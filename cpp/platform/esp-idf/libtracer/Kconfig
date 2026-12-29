@@ -360,7 +360,7 @@ menu "libtracer"
 
             Share: every vertex shares owned bytes whatever block they sit in,
             the zero-copy override. Its cost is RAM at rest: a shared value
-            keeps its whole receive block, up to 1473 B on UDP, for as long as
+            keeps its whole receive block, a 1505 B block on UDP, for as long as
             it is stored. The class test only ever applies to a vertex that
             retains the value; a relay or delivery that keeps nothing copies
             nothing.
