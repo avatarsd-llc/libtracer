@@ -815,22 +815,27 @@ void test_terminus_refusal_at_every_draw() {
         });
 
     // A write that creates its target through the parent's hook, each request a new child.
-    creator_t creator{.g = &g};
-    const vertex_handle_t dir = g.register_vertex(*path_t::parse("/dir"), role_t::STORED_VALUE);
-    check(g.set_creation_hook(dir, {&create_child, &creator}).has_value(),
-          "(setup: /dir creates its children)");
-    sweep_rx_refusals(
-        "creating write", router, up, rx, /*replies=*/true,
-        [&](std::uint32_t seq) {
-            creator.made = static_cast<int>(seq);
-            const std::string child = "c" + std::to_string(seq);
-            return b_fwd(fwd_op_t::WRITE, b_path({"dir", child}), b_path({"origin"}), {},
-                         b_value_48(seq));
-        },
-        [&](std::uint32_t seq) {
-            const auto v = g.find(path_t::parse("/dir/c" + std::to_string(seq))->key());
-            return v.has_value() && stored(g, *v) == b_value_48(seq);
-        });
+    // A build that binds kCreationHooks = false has no hook to install, so the arm is skipped.
+    if (!tr::graph::kCreationHooks) {
+        std::printf("  creating write: skipped (this build binds kCreationHooks = false)\n");
+    } else {
+        creator_t creator{.g = &g};
+        const vertex_handle_t dir = g.register_vertex(*path_t::parse("/dir"), role_t::STORED_VALUE);
+        check(g.set_creation_hook(dir, {&create_child, &creator}).has_value(),
+              "(setup: /dir creates its children)");
+        sweep_rx_refusals(
+            "creating write", router, up, rx, /*replies=*/true,
+            [&](std::uint32_t seq) {
+                creator.made = static_cast<int>(seq);
+                const std::string child = "c" + std::to_string(seq);
+                return b_fwd(fwd_op_t::WRITE, b_path({"dir", child}), b_path({"origin"}), {},
+                             b_value_48(seq));
+            },
+            [&](std::uint32_t seq) {
+                const auto v = g.find(path_t::parse("/dir/c" + std::to_string(seq))->key());
+                return v.has_value() && stored(g, *v) == b_value_48(seq);
+            });
+    }
 
     // An unacknowledged write (empty `src`): no reply either way, and a refusal still counts.
     sweep_rx_refusals(

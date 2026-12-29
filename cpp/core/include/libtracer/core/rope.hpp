@@ -130,8 +130,10 @@ class rope_t {
      *        fill the small buffer and allocate nothing; the next one spills the chain into a
      *        block from the source, and a full block grows.
      * @retval false The source refused the growth; the rope is unchanged.
+     * @note Takes the link by rvalue reference, so @ref append's by-value link moves into the
+     *       chain once, with no second temporary to destroy.
      */
-    [[nodiscard]] bool try_append(view_t v) noexcept {
+    [[nodiscard]] bool try_append(view_t&& v) noexcept {
         if (n_ == cap_ && !grow(n_ + 1)) return false;
         ::new (static_cast<void*>(data() + n_)) view_t(std::move(v));
         ++n_;

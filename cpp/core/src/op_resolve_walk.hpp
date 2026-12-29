@@ -410,17 +410,18 @@ template <class N>
             p.payload = std::move(*tail);
             tail = ch.next();
         }
+        // Only a WRITE uses the list (the remote-subscribe arm). Its body is read HERE, ahead
+        // of the walk's guards (the rope tier materializes it), so a refused flatten is
+        // answered BACKPRESSURE before anything is installed rather than read later as an
+        // empty list; a READ or AWAIT carrying the child neither keeps nor reads it.
+        if (tail && tail->type() == type_t::PATH_REF_REVERSE) {
+            p.reverse = std::move(*tail);
+            static_cast<void>(p.reverse->body());
+        }
     } else if (p.op == fwd_op_t::AWAIT && tail && tail->type() == type_t::VALUE) {
         // The `await_timeout` hint: the deadline is the requester's (RFC-0004 Amendment 3),
         // and a terminus reads no clock to run it (#2579), so it is skipped unread.
         tail = ch.next();
-    }
-    if (tail && tail->type() == type_t::PATH_REF_REVERSE) {
-        // Its body is read HERE, ahead of the walk's guards (the rope tier materializes it), so
-        // a refused flatten is answered BACKPRESSURE before anything is installed rather than
-        // read later as an empty list.
-        p.reverse = std::move(*tail);
-        static_cast<void>(p.reverse->body());
     }
     return out;
 }
