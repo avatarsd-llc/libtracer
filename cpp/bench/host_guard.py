@@ -454,7 +454,7 @@ def clock_floor(text: str) -> str | None:
     """@brief The clock floor a bench transcript recorded, as a stamped one-liner (#1804).
 
     Every gated bench prints `CLOCK <res_ns> <sample_ns>` ahead of its rows: the clock's
-    resolution (`clock_getres`) and the measured cost of the pair of clock reads one timed
+    resolution (its smallest observed step) and the measured cost of the pair of clock reads one timed
     sample pays. Returns e.g. `clock 1 ns res · 21.9 ns/sample`, or None when the transcript
     predates the line.
     """
