@@ -138,26 +138,41 @@ void unset_planes_draw_from_the_root() {
     const path_t sensor("/sensor/temp"), mirror_path("/mirror/temp"), remote("/b/mirror/temp");
     const std::size_t net_before = net_pool_in_use();
     const std::size_t heap_before = g_nothrow_news.load();
+    std::size_t heap_mark = heap_before;
+    // Names the step a heap-ending draw happened in, so a failure says where.
+    const auto heap_step = [&heap_mark](const char* step) {
+        const std::size_t now = g_nothrow_news.load();
+        std::printf("  %zu heap-ending draw(s) in %s\n", now - heap_mark, step);
+        heap_mark = now;
+    };
     {
         graph_t node_a(root_a), node_b(root_b);
+        heap_step("the graphs");
         const auto temp = node_a.register_vertex(sensor, role_t::STORED_VALUE);
         const auto mirror = node_b.register_vertex(mirror_path, role_t::STORED_VALUE);
         tr::net::fwd_router_t router_a(node_a), router_b(node_b);
         check_planes(router_a, node_a, root_a);
         check_planes(router_b, node_b, root_b);
+        heap_step("the routers");
 
         wire_t a_to_b, b_to_a;
         a_to_b.peer = &b_to_a;
+        // A link's own egress store is the link's memory, not the router's (receiver pays):
+        // each end's goes in its node's root, so the complement below is about the router.
+        a_to_b.set_egress_source(root_a);
+        b_to_a.set_egress_source(root_b);
         b_to_a.peer = &a_to_b;
         std::size_t before = root_a.draws;
         check(router_a.attach_link("b", a_to_b) && router_b.attach_link("a", b_to_a),
               "both links attach");
         check(root_a.draws > before, "attaching a link draws router state from the root");
+        heap_step("the attach");
 
         before = root_a.draws + root_b.draws;
         check(router_a.subscribe_toward(sensor, remote).has_value(),
               "the remote subscription binds");
         check(root_a.draws + root_b.draws > before, "binding it draws from the roots");
+        heap_step("the bind");
 
         before = root_b.draws;
         const auto v22 = tr::view::over_bytes(value_of(22), node_a.value_backend());
@@ -165,6 +180,7 @@ void unset_planes_draw_from_the_root() {
         const auto seen = node_b.read(mirror);
         check(seen && (*seen)->only().bytes()[4] == std::byte{22}, "node B sees the write");
         check(root_b.draws > before, "the delivery draws from node B's root");
+        heap_step("the delivery");
 
         // An originated READ: B's reply comes back over the in-process link as a BORROWED
         // span, so router A copies it into an owned segment before the sink sees it.
@@ -178,6 +194,7 @@ void unset_planes_draw_from_the_root() {
               "node A originates a READ of B's vertex");
         check(got.replies == 1, "…and its reply arrives");
         check(root_a.draws > before, "the request and the reply copy draw from node A's root");
+        heap_step("the READ");
 
         check(g_nothrow_news.load() == heap_before,
               "no source but the roots reached the platform heap while both nodes lived");
