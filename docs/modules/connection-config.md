@@ -247,13 +247,14 @@ asymmetry, so `can` is ONE module for both roles.)
 The two count caps and the `pmr` resource behind them are the ingress-bounding seam;
 the byte-level story is on [can](can.md).
 
-### `noise` — the PSK name and the deadlines
+### `noise` — the PSK name
 
 The Noise link has no built-in registration: the application registers
 `noise_transport_factory<Carrier>(host, carrier)` under a kind name it picks
 ([security & Noise](security-noise.md)). It reads `addr`, `port` and `max_frame` from the shared
-settings: `max_frame` is the largest Tracer frame, and the carrier admits 25 bytes more. Its own
-keys are below. The deadlines are in the units of the `now` passed to
+settings: `max_frame` is the largest Tracer frame, and the carrier admits 25 bytes more. Its one
+key is below. The deadlines are not keys: they are the host's `timing()`, one
+`noise::timing_t` for every link the factory builds, in the units of the `now` passed to
 `transport_vertex_t::sweep`.
 
 <!-- config-keys:begin cpp/links/noise/include/libtracer/noise/transport_noise.hpp -->
@@ -261,12 +262,6 @@ keys are below. The deadlines are in the units of the `now` passed to
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
 | `psk` | `NAME` utf-8 | both | — (required) | The PSK's key-store name, resolved through the host's `psk(ref)`, which answers the key store's `psk_t`. Never the key itself. Absent answers `TYPE_MISMATCH`; a name the store does not hold answers `TRANSPORT_DOWN`. |
-| `retry` | `VALUE` u64 or u32 | DIAL | `0` | The first retransmit interval, doubling up to `retry_cap`. `0` never retransmits. |
-| `retry_cap` | `VALUE` u64 or u32 | DIAL | `0` | The largest retransmit interval. `0` keeps every interval at `retry`. |
-| `attempt` | `VALUE` u64 or u32 | DIAL | `0` | The attempt deadline, from the attempt's start. `0` is never due. |
-| `pending_expiry` | `VALUE` u64 or u32 | LISTEN | `0` | How long a responder's handshake waits for its third message and its pending session for its confirmation, from the first message. `0` is never due. |
-| `rekey_after` | `VALUE` u64 or u32 | DIAL | `0` | The session age at which a rekey starts. `0` is never due. |
-| `reject_after` | `VALUE` u64 or u32 | both | `0` | The session age at which the session is discarded and the link goes down. `0` is never due. |
 
 <!-- config-keys:end -->
 
