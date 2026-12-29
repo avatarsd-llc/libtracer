@@ -15,12 +15,14 @@ baseline (ratchet_baseline.py takes successful runs only), and an unjudged one m
 The first PASS closes every open tracking issue, with the run link: the baseline advances only
 on a green run, so a PASS means each regressed row was fixed, or its cost accepted by a re-pin
 (`instr_pins.json`) that has landed. A PASS against the first-parent fallback (no benched
-ancestor found, `RATCHET_FALLBACK` set) closes nothing: commits before it were compared nowhere.
+ancestor found, `RATCHET_FALLBACK` set) closes nothing, since commits before it were compared
+nowhere, and is red while a tracking issue is open, so it never becomes the baseline.
 
   ratchet_issue.py REGRESSIONS.json   # perf_gate.py --regressions-out; needs GH_TOKEN and
                                       # GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID, GITHUB_SHA
 
-Exits 1 when the run FAILed on a regressed row (after filing) or was INCONCLUSIVE, else 0.
+Exits 1 when the run FAILed on a regressed row (after filing), was INCONCLUSIVE, or passed
+against the fallback with a tracking issue open; else 0.
 """
 from __future__ import annotations
 
@@ -104,15 +106,20 @@ def main(argv: list[str]) -> int:
     if verdict == "FAIL" and not regs:
         summary("ratchet: FAIL on something other than instructions; no tracking issue filed")
         return 0
-    if verdict == "PASS" and os.environ.get("RATCHET_FALLBACK"):
-        summary("ratchet: PASS against the first-parent fallback; commits before it were "
-                "compared nowhere, so no tracking issue is closed")
-        return 0
     repo = os.environ["GITHUB_REPOSITORY"]
     run_url = (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/"
                f"runs/{os.environ.get('GITHUB_RUN_ID', '?')}")
     found = json.loads(gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "500",
                           "--search", '"perf ratchet:" in:title', "--json", "number,title"))
+    if verdict == "PASS" and os.environ.get("RATCHET_FALLBACK"):
+        # Commits before the fallback were compared nowhere, so nothing is closed; and with a
+        # regression still open the run is red, so it never becomes the next baseline from
+        # which an ordinary PASS would close that issue unjudged.
+        still = to_close(found)
+        summary("ratchet: PASS against the first-parent fallback; commits before it were "
+                "compared nowhere, so no tracking issue is closed"
+                + (f"; {len(still)} still open, so this run is red" if still else ""))
+        return 1 if still else 0
     if verdict == "PASS":
         for n in to_close(found):
             gh("issue", "close", str(n), "--repo", repo, "--comment",
