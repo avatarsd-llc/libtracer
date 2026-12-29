@@ -764,7 +764,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      *         node's), no handshake state and no second session (the handshake slot's). */
     struct state_t {
         /** @brief The session frames travel on. Its tail padding holds the start of
-         *         @ref remote, so the block is 104 B on rv32 psa, not 112 (#3412). */
+         *         `remote`, so the block is 104 B on rv32 psa, not 112 (#3412). */
         [[no_unique_address]] noise::session_t<B> current{};
         noise::key32_t remote{};    /**< @brief Its remote static key. */
         noise::subject_t subject{}; /**< @brief The verified subject, carried into it. */
@@ -1545,7 +1545,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
 
     friend struct noise_link_test_door_t;  // test-only: a send nonce at its limits, a subject
 
-    /** @brief The most doublings @ref retry_step counts: `retries_`'s six bits. */
+    /** @brief The most doublings `retry_step()` counts: `retries_`'s six bits. */
     static constexpr unsigned kMaxDoublings = 63;
 
     // The layout is the per-link RAM budget's (NARROW: 256 B per link at rest on rv32, #3412):
@@ -1568,7 +1568,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         false;                /**< @brief DIAL: refused or revoked; no attempt until released. */
     bool listed_ : 1 = false; /**< @brief On the host's link list. */
     /** @brief DIAL: the retries this handshake stage has run, which give the next interval
-     *         (@ref retry_step); saturates at @ref kMaxDoublings. */
+     *         (`retry_step()`); saturates at `kMaxDoublings`. */
     std::uint8_t retries_ : 6 = 0;
     Host& host_;                     /**< @brief The application's seams. */
     mem::block_source_t* state_src_; /**< @brief `memory.state`: the slot blocks' store. */
