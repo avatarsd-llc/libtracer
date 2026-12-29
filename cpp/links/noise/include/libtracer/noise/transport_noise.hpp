@@ -437,7 +437,7 @@ struct noise_link_test_door_t;
  *       concurrently. One lock guards the session state; a datagram is decrypted under it. A
  *       frame is delivered with the lock released, so a receiver may send (an echo, a reply)
  *       from inside its callback. The lock is the build's `tr::mutex_t`: on a single-executor
- *       build (`tr::kSingleExecutor`, `tr::inline_sync_t`) it is an empty type and the link
+ *       build (`%tr::kSingleExecutor`, `tr::inline_sync_t`) it is an empty type and the link
  *       holds no byte of it.
  */
 template <noise::crypto_backend B, class Host, noise::datagram_carrier Carrier>
