@@ -825,22 +825,25 @@ of work per operation*.
 - **ACL is disabled in the comparison rows.** No subject resolver is installed, so
   the access gate is a single null check. The *cost of enforcement* is measured
   separately (the `acl-inherit` rows), never hidden inside the comparison.
-- **No network throughput comparison is published.** A valid one needs a real subscriber
-  in a second process on **both** sides, with deliveries counted at the receiver rather
-  than sends counted at the publisher — an engine whose publisher has no peer emits
-  nothing to the wire at all, and a per-send rate multiplied by a composition width is
-  arithmetic, not a measurement. That bench **exists** (`cpp/bench/run_compose.sh`): two
-  processes per engine over real loopback UDP, the composition width K swept on both
-  sides, and every rate taken from the subscriber's own count over the subscriber's own
-  clock. It carries two guards, and reports nothing unless both hold — the receiver emits
-  no row at all when it observed no values, any malformed record, or fewer throughput
-  datagrams than the sample floor the driver hands it, and a **wire-use audit** runs the
-  publisher under `strace` and fails the point below a send-syscall floor (`COMPOSE_SEND_FLOOR`,
-  default 50), so an engine that has only emitted scouting beacons reports no rate. What is
-  absent is
-  the **chart**: publishing this comparison is a claim, so it is a separate, reviewed step,
-  and until it is taken the chapter states the gap rather than showing a number.
-- **Network latency is the surviving network comparison**, and it is fair: a
+- **The network throughput comparison is composed throughput** (`cpp/bench/run_compose.sh`,
+  charted since #3424). A valid one needs a real subscriber in a second process on **both**
+  sides, with deliveries counted at the receiver rather than sends counted at the publisher —
+  an engine whose publisher has no peer emits nothing to the wire at all, and a per-send rate
+  multiplied by a composition width is arithmetic, not a measurement; the chart that did
+  that was withdrawn (#568). This harness runs two processes per engine over real loopback
+  UDP and sweeps the composition width K: each group is K values of 64 B, which libtracer
+  sends as **one composite datagram** and Zenoh, having no composite send, as **K
+  messages**. Every rate is the subscriber's own count over the subscriber's own clock. It
+  carries two guards, and reports nothing unless both hold — the receiver emits no row at
+  all when it observed no values, any malformed record, or fewer throughput datagrams than
+  the sample floor the driver hands it, and a **wire-use audit** runs the publisher under
+  `strace` and fails the point below a send-syscall floor (`COMPOSE_SEND_FLOOR`, default
+  50), so an engine that has only emitted scouting beacons reports no rate. The docs job
+  runs it in the same step and on the same runner as the other comparison rows, after
+  `run_net.sh`, once per build (not best of rounds). The chart is drawn only when both
+  engines have the same widths, so a failed point never leaves one engine alone on the
+  axes; it keeps no history, because the store banks no compose rows.
+- **Network latency is the other network comparison**, and it is fair: a
   single-value, two-process, same-clock measurement over the real loopback kernel path,
   identical topology for both engines. **p50**, the **p99 tail** and the **p999 deep
   tail** are charted per transport — for a latency-first substrate the tail is the

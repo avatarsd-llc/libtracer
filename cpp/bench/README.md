@@ -231,9 +231,12 @@ python3 test_compose_guard.py      # the wire-use guard's own tests, both direct
 ./build/test_compose_record        # the receiver's guards: the nonce and the sample floor
 ```
 
-**Nothing here is charted.** Re-adding the comparison chart is
-[#568](https://github.com/avatarsd-llc/libtracer/issues/568)'s fifth criterion and is gated
-on maintainer sign-off of the published number, so this script prints rows and stops.
+**Where it is charted.** The script prints rows and stops. `docs.yml`'s comparison step runs
+it after `run_net.sh`, on the same runner, and appends its rows to the comparison file;
+`render_compare.py` draws the `compose-udp` RESULT rows as the composed-throughput chart (x =
+K, y = values per second at the receiver), only when both engines have every width
+([#3424](https://github.com/avatarsd-llc/libtracer/issues/3424)). perf.yml's `compose-audit`
+leg runs the audit pass alone (`COMPOSE_AUDIT_ONLY=1`) and takes no rate.
 
 ## Many-core contention microbenchmarks (Wave 0e, ADR-0032)
 

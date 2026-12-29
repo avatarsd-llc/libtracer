@@ -410,20 +410,10 @@ def build(rows: list[dict], hist: dict | None = None) -> dict:
     # Present only if the transport benches ran (mode `net-<proto>`); each transport gets a
     # p50 and a p99 chart vs payload, both engines on shared axes.
     #
-    # The composition-throughput chart was REMOVED, not restyled. Its Zenoh side declared a
-    # publisher with no subscriber and no peer, so `put()` never reached the wire — measured,
-    # 5 `sendto` calls for 520 000 puts, and those five were multicast scouting beacons. It
-    # then emitted ONE K-independent put rate for every K. The libtracer side measured a real
-    # `sendmsg` rate but reported `rate * K`, egress-only with no receiver. So BOTH K-curves
-    # were arithmetic rather than measured, only one engine did any I/O, and the page called
-    # the scenario "loopback UDP · two processes" when it was one process. A valid version
-    # needs a real subscriber in a second process on both sides and delivery counted at the
-    # receiver — that is a new benchmark, not a restyle. Tracked separately.
-    #
-    # With it gone there is no network THROUGHPUT comparison at all, which is the honest
-    # state. We DO chart both p50 AND the p99 TAIL per transport: for a latency-first
-    # substrate the tail (jitter, determinism) is the load-bearing number, so it earns its
-    # own axis rather than a footnote.
+    # We chart p50 AND the p99 TAIL per transport: for a latency-first substrate the tail
+    # (jitter, determinism) is the load-bearing number, so it earns its own axis rather
+    # than a footnote. The network THROUGHPUT comparison is the composed chart after this
+    # loop, from its own two-process harness.
     #
     # EVERY transport gets a note when it is not charted — including the case where NEITHER
     # engine produced rows. That case used to emit nothing at all, so a transport the prose
@@ -479,6 +469,39 @@ def build(rows: list[dict], hist: dict | None = None) -> dict:
             net_notes.append(f"<b>{proto.upper()}</b>: not measured in this run — neither engine "
                              "produced rows, so there is nothing to compare (the transport bench "
                              "did not come up).")
+
+    # --- composed network throughput (run_compose.sh, #3424) -------------------------
+    # Values a separate subscriber process observed per second as the composition width K
+    # grows, both engines over loopback UDP. A version of this chart was withdrawn (#568):
+    # its Zenoh publisher had no peer, so nothing reached the wire, and its libtracer side
+    # multiplied a send rate by K. The harness behind this one counts deliveries at the
+    # receiver on the receiver's clock, and prints a RESULT row only for a point whose
+    # publisher passed the strace wire-use audit and whose receiver met its sample floor.
+    # A failed point therefore leaves a width with one engine only, so the chart is drawn
+    # only when both engines have the same widths, never one engine alone on the axes.
+    # Single-pass like the network charts: the store banks no compose rows.
+    comp = two("compose-udp", {"ep": 1}, "fan", "deliv")
+    lt_k = [p[0] for p in comp["libtracer"]]
+    zn_k = [p[0] for p in comp["zenoh"]]
+    if lt_k and lt_k == zn_k:
+        vb = sorted({r["size"] for r in rows if r["mode"] == "compose-udp"})
+        vbytes = " / ".join(f_bytes(v) for v in vb)
+        add("ltz-net-compose-udp", "UDP — composed throughput vs composition width K",
+            f"K values of {vbytes} per group · libtracer sends a group as ONE composite "
+            "datagram; Zenoh has no composite send, so it sends K messages · two processes "
+            "per engine over loopback UDP · the rate is counted by the receiver on its own "
+            "clock · every point passed the wire-use audit (publisher under strace)",
+            comp, {"log": True, "fmt": "count", "label": "values per group (K)"}, "rate",
+            "values / second at the receiver", True,
+            reading(comp, f_rate, label_x=lambda k: f"K={k}"),
+            labels={"libtracer": "libtracer — one composite datagram per group",
+                    "zenoh": "Zenoh — zenoh-c 1.10.0, peer mode (K puts per group)"})
+    elif lt_k or zn_k:
+        miss = sorted(set(lt_k) ^ set(zn_k))
+        net_notes.append("<b>Composed throughput</b>: not charted — the engines do not have "
+                         "the same widths (" + ", ".join(f"K={k}" for k in miss) + " is "
+                         "measured for one engine only), and a point that failed its wire-use "
+                         "audit or sample floor prints no row.")
 
     out = {"charts": charts, "net_notes": net_notes}
     _attach_history(out, hist)

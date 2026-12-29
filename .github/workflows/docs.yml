@@ -477,6 +477,19 @@ jobs:
       # rows from the latest release's consumption manifest, fetched below.
       - name: Footprint table tests (rows, a manifest without them, a missing one)
         run: python3 -m unittest discover -s tools/tests -p "test_footprint.py" -v
+      # strace is the composed-throughput harness's wire-use instrument (run_compose.sh, the
+      # comparison step below). Without it syscall_guard.py answers UNAVAILABLE, every point
+      # fails its audit, and the page carries no composed chart. Only the steps that run the
+      # comparison need it, so a pull request's preview skips the install.
+      - uses: ./.github/actions/apt-setup
+        if: needs.changes.outputs.perf_page == 'true' && github.event_name != 'pull_request'
+      - name: Install strace (the composed-throughput wire-use instrument)
+        if: needs.changes.outputs.perf_page == 'true' && github.event_name != 'pull_request'
+        # perf.yml's compose-audit leg installs it the same way; 5 = ~5x its healthy max.
+        timeout-minutes: 5
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: apt-get update && apt-get install -y --no-install-recommends strace
       # Auto-generate the Performance & Conformance page from the LIVE harnesses
       # (cross-core matrix + perf bench + coverage), replacing the static snapshot
       # (ADR-0032 §auto-published). Regenerated in-place each build; the artifact
@@ -501,7 +514,7 @@ jobs:
             bash cpp/bench/fetch_zenoh.sh || echo "zenoh fetch failed — comparison will be omitted"
           fi
           cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build cpp/bench/build --target bench_libtracer bench_codec bench_forward_heap bench_transports bench_forward_demux bench_chain_delivery --parallel "$BUILD_JOBS"
+          cmake --build cpp/bench/build --target bench_libtracer bench_codec bench_forward_heap bench_transports bench_forward_demux bench_chain_delivery bench_compose_net --parallel "$BUILD_JOBS"
           # zenoh is optional: build it separately so a missing/failed vendor never breaks
           # the docs deploy (the comparison degrades to a note; libtracer numbers stand).
           cmake --build cpp/bench/build --target bench_zenoh bench_zenoh_net bench_zenoh_compose --parallel "$BUILD_JOBS" || echo "bench_zenoh unavailable — comparison omitted"
@@ -528,23 +541,25 @@ jobs:
             { ./cpp/bench/build/bench_libtracer grid; ./cpp/bench/build/bench_zenoh grid; } >>"$raw" 2>/dev/null || true
           done
           python3 cpp/bench/best_of_rounds.py <"$raw" >"$out" || cp "$raw" "$out"
-          # The composition-throughput rows are still NOT collected here. The harness that
-          # earns them now exists (cpp/bench/run_compose.sh — two processes on both sides, the
-          # receiver counts the values, and the publisher is audited for wire use), but
-          # publishing that comparison is a reviewed step, so this job does not draw it.
-          # The version that was withdrawn declared a Zenoh publisher with no subscriber and
-          # no peer, so `put()` never reached the wire (5 sendto for 520 000 puts, all
-          # scouting beacons) and it reported one K-independent rate for every K; the
-          # libtracer side published sendmsg_rate x K, egress-only. Both curves were
-          # arithmetic and only one engine did any I/O.
           # Network transports (UDP/TCP) — two-process pub/sub over real loopback sockets,
           # the SAME topology for both engines. Best-effort; never fails the build (a chart
           # is simply omitted if a transport doesn't come up), but a publisher whose link went
           # down is named in the log, with its per-size LINK lines, and warned (#2899).
           bash cpp/bench/run_net.sh >>"$out" || echo "::warning::bench/run_net.sh: a publisher failed (link down or never up); see its LINK lines above"
+          # Composed network throughput (run_compose.sh, #3424): K values of 64 B per group,
+          # two processes per engine over loopback UDP, the rate counted by the receiver on
+          # its own clock, and every point audited for wire use under strace first. libtracer
+          # sends a group as one composite datagram; Zenoh has no composite send, so it sends
+          # K messages. A point that fails its audit or its sample floor prints no RESULT
+          # row, and render_compare draws the chart only when both engines have every width.
+          # The withdrawn version measured nothing on the wire for Zenoh (#568); this harness
+          # is the one built to replace it. Same warning-not-failure form as run_net.sh.
+          timeout 900 bash cpp/bench/run_compose.sh >>"$out" || echo "::warning::bench/run_compose.sh: a composed point failed or timed out; see its COMPOSE_POINT_FAIL lines above"
           # The two-process rows in the log as well, so a run that publishes nothing (a
           # branch dispatch) still shows its net latencies: system, mode, size, p50, p99.
           awk -F'\t' '$1 == "RESULT" && $3 ~ /^net-/ {print $2, $3, $4, "p50=" $10, "p99=" $11}' "$out" || true
+          awk -F'\t' '$1 == "RESULT" && $3 == "compose-udp" {print $2, $3, "K=" $5, "values/s=" $8}
+                      $1 == "COMPOSE_LOSS" || $1 == "COMPOSE_POINT_FAIL" {print}' "$out" || true
       # The trend charts' source rules (#1769): the page opens on bench-local, the hosted
       # store is the portability envelope, and the zenoh ratio is same-pass only. Tested
       # here because this job is the one that renders the charts; it needs no build.

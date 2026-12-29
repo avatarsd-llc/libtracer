@@ -60,7 +60,11 @@ void run_sub(std::string_view proto, std::uint16_t port) {
     while (last_recv.load(std::memory_order_relaxed) == 0) std::this_thread::sleep_for(10ms);
     for (;;) {
         std::this_thread::sleep_for(200ms);
-        if (now_ns() - last_recv.load(std::memory_order_relaxed) > 3'000'000'000ULL) break;
+        // The callback may stamp a sample after this thread read the clock, so a stamp newer
+        // than `now` is a live stream, not an unsigned wrap to "quiet for ages" (as #2899
+        // fixed on the libtracer side).
+        const std::uint64_t last = last_recv.load(std::memory_order_relaxed);
+        if (now_ns() > last + 3'000'000'000ULL) break;
     }
 }
 
