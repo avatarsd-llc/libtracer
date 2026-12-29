@@ -1662,8 +1662,9 @@ judges them itself:
   row) are hard: any allocation, free or copy, or a figure not measured, is `verdict=fail`.
 - A refused row fails always. A delivery row whose proof columns (`tick_resolve`,
   `ancestor_walks`, `dropped`) are not 0 counts as refused.
-- `budget-<N>ns` is a design budget on `max`, judged where the counter has a fixed rate. No row
-  carries one yet.
+- `budget-<N>ns` is a design budget on `max`, judged where the counter has a fixed rate (on the
+  host's PMU cycles it is printed as `report`). `chain-4`, one write relayed through four
+  callback edges, carries `budget-125000ns`: the chain within one 125 µs pass at 8 kHz.
 - `-` is reported only (`verdict=report`), until the row has a history.
 
 `bench_arms` exits 1 when any row fails, and the core-ci `census-gate` job runs it. Its cycle
@@ -1700,11 +1701,11 @@ construction and prove nothing, and the table says so. The Noise set needs
 **The text buffer.** 48 KiB (49,152 B), in `main/app_main.cpp` and `host/bench_arms.cpp`. It is
 an upper bound, computed rather than guessed: every `out.put` format with each number at its
 widest (10 digits) and each name at 24 characters (the Noise set's refusal reason at its own
-length), times the rows that print it, is 45,695 B for the five sets (delivery 14,742, field
-write 8,978, plain value 9,269, spelling 6,732, Noise 5,840, end line 134). The 47 `TRB1` lines
-are 26,741 B of it at their widest; a real line is about 230 B. 48 KiB leaves 3,457 B (7.6 %)
+length), times the rows that print it, is 46,693 B for the five sets (delivery 15,740, field
+write 8,978, plain value 9,269, spelling 6,732, Noise 5,840, end line 134). The 48 `TRB1` lines
+are 27,310 B of it at their widest; a real line is about 230 B. 48 KiB leaves 2,459 B (5.3 %)
 over the bound, so no figure can truncate the text. Against the 12 KiB buffer before #3560 the
-example's `.bss` grows by 36,864 B. A set that adds rows restates this paragraph; a smaller
+example's `.bss` grows by 36,864 B; the buffer is the bench image's, not the library's. A set that adds rows restates this paragraph; a smaller
 buffer still works, and its text ends with a `[TRUNCATED: ...]` line saying the size it needed.
 
 ## What is measured
