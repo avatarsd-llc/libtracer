@@ -231,12 +231,13 @@ using link_t =
 
 // The RAM pin of a Noise link at rest (RFC-0038 §10.2; the NARROW budget is 256 B per link at
 // rest on rv32). On ESP32-C6 with the psa backend the block is one session (two 4-byte PSA key
-// ids, three u64 counters and three flag bytes: 35 B, padded to 40 at the u64's 8-byte
-// alignment), the remote static key (32 B) and the subject (33 B): 105 B, padded to 112,
-// computed and asserted at compile time (maintainer decision 2026-12-25, recorded on #3336). The
-// pin is that figure with no headroom, a tripwire: any growth fails this build and needs a ruling.
-static_assert(link_t::state_bytes() <= 112,
-              "a Noise link at rest grew past its RFC-0038 §10.2 pin of 112 B on esp32c6 psa "
+// ids, three u64 counters and three flag bytes: 35 B, its sizeof 40 at the u64's 8-byte
+// alignment), the remote static key (32 B) placed in the session's tail padding, and the subject
+// (33 B): 100 B, padded to 104 (#3412), computed and asserted at compile time (maintainer
+// decision 2026-12-25, recorded on #3336). The pin is that figure with no headroom, a tripwire:
+// any growth fails this build and needs a ruling.
+static_assert(link_t::state_bytes() <= 104,
+              "a Noise link at rest grew past its RFC-0038 §10.2 pin of 104 B on esp32c6 psa "
               "(NARROW budget: 256 B per link at rest on rv32); growth needs a ruling");
 
 /** @brief The largest frame a row sends, plus room: the UDP carrier's receive cap. */

@@ -121,7 +121,8 @@ a `static constexpr` set lets the build fold the spans into the code. They are t
 retry (the stored first message, or, while the session is unacknowledged, a first contact's
 stored third message and an empty confirmation, the interval doubling to `retry_cap`) and attempt
 deadlines, and the responder's handshake expiry (`pending_expiry`, from the first message). A
-deadline of 0 is never due, and deadlines count from the last `now` the link was given, so an application sweeps once before its first demand. A
+deadline of 0 is never due, and deadlines count from the last `now` the link was given, so an
+application sweeps once before its first demand. A
 return of 0 means nothing is armed *now*: a demand, or a peer that starts owing bytes after the
 call, can arm something sooner, so an application caps its sleep at about one deadline window
 (or wakes on its own events) rather than sleeping forever.
@@ -133,6 +134,10 @@ slot, sized to its own messages: the handshake state, the new session until it i
 verified identity, and the messages this side resends. A responder draws it only after a first
 message's MAC and counter passed, and every slot is returned when its session is promoted or its
 handshake ends, so a NARROW link holds only its rest block between handshakes (RFC-0038 §10.2).
+On an ESP32-C6 with the PSA backend that block is 104 B, and the link object's own Noise fields
+are 140 B with its revoke hook of 8 B: 252 B in all on a single-executor build
+(`tr::inline_sync_t`), whose lock is an empty type. A build with blocking locks adds the lock,
+84 B with `tr::static_sync_t`, for 332 B.
 A transport message, and a handshake payload with its credential, is decrypted in place in the
 carrier's receive buffer, and a send seals into one block of `frame + 25` bytes from
 `memory.io`, returned after the send. A credential above the compile-time receive cap
