@@ -3,10 +3,11 @@
 #
 # The delivery_bench IRAM variant (#3560): with CONFIG_TR_BENCH_LIBTRACER_IRAM=y the objects a
 # write and its delivery run through are placed in IRAM (`noflash`), so the bench prices the
-# path without flash-cache misses. Off, everything keeps its default placement.
+# path without flash-cache misses. Off, everything keeps its default placement. The archive is
+# `libtracer.a`: ESP-IDF names a component's archive after the component, here `libtracer`.
 
 [mapping:tr_bench_libtracer_iram]
-archive: liblibtracer.a
+archive: libtracer.a
 entries:
     if TR_BENCH_LIBTRACER_IRAM = y:
         graph (noflash)
