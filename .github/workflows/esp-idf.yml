@@ -326,7 +326,9 @@ jobs:
     strategy:
       fail-fast: false
       # One target at a time (#2975); targets only wait, nothing is cancelled.
-      max-parallel: 1
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 1 }}
       matrix:
         # A landing: esp32c6 + esp32s3; nightly, tag, dispatch: all four (header, #2451).
         target: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32c6", "esp32s3"]' || '["esp32c6", "esp32c3", "esp32", "esp32s3"]') }}
@@ -462,7 +464,9 @@ jobs:
     strategy:
       fail-fast: false
       # One target at a time (#2975); targets only wait, nothing is cancelled.
-      max-parallel: 1
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 1 }}
       matrix:
         # A landing: esp32c6 + esp32s3; nightly, tag, dispatch: all four (header, #2451).
         target: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32c6", "esp32s3"]' || '["esp32c6", "esp32c3", "esp32", "esp32s3"]') }}
