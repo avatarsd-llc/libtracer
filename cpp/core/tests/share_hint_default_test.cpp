@@ -14,6 +14,7 @@
  * `store/share-hint` case.
  */
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -107,10 +108,10 @@ void test_copy_build_wide() {
         g.register_vertex(*path_t::parse("/knob/bias"), role_t::STORED_VALUE);
     check(g.set_policy(fresh, {}).has_value() && g.share_hint(fresh) == share_hint_t::COPY,
           "a default policy on a fresh vertex keeps the build's COPY");
-    check(!std::bit_cast<tr::graph::vertex_t*>(fresh)->has_extension_block(),
+    check(!std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(fresh)[0]->has_extension_block(),
           "... and draws no extension block");
     (void)g.set_policy(fresh, {.share_hint = share_hint_t::COPY});
-    check(!std::bit_cast<tr::graph::vertex_t*>(fresh)->has_extension_block(),
+    check(!std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(fresh)[0]->has_extension_block(),
           "declaring the build's own default draws none either");
 }
 

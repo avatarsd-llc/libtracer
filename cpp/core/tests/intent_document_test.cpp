@@ -233,17 +233,20 @@ void test_stale_handle_install_refused() {
 void test_install_racing_a_retire() {
     std::printf("an install racing a retire and revive:\n");
     graph_t g;
-    const vertex_handle_t v = g.register_vertex(path_t("/x"), role_t::STORED_VALUE);
+    vertex_handle_t v = g.register_vertex(path_t("/x"), role_t::STORED_VALUE);
     std::atomic<bool> stop{false};
+    // The installer resolves the path on every call, so it races each registration in turn; a
+    // handle from an earlier registration would be refused outright (#3428).
     std::thread installer([&] {
-        while (!stop.load(std::memory_order_relaxed)) (void)g.set_intent_document(v, kDocAlone);
+        while (!stop.load(std::memory_order_relaxed))
+            if (const auto cur = g.find(path_t("/x").key()))
+                (void)g.set_intent_document(*cur, kDocAlone);
     });
     // Retire and revive, then retire once more and stop the installer only then: every install
-    // it makes after that last retire lands on the retired vertex, which the revive below
-    // must not inherit.
+    // it makes after that last retire is refused, and the revive below must inherit nothing.
     for (int i = 0; i < 2000; ++i) {
         (void)g.retire(v);
-        (void)g.register_vertex(path_t("/x"), role_t::STORED_VALUE);
+        v = g.register_vertex(path_t("/x"), role_t::STORED_VALUE);
     }
     (void)g.retire(v);
     for (int i = 0; i < 1000; ++i) std::this_thread::yield();

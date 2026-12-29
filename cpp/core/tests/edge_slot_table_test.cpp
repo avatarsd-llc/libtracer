@@ -23,6 +23,7 @@
  *      included, and none for an edge already cleared whose dead entry was still published.
  */
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -119,7 +120,7 @@ int stored_byte(graph_t& g, const char* p) {
 
 /** @brief How many entries the vertex behind @p h has PUBLISHED for the fan-out to walk. */
 std::size_t published(vertex_handle_t h) {
-    return std::bit_cast<tr::graph::vertex_t*>(h)->published_edges();
+    return std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(h)[0]->published_edges();
 }
 
 /** @brief (1) The census: no slot table, and the hot entry is unchanged (#2737). */
@@ -259,7 +260,7 @@ void test_retire_gives_each_hold_back_once() {
           "... its entry lingers, its hold is back");
 
     // Slot 1 suspended: still an edge, still holding its link.
-    tr::graph::vertex_t& raw = *std::bit_cast<tr::graph::vertex_t*>(v);
+    tr::graph::vertex_t& raw = *std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(v)[0];
     check(raw.set_edge_suspended(1, true) == tr::graph::vertex_t::edge_suspend_t::CHANGED,
           "slot 1 is suspended");
 

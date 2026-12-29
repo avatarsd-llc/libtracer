@@ -28,6 +28,7 @@
  * only ever bounded BELOW, and the zero claims are made about arms that retain nothing.
  */
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstddef>
@@ -138,7 +139,9 @@ template <class Op>
 
 /** @brief The vertex behind a handle — the tests below reach the per-vertex verbs the graph
  *         wraps, on the `qos_policy_test` precedent. */
-[[nodiscard]] vertex_t* vx(const vertex_handle_t& v) { return std::bit_cast<vertex_t*>(v); }
+[[nodiscard]] vertex_t* vx(const vertex_handle_t& v) {
+    return std::bit_cast<std::array<vertex_t*, 2>>(v)[0];
+}
 
 /** @brief A TLV-shaped value, built from a byte string (what an app field stores verbatim). */
 [[nodiscard]] std::vector<std::byte> tlv(std::string_view s) {
