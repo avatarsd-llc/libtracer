@@ -9,7 +9,7 @@
  * program variable, a const ROM table, or any externally-owned buffer, and
  * libtracer routes those bytes — no copy, no CRC imposed. The caller guarantees
  * the bytes stay valid while any view holds them. A view of borrowed bytes is LENT
- * (`view_t::lent`): it is delivered by reference and never stored by reference (#3563).
+ * (`%view_t::lent`): it is delivered by reference and never stored by reference (#3563).
  *
  * The single-argument helpers draw the control block from the default value source
  * (`mem::value_source()`) and return it there, never to the process heap: the host root's value
@@ -200,7 +200,7 @@ namespace tr::view {
  * count never reaches zero and nothing is ever destroyed or released through a source. Its
  * views report @ref view_t::lent, so a vertex that retains nothing delivers them by reference
  * (zero draws, zero copies: the callback sees the caller's own address) and a retaining store
- * copies them once into a block of its own (`value_t::make_stored`), so nothing a slot or a
+ * copies them once into a block of its own (`%value_t::make_stored`), so nothing a slot or a
  * ring holds outlives the descriptor.
  *
  * The caller's contract: no view of it is held when it ends. A checked (`!NDEBUG`) build checks

@@ -579,11 +579,12 @@ class mem_carrier_t final : public tr::net::transport_t {
         source_ = source;
         rx_.deliver(tr::view::view_t::over(std::move(seg)));
     }
-    /** @brief Deliver @p bytes as they are, with no copy (the link may decrypt them in place):
-     *         lent to the link, so nothing it hands up is retained past the call. */
+    /** @brief Deliver @p bytes as they are, with no copy and no draw (the link may decrypt them
+     *         in place): lent to the link for the call, so nothing it hands up is retained. */
     void inject_in_place(std::span<std::byte> bytes, std::uint64_t source) {
         source_ = source;
-        rx_.deliver(tr::view::view_t::over(tr::view::borrow(bytes)));
+        tr::view::lent_segment_t lent(bytes);
+        rx_.deliver(lent.view());
     }
 
    private:

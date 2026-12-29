@@ -422,7 +422,7 @@ class null_source_t final : public block_source_t {
 [[noreturn]] void exhausted_at_init(const block_source_t& src, const char* what) noexcept;
 
 /**
- * @brief Stop the node because a caller-embedded lent segment (`view::lent_segment_t`) ended
+ * @brief Stop the node because a caller-embedded lent segment (`view::%lent_segment_t`) ended
  *        while @p refs references other than its own were still held: a view outlived the
  *        bytes it was lent (#3563). Reported through the build's fault sink, then aborts.
  *        Reached only from a checked (`!NDEBUG`) build.
