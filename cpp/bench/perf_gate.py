@@ -414,9 +414,8 @@ def missing_point(k: str) -> str:
 # is deterministic, not timed — so unlike latency they need neither best-of-N nor
 # interleaving, and they ratchet tightly: a few bytes per vertex is real on the
 # constrained target's ~16 KB budget. Same-runner correctness comes from probing BOTH
-# binaries in the same pass — `--baseline-bench-fwd` (paired mode) or `--bench-fwd`
-# with `--update-baseline` (legacy); keys are `mem:`-namespaced so they never collide
-# with the latency points.
+# binaries in the same pass (`--baseline-bench-fwd` beside `--bench-fwd`); keys are
+# `mem:`-namespaced so they never collide with the latency points.
 #
 # Two independent quantities ride on the same probe rows and BOTH ratchet (#571):
 #
@@ -1596,14 +1595,8 @@ def mem_gate(cur: dict, base: dict | None) -> list[str]:
             # Block COUNT ratchets exactly — no tolerance, no tick guard. It is a
             # count of operator-new calls, identical on every host, so any increase
             # is the code allocating more per vertex. Guarded on presence so a
-            # baseline recorded before this key existed degrades to bytes-only
-            # gating rather than crashing (a LOCAL perf_baseline.json fallback
-            # carries no `allocs` if it predates the key, and an exact ratchet is
-            # only honest against a same-runner baseline binary, which is what CI
-            # supplies). "Checked-in" it is not, and never was: the file is
-            # gitignored (cpp/bench/.gitignore), tracked by nothing, and no workflow
-            # reads it — CI always passes `--baseline-bench`. See the LEGACY
-            # paragraph in this module's docstring (#1495).
+            # baseline binary that predates the key degrades to bytes-only gating
+            # rather than crashing.
             if "allocs" in b:
                 if v["allocs"] > b["allocs"]:
                     fails.append(f"{k} allocation pullback: {v['allocs']} heap blocks per "
