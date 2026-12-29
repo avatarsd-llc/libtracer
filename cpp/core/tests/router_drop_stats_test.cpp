@@ -243,9 +243,10 @@ std::vector<std::byte> b_subscriber(const std::vector<std::byte>& target) {
     return out;
 }
 
-/** @brief A rope over @p bytes split into @p links links. */
-tr::view::rope_t as_rope(std::span<const std::byte> bytes, std::size_t links) {
-    tr::view::rope_t r;
+/** @brief A rope over @p bytes split into @p links links, its chain on @p src when given. */
+tr::view::rope_t as_rope(std::span<const std::byte> bytes, std::size_t links,
+                         tr::mem::block_source_t* src = nullptr) {
+    tr::view::rope_t r = src != nullptr ? tr::view::rope_t(*src) : tr::view::rope_t{};
     if (bytes.empty() || links == 0) return r;
     const std::size_t step = (bytes.size() + links - 1) / links;
     for (std::size_t off = 0; off < bytes.size(); off += step) {
@@ -541,6 +542,91 @@ void test_delivery_draws_nothing_from_the_source() {
           "counting nothing for the delivery that succeeded");
 }
 
+// --- terminus: rope growth on the receiving link's source -------------------------------
+
+/** @brief The bytes stored at @p v (empty when it holds no value). */
+std::vector<std::byte> stored(graph_t& g, vertex_handle_t v) {
+    std::vector<std::byte> out;
+    const auto r = g.read(v);
+    if (!r || !*r) return out;
+    for (const tr::view::view_t& l : (*r)->links()) {
+        const std::span<const std::byte> b = l.bytes();
+        out.insert(out.end(), b.begin(), b.end());
+    }
+    return out;
+}
+
+/**
+ * @brief Terminus rope growth refuses instead of aborting, and the receiving link pays for it.
+ *
+ * A request split across more links than a rope holds inline needs chains for the lazy decode
+ * the terminus walks: the walk's copy of the request, its body, each child. Those chains are
+ * drawn from the receiving link's source. When that source is exhausted, the request is
+ * dropped as one counted `assemble_dropped` and answered from the stack, and the link keeps
+ * serving: the next request lands.
+ */
+void test_terminus_rope_growth_refused() {
+    std::printf("terminus rope growth refuses, and draws from the receiving link's source:\n");
+    graph_t g;
+    const vertex_handle_t sink = g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
+    arming_source_t rx;
+    fwd_router_t router(g, {.rx = &rx});
+    rec_link_t up(/*ropes=*/true);
+    (void)router.attach_link("rope", up);
+    const auto write = [](std::uint32_t v) {
+        return b_fwd(fwd_op_t::WRITE, b_path({"sink"}), b_path({"origin"}), {}, b_value_u32(v));
+    };
+
+    // Receiver pays. The same request split two ways: two links fit a rope's inline chain and
+    // need no chain anywhere in the walk; six do not, and their chains must come from the
+    // receiving link's source rather than a process-wide one.
+    const router_stats_t start = router.drop_stats();
+    int from = rx.draws();
+    up.inject(as_rope(write(0x1111u), 2));
+    const int two = rx.draws() - from;
+    from = rx.draws();
+    up.inject(as_rope(write(0x2222u), 6));
+    const int six = rx.draws() - from;
+    check(stored(g, sink) == b_value_u32(0x2222u), "control: the six-link request lands");
+    check(six > two, "and its chains are drawn from the receiving link's source");
+    check(only_moved(start, router.drop_stats(), &router_stats_t::assemble_dropped, 0),
+          "counting nothing");
+
+    // The same six-link request with that source exhausted: refused, counted, answered.
+    const router_stats_t before = router.drop_stats();
+    const int refused = rx.refusals();
+    std::size_t replies = up.sent.size();
+    rx.arm();
+    up.inject(as_rope(write(0x3333u), 6));
+    rx.disarm();
+    const router_stats_t mid = router.drop_stats();
+    check(rx.refusals() > refused, "instrument: the receiving link's source was asked and refused");
+    check(stored(g, sink) == b_value_u32(0x2222u), "the refused request is not applied");
+    check(only_moved(before, mid, &router_stats_t::assemble_dropped, 1),
+          "exactly one assemble_dropped, and no other counter");
+    check(up.sent.size() == replies + 1, "the requester is answered from the stack");
+
+    // A frame whose own chain already sits on the receiving link's source, as a link that
+    // reassembles on its own budget delivers it: copying it for the walk grows that chain
+    // there, and the refusal is the same counted drop.
+    tr::view::rope_t on_link = as_rope(write(0x4444u), 6, &rx);
+    replies = up.sent.size();
+    rx.arm();
+    up.inject(std::move(on_link));
+    rx.disarm();
+    const router_stats_t late = router.drop_stats();
+    check(stored(g, sink) == b_value_u32(0x2222u), "a frame on the link's own source is refused");
+    check(only_moved(mid, late, &router_stats_t::assemble_dropped, 1),
+          "counted as one assemble_dropped");
+    check(up.sent.size() == replies + 1, "and answered from the stack");
+
+    // The link is still up and serving.
+    up.inject(as_rope(write(0x5555u), 6));
+    check(stored(g, sink) == b_value_u32(0x5555u), "the link still serves: the next request lands");
+    check(only_moved(late, router.drop_stats(), &router_stats_t::assemble_dropped, 0),
+          "and counts nothing");
+}
+
 }  // namespace
 
 int main() {
@@ -562,6 +648,8 @@ int main() {
     test_malformed_frames_land_in_one_bucket();
     std::printf("\n");
     test_delivery_draws_nothing_from_the_source();
+    std::printf("\n");
+    test_terminus_rope_growth_refused();
     std::printf("\n");
 
     return tr::testing::summary("router_drop_stats");
