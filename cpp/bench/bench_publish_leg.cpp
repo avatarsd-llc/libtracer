@@ -88,13 +88,10 @@
 #include <optional>
 #include <span>
 #include <utility>
-#include <vector>
 
 #include "bench_common.hpp"
-#include "libtracer/core/rope.hpp"
-#include "libtracer/core/security_acl.hpp"
-#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
+#include "tr_bench_arms/delivery_scene.hpp"
 
 namespace {
 
@@ -109,22 +106,13 @@ using tr::graph::vertex_handle_t;
 using tr::view::view_t;
 
 /** @brief Payload bytes, matching the reference point every other bench reports at. */
-constexpr std::size_t kSize = 64;
+constexpr std::size_t kSize = tr::bench::delivery::kPayload;
 
 /** @brief Operations in the bulk-timed throughput window. */
 constexpr std::size_t kBulkOps = 400'000;
 
 /** @brief How long each arm's latency window runs, in nanoseconds. */
 constexpr std::uint64_t kLatencyWindowNs = 300'000'000;
-
-/** @brief A VALUE TLV carrying @p payload bytes — the same shape `bench_libtracer` writes. */
-[[nodiscard]] std::vector<std::byte> value_tlv(std::size_t payload) {
-    std::vector<std::byte> p(payload, std::byte{0xAB});
-    tr::wire::tlv_t t{};
-    t.type = tr::wire::type_t::VALUE;
-    t.payload = p;
-    return tr::wire::encode(t);
-}
 
 /** @brief Per-op owned heap view — the allocating publish path, as `inproc` runs it. */
 [[nodiscard]] view_t owned_view(std::span<const std::byte> bytes) {
@@ -143,11 +131,6 @@ enum class verb_t { ASSIGN, WRITE, TARGET, TARGET_ACL };
     return kNames[static_cast<int>(v)];
 }
 
-/** @brief A view owning a copy of @p b — the value an owner write hands the graph. */
-[[nodiscard]] view_t owned_bytes(const tr::mem::bytes_t& b) {
-    return owned_view(std::span<const std::byte>(b.data(), b.size()));
-}
-
 /** @brief Subject lookups the gate made — proof the ACL-on arm ran the judge. One thread. */
 std::uint64_t g_lookups = 0;
 
@@ -155,9 +138,7 @@ std::uint64_t g_lookups = 0;
 std::expected<void, tr::wire::err_t> caller_is_subject(void*, std::string_view caller,
                                                        tr::mem::bytes_t& out, std::uint64_t&) {
     ++g_lookups;
-    if (!out.append(reinterpret_cast<const std::byte*>(caller.data()), caller.size()))
-        return std::unexpected(tr::wire::err_t::ACCESS_DENIED);
-    return {};
+    return tr::bench::session::caller_bytes(caller, out);
 }
 
 /**
@@ -172,30 +153,10 @@ std::expected<void, tr::wire::err_t> caller_is_subject(void*, std::string_view c
  * @return Whether the edge was admitted.
  */
 bool wire_target_edge(graph_t& g, vertex_handle_t src, bool acl) {
-    using tr::graph::acl_right_t;
-    tr::mem::bytes_t aces_tlv(tr::mem::heap_source());
-    const tr::graph::ace_t ace{.type = tr::graph::ace_type_t::ALLOW,
-                               .flags = tr::graph::kAceInherit,
-                               .subject = tr::graph::subject_of("peer"),
-                               .access_mask = static_cast<std::uint32_t>(acl_right_t::READ) |
-                                              static_cast<std::uint32_t>(acl_right_t::WRITE),
-                               .expires_ns = 0};
-    if (!tr::graph::encode_acl(std::span<const tr::graph::ace_t>(&ace, 1), aces_tlv)) return false;
     (void)g.register_vertex(*path_t::parse("/bench"), role_t::STORED_VALUE);  // holds the :acl
-    if (!g.write(*path_t::parse("/bench:acl"), owned_bytes(aces_tlv))) return false;
+    if (!tr::bench::delivery::grant_peer(g, owned_view)) return false;
     if (acl) g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {&caller_is_subject, nullptr});
-
-    tr::mem::bytes_t segs(tr::mem::heap_source());
-    tr::mem::bytes_t path_tlv(tr::mem::heap_source());
-    tr::mem::bytes_t sub(tr::mem::heap_source());
-    const bool built =
-        tr::wire::emit_path_segment(segs, "bench") && tr::wire::emit_path_segment(segs, "sink") &&
-        tr::wire::emit_tlv(path_tlv, tr::wire::type_t::PATH, {}, tr::mem::as_span(segs)) &&
-        tr::wire::emit_tlv(sub, tr::wire::type_t::SUBSCRIBER, {.pl = true},
-                           tr::mem::as_span(path_tlv));
-    if (!built) return false;
-    const auto field = *path_t::parse("/bench/publish:subscribers[]");
-    return g.write(src, field.field(), owned_bytes(sub), "peer").has_value();
+    return tr::bench::delivery::target_edge(g, src, "sink", owned_view);
 }
 
 /**
@@ -228,11 +189,13 @@ void run(verb_t verb, std::size_t subs) {
     auto cb = [&](const tr::graph::value_t&) { received.fetch_add(1, std::memory_order_relaxed); };
     if (subs != 0 && !to_target) (void)g.subscribe(path, cb);
 
-    const std::vector<std::byte> tlv = value_tlv(kSize);
+    tr::mem::bytes_t tlv(tr::mem::heap_source());
+    if (!tr::bench::delivery::value_tlv(tlv)) return;
     std::atomic<std::uint64_t> ok{0};
     const auto op = [&] {
-        const bool good = verb == verb_t::ASSIGN ? g.assign(v, owned_view(tlv)).has_value()
-                                                 : g.write(v, owned_view(tlv)).has_value();
+        const bool good = verb == verb_t::ASSIGN
+                              ? g.assign(v, owned_view(tr::mem::as_span(tlv))).has_value()
+                              : g.write(v, owned_view(tr::mem::as_span(tlv))).has_value();
         if (good) ok.fetch_add(1, std::memory_order_relaxed);
     };
 

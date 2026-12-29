@@ -62,13 +62,9 @@
 #include <string_view>
 #include <vector>
 
-#include "esp_cpu.h"
-#include "esp_idf_version.h"
-#include "esp_rom_sys.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
+#include "sampler.hpp"
 #include "sdkconfig.h"
-#include "tr_bench_table.hpp"
+#include "table.hpp"
 
 #if CONFIG_LIBTRACER_NOISE_CRYPTO_PSA
 #include "esp_netif.h"
@@ -91,19 +87,8 @@ constexpr std::size_t kHandshakes = 20;
 /** @brief Rounds; each figure is the best of them (contamination is one-sided). */
 constexpr int kRounds = 5;
 
-/** @brief The cycle counter. Read in this file only. */
-[[gnu::always_inline]] inline std::uint32_t cycles() { return esp_cpu_get_cycle_count(); }
-
-/** @brief Cycles two back-to-back counter reads cost (the minimum of many). */
-std::uint32_t measure_bracket() {
-    std::uint32_t best = UINT32_MAX;
-    for (int i = 0; i < 1000; ++i) {
-        const std::uint32_t t0 = cycles();
-        const std::uint32_t t1 = cycles();
-        best = std::min(best, t1 - t0);
-    }
-    return best;
-}
+/** @brief The shim's counter (target.hpp). */
+[[gnu::always_inline]] inline std::uint32_t cycles() { return tr::bench::target::read(); }
 
 /** @brief One row's shape. */
 struct row_t {
@@ -122,16 +107,16 @@ constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 struct cell_t {
     bool ran = false;
     std::uint32_t p50 = 0, p99 = 0;
+    std::uint32_t max_best = 0, max_all = 0; /**< @brief Lowest and worst of the rounds' max. */
     std::size_t wire_bytes = 0;
 };
 
 #if CONFIG_LIBTRACER_NOISE_CRYPTO_PSA
 
-/** @brief Sort @p lat and fold its p50 and p99 into @p c. */
+/** @brief Fold @p lat's p50, p99 and max into @p c. */
 void percentiles(std::vector<std::uint32_t>& lat, cell_t& c) {
-    std::sort(lat.begin(), lat.end());
-    c.p50 = lat[lat.size() / 2];
-    c.p99 = lat[std::min(lat.size() - 1, lat.size() * 99 / 100)];
+    const tr::bench::spread_t sp = tr::bench::spread_of(lat);
+    c.p50 = sp.p50, c.p99 = sp.p99, c.max_best = sp.max, c.max_all = sp.max;
     c.ran = true;
 }
 
@@ -140,6 +125,8 @@ void keep_best(cell_t& best, bool& refused, const cell_t& c) {
     refused = refused || !c.ran;
     best.p50 = best.ran ? std::min(best.p50, c.p50) : c.p50;
     best.p99 = best.ran ? std::min(best.p99, c.p99) : c.p99;
+    best.max_best = best.ran ? std::min(best.max_best, c.max_best) : c.max_best;
+    best.max_all = std::max(best.max_all, c.max_all);
     best.wire_bytes = std::max(best.wire_bytes, c.wire_bytes);
     best.ran = best.ran || c.ran;
 }
@@ -444,7 +431,7 @@ ram_t run_ram_row(bool ik) {
 }  // namespace
 
 void tr::bench::noise_arms(table_t& out) {
-    const std::uint32_t mhz = esp_rom_get_cpu_ticks_per_us();
+    const std::uint32_t mhz = target::ticks_per_us();
     const std::uint32_t bracket = measure_bracket();
     const auto ns = [mhz](std::uint64_t cyc) { return static_cast<unsigned>(cyc * 1000 / mhz); };
     const auto us = [mhz](std::uint64_t cyc) { return static_cast<unsigned>(cyc / mhz); };
@@ -475,11 +462,11 @@ void tr::bench::noise_arms(table_t& out) {
         for (int r = 0; r < kRounds; ++r) {
             for (std::size_t j = 0; j < kRowCount; ++j) {
                 keep_best(best[j], refused[j], run_frame_row(kRows[j], lat, bracket));
-                vTaskDelay(1);  // let the idle task run between rows
+                target::yield();  // let the idle task run between rows
             }
             for (int ik = 0; ik < 2; ++ik) {
                 keep_best(hs_best[ik], hs_refused[ik], run_handshake_row(lat, bracket, ik != 0));
-                vTaskDelay(1);
+                target::yield();
             }
         }
         for (int ik = 0; ik < 2; ++ik) ram[ik] = run_ram_row(ik != 0);
@@ -504,9 +491,9 @@ void tr::bench::noise_arms(table_t& out) {
         "\n## Noise over UDP (#2064, #3336): per-frame cost, XXpsk3 and IKpsk2 handshakes and "
         "RAM on ESP32-C6\n\n");
     out.put(
-        "cpu %u MHz, ESP-IDF %s, crypto PSA, %d rounds x %u timed frames per row (best of "
+        "cpu %u MHz, %s, crypto PSA, %d rounds x %u timed frames per row (best of "
         "rounds), cycle-counter bracket %" PRIu32 " cycles (subtracted)\n\n",
-        static_cast<unsigned>(mhz), esp_get_idf_version(), kRounds, static_cast<unsigned>(kIters),
+        static_cast<unsigned>(mhz), target::platform(), kRounds, static_cast<unsigned>(kIters),
         bracket);
     out.put("| row | payload B | wire B | p50 cyc | p99 cyc | p50 ns | p99 ns |\n");
     out.put("|---|--:|--:|--:|--:|--:|--:|\n");
@@ -544,4 +531,17 @@ void tr::bench::noise_arms(table_t& out) {
                 static_cast<unsigned>(ram[k].dial_peak), static_cast<unsigned>(ram[k].listen_rest),
                 static_cast<unsigned>(ram[k].listen_peak));
     }
+    out.put("\n");
+    const auto line = [&out](const char* row, bool no, const cell_t& c) {
+        result_t r;
+        r.set = "noise";
+        r.row = row;
+        r.refused = no || !c.ran;
+        r.best.ran = c.ran;
+        r.best.p50 = c.p50, r.best.p99 = c.p99, r.best.max_best = c.max_best;
+        r.best.max_all = c.max_all;
+        put_result(out, r);
+    };
+    for (std::size_t j = 0; j < kRowCount; ++j) line(kRows[j].name, refused[j], best[j]);
+    for (int k = 0; k < 2; ++k) line(kHandshakeRows[k], hs_refused[k], hs_best[k]);
 }

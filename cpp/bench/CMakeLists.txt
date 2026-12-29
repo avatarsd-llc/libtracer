@@ -360,6 +360,27 @@ add_executable(bench_field_write bench_field_write.cpp)
 target_link_libraries(bench_field_write PRIVATE libtracer)
 target_compile_options(bench_field_write PRIVATE -Wall -Wextra)
 
+# #3560 — the shared arm sets (tr_bench_arms/, the same sources the ESP32-C6 image runs) through
+# the host shim: the TRB1 result lines and their deterministic limits. Exits 1 on a failed limit.
+execute_process(
+    COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --short=12 HEAD
+    OUTPUT_VARIABLE tr_bench_rev
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+if(tr_bench_rev STREQUAL "")
+    set(tr_bench_rev "unknown")
+endif()
+add_executable(bench_arms
+    tr_bench_arms/host/bench_arms.cpp tr_bench_arms/sets.cpp tr_bench_arms/delivery_arms.cpp
+    tr_bench_arms/spelling_arms.cpp tr_bench_arms/field_write_arms.cpp
+    tr_bench_arms/plain_value_arms.cpp)
+target_include_directories(bench_arms PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tr_bench_arms
+    ${CMAKE_CURRENT_SOURCE_DIR}/tr_bench_arms/host)
+target_compile_definitions(bench_arms PRIVATE LIBTRACER_BENCH_REV="${tr_bench_rev}")
+target_link_libraries(bench_arms PRIVATE libtracer)
+target_compile_options(bench_arms PRIVATE -Wall -Wextra)
+
 # What target_binding_t buys the LOCAL target edge (#830, shipped in #1174): the depth A/B
 # between `deref_vertex_slot` and the `find_ptr` fallback, its A/A null, and the
 # target_canonical_resolves() ablation — all in ONE binary, because both arms are the same

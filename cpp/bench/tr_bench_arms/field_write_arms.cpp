@@ -1,15 +1,16 @@
 /**
  * @file
- * @brief The acknowledged field-write arms (#3284): what one `WRITE /dev/ctl :settings.app.kp`
- *        costs the node, request in and acknowledgement out, at several payload sizes.
+ * @brief The acknowledged field-write arms (#3284) on every target: what one `WRITE /dev/ctl
+ * :settings.app.kp` costs the node, request in and acknowledgement out, at several payload sizes.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * The on-target twin of the `field` arm of `cpp/bench/bench_field_write.cpp`, with the same
- * request. The node is a `graph_t` behind a `fwd_router_t` with one link attached, as in the
- * remote-write arms (bench_spelling_arms.cpp): the link hands each request up whole through
- * its own delivery slot, so the router takes the contiguous terminus (`wire::decode_into`,
+ * The `field` and `field-read` arms of `cpp/bench/bench_field_write.cpp`, timed per request on
+ * the shim's counter (target.hpp, #3560); the node, the request and the checks are both
+ * harnesses' session_scene.hpp. The node is a `graph_t` behind a `fwd_router_t` with one link
+ * attached, as in the remote-write arms (spelling_arms.cpp): the link hands each request up whole
+ * through its own delivery slot, so the router takes the contiguous terminus (`wire::decode_into`,
  * then `op_resolver_t::resolve`), and it swallows the acknowledgement the router sends back.
  * No socket and no framing are timed.
  *
@@ -40,8 +41,8 @@
  * carved, and starving the sections after this one. Its census, the 16 KiB section's peak, is
  * printed too.
  *
- * The cycle counter is read in this file only; the library reads no clock. The node (graph,
- * router, link) is in static storage, off the caller's stack (tr_bench_delivery.h).
+ * The counter is the shim's; the library reads no clock. The node (graph, router, link) is in
+ * static storage, off the caller's stack.
  */
 
 #include <algorithm>
@@ -49,32 +50,27 @@
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstring>
 #include <memory>
 #include <new>
 #include <span>
-#include <string_view>
 #include <utility>
 #include <vector>
 
-#include "esp_cpu.h"
-#include "esp_rom_sys.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "libtracer/core/frame.hpp"
-#include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/mem_arena.hpp"
 #include "libtracer/core/mem_source_backend.hpp"
-#include "libtracer/core/tlv_emit.hpp"
-#include "libtracer/tracer.hpp"
-#include "tr_bench_table.hpp"
+#include "sampler.hpp"
+#include "session_scene.hpp"
+#include "table.hpp"
 
 namespace {
 
+using tr::bench::session::bytes_t;
+using tr::bench::session::kField;
+using tr::bench::session::kTarget;
+using tr::bench::session::request_t;
+using tr::bench::session::session_link_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
-using bytes_t = tr::mem::bytes_t;
 
 /** @brief Timed writes per row per round. */
 constexpr std::size_t kIters = 2000;
@@ -82,74 +78,6 @@ constexpr std::size_t kIters = 2000;
 constexpr std::size_t kWarm = 200;
 /** @brief Rounds; each figure is the best of them (contamination is one-sided). */
 constexpr int kRounds = 5;
-
-/** @brief The session's link name. */
-constexpr std::string_view kSession = "session";
-/** @brief The target vertex and its field, as the host driver names them. */
-constexpr std::string_view kTarget = "/dev/ctl";
-constexpr std::string_view kField = "/dev/ctl:settings.app.kp";
-
-/** @brief The cycle counter. Read in this file only. */
-[[gnu::always_inline]] inline std::uint32_t cycles() { return esp_cpu_get_cycle_count(); }
-
-/** @brief Cycles two back-to-back counter reads cost (the minimum of many). */
-std::uint32_t measure_bracket() {
-    std::uint32_t best = UINT32_MAX;
-    for (int i = 0; i < 1000; ++i) {
-        const std::uint32_t t0 = cycles();
-        const std::uint32_t t1 = cycles();
-        best = std::min(best, t1 - t0);
-    }
-    return best;
-}
-
-/** @brief A view owning a copy of @p b. */
-tr::view::view_t own(std::span<const std::byte> b) {
-    tr::view::segment_ptr_t seg = tr::view::heap_alloc(b.size());
-    if (!seg) return {};
-    std::memcpy(seg->bytes.data(), b.data(), b.size());
-    return tr::view::view_t::over(std::move(seg));
-}
-
-/**
- * @brief A session's link: a request goes up through the transport's own delivery slot, as the
- *        WebSocket server hands up a whole message; the replies the router sends back are
- *        counted, and the last one is kept only when asked.
- *
- * A reply counts as a RESULT when it is exactly as long as the RESULT the row verified before
- * its timed writes (@ref result_bytes), as in the remote-write arms: every write of a row is the
- * same frame, and an ERROR reply carries a STATUS a RESULT does not. A length compare keeps a
- * parse out of the timed span.
- */
-struct session_link_t final : tr::net::transport_t {
-    std::uint32_t sends = 0;
-    std::uint32_t results = 0;
-    std::size_t result_bytes = 0;
-    bool keep = false;
-    bytes_t last{tr::mem::heap_source()};
-
-    void send(std::span<const std::byte> frame) override {
-        ++sends;
-        results += frame.size() == result_bytes ? 1 : 0;
-        if (!keep) return;
-        last.clear();
-        (void)last.append(frame.data(), frame.size());
-    }
-    void send(std::span<const std::span<const std::byte>> iov) override {
-        ++sends;
-        std::size_t n = 0;
-        for (const auto part : iov) n += part.size();
-        results += n == result_bytes ? 1 : 0;
-        if (!keep) return;
-        last.clear();
-        for (const auto part : iov) (void)last.append(part.data(), part.size());
-    }
-    /** @brief Hand one whole request up. */
-    bool arrive(std::span<const std::byte> request) {
-        return rx_.deliver_rope(
-            tr::view::rope_t{tr::view::view_t::over(tr::view::borrow_const(request))});
-    }
-};
 
 /** @brief The node one row runs against: graph, router, and the session's link, the graph on
  *         @p src and the router on @p planes. */
@@ -204,77 +132,6 @@ class node_holder_t {
     node_t& n_;
 };
 
-/** @brief A VALUE TLV of @p n bytes, every one @p fill. */
-bool value_of(bytes_t& out, std::size_t n, std::uint8_t fill) {
-    bytes_t payload(tr::mem::heap_source());
-    if (!payload.resize_for_overwrite(n)) return false;
-    std::memset(payload.data(), fill, n);
-    return tr::wire::emit_tlv(out, tr::wire::type_t::VALUE, {}, tr::mem::as_span(payload));
-}
-
-/**
- * @brief `FWD{ op=WRITE, dst=/dev/ctl, FIELD settings.app.kp, src=client/q1, VALUE }`, the
- *        payload @p n bytes of 0xAB: the host driver's `field` request, children in its order.
- *        With @p read, `FWD{ op=READ, dst=/dev/ctl, FIELD settings.app.kp, src=client/q1 }`.
- */
-bool field_write_request(bytes_t& out, std::size_t n, bool read = false) {
-    bytes_t dst(tr::mem::heap_source()), names(tr::mem::heap_source()), src(tr::mem::heap_source()),
-        body(tr::mem::heap_source());
-    const std::byte op{
-        static_cast<std::uint8_t>(read ? tr::graph::fwd_op_t::READ : tr::graph::fwd_op_t::WRITE)};
-    return tr::wire::emit_path_segment(dst, "dev") && tr::wire::emit_path_segment(dst, "ctl") &&
-           tr::wire::emit_name(names, "settings") && tr::wire::emit_name(names, "app") &&
-           tr::wire::emit_name(names, "kp") && tr::wire::emit_path_segment(src, "client") &&
-           tr::wire::emit_path_segment(src, "q1") &&
-           tr::wire::emit_tlv(body, tr::wire::type_t::VALUE, {},
-                              std::span<const std::byte>(&op, 1)) &&
-           tr::wire::emit_tlv(body, tr::wire::type_t::PATH, {}, tr::mem::as_span(dst)) &&
-           tr::wire::emit_tlv(body, tr::wire::type_t::FIELD, {.pl = true},
-                              tr::mem::as_span(names)) &&
-           tr::wire::emit_tlv(body, tr::wire::type_t::PATH, {}, tr::mem::as_span(src)) &&
-           (read || value_of(body, n, 0xAB)) &&
-           tr::wire::emit_tlv(out, tr::wire::type_t::FWD, {.pl = true}, tr::mem::as_span(body));
-}
-
-/** @brief A reply's kind and, for an ERROR, its registered status code. */
-struct reply_read_t {
-    int kind = -1;          /**< @brief The `kind` byte; -1 when the reply did not parse. */
-    std::uint16_t code = 0; /**< @brief `STATUS{ERROR{code}}`'s code; 0 for a RESULT. */
-};
-
-/** @brief Read @p reply as a REPLY (RFC-0004 §B: op, dst, src, kind, then STATUS{ERROR{code}}). */
-reply_read_t read_reply(std::span<const std::byte> reply) {
-    reply_read_t out;
-    const auto root = tr::wire::tlv_node_t::over(reply, tr::mem::heap_source());
-    if (!root) return out;
-    std::size_t i = 0;
-    for (const tr::wire::tlv_node_t k : root->children()) {
-        const auto p = k.payload();
-        if (i == 3 && !p.empty()) out.kind = std::to_integer<std::uint8_t>(p[0]);
-        if (i++ != 4) continue;
-        for (const tr::wire::tlv_node_t err : k.children())
-            for (const tr::wire::tlv_node_t code : err.children())
-                if (code.payload().size() == 2)
-                    out.code = static_cast<std::uint16_t>(
-                        std::to_integer<std::uint16_t>(code.payload()[0]) |
-                        std::to_integer<std::uint16_t>(code.payload()[1]) << 8);
-    }
-    return out;
-}
-
-/** @brief Set when a read of `kp` was refused for want of memory (BACKPRESSURE). */
-bool g_readback_refused = false;
-
-/** @brief True when `kp` holds at least @p n bytes and its last byte is @p fill. */
-bool kp_holds(const graph_t& g, std::size_t n, std::uint8_t fill) {
-    const auto held = g.read(path_t(kField));
-    g_readback_refused =
-        g_readback_refused || (!held && held.error() == tr::graph::status_t::BACKPRESSURE);
-    if (!held) return false;
-    const tr::view::view_t flat = held->get()->flatten();
-    return flat.bytes().size() >= n && flat.bytes().back() == std::byte{fill};
-}
-
 /** @brief One row's shape. */
 struct row_t {
     const char* name;
@@ -300,7 +157,7 @@ constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 /** @brief One row's figures for one round, in cycles, and its request's size. */
 struct cell_t {
     bool ran = false;
-    std::uint32_t p50 = 0, p99 = 0;
+    tr::bench::spread_t spread;
     std::size_t request_bytes = 0;
     /** @brief The status of the one ERROR that answered the checked write; 0 when none did. */
     std::uint16_t error_code = 0;
@@ -316,7 +173,10 @@ struct cell_t {
  *         timed writes (or reads). @p c is filled as the row's locals are torn down too. */
 void run_row(const row_t& row, std::vector<std::uint32_t>& lat, std::uint32_t bracket, cell_t& c) {
     c = cell_t{};
-    g_readback_refused = false;
+    bool readback_refused = false;
+    const auto kp_holds = [&](const graph_t& g, std::size_t n, std::uint8_t fill) {
+        return tr::bench::session::holds(g, kField, n, fill, &readback_refused);
+    };
     const std::unique_ptr<own_source_t> own_src(row.own ? new (std::nothrow) own_source_t
                                                         : nullptr);
     if (row.own && !own_src) {
@@ -329,47 +189,42 @@ void run_row(const row_t& row, std::vector<std::uint32_t>& lat, std::uint32_t br
     struct census_t {  // the own source's census, taken as the node is torn down
         cell_t& c;
         own_source_t* o;
+        const bool& refused;
         ~census_t() {
-            c.readback_refused = g_readback_refused;
+            c.readback_refused = refused;
             if (o != nullptr) c.own = o->root.stats();
         }
-    } census{c, own_src.get()};
+    } census{c, own_src.get(), readback_refused};
     node_t& node = holder.get();
     graph_t& g = node.graph;
     session_link_t& link = node.link;
-    if (!node.router.attach_link(kSession, link)) return;
-    const auto v = g.register_vertex(path_t(kTarget), tr::graph::role_t::STORED_VALUE);
-    if (!g.set_policy(v, {.app_fields =
-                              tr::graph::app_fields_decl_t{
-                                  {.name = "kp", .access = tr::graph::app_access_t::RW}}})
-             .has_value())
+    if (!node.router.attach_link(tr::bench::session::kLink, link) ||
+        !tr::bench::session::declare_target(g))
         return;
 
     bytes_t request(tr::mem::heap_source());
-    if (!field_write_request(request, row.payload)) return;
+    if (!tr::bench::session::field_request(request, request_t::FIELD_WRITE, row.payload)) return;
     const std::span<const std::byte> req = tr::mem::as_span(request);
     for (std::size_t i = 0; i < kWarm; ++i) (void)link.arrive(req);
 
     // One write, checked as the host driver checks it: exactly one RESULT, the payload in `kp`,
     // the vertex's own value unwritten. Its length is what the timed replies are matched
     // against.
-    link.sends = 0;
-    link.keep = true;
-    (void)link.arrive(req);
-    link.keep = false;
-    const reply_read_t reply = read_reply(tr::mem::as_span(link.last));
-    if (link.sends == 1 && reply.kind == static_cast<int>(tr::graph::reply_kind_t::ERROR))
+    const std::uint32_t answers = link.arrive_kept(req);
+    const tr::bench::session::reply_read_t reply =
+        tr::bench::session::read_reply(tr::mem::as_span(link.last));
+    if (answers == 1 && reply.kind == static_cast<int>(tr::graph::reply_kind_t::ERROR))
         c.error_code = reply.code;  // answered once, and refused: the row says so
-    if (link.sends != 1 || reply.kind != static_cast<int>(tr::graph::reply_kind_t::RESULT) ||
-        !kp_holds(g, row.payload, 0xAB) || g.read(path_t(kTarget)).has_value())
+    if (answers != 1 || !reply.result() || !kp_holds(g, row.payload, 0xAB) ||
+        g.read(path_t(kTarget)).has_value())
         return;
     link.result_bytes = link.last.size();
 
     // Reset `kp` to a payload the timed writes do not carry, so the read-back below sees only
     // what they applied.
     bytes_t reset(tr::mem::heap_source());
-    if (!value_of(reset, row.payload, 0x00) ||
-        !g.write(path_t(kField), own(tr::mem::as_span(reset))).has_value() ||
+    if (!tr::bench::session::value_of(reset, row.payload, 0x00) ||
+        !g.write(path_t(kField), tr::bench::session::own(tr::mem::as_span(reset))).has_value() ||
         !kp_holds(g, row.payload, 0x00))
         return;
 
@@ -378,14 +233,10 @@ void run_row(const row_t& row, std::vector<std::uint32_t>& lat, std::uint32_t br
     // are matched against.
     bytes_t read_request(tr::mem::heap_source());
     if (row.read) {
-        if (!field_write_request(read_request, row.payload, true)) return;
-        link.sends = 0;
-        link.keep = true;
-        (void)link.arrive(tr::mem::as_span(read_request));
-        link.keep = false;
-        if (link.sends != 1 ||
-            read_reply(tr::mem::as_span(link.last)).kind !=
-                static_cast<int>(tr::graph::reply_kind_t::RESULT) ||
+        if (!tr::bench::session::field_request(read_request, request_t::FIELD_READ, row.payload))
+            return;
+        if (link.arrive_kept(tr::mem::as_span(read_request)) != 1 ||
+            !tr::bench::session::read_reply(tr::mem::as_span(link.last)).result() ||
             link.last.size() <= row.payload)
             return;
         link.result_bytes = link.last.size();
@@ -396,9 +247,9 @@ void run_row(const row_t& row, std::vector<std::uint32_t>& lat, std::uint32_t br
     link.results = 0;
     lat.clear();
     for (std::size_t i = 0; i < kIters; ++i) {
-        const std::uint32_t t0 = cycles();
+        const std::uint32_t t0 = tr::bench::target::read();
         (void)link.arrive(timed);
-        const std::uint32_t t1 = cycles();
+        const std::uint32_t t1 = tr::bench::target::read();
         lat.push_back(t1 - t0 - bracket);
     }
     // Every timed request answered by a RESULT; a write row's writes applied (`kp` ends in the
@@ -407,9 +258,7 @@ void run_row(const row_t& row, std::vector<std::uint32_t>& lat, std::uint32_t br
         !kp_holds(g, row.payload, row.read ? 0x00 : 0xAB))
         return;
 
-    std::sort(lat.begin(), lat.end());
-    c.p50 = lat[lat.size() / 2];
-    c.p99 = lat[std::min(lat.size() - 1, lat.size() * 99 / 100)];
+    c.spread = tr::bench::spread_of(lat);
     c.request_bytes = row.read ? read_request.size() : request.size();
     c.ran = true;
 }
@@ -417,18 +266,19 @@ void run_row(const row_t& row, std::vector<std::uint32_t>& lat, std::uint32_t br
 }  // namespace
 
 void tr::bench::field_write_arms(table_t& out) {
-    const std::uint32_t mhz = esp_rom_get_cpu_ticks_per_us();
     const std::uint32_t bracket = measure_bracket();
-    const auto ns = [mhz](std::uint64_t cyc) { return static_cast<unsigned>(cyc * 1000 / mhz); };
+    const char* const u = target::unit();
 
     // Static, not on the caller's task stack; reset for every run.
-    static cell_t best[kRowCount];
+    static best_t best[kRowCount];
+    static std::size_t request_bytes[kRowCount];
     static bool refused[kRowCount];
     static std::uint16_t error_code[kRowCount];
     static bool readback_refused[kRowCount];
     static bool no_own_source[kRowCount];
     static tr::mem::source_stats_t own[kRowCount];
-    std::fill(std::begin(best), std::end(best), cell_t{});
+    std::fill(std::begin(best), std::end(best), best_t{});
+    std::fill(std::begin(request_bytes), std::end(request_bytes), std::size_t{0});
     std::fill(std::begin(refused), std::end(refused), false);
     std::fill(std::begin(error_code), std::end(error_code), std::uint16_t{0});
     std::fill(std::begin(readback_refused), std::end(readback_refused), false);
@@ -448,11 +298,9 @@ void tr::bench::field_write_arms(table_t& out) {
             own[j].peak = std::max(own[j].peak, c.own.peak);
             own[j].refused += c.own.refused;
             own[j].largest_refused = std::max(own[j].largest_refused, c.own.largest_refused);
-            best[j].p50 = best[j].ran ? std::min(best[j].p50, c.p50) : c.p50;
-            best[j].p99 = best[j].ran ? std::min(best[j].p99, c.p99) : c.p99;
-            best[j].request_bytes = std::max(best[j].request_bytes, c.request_bytes);
-            best[j].ran = best[j].ran || c.ran;
-            vTaskDelay(1);  // let the idle task run between rows
+            if (c.ran) best[j].fold(c.spread);
+            request_bytes[j] = std::max(request_bytes[j], c.request_bytes);
+            target::yield();  // let the rest of the system run between rows
         }
     }
 
@@ -462,11 +310,13 @@ void tr::bench::field_write_arms(table_t& out) {
     out.put(
         "cpu %u MHz, src client/q1, %d rounds x %u timed requests per row (best of rounds), "
         "cycle-counter bracket %" PRIu32 " cycles (subtracted)\n\n",
-        static_cast<unsigned>(mhz), kRounds, static_cast<unsigned>(kIters), bracket);
-    out.put("| row | payload B | request B | p50 cyc | p99 cyc | p50 ns | p99 ns |\n");
+        static_cast<unsigned>(target::ticks_per_us()), kRounds, static_cast<unsigned>(kIters),
+        bracket);
+    out.put("| row | payload B | request B | p50 %s | p99 %s | p50 ns | p99 ns |\n", u, u);
     out.put("|---|--:|--:|--:|--:|--:|--:|\n");
+    char n50[16], n99[16];
     for (std::size_t j = 0; j < kRowCount; ++j) {
-        const cell_t& c = best[j];
+        const best_t& c = best[j];
         if (refused[j] && error_code[j] != 0) {
             out.put(
                 "| %s | %u | REFUSED by the node: the checked write was answered by exactly one "
@@ -500,9 +350,9 @@ void tr::bench::field_write_arms(table_t& out) {
                 kRows[j].name, static_cast<unsigned>(kRows[j].payload));
             continue;
         }
-        out.put("| %s | %u | %u | %" PRIu32 " | %" PRIu32 " | %u | %u |\n", kRows[j].name,
-                static_cast<unsigned>(kRows[j].payload), static_cast<unsigned>(c.request_bytes),
-                c.p50, c.p99, ns(c.p50), ns(c.p99));
+        out.put("| %s | %u | %u | %" PRIu32 " | %" PRIu32 " | %s | %s |\n", kRows[j].name,
+                static_cast<unsigned>(kRows[j].payload), static_cast<unsigned>(request_bytes[j]),
+                c.p50, c.p99, ns_cell(n50, c.p50), ns_cell(n99, c.p99));
     }
     const tr::mem::source_stats_t arena = tr::mem::default_root().stats();
     out.put(
@@ -516,5 +366,14 @@ void tr::bench::field_write_arms(table_t& out) {
                 kRows[j].name, static_cast<unsigned>(own[j].capacity),
                 static_cast<unsigned>(own[j].peak), static_cast<unsigned>(own[j].refused),
                 static_cast<unsigned>(own[j].largest_refused));
+    }
+    out.put("\n");
+    for (std::size_t j = 0; j < kRowCount; ++j) {
+        result_t r;
+        r.set = "field-write";
+        r.row = kRows[j].name;
+        r.refused = refused[j];
+        r.best = best[j];
+        put_result(out, r);
     }
 }
