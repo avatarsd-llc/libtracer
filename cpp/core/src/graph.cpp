@@ -715,7 +715,7 @@ result_t<vertex_handle_t> graph_t::register_vertex_key_span(
             !park_room(seams))
             return std::unexpected(status_t::BACKPRESSURE);
         park_tail_.reserved += seams;
-        rollback->seams_ = seams;
+        rollback->seams_ += seams;
     }
     // The RFC-0014 Amendment 3 `:schema` catalog is copied in here, before `fill` adopts the
     // handlers: the catalog is the graph's (one node per declaring address, #2032), the vertex
