@@ -691,10 +691,8 @@ template <class N>
 [[nodiscard]] stored_tlv_t pin_or_copy_tlv(const N& node, const view::view_t* frame_view,
                                            mem::block_source_t& source, mem::mem_backend_t& flat) {
     if (trailer_less(node)) {
-        if (std::optional<view::rope_t> shared = node.pin_wire(frame_view)) {
-            instrument::tick_pin();
-            return {std::move(*shared), value_ref_t{}};
-        }
+        if (std::optional<view::rope_t> shared = node.pin_wire(frame_view))
+            return {std::move(*shared), value_ref_t{}};  // the store's rule counts the pin
         instrument::tick_refused();
     }
     return copy_tlv(node, source, flat);

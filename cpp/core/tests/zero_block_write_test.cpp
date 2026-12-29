@@ -434,6 +434,84 @@ void test_lent_rope_past_inline_bound_is_kept_as_a_copy() {
     }
 }
 
+/**
+ * @brief #3563 — owned DEVICE bytes are retained by reference whatever the hint (the CPU does not
+ *        copy them): under `COPY` the store and a keep share the device segment, one link block,
+ *        no copy. A lent DEVICE link still cannot be retained.
+ */
+void test_owned_device_link_is_shared_under_copy() {
+    std::printf("  an owned DEVICE link under COPY: shared, never copied\n");
+    counting_source_t src;
+    {
+        tr::view::segment_ptr_t seg = tr::view::heap_alloc(64);
+        seg->space = tr::mem::mem_space_t::DEVICE;
+        const tr::view::view_t link = tr::view::view_t::over(seg);
+        check(!tr::graph::value_t::copies(std::span(&link, 1), tr::graph::share_hint_t::COPY),
+              "the rule shares an owned DEVICE link under COPY");
+        const tr::graph::value_ref_t stored =
+            tr::graph::value_ref_t::adopt(tr::graph::value_t::make_stored(
+                std::span(&link, 1), tr::graph::share_hint_t::COPY, src));
+        check(stored && !stored->is_inline() && stored->link_count() == 1 &&
+                  stored->only().owner.get() == seg.get(),
+              "the stored value references the device segment itself");
+        const tr::graph::value_storage_t<1> relay{link, &src};
+        const tr::graph::value_ref_t kept = tr::graph::value_ref_t::keep(relay.get(), src);
+        check(kept && !kept->is_inline() && kept->only().owner.get() == seg.get(),
+              "a keep shares the device segment too");
+        std::array<std::byte, 16> lent_bytes{};
+        const tr::view::view_t lent = tr::view::view_t::over(tr::view::borrow_device(lent_bytes));
+        check(tr::graph::value_t::make_stored(std::span(&lent, 1), tr::graph::share_hint_t::COPY,
+                                              src) == nullptr,
+              "a lent DEVICE link still refuses");
+    }
+    check(src.live_allocs == 0, "every block drawn is returned");
+}
+
+/**
+ * @brief #3563 — a store never adopts a relay's delivery block (it carries the relay's keep
+ *        mark): a 9-link owned rope through a `NONE` relay into a `SHARE` target mints the
+ *        target's own link block. Its cost is the one draw an adopt would have saved: 2 draws per
+ *        write (the delivery block and the target's), and both share the writer's segments.
+ */
+void test_delivery_block_is_not_adopted() {
+    std::printf("  a relay's 9-link delivery block is not adopted by a SHARE target\n");
+    constexpr std::size_t kLinks = 9;
+    constexpr std::size_t kPiece = 8;
+    counting_source_t src;
+    {
+        graph_t g(src);
+        const vertex_handle_t relay = g.register_vertex(path_t("/a/relay"), role_t::STORED_VALUE,
+                                                        {}, {.retention = retention_t::NONE});
+        (void)g.register_vertex(path_t("/a/keep"), role_t::STORED_VALUE, {},
+                                {.share_hint = tr::graph::share_hint_t::SHARE});
+        const tr::graph::value_t* seen = nullptr;
+        auto watcher = [&](const tr::graph::value_t& val) { seen = &val; };
+        check(g.subscribe(path_t("/a/relay"), path_t("/a/keep")).has_value() &&
+                  g.subscribe(path_t("/a/relay"), watcher).has_value(),
+              "the target and the watcher subscribe");
+        const std::vector<std::byte> tlv = value_tlv_of(kLinks * kPiece);
+        std::vector<tr::view::segment_ptr_t> blocks;
+        tr::view::rope_t rope;
+        for (std::size_t k = 0; k < kLinks; ++k) {
+            blocks.push_back(tr::view::heap_alloc(kPiece));
+            std::memcpy(blocks.back()->bytes.data(), tlv.data() + k * kPiece, kPiece);
+            rope.append(tr::view::view_t::over(blocks.back()));
+        }
+        const std::size_t before = src.draws;
+        check(g.write(relay, std::move(rope)).has_value(), "the write lands");
+        check(src.draws - before == 2, "2 draws: the delivery block and the target's own block");
+        const auto r = g.read(path_t("/a/keep"));
+        check(r.has_value() && *r && r->get() != seen && !(*r)->keep_tests() &&
+                  (*r)->link_count() == kLinks,
+              "the target holds its own unmarked block, not the delivery block");
+        bool shares = r.has_value() && *r;
+        for (std::size_t k = 0; shares && k < kLinks; ++k)
+            shares = (*r)->links()[k].owner.get() == blocks[k].get();
+        check(shares, "the target's links reference the writer's segments (no copy)");
+    }
+    check(src.live_allocs == 0, "graph destruction released every block it drew");
+}
+
 /** @brief Run @p body in a child; true iff it died of SIGABRT. Its stderr goes to @p err. */
 template <class Body>
 bool aborts_with(Body body, std::string& err) {
@@ -503,6 +581,8 @@ int main() {
     test_owning_into_stored_shares();
     test_one_rule_on_local_writes();
     test_lent_rope_past_inline_bound_is_kept_as_a_copy();
+    test_owned_device_link_is_shared_under_copy();
+    test_delivery_block_is_not_adopted();
     test_lent_outlived_is_a_fault();
     return tr::testing::summary("zero_block_write");
 }

@@ -942,7 +942,8 @@ struct vertex_policy_t {
      * displaced, so a long-lived value on a small pool is the case for `COPY`. The hint and
      * the class test apply only where the value is retained: a relay that delivers and keeps
      * nothing copies nothing, and a keep that outlives the delivery (`value_ref_t::keep`, a
-     * queued egress frame) takes the class test with the build's default hint.
+     * queued egress frame) takes the class test with the build's default hint unless the
+     * delivering vertex is `SHARE`, whose keeps keep the links themselves.
      * Unset at registration ⇒ `DEFAULT`.
      */
     std::optional<share_hint_t> share_hint{};

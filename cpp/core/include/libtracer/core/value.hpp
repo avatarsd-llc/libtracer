@@ -354,8 +354,8 @@ class value_t {
      *
      * @return The value holding ONE reference, or `nullptr` when @p source refused the block,
      *         or when a lent link is in DEVICE space (the CPU cannot copy it; such a value can be
-     *         delivered, never retained). Owned DEVICE bytes the rule copies are copied to host
-     *         memory, as the terminus's ownership copy (`own_wire`) always did: `COPY` copies.
+     *         delivered, never retained). Owned DEVICE bytes are shared whatever the hint
+     *         (@ref copies): the CPU does not copy them.
      */
     [[nodiscard]] static value_t* make_stored(std::span<const view::view_t> links,
                                               share_hint_t hint,
@@ -374,7 +374,7 @@ class value_t {
             instrument::tick_pin();  // the block retained is the one the links already sit in
             return make(links, source);
         }
-        if (!host && lends(links)) return nullptr;
+        if (!host) return nullptr;  // only a lent DEVICE link is copied (@ref copies)
         instrument::tick_copy();
         value_t* const v = make_inline(total, source);
         if (v == nullptr) return nullptr;
@@ -400,7 +400,8 @@ class value_t {
      * @brief THE copy-or-share rule (RFC-0022 Amendment 4, #3563): whether a retaining store
      *        copies @p links rather than referencing them, under the vertex's effective @p hint.
      *
-     * A lent link always copies. `DEFAULT` shares only when EVERY link passes the class test
+     * A lent link always copies; an owned DEVICE link never does. `DEFAULT` shares only when EVERY
+     * link passes the class test
      * (`tr::mem::share_fits`: a copy of that link would draw no smaller a block than the one it
      * sits in), one link or many, so a rope of small windows into large blocks never holds one
      * receive block per frame. `COPY` and `SHARE` are the owner's overrides of that test. The
@@ -408,8 +409,12 @@ class value_t {
      */
     [[nodiscard]] static bool copies(std::span<const view::view_t> links,
                                      share_hint_t hint) noexcept {
-        if (lends(links) || hint == share_hint_t::COPY) return true;
-        if (hint == share_hint_t::SHARE) return false;
+        if (lends(links)) return true;
+        // Owned DEVICE bytes are shared whatever the hint: the CPU does not copy them.
+        bool host = true;
+        for (const view::view_t& l : links) host &= l.is_host();
+        if (!host || hint == share_hint_t::SHARE) return false;
+        if (hint == share_hint_t::COPY) return true;
         bool fit = true;
         for (const view::view_t& l : links) {
             const std::size_t held =
@@ -495,8 +500,9 @@ class value_t {
 
     /** @brief Number of links in the chain. */
     [[nodiscard]] std::size_t link_count() const noexcept { return count(); }
-    /** @brief Whether a keep runs the class test on this block's links: a delivery block
-     *         @ref make_delivered minted for a vertex that is not `SHARE`. */
+    /** @brief Whether a keep runs the class test on this value's links: a delivery block
+     *         @ref make_delivered minted, or a `value_storage_t` built, for a vertex that is not
+     *         `SHARE`. A published block is never marked. */
     [[nodiscard]] bool keep_tests() const noexcept { return (n_ & kKeepTests) != 0; }
 
     /** @brief The single link of a one-link value. Precondition: `link_count() == 1`. */
@@ -863,12 +869,15 @@ class value_ref_t {
      */
     [[nodiscard]] static value_ref_t keep(
         const value_t& v, mem::block_source_t& source = mem::value_source()) noexcept {
+        // One keep rule (#3563): a value a relay or handler delivers (its stack storage, or
+        // the block `make_delivered` mints past the stack bound) takes the class test unless
+        // the delivering vertex declared `SHARE`, so a slow keeper never pins whole receive
+        // blocks behind a vertex that did not ask for it; a published block is shared. A LENT
+        // link is copied whatever the hint: kept, it would outlive its lender.
+        const share_hint_t hint = v.keep_tests() ? kDefaultShareHint : share_hint_t::SHARE;
         if (v.source() != nullptr) {
-            // A published block is shared unless its links are LENT (kept, they would outlive
-            // the lender). A delivery block a relay or handler minted past the inline bound
-            // (`make_delivered`) takes the class test, as the stack storage does: a slow keeper
-            // must not pin whole receive blocks behind a vertex that never declared `SHARE`.
-            const share_hint_t hint = v.keep_tests() ? kDefaultShareHint : share_hint_t::SHARE;
+            // A delivery block records no keep: K keeps of one are K copies (each the size of
+            // the value, each drawn only when something keeps).
             if (!value_t::copies(v.links(), hint)) return share(&v);
             return value_ref_t{value_t::make_stored(v.links(), hint, source)};
         }
@@ -877,10 +886,10 @@ class value_ref_t {
         auto& word = *reinterpret_cast<std::atomic<std::uintptr_t>*>(
             reinterpret_cast<std::uintptr_t>(&v) - sizeof(std::atomic<std::uintptr_t>));
         std::uintptr_t w = word.load(std::memory_order_acquire);
-        if (w == 0) return value_ref_t{value_t::make_stored(v.links(), kDefaultShareHint, source)};
+        if (w == 0) return value_ref_t{value_t::make_stored(v.links(), hint, source)};
         if ((w & 1U) == 0) {
-            value_t* const mine = value_t::make_stored(v.links(), kDefaultShareHint,
-                                                       *reinterpret_cast<mem::block_source_t*>(w));
+            value_t* const mine =
+                value_t::make_stored(v.links(), hint, *reinterpret_cast<mem::block_source_t*>(w));
             if (mine == nullptr) {
                 w = word.load(std::memory_order_acquire);  // refused: another keep may have won
             } else {
@@ -959,13 +968,15 @@ template <std::size_t N>
 class value_storage_t {
    public:
     /** @brief Build over a copy of @p links (one refcount clone per link); a keep draws from
-     *         @p source, or from its own argument when it is null. Precondition:
-     *         `links.size() <= N`. */
+     *         @p source, or from its own argument when it is null, and runs the class test
+     *         unless @p keep_shares (the delivering vertex declared `SHARE`, #3563).
+     *         Precondition: `links.size() <= N`. */
     explicit value_storage_t(std::span<const view::view_t> links,
-                             mem::block_source_t* source = nullptr) noexcept
+                             mem::block_source_t* source = nullptr,
+                             bool keep_shares = false) noexcept
         : promotion_(reinterpret_cast<std::uintptr_t>(source)) {
         assert(links.size() <= N);
-        auto* v = new (buf_) value_t(static_cast<std::uint32_t>(links.size()), nullptr);
+        auto* v = new (buf_) value_t(header(links.size(), keep_shares), nullptr);
         view::view_t* out = v->slots();
         for (std::size_t i = 0; i < links.size(); ++i) new (out + i) view::view_t(links[i]);
     }
@@ -974,15 +985,17 @@ class value_storage_t {
                              mem::block_source_t* source = nullptr) noexcept
         : value_storage_t(std::span<const view::view_t>(&link, 1), source) {}
     /** @brief Build over a rope's chain. Precondition: `r.link_count() <= N`. */
-    explicit value_storage_t(const view::rope_t& r, mem::block_source_t* source = nullptr) noexcept
-        : value_storage_t(r.links(), source) {}
+    explicit value_storage_t(const view::rope_t& r, mem::block_source_t* source = nullptr,
+                             bool keep_shares = false) noexcept
+        : value_storage_t(r.links(), source, keep_shares) {}
     /** @brief Build over a rope's chain by MOVING its links in — no refcount traffic; @p r is
      *         left empty. Precondition: `r.link_count() <= N`. */
-    explicit value_storage_t(view::rope_t&& r, mem::block_source_t* source = nullptr) noexcept
+    explicit value_storage_t(view::rope_t&& r, mem::block_source_t* source = nullptr,
+                             bool keep_shares = false) noexcept
         : promotion_(reinterpret_cast<std::uintptr_t>(source)) {
         const std::span<view::view_t> in = r.links();
         assert(in.size() <= N);
-        auto* v = new (buf_) value_t(static_cast<std::uint32_t>(in.size()), nullptr);
+        auto* v = new (buf_) value_t(header(in.size(), keep_shares), nullptr);
         view::view_t* out = v->slots();
         for (std::size_t i = 0; i < in.size(); ++i) new (out + i) view::view_t(std::move(in[i]));
         r = view::rope_t{};
@@ -1011,6 +1024,12 @@ class value_storage_t {
    private:
     static_assert(alignof(mem::block_source_t) > 1, "bit 0 of the promotion word is the tag");
     static_assert(value_t::kAlign > 1, "bit 0 of a promoted block is the tag");
+
+    /** @brief The header word for @p n links: the count, and the keep mark unless the
+     *         delivering vertex shares (`value_t::keep_tests`). */
+    [[nodiscard]] static std::uint32_t header(std::size_t n, bool keep_shares) noexcept {
+        return static_cast<std::uint32_t>(n) | (keep_shares ? 0U : value_t::kKeepTests);
+    }
 
     /**
      * @brief Drop the storage's reference to the block a keep promoted it to.
