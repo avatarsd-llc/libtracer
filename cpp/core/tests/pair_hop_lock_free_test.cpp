@@ -29,6 +29,12 @@
  *   this holds lock-free too; what the case pins is that the mint's shared hold keeps it
  *   true if the bump ever moves first again (ADR-0062's order). Measured: it fails with the
  *   hold removed and the bump moved first, and passes with either one kept.
+ * - **A same-named re-add is a new tenancy** (RFC-0029 §8.2 rule 1, #3569). The out child is
+ *   removed and attached again under the same name over a connection vertex nobody retired.
+ *   The PAIR minted before the removal must be refused `NOT_FOUND` back down the inbound link,
+ *   the answer that sends the origin to the canonical route, and never reach the re-added
+ *   link; an element minted after the re-add forwards (the control). Before `remove_child`
+ *   restamped the vertex the old PAIR resolved to the new tenancy and forwarded.
  * - **No door mid-retire.** A NAME hop through a connection vertex whose `:acl` admits only
  *   `admin` is refused for `p0`. One thread retires and revives that vertex, rewriting its
  *   `:acl` before each retire; another sends `p0`'s WRITE through the mount the whole time. A
@@ -49,6 +55,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <expected>
+#include <initializer_list>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -62,6 +69,7 @@
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/op_resolve.hpp"
 #include "libtracer/core/path.hpp"
 #include "libtracer/core/path_pair.hpp"
 #include "libtracer/core/security_acl.hpp"
@@ -70,6 +78,7 @@
 #include "pair_body.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
+#include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
 
@@ -128,14 +137,56 @@ class parking_source_t final : public tr::mem::block_source_t {
 /** @brief A counting point-to-point link; the inbound one also injects frames. */
 struct link_t : tr::net::transport_t {
     std::atomic<std::size_t> n{0}; /**< @brief Frames sent through this link. */
-    void send(std::span<const std::byte>) override { n.fetch_add(1); }
-    void send(std::span<const std::span<const std::byte>>) override { n.fetch_add(1); }
+    void send(std::span<const std::byte> f) override {
+        keep({&f, 1});
+        n.fetch_add(1);
+    }
+    void send(std::span<const std::span<const std::byte>> parts) override {
+        keep(parts);
+        n.fetch_add(1);
+    }
+    /** @brief The last frame sent through this link, its parts joined. */
+    bytes_t last() {
+        const std::lock_guard lk(m_);
+        return last_;
+    }
     /** @brief Deliver @p frame as one this link received. */
     void inject(std::span<const std::byte> frame) { rx_.deliver_borrowed(frame); }
+
+   private:
+    /** @brief Keep @p parts, joined, as the last frame. */
+    void keep(std::span<const std::span<const std::byte>> parts) {
+        const std::lock_guard lk(m_);
+        last_.clear();
+        for (const auto p : parts) last_.insert(last_.end(), p.begin(), p.end());
+    }
+    std::mutex m_;
+    bytes_t last_;
 };
 
-/** @brief A WRITE whose `dst` is the PAIR @p head followed by one NAME. */
-bytes_t pair_write(path_pair_t head) {
+/** @brief The error code of a FWD ERROR reply, 0 for any other frame. */
+std::uint16_t error_code_of(std::span<const std::byte> frame) {
+    const auto dec = tr::wire::decode(frame);
+    if (!dec || dec->children.size() < 5) return 0;
+    const auto& kind = dec->children[3].payload;
+    if (kind.size() != 1 || std::to_integer<std::uint8_t>(kind[0]) !=
+                                static_cast<std::uint8_t>(tr::graph::reply_kind_t::ERROR))
+        return 0;
+    const tr::wire::tlv_t& status = dec->children[4];
+    if (status.type != type_t::STATUS || status.children.empty()) return 0;
+    const tr::wire::tlv_t& err = status.children[0];
+    if (err.type != type_t::ERROR || err.children.empty() || err.children[0].payload.size() < 2)
+        return 0;
+    const auto code = err.children[0].payload;
+    return static_cast<std::uint16_t>(std::to_integer<std::uint16_t>(code[0]) |
+                                      (std::to_integer<std::uint16_t>(code[1]) << 8));
+}
+
+/** @brief `tr::path::not_found`, the one answer every PAIR refusal carries (RFC-0029 §6). */
+constexpr std::uint16_t kNotFound = 0x0020;
+
+/** @brief A WRITE whose `dst` is the PAIR @p head followed by one NAME, from @p src. */
+bytes_t pair_write(path_pair_t head, std::initializer_list<std::string_view> src = {}) {
     bytes_t body;
     tr::testing::emit_path_pair(body, head);
     (void)tr::wire::emit_path_segment(body, "leaf");
@@ -144,7 +195,7 @@ bytes_t pair_write(path_pair_t head) {
     const std::byte b{0x5A};
     bytes_t value;
     tr::wire::emit_tlv(value, type_t::VALUE, opt_t{}, std::span<const std::byte>(&b, 1));
-    return tr::testing::b_fwd(fwd_op_t::WRITE, dst, tr::testing::b_path({}), {}, value);
+    return tr::testing::b_fwd(fwd_op_t::WRITE, dst, tr::testing::b_path(src), {}, value);
 }
 
 /** @brief A node: the out link's connection vertex, the out and in children, and the PAIR. */
@@ -218,6 +269,39 @@ void hops_during_growth() {
     writer.join();
     check(n.out.n.load() == sent, "every PAIR hop forwarded during the growth");
     check(n.g.vertex_slot_count() > 2000, "the index grew past 2000 slots");
+}
+
+/** @brief A PAIR minted before a same-named re-add never reaches the re-added child. */
+void readd_refuses_the_old_pair() {
+    std::printf("a same-named re-add refuses the PAIR minted before it:\n");
+    parking_source_t src;  // never armed: a plain heap source
+    node_t n(src);
+    const auto out_slot = [&n] {
+        const auto v = n.g.find(path_t("/net/tcp/out").key());
+        return v ? n.g.vertex_slot(*v) : std::nullopt;
+    };
+    const std::optional<path_pair_t> before = out_slot();
+    check(before.has_value(), "the out connection vertex has a slot");
+    const bytes_t old_frame = pair_write(before.value_or(path_pair_t{}), {"origin"});
+    n.in.inject(old_frame);
+    check(n.out.n.load() == 1, "the PAIR forwards while its tenancy lasts (the control)");
+
+    check(n.router.remove_child("net/tcp/out"), "the out child is removed");
+    check(n.router.attach_link("net/tcp/out", n.out),
+          "and attached again under the same name, its connection vertex kept");
+    const std::optional<path_pair_t> after = out_slot();
+    check(
+        after && before && after->index == before->index && after->generation != before->generation,
+        "the vertex keeps its slot, and its generation moved");
+
+    const std::size_t answers = n.in.n.load();
+    n.in.inject(old_frame);
+    check(n.out.n.load() == 1, "the old PAIR never reaches the re-added tenancy");
+    check(n.in.n.load() == answers + 1 && error_code_of(n.in.last()) == kNotFound,
+          "it is answered NOT_FOUND down the inbound link, so the origin goes canonical");
+
+    n.in.inject(pair_write(after.value_or(path_pair_t{}), {"origin"}));
+    check(n.out.n.load() == 2, "an element minted for the re-added tenancy forwards");
 }
 
 /** @brief A mint made inside a retire never carries the successor tenant's generation. */
@@ -347,6 +431,7 @@ void no_door_mid_retire() {
 int main() {
     hop_takes_no_lock();
     hops_during_growth();
+    readd_refuses_the_old_pair();
     mint_never_carries_successor();
     no_door_mid_retire();
     return tr::testing::summary("pair_hop_lock_free");

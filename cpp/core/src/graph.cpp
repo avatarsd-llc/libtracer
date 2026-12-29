@@ -1171,6 +1171,14 @@ std::optional<vertex_handle_t> graph_t::registered_vertex_at(std::uint32_t index
     return handle_of(v);
 }
 
+void graph_t::restamp(vertex_handle_t v) {
+    // Unique, as a retire's bump is: a mint holds the lock shared (`vertex_slot_at`), so it
+    // issues the generation from before this call or the one after it, never a mix with a
+    // tenancy change its caller made first. A stale handle names a vertex already bumped.
+    const std::unique_lock lock(map_mutex_);
+    if (vertex_t* const vx = v.get()) vx->restamp();
+}
+
 bool graph_t::allows(vertex_handle_t v, std::string_view caller, acl_right_t right) const {
     vertex_t* const vx = v.get();
     return vx != nullptr && acl_allows(vx, caller, right);

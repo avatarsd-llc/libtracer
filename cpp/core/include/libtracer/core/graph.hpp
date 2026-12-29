@@ -1659,6 +1659,20 @@ class graph_t {
         std::uint32_t index) const noexcept;
 
     /**
+     * @brief Advance @p v's generation and change nothing else: the tenancy bump of RFC-0029
+     *        §8.2 (rule 3's generation-only door).
+     *
+     * Every element and every @ref vertex_handle_t minted for @p v before the call stops
+     * matching it, while the vertex keeps its registration, `:acl`, `:settings` and fields,
+     * which @ref retire would empty. `fwd_router_t::remove_child` calls it on a
+     * point-to-point child's connection vertex, so a PAIR issued against the departed
+     * tenancy never resolves to a same-named re-add. A holder of a handle to that vertex
+     * finds it again by its path. A stale @p v does nothing, and a saturated generation stays
+     * where it is (RFC-0024 §4.4 rule 3). Takes the map lock, unique.
+     */
+    void restamp(vertex_handle_t v);
+
+    /**
      * @brief Evaluate the ACL at @p v for @p caller and @p right — the §6.2 check, exposed.
      *
      * The same predicate every data op already runs before it acts, published for the ONE
