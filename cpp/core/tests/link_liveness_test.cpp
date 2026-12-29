@@ -1583,8 +1583,7 @@ void test_departure_keeps_the_links_own_edges() {
     const auto sensor = node.find(path_t::parse("/sensor")->key());
     const auto sink = node.find(path_t::parse("/sink")->key());
 
-    check(router.subscribe_toward(path_t("/sensor"), path_t("/net/fake-client/a/display/val"))
-              .has_value(),
+    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/display/val")).has_value(),
           "an edge is bound on the link itself");
     check(script.await_attempts(1), "the binding kicked a dial");
     script.script(true);
