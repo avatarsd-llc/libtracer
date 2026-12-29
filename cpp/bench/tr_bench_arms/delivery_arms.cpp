@@ -37,9 +37,9 @@
  *     `/bench/c1` to ... `/bench/c4`, each edge a callback that re-emits the value it was handed
  *     (`value_t::rope()`, no copy) to the next vertex, as a controller re-emits on its own
  *     execution (a delivery terminates at its target, ADR-0051). The whole chain runs inside
- *     the one timed write. It ships the design budget `budget-125000ns` on `max, all rounds`:
- *     the four-edge chain within one 125 µs pass of an 8 kHz loop, judged where the counter has
- *     a fixed rate (sampler.hpp).
+ *     the one timed write. It ships the design budget of one 125 µs pass of an 8 kHz loop on
+ *     `max, all rounds`, as a cycle budget the run computes from the CPU clock: 125 x MHz
+ *     cycles, `budget-20000cyc` at 160 MHz (sampler.hpp).
  *   - `fan-tgt-4`, `fan-tgt-16` — the write fanned out to 4 and 16 target vertices.
  *
  * Fan-out to 1 is `write-cb-1` and `write-tgt-1`; the two call arms sit beside them in the
@@ -239,11 +239,12 @@ struct arm_t {
     bool acl;               /**< @brief Enforcement on (the subject lookup installed). */
     role_t target_role;
     std::uint8_t chain = 0;      /**< @brief Relay edges after the source; 0 for none. */
-    std::uint32_t budget_ns = 0; /**< @brief The design budget on `max, all rounds`; 0 for none. */
+    std::uint32_t budget_us = 0; /**< @brief The design budget on `max, all rounds`, in µs of CPU
+                                  *         clock; 0 for none. */
 };
 
 /** @brief The chain arm's design budget: one 125 µs pass of an 8 kHz control loop. */
-constexpr std::uint32_t kChainBudgetNs = 125'000;
+constexpr std::uint32_t kChainBudgetUs = 125;
 
 constexpr arm_t kArms[] = {
     {"assign-0", "assign, no subscriber", verb_t::ASSIGN, 0, 0, false, role_t::STORED_VALUE},
@@ -266,7 +267,7 @@ constexpr arm_t kArms[] = {
     {"fan-tgt-16", "write -> 16 target vertices, ACL off", verb_t::WRITE, 0, 16, false,
      role_t::STORED_VALUE},
     {"chain-4", "write relayed through a 4-edge callback chain", verb_t::WRITE, 0, 0, false,
-     role_t::STORED_VALUE, 4, kChainBudgetNs},
+     role_t::STORED_VALUE, 4, kChainBudgetUs},
 };
 constexpr std::size_t kArmCount = sizeof(kArms) / sizeof(kArms[0]);
 
@@ -574,9 +575,9 @@ void tr::bench::delivery_arms(table_t& out) {
         "cpu %u MHz, %s, payload %u B, %d rounds x %u timed writes per arm "
         "(best of rounds), heap free %u B at start, cycle-counter bracket %" PRIu32
         " cycles (subtracted), allocator: platform heap (%s)\n\n",
-        static_cast<unsigned>(mhz), target::platform(), static_cast<unsigned>(kPayload), kRounds,
-        static_cast<unsigned>(kIters), static_cast<unsigned>(target::heap_free()), g_bracket,
-        target::heap_name());
+        static_cast<unsigned>(target::cpu_mhz()), target::platform(),
+        static_cast<unsigned>(kPayload), kRounds, static_cast<unsigned>(kIters),
+        static_cast<unsigned>(target::heap_free()), g_bracket, target::heap_name());
 
     // Static, not on the caller's task stack (see arm_graph_t); reset for every run.
     static cell_t best[kArmCount];
@@ -701,7 +702,7 @@ void tr::bench::delivery_arms(table_t& out) {
         const bool call =
             kArms[a].verb == verb_t::DIRECT_CALL || kArms[a].verb == verb_t::FNPTR_CALL;
         r.limit = call ? limit_t::ZERO_ALLOC : limit_t::REPORT;
-        r.budget_ns = kArms[a].budget_ns;
+        r.budget_us = kArms[a].budget_us;
         put_result(out, r);
     }
     out.put("DELIVERY_BENCH_DONE heap free %u B, minimum free %u B\n",

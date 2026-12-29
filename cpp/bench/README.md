@@ -1649,9 +1649,9 @@ the shim: the C6 counts one performance event at a time, and the host's per-batc
 compare line by line and a parser reads nothing else:
 
 ```text
-TRB1 target=ESP32-C6 rev=<commit> placement=flash set=plain-value row=over-1024 unit=cyc p50=<n> p99=<n> max=<n> allocs=0.00 frees=0.00 copies=0.00 limit=zero-alloc-copy verdict=pass
+TRB1 target=ESP32-C6 rev=<commit> placement=flash mhz=160 set=plain-value row=over-1024 unit=cyc p50=<n> p99=<n> max=<n> allocs=0.00 frees=0.00 copies=0.00 limit=zero-alloc-copy verdict=pass
 ...
-TRB1-END target=ESP32-C6 rev=<commit> rows=<n> fail=<n>
+TRB1-END target=ESP32-C6 rev=<commit> mhz=160 rows=<n> fail=<n>
 ```
 
 `max` is the slowest operation of every round. `allocs`, `frees` and `copies` are per
@@ -1662,9 +1662,13 @@ judges them itself:
   row) are hard: any allocation, free or copy, or a figure not measured, is `verdict=fail`.
 - A refused row fails always. A delivery row whose proof columns (`tick_resolve`,
   `ancestor_walks`, `dropped`) are not 0 counts as refused.
-- `budget-<N>ns` is a design budget on `max`, judged where the counter has a fixed rate (on the
-  host's PMU cycles it is printed as `report`). `chain-4`, one write relayed through four
-  callback edges, carries `budget-125000ns`: the chain within one 125 µs pass at 8 kHz.
+- `budget-<N>cyc` is a design budget on `max`, in CPU cycles: the row's budget in µs times the
+  CPU clock, which the run reads (`mhz=` on every line). Perf is reported in cycles, not time.
+  `chain-4`, one write relayed through four callback edges, carries one 125 µs pass at 8 kHz,
+  so it prints `budget-20000cyc` on a 160 MHz ESP32-C6, and the right figure on any other clock.
+  Where the counter is not core cycles at a known clock (TSC ticks, or a host's PMU cycles,
+  whose clock boosts), the row prints `budget-125us verdict=inconclusive` instead of inventing a
+  cycle figure.
 - `-` is reported only (`verdict=report`), until the row has a history.
 
 `bench_arms` exits 1 when any row fails, and the core-ci `census-gate` job runs it. Its cycle
@@ -1697,6 +1701,19 @@ loopback interface), and never writes NVS or any other flash partition. Set
 construction and prove nothing, and the table says so. The Noise set needs
 `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` and the PSA key-slot sizing the example's top-level
 `CMakeLists.txt` adds (`main/psa_slots.h`); without them its rows are refused.
+
+**Flashing the images CI builds.** A project that builds nothing can flash the images CI
+builds. esp-idf.yml's `delivery-bench-images` job builds the `delivery_bench` example for
+esp32c6 twice per commit: once with libtracer's write and delivery path in flash (the default),
+and once in IRAM (`CONFIG_TR_BENCH_LIBTRACER_IRAM`, the example's own linker fragment
+`main/libtracer_iram.lf`). It uploads them as `delivery-bench-esp32c6-flash` and
+`delivery-bench-esp32c6-iram` (kept 30 days). Each artifact holds `bootloader/bootloader.bin`,
+`partition_table/partition-table.bin`, `delivery_bench.bin`, `flasher_args.json` (the
+offsets), the `sdkconfig` it was built with, `libtracer-commit.txt` and `image.json`. The job
+runs on every push to `main` that touches the image's sources, and on an image-build dispatch
+of the example. Flash an artifact with `python3 tools/hil/hil_flash.py flash --image <dir>
+--port <port>`, or with esptool and `flasher_args.json`. The `placement=` field of every
+`TRB1` line says which variant ran.
 
 **The text buffer.** 48 KiB (49,152 B), in `main/app_main.cpp` and `host/bench_arms.cpp`. It is
 an upper bound, computed rather than guessed: every `out.put` format with each number at its

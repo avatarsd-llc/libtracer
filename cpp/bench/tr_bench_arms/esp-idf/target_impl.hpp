@@ -37,6 +37,9 @@ inline const char* unit() noexcept { return "cyc"; }
 /** @brief The CPU clock in MHz, as the ROM reports it for this boot. */
 inline std::uint32_t ticks_per_us() noexcept { return esp_rom_get_cpu_ticks_per_us(); }
 
+/** @brief The CPU clock, fixed for this boot: the counter's rate. */
+inline std::uint32_t cpu_mhz() noexcept { return esp_rom_get_cpu_ticks_per_us(); }
+
 /** @brief The chip. */
 inline const char* chip() noexcept {
 #if CONFIG_IDF_TARGET_ESP32C6

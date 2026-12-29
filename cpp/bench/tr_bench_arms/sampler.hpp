@@ -16,16 +16,21 @@
  * Besides its Markdown table (the human view), every set prints one line per row in one format
  * on every target, so two runs compare line by line and a reader parses nothing else:
  *
- *     TRB1 target=<chip> rev=<libtracer revision> placement=<iram|flash|n/a> set=<set>
- *          row=<row> unit=<cyc|tsc> p50=<n> p99=<n> max=<n> allocs=<x.xx|-> frees=<x.xx|->
- *          copies=<x.xx|-> limit=<limit> verdict=<pass|fail|report>
+ *     TRB1 target=<chip> rev=<libtracer revision> placement=<iram|flash|n/a> mhz=<n|->
+ *          set=<set> row=<row> unit=<cyc|tsc> p50=<n> p99=<n> max=<n> allocs=<x.xx|->
+ *          frees=<x.xx|-> copies=<x.xx|-> limit=<limit> verdict=<pass|fail|report|inconclusive>
  *
  * (one line; wrapped here). `max` is `max, all rounds`. `allocs`, `frees` and `copies` are per
  * operation, `-` where the set does not measure them. `limit` is the limit the row ships with:
  * `zero-alloc` or `zero-alloc-copy` (hard: anything but 0, or not measured, fails),
- * `budget-<N>ns` (a design budget on `max`; judged only where the counter has a fixed rate) or
- * `-` (reported only, until it has a history). A refused row always fails. The run ends with
- * `TRB1-END target=<chip> rev=<rev> rows=<n> fail=<n>` (@ref put_end).
+ * `budget-<N>cyc` (a design budget on `max` in CPU cycles: the row's budget in µs times the CPU
+ * clock, computed by the run, since perf is reported in cycles, not time) or `-` (reported only,
+ * until it has a history). `mhz` is the CPU clock (`target::cpu_mhz()`), `-` where the target
+ * has no trustworthy one. A budget is judged only where `unit=cyc` and `mhz` is known; otherwise
+ * it prints as `budget-<N>us` with `verdict=inconclusive` rather than a fabricated cycle figure
+ * (TSC ticks are not cycles, and a host's PMU cycles have no fixed clock). A refused row always
+ * fails. The run ends with `TRB1-END target=<chip> rev=<rev> mhz=<n, 0 when unknown> rows=<n>
+ * fail=<n>` (@ref put_end).
  */
 #pragma once
 
@@ -113,7 +118,7 @@ struct result_t {
     std::int32_t frees_x100 = -1;
     std::int32_t copies_x100 = -1;
     limit_t limit = limit_t::REPORT;
-    std::uint32_t budget_ns = 0; /**< @brief A design budget on `max`; 0 for none. */
+    std::uint32_t budget_us = 0; /**< @brief A design budget on `max`, in µs; 0 for none. */
 };
 
 /** @brief The libtracer revision the build stamps in; `unknown` when it could not. */
@@ -139,37 +144,50 @@ inline void put_result(table_t& out, const result_t& r) {
         fail = fail || r.allocs_x100 != 0 || r.frees_x100 != 0 || (copy && r.copies_x100 != 0);
     }
     bool judged = r.limit != limit_t::REPORT;
-    if (r.budget_ns != 0) {
-        std::snprintf(limit, sizeof limit, "budget-%luns", static_cast<unsigned long>(r.budget_ns));
-        const std::uint32_t rate = target::ticks_per_us();
-        if (rate != 0) {
+    bool inconclusive = false;
+    const std::uint32_t mhz = target::cpu_mhz();
+    char mhz_s[16] = "-";
+    if (mhz != 0) std::snprintf(mhz_s, sizeof mhz_s, "%lu", static_cast<unsigned long>(mhz));
+    if (r.budget_us != 0) {
+        // Judged in cycles, only where the counter IS core cycles at a known clock; TSC ticks
+        // are not cycles, and host PMU cycles have no fixed clock: those read inconclusive.
+        if (mhz != 0 && target::unit()[0] == 'c') {
+            const std::uint64_t budget = static_cast<std::uint64_t>(r.budget_us) * mhz;
+            std::snprintf(limit, sizeof limit, "budget-%llucyc",
+                          static_cast<unsigned long long>(budget));
             judged = true;
-            fail = fail || static_cast<std::uint64_t>(r.best.max_all) * 1000 / rate > r.budget_ns;
+            fail = fail || r.best.max_all > budget;
+        } else {
+            std::snprintf(limit, sizeof limit, "budget-%luus",
+                          static_cast<unsigned long>(r.budget_us));
+            inconclusive = true;
         }
     }
     char a[16], f[16], c[16];
     if (r.refused || !r.best.ran)
         out.put(
-            "TRB1 target=%s rev=%s placement=%s set=%s row=%s unit=%s p50=- p99=- max=- "
-            "allocs=- frees=- copies=- limit=%s verdict=fail\n",
-            target::chip(), LIBTRACER_BENCH_REV, target::placement(), r.set, r.row, target::unit(),
-            limit);
+            "TRB1 target=%s rev=%s placement=%s mhz=%s set=%s row=%s unit=%s p50=- p99=- "
+            "max=- allocs=- frees=- copies=- limit=%s verdict=fail\n",
+            target::chip(), LIBTRACER_BENCH_REV, target::placement(), mhz_s, r.set, r.row,
+            target::unit(), limit);
     else
         out.put(
-            "TRB1 target=%s rev=%s placement=%s set=%s row=%s unit=%s p50=%lu p99=%lu "
-            "max=%lu allocs=%s frees=%s copies=%s limit=%s verdict=%s\n",
-            target::chip(), LIBTRACER_BENCH_REV, target::placement(), r.set, r.row, target::unit(),
-            static_cast<unsigned long>(r.best.p50), static_cast<unsigned long>(r.best.p99),
-            static_cast<unsigned long>(r.best.max_all), x100(a, r.allocs_x100),
-            x100(f, r.frees_x100), x100(c, r.copies_x100), limit,
-            fail ? "fail" : (judged ? "pass" : "report"));
+            "TRB1 target=%s rev=%s placement=%s mhz=%s set=%s row=%s unit=%s p50=%lu "
+            "p99=%lu max=%lu allocs=%s frees=%s copies=%s limit=%s verdict=%s\n",
+            target::chip(), LIBTRACER_BENCH_REV, target::placement(), mhz_s, r.set, r.row,
+            target::unit(), static_cast<unsigned long>(r.best.p50),
+            static_cast<unsigned long>(r.best.p99), static_cast<unsigned long>(r.best.max_all),
+            x100(a, r.allocs_x100), x100(f, r.frees_x100), x100(c, r.copies_x100), limit,
+            fail ? "fail" : (inconclusive ? "inconclusive" : (judged ? "pass" : "report")));
     out.count_row(fail);
 }
 
-/** @brief Close the run: `TRB1-END rows=<n> fail=<n>`, the line a reader takes as the verdict. */
+/** @brief Close the run: `TRB1-END ... mhz=<n> rows=<n> fail=<n>`, the line a reader takes as the
+ * verdict. */
 inline void put_end(table_t& out) {
-    out.put("TRB1-END target=%s rev=%s rows=%u fail=%u\n", target::chip(), LIBTRACER_BENCH_REV,
-            out.rows(), out.fails());
+    out.put("TRB1-END target=%s rev=%s mhz=%lu rows=%u fail=%u\n", target::chip(),
+            LIBTRACER_BENCH_REV, static_cast<unsigned long>(target::cpu_mhz()), out.rows(),
+            out.fails());
 }
 
 }  // namespace tr::bench

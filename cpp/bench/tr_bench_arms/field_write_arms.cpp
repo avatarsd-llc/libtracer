@@ -310,8 +310,7 @@ void tr::bench::field_write_arms(table_t& out) {
     out.put(
         "cpu %u MHz, src client/q1, %d rounds x %u timed requests per row (best of rounds), "
         "cycle-counter bracket %" PRIu32 " cycles (subtracted)\n\n",
-        static_cast<unsigned>(target::ticks_per_us()), kRounds, static_cast<unsigned>(kIters),
-        bracket);
+        static_cast<unsigned>(target::cpu_mhz()), kRounds, static_cast<unsigned>(kIters), bracket);
     out.put("| row | payload B | request B | p50 %s | p99 %s | p50 ns | p99 ns |\n", u, u);
     out.put("|---|--:|--:|--:|--:|--:|--:|\n");
     char n50[16], n99[16];
