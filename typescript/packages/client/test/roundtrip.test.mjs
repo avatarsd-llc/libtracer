@@ -260,7 +260,13 @@ test('an unsubscribe with no reply keeps its handler attached', async () => {
   const p = client.subscribe('/sensor/temp', (value) => got.push(value[0]));
   t.inject(resultReply(entryValue(0, 1)));
   const { unsubscribe } = await p;
-  await assert.rejects(unsubscribe(), /timed out/);
+  // The client's deadline timer is unref'd; hold the event loop open until it fires.
+  const hold = setInterval(() => {}, 1000);
+  try {
+    await assert.rejects(unsubscribe(), /timed out/);
+  } finally {
+    clearInterval(hold);
+  }
   t.inject(delivery(new Uint8Array([0x0a])));
   assert.deepEqual(got, [0x0a], 'the entry may still be live, so its deliveries still arrive');
 });
