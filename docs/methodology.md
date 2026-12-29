@@ -723,8 +723,12 @@ Details that make these trustworthy:
   [`cpp/bench/instr_pins.json`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/instr_pins.json)
   in the same diff, with the reason in the PR body, and the reviewer judges it. A pin
   multiplies the row's threshold, on `gate-pr` and in the ratchet, so the first ratchet run
-  after the merge passes and closes the row's tracking issue. Once the baseline carries the
-  cost the gate prints `pin UNSPENT`, and the entry is deleted. A re-pin is the only way a pin
+  after the merge passes and closes the row's tracking issue. A pin spends once: it applies
+  only against a baseline whose own `instr_pins.json` lacks it (a raised pin, only by the
+  increase), so a later PR that adds a second cost to the row fails like any other. Once the
+  baseline carries the pin the gate says it is spent, and the entry is deleted. A ratchet run
+  that is INCONCLUSIVE is red and closes nothing, so it never becomes the next baseline, and a
+  pass against the first-parent fallback closes nothing either. A re-pin is the only way a pin
   moves: `tools/check_instr_pins.py` (the `lint` job) fails a diff that adds or raises a pin
   without changing compiled code in a tree `perf.yml` measures, and a pin without a reason.
 - The **forward-hop zero-alloc gate** is the one **absolute** gate: it is a
