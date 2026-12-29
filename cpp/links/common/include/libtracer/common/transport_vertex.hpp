@@ -1045,11 +1045,14 @@ class transport_vertex_t {
      *        put off: the plane's destructor on its second try, a creation's rollback): the
      *        connection is taken down anyway, its park block kept for the graph's lifetime,
      *        and the `:children[]` listing of the vertex that stays names no link.
+     * @param room  The room a creation's rollback drew for the retire (see
+     *        @ref graph::graph_t::register_vertex_key), so the retire draws nothing; null for
+     *        an ordinary removal.
      * @retval BACKPRESSURE (`forced = false`) the retire was refused; nothing changed.
      */
-    [[nodiscard]] graph::result_t<void> remove_connection_locked(ctl_txn_t& txn,
-                                                                 std::string_view name,
-                                                                 bool forced = false);
+    [[nodiscard]] graph::result_t<void> remove_connection_locked(
+        ctl_txn_t& txn, std::string_view name, bool forced = false,
+        graph::graph_t::retire_room_t* room = nullptr);
 
     /**
      * @brief Register `<net_root>/<module>` and its `conn` creator endpoint, idempotently.

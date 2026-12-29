@@ -1245,30 +1245,29 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     bus_link_t* const bus = bus_of(*link);
     conn_park_t* const park = graph_.make_parked<conn_park_t>(conn_park_t::slots(bus), &graph_);
     if (park == nullptr) return std::unexpected(status_t::BACKPRESSURE);
-    // Only a bus link's vertex lists children: a point-to-point link's park names no bus, and
-    // its vertex gets no hook (a null `fn` installs nothing).
-    static constexpr result_t<view_t> (*kChildren[2])(void*) = {nullptr, &conn_park_t::children};
-    park->bus.store(bus, std::memory_order_release);
-    handlers.on_children = {kChildren[std::size_t{bus != nullptr}], park};
+    park->bus.store(bus, std::memory_order_release);  // null for a point-to-point link
+    if (bus != nullptr) handlers.on_children = {&conn_park_t::children, park};
 
-    // What a rollback's retire of the identity vertex draws, drawn now, where a refusal still
-    // changes nothing: so a refused creation below always rolls back completely, and the
-    // address never outlives it. Held only for this call; a kept connection gives it back.
-    result_t<graph::graph_t::retire_room_t> room = graph_.reserve_retire(mount_key.size());
-    if (!room) {
-        graph_.drop_parked(park, conn_park_t::slots(bus));
-        return std::unexpected(room.error());
-    }
-
-    // Register the identity vertex at the composed /net/<name> key (graph owns addressing).
+    // Register the identity vertex at the composed /net/<name> key (graph owns addressing),
+    // with the room a rollback's retire of it draws, drawn under the same lock, and SEALED
+    // until this call returns (`seal` below): nothing registers below it meanwhile, so the
+    // room holds the whole subtree and a refused creation always rolls back completely, its
+    // address going with it. The room is held only for this call.
     // On failure the just-constructed socket (if any) is torn down by `owned`'s destructor,
     // and the park goes with it: nothing names it yet.
-    result_t<vertex_handle_t> v =
-        graph_.register_vertex_key(mem::as_span(mount_key), graph::role_t::STORED_VALUE, handlers);
+    graph::graph_t::retire_room_t room(graph_.table_source());
+    result_t<vertex_handle_t> v = graph_.register_vertex_key(
+        mem::as_span(mount_key), graph::role_t::STORED_VALUE, handlers, {}, {}, &room);
     if (!v) {
         graph_.drop_parked(park, conn_park_t::slots(bus));
-        return v;  // PATH_IN_USE on a duplicate connection name
+        return v;  // PATH_IN_USE on a duplicate connection name, BACKPRESSURE on a refusal
     }
+    // Lifted on every return below; a no-op once a rollback has retired the vertex.
+    const struct seal_t {
+        graph::graph_t& g;
+        vertex_handle_t v;
+        ~seal_t() { g.unseal(v); }
+    } seal{graph_, *v};
 
     const conn_role_t effective_role = settings.role;
     conn_t made{.vertex = *v,
@@ -1282,7 +1281,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
         // The table could not grow: the rollback a refused `add_child` takes below, minus the
         // table entry. A refused emplace moves nothing out of its arguments, so `made` still
         // owns the socket, which goes to phase 2 like every other join.
-        txn.park(park, txn.retire(*v, conn_park_t::slots(bus) - 1, &*room).has_value());
+        txn.park(park, txn.retire(*v, conn_park_t::slots(bus) - 1, &room).has_value());
         txn.destroy_link(std::move(made.owned), std::move(made.config));
         return std::unexpected(status_t::BACKPRESSURE);
     }
@@ -1320,7 +1319,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
         // nothing observes a half-built connection.
         txn.destroy_link(std::move(conn->owned), std::move(conn->config));
         conns_.erase(qv);
-        txn.park(park, txn.retire(*v, conn_park_t::slots(bus) - 1, &*room).has_value());
+        txn.park(park, txn.retire(*v, conn_park_t::slots(bus) - 1, &room).has_value());
         return std::unexpected(status_t::BACKPRESSURE);
     }
     // The staged link is CONSUMED only once the connection is fully wired. Erasing it before
@@ -1345,7 +1344,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     // `remove_connection` takes any connection down, and the creation answers the exhausted-
     // resource status, as a refused `add_child` does above. `qv` is not read after this.
     if (!link->start_receiving()) {
-        (void)remove_connection_locked(txn, qv, true);
+        (void)remove_connection_locked(txn, qv, true, &room);
         return std::unexpected(status_t::BACKPRESSURE);
     }
     // An engine-managed connection is born RESTING (RFC-0014 §4: vertex exists, no
@@ -1425,7 +1424,8 @@ result_t<void> transport_vertex_t::remove_connection(std::string_view name) {
 
 /** @brief `remove_connection`'s body, for a caller that already holds `ctl_m_`. */
 result_t<void> transport_vertex_t::remove_connection_locked(ctl_txn_t& txn, std::string_view name,
-                                                            bool forced) {
+                                                            bool forced,
+                                                            graph::graph_t::retire_room_t* room) {
     const std::size_t at = conns_.lower_bound(name);
     if (at == conns_.size() || conns_.at(at).key != name)
         return std::unexpected(status_t::NOT_FOUND);
@@ -1464,9 +1464,9 @@ result_t<void> transport_vertex_t::remove_connection_locked(ctl_txn_t& txn, std:
     // there: this runs on whatever thread the teardown arrived on, which is precisely the free
     // location graph_t::collect() exists to take out of the library's hands. The embedder
     // calls collect() where it knows no reader holds a seam.
-    const result_t<void> retired =
-        txn.retire(entry.value.vertex,
-                   conn_park_t::slots(entry.value.park->bus.load(std::memory_order_relaxed)) - 1);
+    const result_t<void> retired = txn.retire(
+        entry.value.vertex,
+        conn_park_t::slots(entry.value.park->bus.load(std::memory_order_relaxed)) - 1, room);
     if (!retired && !forced) return retired;
     // The routing name is handed over with the entry's own key: the entry goes below, the
     // un-route happens in phase 2, and nothing is copied to bridge the two.

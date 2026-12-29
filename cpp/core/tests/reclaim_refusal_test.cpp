@@ -410,20 +410,44 @@ void test_null_hook_is_never_freed() {
  *        creation answers BACKPRESSURE, its address does not resolve, a retry under the same
  *        name succeeds once the source serves again, and nothing is left behind.
  */
-void test_refused_creation_rolls_back_whole() {
-    std::printf("a refused connection creation rolls back whole, and a retry succeeds:\n");
+/** @brief How one arm of @ref test_refused_creation_rolls_back_whole builds its node. */
+struct creation_arm_t {
+    const char* what;
+    bool earlier_life;  ///< the name had a child below it in an earlier life
+    bool own_table;     ///< the plane's connection table draws from the swept source too
+};
+
+/**
+ * @brief Sweep a refusal over every step of one connection creation: each refused one answers
+ *        BACKPRESSURE, leaves its address unregistered, gives every block back, and a retry
+ *        under the same name succeeds.
+ */
+template <class Link>
+void sweep_refused_creation(const creation_arm_t& arm) {
+    std::printf("  %s:\n", arm.what);
     bool answered = true, unresolved = true, retried = true, no_leak = true, done = false;
     std::size_t refusals = 0;
-    for (std::size_t allow = 0; allow < 512 && !done; ++allow) {
+    for (std::size_t allow = 0; allow < 1024 && !done; ++allow) {
         gate_source_t src;
         {
             graph_t g{src};
             fwd_router_t router(g);
-            transport_vertex_t net(g, router);
-            p2p_link_t link;
-            if (!net.register_module("ws-client", "", tr::net::conn_role_t::DIAL)) continue;
-            net.provide_link("ws-client", "c", link);
+            transport_vertex_t net(g, router, "/net", &tr::mem::net_backend(),
+                                   arm.own_table ? &src : &tr::mem::net_source());
+            Link first, link;
             const auto p = path_t::parse("/net/ws-client/conn");
+            if (!net.register_module("ws-client", "", tr::net::conn_role_t::DIAL)) continue;
+            if (arm.earlier_life) {
+                // Its first life: created, given a child, removed. The child's level stays.
+                net.provide_link("ws-client", "c", first);
+                const auto child = path_t::parse("/net/ws-client/c/x");
+                if (!g.write(*p, tr::net::conn_spec_t("c").view()) ||
+                    !g.try_register_vertex(*child, role_t::STORED_VALUE) ||
+                    !net.remove_connection("net/ws-client/c"))
+                    continue;
+                g.collect();
+            }
+            net.provide_link("ws-client", "c", link);
             src.arm(allow);
             const auto r = g.write(*p, tr::net::conn_spec_t("c").view());
             src.disarm();
@@ -447,6 +471,43 @@ void test_refused_creation_rolls_back_whole() {
     check(no_leak, "and every block went back once the node was gone");
 }
 
+void test_refused_creation_rolls_back_whole() {
+    std::printf("a refused connection creation rolls back whole, and a retry succeeds:\n");
+    sweep_refused_creation<p2p_link_t>({"point-to-point", false, false});
+    sweep_refused_creation<p2p_link_t>({"its connection table refused too", false, true});
+    sweep_refused_creation<bus_capable_link_t>({"a bus link", false, true});
+    sweep_refused_creation<p2p_link_t>({"a name with a child in an earlier life", true, true});
+    sweep_refused_creation<bus_capable_link_t>({"a bus name with an earlier child", true, true});
+}
+
+void test_registration_below_a_sealed_vertex() {
+    std::printf("a vertex registered with a rollback room refuses registrations below it:\n");
+    gate_source_t src;
+    {
+        graph_t g{src};
+        const auto top = path_t::parse("/a");
+        const auto below = path_t::parse("/a/b");
+        graph_t::retire_room_t room(g.table_source());
+        const auto v = g.register_vertex_key(top->key(), role_t::STORED_VALUE, {}, {}, {}, &room);
+        check(v.has_value(), "the sealed registration succeeds");
+        const auto refused = g.try_register_vertex(*below, role_t::STORED_VALUE);
+        check(!refused && refused.error() == status_t::BACKPRESSURE,
+              "a registration below it answers BACKPRESSURE");
+        check(!exists_at(g, "/a/b"), "and registers nothing, not even a level");
+        g.unseal(*v);
+        check(g.try_register_vertex(*below, role_t::STORED_VALUE).has_value(),
+              "once unsealed, the same registration succeeds");
+        graph_t::retire_room_t again(g.table_source());
+        const auto c = path_t::parse("/c");
+        const auto w = g.register_vertex_key(c->key(), role_t::STORED_VALUE, {}, {}, {}, &again);
+        check(w.has_value() && g.retire(*w, 0, &again).has_value(),
+              "a sealed vertex retires through its room");
+        check(g.try_register_vertex(*path_t::parse("/c/d"), role_t::STORED_VALUE).has_value(),
+              "and its retirement lifts the seal");
+    }
+    check(src.live() == 0, "every block went back once the graph was gone");
+}
+
 int main() {
     test_park_refusals();
     test_retire_refusal();
@@ -455,5 +516,6 @@ int main() {
     test_creation_refused_its_reservation();
     test_null_hook_is_never_freed();
     test_refused_creation_rolls_back_whole();
+    test_registration_below_a_sealed_vertex();
     return tr::testing::summary("reclaim_refusal");
 }

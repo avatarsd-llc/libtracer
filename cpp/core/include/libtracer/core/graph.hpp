@@ -1226,6 +1226,25 @@ class graph_t {
                                                                 vertex_policy_t policy = {});
 
     /**
+     * @brief The memory one later @ref retire of a vertex draws, drawn ahead: room for its
+     *        rendered key and one subscriber-table entry per vertex of its subtree.
+     *
+     * Drawn by @ref register_vertex_key when the caller passes one, for an owner that may have
+     * to take the registration straight back (a creation a later step refuses). It holds its
+     * blocks only while it lives, and it serves one retire.
+     */
+    class retire_room_t {
+       public:
+        /** @brief An empty room over @p src: holds nothing, draws nothing yet. */
+        explicit retire_room_t(mem::block_source_t& src) noexcept : key_(src), gone_(src) {}
+
+       private:
+        friend class graph_t;
+        mem::bytes_t key_;                          /**< @brief The rendered key. */
+        mem::block_array_t<detached_edges_t> gone_; /**< @brief The moved-out tables. */
+    };
+
+    /**
      * @brief Register a vertex by its canonical PATH-payload @p key directly (the in-band
      *        `:children[]` path) — FALLIBLE.
      *
@@ -1240,13 +1259,22 @@ class graph_t {
      *        onto the graph under the lock that publishes the vertex, so it is in force before
      *        the vertex is reachable. Empty (the default) ⇒ the
      *        ordinary empty `SETTINGS`, and a vertex that declares no catalog carries nothing.
-     * @return The pinned @ref vertex_handle_t, or `PATH_IN_USE` if the key is already registered.
+     * @param rollback OPTIONAL room for taking this registration straight back: when given, it
+     *        is drawn under the lock that publishes the vertex, sized from the subtree already
+     *        at @p key (its placeholders included), and the vertex is SEALED: every registration
+     *        below it answers `BACKPRESSURE` until @ref unseal or its retirement. So the subtree
+     *        cannot outgrow the room, and a @ref retire that names it draws nothing.
+     * @return The pinned @ref vertex_handle_t, `PATH_IN_USE` if the key is already registered,
+     *         or `BACKPRESSURE` if a source refused (with @p rollback: before anything changed).
      */
     [[nodiscard]] result_t<vertex_handle_t> register_vertex_key(
         std::span<const std::byte> key, role_t role, handlers_t handlers = {},
-        vertex_policy_t policy = {}, std::span<const std::byte> schema_catalog = {});
+        vertex_policy_t policy = {}, std::span<const std::byte> schema_catalog = {},
+        retire_room_t* rollback = nullptr);
 
-    class retire_room_t;
+    /** @brief Lift the seal @ref register_vertex_key's @p rollback put on @p vh, so
+     *         registrations below it are served again. A no-op on a vertex retired since. */
+    void unseal(vertex_handle_t vh) noexcept;
 
     /**
      * @brief Retire a vertex and its whole subtree — the owner-facing mirror of
@@ -1275,47 +1303,19 @@ class graph_t {
      * park's bound (`kParkEntries`) reserves those entries ahead with @ref reserve_park and
      * names them here.
      *
-     * An owner whose retire must not be refused memory draws its room ahead with
-     * @ref reserve_retire and names it here.
+     * An owner whose retire must not be refused memory has its room drawn at registration
+     * (@ref register_vertex_key's @p rollback) and names it here.
      *
      * @param reserved Park slots the caller reserved with @ref reserve_park for this
      *        retirement's seams. Consumed when the call succeeds (a no-op success included);
      *        still the caller's, to park or give back, when it fails.
-     * @param room     The room @ref reserve_retire drew for this retirement, or null to draw it
-     *        now. With room for the vertex's key and its subtree, the call draws nothing.
+     * @param room     The room @ref register_vertex_key drew for this retirement, or null to
+     *        draw it now. With room for the vertex's key and its subtree, the call draws nothing.
      * @retval BACKPRESSURE A table could not grow, or the park would pass `kParkEntries`;
      *         nothing is retired. Counted in @ref reclaim_refusals_t::retire_refused.
      */
     [[nodiscard]] result_t<void> retire(vertex_handle_t vh, std::size_t reserved = 0,
                                         retire_room_t* room = nullptr);
-
-    /**
-     * @brief The memory one later @ref retire draws, drawn ahead: room for the retired
-     *        vertex's rendered key and one subscriber-table entry per retired vertex.
-     *
-     * An owner that registers a vertex and may have to take it straight back (a creation that
-     * a later step refuses) draws this BEFORE the registration, where a refusal still changes
-     * nothing, so the rollback's retire cannot be refused memory. It holds its blocks only
-     * while it lives: drop it once the vertex is kept. It serves one retire.
-     */
-    class retire_room_t {
-       public:
-        /** @brief An empty room over @p src: holds nothing, draws nothing yet. */
-        explicit retire_room_t(mem::block_source_t& src) noexcept : key_(src), gone_(src) {}
-
-       private:
-        friend class graph_t;
-        mem::bytes_t key_;                          /**< @brief The rendered key. */
-        mem::block_array_t<detached_edges_t> gone_; /**< @brief The moved-out tables. */
-    };
-
-    /**
-     * @brief Draw a @ref retire_room_t for a vertex whose key is @p key_bytes long and whose
-     *        subtree is @p vertices vertices, from this graph's table source.
-     * @retval BACKPRESSURE The table source refused; nothing is held.
-     */
-    [[nodiscard]] result_t<retire_room_t> reserve_retire(std::size_t key_bytes,
-                                                         std::size_t vertices = 1);
 
     /**
      * @brief The retirement generation the vertex @p vh addresses holds now (ADR-0062), for
@@ -3540,7 +3540,8 @@ class graph_t {
     // placeholder, which carries none.
     [[nodiscard]] result_t<vertex_handle_t> register_vertex_key_span(
         std::span<const std::byte> key, role_t role, const handlers_t& handlers,
-        std::span<const std::byte> schema_catalog = {}, vertex_policy_t policy = {});
+        std::span<const std::byte> schema_catalog = {}, vertex_policy_t policy = {},
+        retire_room_t* rollback = nullptr);
     // Update the vertex value (LKV/history/handler), then fan out to subscribers.
     // `caller` is the ACL caller context gating the WRITE right (the API caller's
     // for a direct write; a delivered subscription's stored context terminates at
