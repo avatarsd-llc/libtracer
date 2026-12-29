@@ -152,9 +152,24 @@ jobs:
     # Same guard as core-ci's self-hosted jobs: a fork PR never reaches this host (a
     # non-ephemeral machine on the maintainer's network); it skips the job (core-ci.yml's
     # header, FORK PULL REQUESTS RUN NOTHING).
-    runs-on: ${{ (github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","bench-local"]') || 'ubuntu-24.04' }}
+    # PINNED, the `bench` leg (hosted move, 2026-12-29): it needs studio-bench's reserved
+    # CPUs and its instruction counter, and only that leg's verdict counts (maintainer ruling 2026-12-29).
+    # THE HOSTED LEG (`runner: hosted`) runs the same build and comparison on ubuntu-24.04
+    # beside it. It is RECORDED, NEVER GATED: advisory tier, `continue-on-error`, and its
+    # summary says whether the VM exposed the hardware counters (tools/ci_pmu_probe.py).
+    # Without them it records nanoseconds only and says so.
+    runs-on: ${{ matrix.runner == 'hosted' && 'ubuntu-24.04' || ((github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","bench-local"]') || 'ubuntu-24.04') }}
+    name: gate-pr${{ matrix.runner == 'hosted' && ' (hosted, recorded, not gated)' || '' }}
+    continue-on-error: ${{ matrix.runner == 'hosted' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [bench, hosted]
     env:
-      BENCH_CPU: "3-6" # bench.slice minus CPU 2 (the runner's own processes); single-threaded families pin to 3, multi-threaded ones get 3-6
+      # bench: bench.slice minus CPU 2 (the runner's own processes); single-threaded families
+      # pin to 3, multi-threaded ones get 3-6. hosted: the VM's 4 vCPUs, shared with the
+      # runner itself, so the hosted rows are unpinned in all but name.
+      BENCH_CPU: ${{ matrix.runner == 'hosted' && '0-3' || '3-6' }}
     # Measured healthy max 8.27 min, p50 8.12, min 7.15 (9.37 on the incident day), of
     # which the blocking interleaved A/B step alone was 5.7 min of TIMED measurement at 4
     # pairs. At 8 ABBA pairs per family (#1807) that step measured 12.5 min, so the job is
@@ -184,6 +199,15 @@ jobs:
       # Shallow (#2466): HEAD only. The baseline step below fetches the one other commit it
       # needs, at depth 1. A full-history clone took about 4 to 6 min of this job.
       - uses: actions/checkout@v4
+      # Hosted leg only: Ubuntu's default perf_event_paranoid (4) refuses every user-mode
+      # counter, so the VM (ours alone, discarded after the job) lowers it to what the bench
+      # host runs with, then asks whether the hypervisor passes the PMU through at all.
+      - name: Hardware counters on this runner (hosted leg)
+        id: pmu
+        if: matrix.runner == 'hosted'
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=1 || true
+          python3 tools/ci_pmu_probe.py
       - name: Build the PR (candidate) benchmark (Release)
         run: |
           cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release \
@@ -375,6 +399,7 @@ jobs:
             fi
           done
       - name: Performance gate (INTERLEAVED same-runner A/B vs main) — BLOCKING tier
+        if: matrix.runner == 'bench'
         # The self-hosted bench runner has the instruction counter and must keep it: the
         # layout-bound allocator rows have no other 10% guard (#2030). A hosted fallback runner
         # may lack it and keeps print-and-pass.
@@ -384,6 +409,40 @@ jobs:
           python3 cpp/bench/perf_gate.py --tier blocking \
             --baseline-bench "$BASE_BENCH/build/bench_libtracer" \
             --baseline-bench-fwd "$BASE_BENCH/build/bench_forward_heap"
+      # TIER: advisory, on purpose and for good (maintainer ruling 2026-12-29): the hosted VM's neighbours and
+      # clock are not ours, so its rows are a second series to read beside the bench leg's,
+      # never a verdict. Same comparison, same binaries, same thresholds, printed; the job
+      # is continue-on-error as well, so nothing here can turn a batch red.
+      - name: Performance record (same A/B vs main, hosted VM) — ADVISORY, recorded not gated
+        if: matrix.runner == 'hosted'
+        run: |
+          set -o pipefail
+          python3 cpp/bench/perf_gate.py --tier advisory \
+            --baseline-bench "$BASE_BENCH/build/bench_libtracer" \
+            --baseline-bench-fwd "$BASE_BENCH/build/bench_forward_heap" | tee "$RUNNER_TEMP/perf-gate-hosted.txt"
+      - name: Hosted leg summary
+        if: always() && matrix.runner == 'hosted'
+        env:
+          PMU: ${{ steps.pmu.outputs.pmu }}
+          PMU_DETAIL: ${{ steps.pmu.outputs.pmu_detail }}
+        run: |
+          {
+            echo "### gate-pr, hosted leg: recorded, not gated"
+            echo "The verdict is the bench leg's alone (maintainer ruling 2026-12-29). This leg ran the same A/B on an ubuntu-24.04 VM."
+            if [ "$PMU" = available ]; then
+              echo "Hardware counters: available ($PMU_DETAIL). Rows carry ns plus whatever instruction/cycle rows the benches emit."
+            else
+              echo "Hardware counters: ABSENT on this VM (${PMU_DETAIL:-probe did not run}). This leg recorded **ns only**."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: Upload the hosted leg's transcript
+        if: always() && matrix.runner == 'hosted'
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-gate-hosted
+          path: ${{ runner.temp }}/perf-gate-hosted.txt
+          retention-days: 90
+          if-no-files-found: warn
       # Put the runner's processes back where the move above found them (#1890), whatever
       # the gate did. Runner.Listener outlives this job: left on CPU 2, every later job's
       # Runner.Worker inherited CPU 2, which is the one CPU perf-local measures on, and from
@@ -553,9 +612,17 @@ jobs:
     # CPUs, taking turns with gate-pr and perf-local; they are repeats on one machine, not
     # draws of hardware. Fork code cannot reach the host: this job runs on a push to main or
     # on the schedule only, and the routing guard is gate-pr's verbatim.
-    runs-on: ${{ (github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","bench-local"]') || 'ubuntu-24.04' }}
+    # PINNED, the `bench` leg (hosted move, 2026-12-29): it needs studio-bench's reserved
+    # CPUs and its instruction counter, and only that leg's ratchet is read (maintainer ruling 2026-12-29).
+    # THE HOSTED LEG (`runner: hosted`) runs the same build and comparison on ubuntu-24.04
+    # beside it. It is RECORDED, NEVER GATED: advisory tier, `continue-on-error`, and its
+    # summary says whether the VM exposed the hardware counters (tools/ci_pmu_probe.py).
+    # Without them it records nanoseconds only and says so.
+    runs-on: ${{ matrix.runner == 'hosted' && 'ubuntu-24.04' || ((github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","bench-local"]') || 'ubuntu-24.04') }}
+    name: ratchet (${{ matrix.runner }}, replica ${{ matrix.replica }})
+    continue-on-error: ${{ matrix.runner == 'hosted' }}
     env:
-      BENCH_CPU: "3-6" # as gate-pr: bench.slice minus CPU 2 (the runner's own processes)
+      BENCH_CPU: ${{ matrix.runner == 'hosted' && '0-3' || '3-6' }} # as gate-pr (bench: bench.slice minus CPU 2)
       # The ratchet ONLY (ruling on #2467): its single-threaded steps run one per CPU of
       # BENCH_CPU at a time, each step's ABBA pairs, both arms, on one CPU. Interleaved step
       # 19.5 -> 12.3 min at 8 pairs (bench host, 2026-11-02), bound by bench_forward_demux.
@@ -580,8 +647,9 @@ jobs:
       # not by the accident of bench-local having one runner.
       max-parallel: 1
       matrix:
-        # One replica per main push, three nightly.
-        replica: ${{ fromJSON(github.event_name == 'schedule' && '[1,2,3]' || '[1]') }}
+        # One bench replica per main push, three nightly; one hosted replica either way,
+        # listed last so the bench replicas never wait behind it.
+        include: ${{ fromJSON(github.event_name == 'schedule' && '[{"runner":"bench","replica":1},{"runner":"bench","replica":2},{"runner":"bench","replica":3},{"runner":"hosted","replica":1}]' || '[{"runner":"bench","replica":1},{"runner":"hosted","replica":1}]') }}
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -600,6 +668,15 @@ jobs:
         run: '[ "$RUNNER_ENVIRONMENT" != self-hosted ] || docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c ''read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t'' sh "$(id -u):$(id -g)" || echo "::warning::could not hand root-owned workspace files back to the runner user; checkout may fail to clean them"'
       # Shallow (#2466): HEAD only; the baseline step fetches the baseline commit alone.
       - uses: actions/checkout@v4
+      # Hosted leg only: Ubuntu's default perf_event_paranoid (4) refuses every user-mode
+      # counter, so the VM (ours alone, discarded after the job) lowers it to what the bench
+      # host runs with, then asks whether the hypervisor passes the PMU through at all.
+      - name: Hardware counters on this runner (hosted leg)
+        id: pmu
+        if: matrix.runner == 'hosted'
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=1 || true
+          python3 tools/ci_pmu_probe.py
       - name: Build HEAD's benchmark (Release)
         run: |
           cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release \
@@ -715,7 +792,7 @@ jobs:
       # all. Entirely optional — a failed vendor download must never cost this commit its
       # history point.
       - name: Run the Zenoh comparison bench (control series, optional)
-        if: github.event_name == 'schedule' && matrix.replica == 1
+        if: github.event_name == 'schedule' && matrix.replica == 1 && matrix.runner == 'bench'
         run: |
           if bash cpp/bench/fetch_zenoh.sh; then
             cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
@@ -748,6 +825,21 @@ jobs:
             echo "== no baseline build — absolute floors only =="
             python3 cpp/bench/perf_gate.py --tier advisory --update-baseline
           fi
+      - name: Hosted leg summary
+        if: always() && matrix.runner == 'hosted'
+        env:
+          PMU: ${{ steps.pmu.outputs.pmu }}
+          PMU_DETAIL: ${{ steps.pmu.outputs.pmu_detail }}
+        run: |
+          {
+            echo "### ratchet, hosted replica: recorded, not gated"
+            echo "Charted by \`history\` as its own series beside the bench one; the bench leg's ratchet is the one read (maintainer ruling 2026-12-29)."
+            if [ "$PMU" = available ]; then
+              echo "Hardware counters: available ($PMU_DETAIL)."
+            else
+              echo "Hardware counters: ABSENT on this VM (${PMU_DETAIL:-probe did not run}). This replica recorded **ns only**."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
       # if: always() is load-bearing, not defensive. Under the ADVISORY tier the ratchet
       # step above no longer exits non-zero on a regression — but it still can on a
       # wiring error (an unknown --tier, an asymmetric memory arm), and any earlier step
@@ -769,7 +861,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: bench-raw-r${{ matrix.replica }}
+          # The hosted replica's name never matches `history`'s `bench-raw-r*`: it is charted
+          # as its own series there, beside the bench one, never merged into it.
+          name: bench-raw-${{ matrix.runner == 'hosted' && 'hosted-' || '' }}r${{ matrix.replica }}
           path: |
             cpp/bench/bench_libtracer_raw.txt
             cpp/bench/bench_forward_heap_raw.txt
@@ -906,6 +1000,61 @@ jobs:
           comment-on-alert: true
           fail-on-alert: false
           alert-comment-cc-users: '@avatarsd'
+      # THE HOSTED SERIES (2026-12-29): the ratchet's hosted replica, charted beside the bench
+      # series on the same page under its own names, never merged into the bench points and
+      # never alerting (maintainer ruling 2026-12-29: the verdict is the bench leg's alone). A run whose hosted
+      # replica produced nothing records nothing here; the bench series is unaffected.
+      - name: Download the hosted replica's transcripts
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: bench-raw-hosted-r*
+          path: cpp/bench/raws-hosted
+      - name: Emit the hosted series
+        id: hosted
+        continue-on-error: true
+        run: |
+          args=""
+          for f in cpp/bench/raws-hosted/*/bench_libtracer_raw.txt \
+                   cpp/bench/raws-hosted/*/bench_forward_demux_raw.txt \
+                   cpp/bench/raws-hosted/*/bench_chain_delivery_raw.txt; do
+            [ -s "$f" ] && args="$args --raw $f"
+          done
+          [ -n "$args" ] || { echo "no hosted transcript: the hosted series gets no point for this commit"; exit 0; }
+          zh=$(ls cpp/bench/raws-hosted/*/bench_forward_heap_raw.txt 2>/dev/null | head -1)
+          python3 cpp/bench/perf_emit_benchmark.py $args \
+            ${zh:+--zeroheap-raw "$zh"} \
+            --out-smaller cpp/bench/benchmark_output_hosted.json \
+            --out-bigger cpp/bench/benchmark_throughput_hosted.json
+          echo "emitted=true" >>"$GITHUB_OUTPUT"
+      - name: Track the hosted latency series (recorded, not gated)
+        if: steps.hosted.outputs.emitted == 'true'
+        continue-on-error: true
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          name: libtracer in-process latency, GitHub-hosted runner (ns, smaller is better, recorded, not gated)
+          tool: customSmallerIsBetter
+          output-file-path: cpp/bench/benchmark_output_hosted.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: dev/bench
+          comment-on-alert: false
+          fail-on-alert: false
+      - name: Track the hosted throughput series (recorded, not gated)
+        if: steps.hosted.outputs.emitted == 'true'
+        continue-on-error: true
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          name: libtracer in-process throughput, GitHub-hosted runner (deliveries/s, bigger is better, recorded, not gated)
+          tool: customBiggerIsBetter
+          output-file-path: cpp/bench/benchmark_throughput_hosted.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: dev/bench
+          comment-on-alert: false
+          fail-on-alert: false
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the

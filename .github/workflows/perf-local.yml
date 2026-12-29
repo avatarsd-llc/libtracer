@@ -303,6 +303,8 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (always() && !inputs.base_sha && github.repository == 'avatarsd-llc/libtracer' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && (inputs.commit == '' || inputs.commit == null || needs.density.outputs.commit != '') && needs.density.outputs.measure != 'false')
+    # PINNED (hosted move, 2026-12-29): this is the fixed-host series. It needs studio-bench's
+    # reserved, pinned CPUs and its counters; the hosted series is `hosted-series` below.
     runs-on: [self-hosted, bench-local]
     # The loosest ceiling in the repo, deliberately. Measured max 18.15 min, p50 6.62,
     # min 3.23 over 37 runs — an enormous LEGITIMATE spread, because the
@@ -958,6 +960,112 @@ jobs:
         if: always()
         run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
 
+  # THE HOSTED SERIES (2026-12-29). The same bench transcripts as bench-local, run on a
+  # GitHub-hosted ubuntu-24.04 VM and charted beside the fixed-host series on the same page
+  # under their own names. RECORDED, NEVER GATED (maintainer ruling 2026-12-29: perf verdicts come from
+  # studio-bench alone): no alert, `continue-on-error`, and nothing reads it as a baseline.
+  # The VM is shared and unpinned, so its rows say how the library runs on commodity cloud
+  # CPUs, not whether a commit regressed. It runs after bench-local, so the two never race
+  # for the gh-pages push, and only for a measured push or tag (a backfill names a past
+  # commit, and a hosted VM of today says nothing about the machine that commit ran on).
+  # The summary says whether the VM exposed the hardware counters (tools/ci_pmu_probe.py);
+  # without them the series is nanoseconds only, and it says so.
+  hosted-series:
+    needs: [density, bench-local]
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (always() && !inputs.base_sha && github.repository == 'avatarsd-llc/libtracer' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && needs.density.outputs.commit == '' && needs.density.outputs.measure != 'false')
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 60
+    permissions:
+      contents: write # benchmark-action pushes the history to the gh-pages branch
+    env:
+      BENCH_CPU: "1" # nominal: the VM's 4 vCPUs are shared with the runner itself
+      BENCH_CPU_MULTI: "0-3"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hardware counters on this runner
+        # Ubuntu's default perf_event_paranoid (4) refuses every user-mode counter; the VM is
+        # ours alone and discarded, so it is lowered to the bench host's setting first.
+        id: pmu
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=1 || true
+          python3 tools/ci_pmu_probe.py
+      - name: Build the benchmark set (Release)
+        run: |
+          cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build cpp/bench/build --target bench_libtracer bench_forward_heap \
+            bench_forward_demux bench_chain_delivery -j "$(nproc)"
+      - name: Zero-heap forward transcript
+        run: |
+          set -o pipefail
+          ZEROHEAP_MAX=0 taskset -c "$BENCH_CPU" ./cpp/bench/build/bench_forward_heap \
+            | tee cpp/bench/bench_forward_heap_raw.txt
+      - name: Run the bench transcripts (hosted VM, unpinned)
+        env:
+          LIBTRACER_BENCH_SECONDS: "1"
+        run: |
+          measure="python3 cpp/bench/bench_conditions.py run"
+          $measure --out cpp/bench/bench_libtracer_st.txt -- ./cpp/bench/build/bench_libtracer --family-set single
+          $measure --multi --cpu "$BENCH_CPU_MULTI" --out cpp/bench/bench_libtracer_mt.txt \
+            -- ./cpp/bench/build/bench_libtracer --family-set multi
+          cat cpp/bench/bench_libtracer_st.txt cpp/bench/bench_libtracer_mt.txt >cpp/bench/bench_libtracer_raw.txt
+          $measure --out cpp/bench/bench_forward_demux_raw.txt -- ./cpp/bench/build/bench_forward_demux || true
+          $measure --out cpp/bench/bench_chain_delivery_raw.txt -- ./cpp/bench/build/bench_chain_delivery || true
+      - name: Emit the hosted series
+        run: |
+          args=""
+          for f in cpp/bench/bench_libtracer_raw.txt cpp/bench/bench_forward_demux_raw.txt \
+                   cpp/bench/bench_chain_delivery_raw.txt; do
+            [ -s "$f" ] && args="$args --raw $f"
+          done
+          python3 cpp/bench/perf_emit_benchmark.py $args \
+            --zeroheap-raw cpp/bench/bench_forward_heap_raw.txt \
+            --out-smaller cpp/bench/benchmark_output.json \
+            --out-bigger cpp/bench/benchmark_throughput.json
+      - name: Track the hosted latency series (recorded, not gated)
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          name: libtracer GitHub-hosted runner latency (ns, smaller is better, recorded, not gated)
+          tool: customSmallerIsBetter
+          output-file-path: cpp/bench/benchmark_output.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: dev/bench-local
+          comment-on-alert: false
+          fail-on-alert: false
+      - name: Track the hosted throughput series (recorded, not gated)
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          name: libtracer GitHub-hosted runner throughput (deliveries/s, bigger is better, recorded, not gated)
+          tool: customBiggerIsBetter
+          output-file-path: cpp/bench/benchmark_throughput.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: dev/bench-local
+          comment-on-alert: false
+          fail-on-alert: false
+      - name: Hosted series summary
+        if: always()
+        env:
+          PMU: ${{ steps.pmu.outputs.pmu }}
+          PMU_DETAIL: ${{ steps.pmu.outputs.pmu_detail }}
+        run: |
+          {
+            echo "### perf-local, hosted series: recorded, not gated"
+            echo "$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | xargs) · $(nproc) vCPUs · $(uname -r)"
+            echo
+            if [ "$PMU" = available ]; then
+              echo "Hardware counters: available ($PMU_DETAIL)."
+            else
+              echo "Hardware counters: ABSENT on this VM (${PMU_DETAIL:-probe did not run}). This series is **ns only**."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+
+
   # A/B BENCH (workflow_dispatch with `base_sha`). Builds the
   # cpp/bench tree of two commits and runs each dispatched bench invocation in interleaved
   # rounds: base, head and an A/A arm (the base binary again) once per round, the arm order
@@ -980,6 +1088,7 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (github.repository == 'avatarsd-llc/libtracer' && github.event_name == 'workflow_dispatch' && inputs.base_sha != '')
+    # PINNED (hosted move, 2026-12-29): an A/B is only worth its rounds on the reserved bench CPUs.
     runs-on: [self-hosted, bench-local]
     # Two Release bench builds (~5 min each) plus rounds x commands x 3 runs; 120 keeps a
     # 6-round, few-command A/B well inside and still stops a wedged bench.
