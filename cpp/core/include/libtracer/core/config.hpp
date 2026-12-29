@@ -57,25 +57,24 @@ namespace tr::graph {
  * @brief What an owner declares about storing a written value by reference or by copy
  *        (RFC-0022 Amendment 3): a declaration, not a number.
  *
- * Whether a stored value SHARES its inbound receive block (refcount, zero copy) or is COPIED
- * into a block of its own is the build's block source's answer, given by
- * @ref tr::mem::share_fits. The static arena and the heap root always share, and the slab pool
- * shares on a class fit, when a copy would draw a block no smaller than the one already held.
- * A vertex states only what its value is for. Owner-side and host-only, like
- * @ref retention_t, and no peer reads or writes it.
- *
- * One rule for a local write and a received frame alike (`value_t::copies`, #3563): `COPY`
- * copies on both, `DEFAULT` shares owned bytes (a multi-link value on every build, one link on
- * the block source's answer), and lent bytes, a borrowed span and a value whose TLV carries a
- * CRC or TS trailer are copied whatever the hint. A build states the hint an undeclared vertex
- * answers with @ref default_config_t::kDefaultShareHint.
+ * Whether a stored value SHARES the blocks its bytes sit in (refcount, zero copy) or is COPIED
+ * into a block of its own is one rule for a local write and a received frame alike, the same
+ * on every build (`value_t::copies`, #3563). On `DEFAULT` it shares when every link passes the
+ * class test (@ref tr::mem::share_fits: a copy of that link would draw no smaller a block than
+ * the one it sits in), one link or many, and copies once into one block otherwise, so a small
+ * value, or a reassembled group of small frames, never holds a large receive block. `COPY` and
+ * `SHARE` are the owner's overrides of that test. Lent bytes, a borrowed span and a value whose
+ * TLV carries a CRC or TS trailer are copied whatever the hint. A vertex states only what its
+ * value is for. Owner-side and host-only, like @ref retention_t, and no peer reads or writes it. A
+ * build states the hint an undeclared vertex answers with @ref default_config_t::kDefaultShareHint.
  */
 enum class share_hint_t : std::uint8_t {
     DEFAULT = 0, /**< @brief Follow the build: @ref default_config_t::kDefaultShareHint, whose
-                  *          own default follows the block source's trait. */
-    SHARE = 1,   /**< @brief Share whenever the value sits in a shareable block. */
-    COPY = 2,    /**< @brief Always copy: the owner's lever for a long-lived value that would
-                  *          otherwise hold a receive block for its whole lifetime. */
+                  *          own default is the class test on every link. */
+    SHARE = 1,   /**< @brief The owner's override: share owned bytes whatever block they sit
+                  *          in. */
+    COPY = 2,    /**< @brief The owner's override: always copy, for a long-lived value that
+                  *          would otherwise hold a receive block for its whole lifetime. */
 };
 
 /**
@@ -413,13 +412,12 @@ struct default_config_t {
      * @brief The copy-or-share hint a vertex that declares none answers (RFC-0022 Amendment 3,
      *        #2226): a build-wide @ref share_hint_t.
      *
-     * `DEFAULT`, the default, follows the build's block source (`tr::mem::share_fits`): the
-     * static arena and the heap root share a trailer-less written value, the slab pool shares
-     * it on a class fit. `COPY` makes copy the build's posture, so a long-lived value (a knob,
-     * a setting) never holds a pooled receive block for its whole life and only the vertices
-     * that declare `share_hint_t::SHARE` keep theirs; `SHARE` shares wherever the value sits in
-     * one block. A vertex's own declaration wins over it, and one that declares `DEFAULT` gets
-     * this value.
+     * `DEFAULT`, the default, shares a trailer-less written value when every link passes the
+     * class test (`tr::mem::share_fits`), on every build. `COPY` makes copy the build's posture, so
+     * a long-lived value (a knob, a setting) never holds a pooled receive block for its whole life
+     * and only the vertices that declare `share_hint_t::SHARE` keep theirs; `SHARE` shares owned
+     * bytes whatever block they sit in. A vertex's own declaration wins over it, and one that
+     * declares `DEFAULT` gets this value.
      *
      * Compile-time, like every member here: the read is one constant fold, so at `DEFAULT`
      * the write path compiles to what it was without the knob. Override fragment:

@@ -337,9 +337,11 @@ int main() {
             tr::graph::vertex_handle_t v =
                 g.register_vertex(path_t("/sensor/blob"), role_t::STORED_VALUE);
             (void)g.set_policy(v, {.share_hint = hint});
-            op_resolver_t r(g);
-            const auto view = tr::wire::tlv_view_t::over(std::move(frame));
-            check(view.has_value() && r.resolve(*view).has_value(), "rope-tier WRITE replied");
+            {  // the frame and its view end here: only what the store kept is still held
+                op_resolver_t r(g);
+                const auto view = tr::wire::tlv_view_t::over(std::move(frame));
+                check(view.has_value() && r.resolve(*view).has_value(), "rope-tier WRITE replied");
+            }
             const auto rd = g.read(v);
             check(rd.has_value(), "the WRITE stored a value");
             if (rd.has_value()) then(**rd);
@@ -365,6 +367,44 @@ int main() {
                    check(inline_copy(val),
                          "multi-link payload on a COPY vertex => ONE inline block");
                });
+        // A reassembled CAN group: 8-byte frames, each in its own receive slot of a NARROW-sized
+        // pool (1 KiB). Every link fails the class test, so DEFAULT copies the group once into
+        // one block and holds no slot; the same frames in blocks of their own size stay shared.
+        {
+            constexpr std::size_t kCanFrame = 8;
+            constexpr std::size_t kSlot = 1024;
+            std::vector<tr::view::segment_ptr_t> slots;
+            const auto group = [&](std::size_t slot_bytes) {
+                slots.clear();
+                tr::view::rope_t r;
+                for (std::size_t at = 0; at < wframe.size(); at += kCanFrame) {
+                    const std::size_t n = std::min(kCanFrame, wframe.size() - at);
+                    tr::view::segment_ptr_t seg = tr::view::heap_alloc(slot_bytes ? slot_bytes : n);
+                    std::memcpy(seg->bytes.data(), wframe.data() + at, n);
+                    r.append(tr::view::view_t{tr::view::segment_ptr_t::retain(seg.get()), 0, n});
+                    slots.push_back(std::move(seg));
+                }
+                return r;
+            };
+            stored(
+                tr::graph::share_hint_t::DEFAULT, group(kSlot), [&](const tr::graph::value_t& val) {
+                    bool none_held = true;
+                    for (const auto& seg : slots) none_held &= seg.use_count() == 1;
+                    check(inline_copy(val) && none_held,
+                          "CAN group in 1 KiB receive slots on DEFAULT => one copy, no slot held");
+                });
+            stored(tr::graph::share_hint_t::DEFAULT, group(0), [&](const tr::graph::value_t& val) {
+                std::size_t held = 0;  // the slots the stored value references
+                for (const auto& seg : slots) held += seg.use_count() == 2 ? 1 : 0;
+                check(val.link_count() > 1 && held == val.link_count() && reads_back(val),
+                      "CAN group in blocks of its own size on DEFAULT => shared, 0 copies");
+            });
+            stored(
+                tr::graph::share_hint_t::SHARE, group(kSlot), [&](const tr::graph::value_t& val) {
+                    check(val.link_count() > 1 && reads_back(val),
+                          "CAN group in 1 KiB slots on SHARE => the owner's override keeps them");
+                });
+        }
         for (const auto hint : {tr::graph::share_hint_t::DEFAULT, tr::graph::share_hint_t::SHARE}) {
             std::vector<std::byte> bytes(wframe.begin(), wframe.end());
             std::optional<tr::view::lent_segment_t> lent{std::in_place, bytes};

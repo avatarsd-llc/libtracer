@@ -323,13 +323,12 @@ class value_t {
      *
      * One rule for the local write and the received frame alike (@ref copies): owned bytes
      * are retained by reference, one link block and one refcount clone per link (@ref make),
-     * multi-link chains included, unless the vertex declared `COPY` or, on `DEFAULT`, the
-     * build's block source would draw a smaller block for the copy than the one link already
-     * sits in (`tr::mem::share_fits`). A chain with any LENT link (`view_t::lent`: bytes the
-     * store does not own) is copied whatever the hint, so nothing a slot or a ring holds
-     * outlives its lender. A copy is the whole chain in ONE inline block (@ref make_inline).
-     * Exactly one live inline value's bytes is that value, already a block of its own: one
-     * reference, no draw. Either arm is at most one `try_alloc`.
+     * unless the vertex declared `COPY` or, on `DEFAULT`, a copy of any link would draw a
+     * smaller block than the one it sits in (`tr::mem::share_fits`). A chain with any LENT link
+     * (`view_t::lent`: bytes the store does not own) is copied whatever the hint, so nothing a slot
+     * or a ring holds outlives its lender. A copy is the whole chain in ONE inline block (@ref
+     * make_inline). Exactly one live inline value's bytes is that value, already a block of its
+     * own: one reference, no draw. Either arm is at most one `try_alloc`.
      *
      * @return The value holding ONE reference, or `nullptr` when @p source refused the block,
      *         or when a lent link is in DEVICE space (the CPU cannot copy it; such a value can be
@@ -373,19 +372,24 @@ class value_t {
      * @brief THE copy-or-share rule (RFC-0022 Amendment 3, #3563): whether a retaining store
      *        copies @p links rather than referencing them, under the vertex's effective @p hint.
      *
-     * A lent link always copies. `COPY` copies. `SHARE` shares. `DEFAULT` shares a multi-link
-     * chain, and shares one link when `tr::mem::share_fits` says a copy would draw no smaller a
-     * block than the one it sits in (true at compile time on the arena and heap-root builds).
+     * A lent link always copies. `DEFAULT` shares only when EVERY link passes the class test
+     * (`tr::mem::share_fits`: a copy of that link would draw no smaller a block than the one it
+     * sits in), one link or many, so a reassembled group of small frames never holds one
+     * receive block per frame. `COPY` and `SHARE` are the owner's overrides of that test. The
+     * same rule on every build and on both paths, the local write and the received frame.
      */
     [[nodiscard]] static bool copies(std::span<const view::view_t> links,
                                      share_hint_t hint) noexcept {
         if (lends(links) || hint == share_hint_t::COPY) return true;
-        if (hint == share_hint_t::SHARE || links.size() != 1) return false;
-        const view::view_t& l = links[0];
-        const std::size_t held =
-            l.owner ? mem::segment_block_bytes(l.owner->bytes.size(), alignof(std::max_align_t))
-                    : SIZE_MAX;
-        return !mem::share_fits(held, inline_bytes_for(l.length));
+        if (hint == share_hint_t::SHARE) return false;
+        bool fit = true;
+        for (const view::view_t& l : links) {
+            const std::size_t held =
+                l.owner ? mem::segment_block_bytes(l.owner->bytes.size(), alignof(std::max_align_t))
+                        : SIZE_MAX;
+            fit &= mem::share_fits(held, inline_bytes_for(l.length));
+        }
+        return !fit;
     }
 
     /** @brief Whether any of @p links is lent (`view_t::lent`): what @ref make_stored copies. */

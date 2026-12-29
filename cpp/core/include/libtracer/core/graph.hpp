@@ -929,18 +929,17 @@ struct vertex_policy_t {
      * @brief The copy-or-share hint (RFC-0022 Amendment 3): whether a written value is stored
      *        by reference to its inbound receive block or as a copy.
      *
-     * The same rule governs a local write's own bytes (`value_t::copies`, #3563): `COPY`
-     * copies them too, `DEFAULT` shares an owned multi-link value on every build, and a lent
-     * view is copied whatever the hint.
+     * The same rule governs a local write's own bytes (`value_t::copies`, #3563), on every
+     * build: `DEFAULT` shares when every link passes the class test, one link or many, `COPY`
+     * and `SHARE` are the owner's overrides, and a lent view is copied whatever the hint.
      *
      * Shared, a view-delivered, trailer-less WRITE is stored as a refcounted link to the
      * inbound receive segment — no allocation for the bytes, no copy; copied, it lands in the
      * value's own block. `DEFAULT` takes the build's @ref default_config_t::kDefaultShareHint,
-     * which by default follows the build's block source (@ref tr::mem::share_fits): the static
-     * arena and the heap root share, the slab pool shares on a class fit. `SHARE` shares whenever
-     * the block can be shared; `COPY` always copies. What sharing costs on a POOLED RX backend: the
-     * shared value BORROWS its receive block until it is displaced, so a long-lived value on a
-     * small pool is the case for `COPY`. Unset at registration ⇒ `DEFAULT`.
+     * which by default is the class test on every link (@ref tr::mem::share_fits). `SHARE`
+     * shares whenever the block can be shared; `COPY` always copies. What sharing costs on a POOLED
+     * RX backend: the shared value BORROWS its receive block until it is displaced, so a long-lived
+     * value on a small pool is the case for `COPY`. Unset at registration ⇒ `DEFAULT`.
      */
     std::optional<share_hint_t> share_hint{};
 
