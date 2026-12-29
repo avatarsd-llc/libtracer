@@ -31,6 +31,7 @@
 #include <functional>
 #include <initializer_list>
 #include <memory_resource>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -38,6 +39,7 @@
 
 #include "fwd_frame_builder.hpp"
 #include "libtracer/core/frame.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
@@ -286,8 +288,7 @@ int main() {
         graph_t g;
         tr::graph::vertex_handle_t v =
             g.register_vertex(path_t("/sensor/blob"), role_t::STORED_VALUE);
-        // Declare SHARE OWNER-side (there is no wire knob), matching the arena test: a
-        // multi-link payload sits in no one block, so a DEFAULT vertex copies it.
+        // Declare SHARE OWNER-side (there is no wire knob), matching the arena test.
         (void)g.set_policy(v, {.share_hint = tr::graph::share_hint_t::SHARE});
 
         std::vector<std::byte> big(32);
@@ -314,14 +315,12 @@ int main() {
               "pinned store reads back byte-identical to the written VALUE TLV");
     }
 
-    // The same fragmented payload on a DEFAULT vertex is gathered into ONE inline value block
-    // on every block source (a multi-link value sits in no one block, tr::mem::share_fits) —
-    // one memcpy per link, no flatten block, no segment of its own.
+    // The one copy-or-share rule on the RECEIVED path (#3563), the same rule a local write takes
+    // (zero_block_write_test): the fragmented payload on a DEFAULT vertex is SHARED on every
+    // block source (a multi-link chain shares, tr::mem::share_fits is a one-link test), an
+    // explicit COPY gathers it into ONE inline block (one memcpy per link, no flatten block),
+    // and a LENT frame is copied once whatever the hint, so the slot outlives its lender.
     {
-        std::printf("rope-tier copied store (share_hint DEFAULT, multi-link payload):\n");
-        graph_t g;
-        tr::graph::vertex_handle_t v =
-            g.register_vertex(path_t("/sensor/blob"), role_t::STORED_VALUE);
         std::vector<std::byte> big(32);
         for (std::size_t i = 0; i < big.size(); ++i) big[i] = static_cast<std::byte>(i);
         std::vector<std::byte> big_tlv;
@@ -330,17 +329,55 @@ int main() {
             b_fwd(fwd_op_t::WRITE, b_path({"sensor", "blob"}), b_path({"reply-ep"}), {}, big_tlv);
         std::vector<std::size_t> every_byte;
         for (std::size_t i = 1; i < wframe.size(); ++i) every_byte.push_back(i);
-        op_resolver_t r(g);
-        const auto view = tr::wire::tlv_view_t::over(rope_split(wframe, every_byte));
-        check(view.has_value() && r.resolve(*view).has_value(),
-              "rope-tier WRITE on a DEFAULT vertex produced a reply");
-        const auto rd = g.read(v);
-        check(rd.has_value() && (*rd)->is_inline() &&
-                  (*rd)->block_bytes() == tr::graph::value_t::inline_bytes_for(big_tlv.size()),
-              "multi-link payload on a DEFAULT vertex => ONE inline block");
-        check(rd.has_value() && (*rd)->only().bytes().size() == big_tlv.size() &&
-                  std::memcmp((*rd)->only().bytes().data(), big_tlv.data(), big_tlv.size()) == 0,
-              "the gathered copy reads back byte-identical to the written VALUE TLV");
+        // Resolves @p frame onto a fresh vertex declared @p hint, then runs @p then on the stored
+        // value while its graph is still alive.
+        const auto stored = [&](tr::graph::share_hint_t hint, tr::view::rope_t frame,
+                                const std::function<void(const tr::graph::value_t&)>& then) {
+            graph_t g;
+            tr::graph::vertex_handle_t v =
+                g.register_vertex(path_t("/sensor/blob"), role_t::STORED_VALUE);
+            (void)g.set_policy(v, {.share_hint = hint});
+            op_resolver_t r(g);
+            const auto view = tr::wire::tlv_view_t::over(std::move(frame));
+            check(view.has_value() && r.resolve(*view).has_value(), "rope-tier WRITE replied");
+            const auto rd = g.read(v);
+            check(rd.has_value(), "the WRITE stored a value");
+            if (rd.has_value()) then(**rd);
+        };
+        const auto reads_back = [&](const tr::graph::value_t& val) {
+            const auto flat = val.flatten();
+            return flat.bytes().size() == big_tlv.size() &&
+                   std::memcmp(flat.bytes().data(), big_tlv.data(), big_tlv.size()) == 0;
+        };
+        const auto inline_copy = [&](const tr::graph::value_t& val) {
+            return val.is_inline() &&
+                   val.block_bytes() == tr::graph::value_t::inline_bytes_for(big_tlv.size()) &&
+                   reads_back(val);
+        };
+        std::printf("rope-tier store, one rule (DEFAULT / COPY / lent):\n");
+        stored(tr::graph::share_hint_t::DEFAULT, rope_split(wframe, every_byte),
+               [&](const tr::graph::value_t& val) {
+                   check(val.link_count() > 1 && reads_back(val),
+                         "multi-link payload on a DEFAULT vertex => SHARED as a subrope");
+               });
+        stored(tr::graph::share_hint_t::COPY, rope_split(wframe, every_byte),
+               [&](const tr::graph::value_t& val) {
+                   check(inline_copy(val),
+                         "multi-link payload on a COPY vertex => ONE inline block");
+               });
+        for (const auto hint : {tr::graph::share_hint_t::DEFAULT, tr::graph::share_hint_t::SHARE}) {
+            std::vector<std::byte> bytes(wframe.begin(), wframe.end());
+            std::optional<tr::view::lent_segment_t> lent{std::in_place, bytes};
+            tr::view::rope_t frame;
+            frame.append(lent->view());
+            stored(hint, std::move(frame), [&](const tr::graph::value_t& val) {
+                lent.reset();  // the lender ends: a retained view of its bytes would abort here
+                std::fill(bytes.begin(), bytes.end(), std::byte{0});
+                check(inline_copy(val),
+                      "a LENT frame on a DEFAULT or SHARE vertex => copied once, outlives its "
+                      "lender");
+            });
+        }
     }
 
     // Remote subscribe — a :subscribers[] APPEND over a link (inbound_link set)

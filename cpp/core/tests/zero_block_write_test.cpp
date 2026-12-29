@@ -309,6 +309,74 @@ void test_owning_into_stored_shares() {
     }
 }
 
+/**
+ * @brief #3563 — the one copy-or-share rule on a LOCAL write, the rule a received frame takes
+ *        too (op_resolve_view_test): an explicit `COPY` vertex copies owned bytes into one
+ *        inline block, a `DEFAULT` vertex shares an owned multi-link rope on every build, and
+ *        a `SHARE` vertex still copies a lent view. Each is exactly 1 draw at every size.
+ */
+void test_one_rule_on_local_writes() {
+    std::printf("  one rule on a local write: COPY copies, DEFAULT shares a rope, lent copies
+");
+    using tr::graph::share_hint_t;
+    for (const std::size_t n : kSizes) {
+        counting_source_t src;
+        {
+            graph_t g(src);
+            const vertex_handle_t cpy = g.register_vertex(path_t("/r/copy"), role_t::STORED_VALUE,
+                                                          {}, {.share_hint = share_hint_t::COPY});
+            const vertex_handle_t def = g.register_vertex(path_t("/r/rope"), role_t::STORED_VALUE);
+            const vertex_handle_t shr = g.register_vertex(path_t("/r/share"), role_t::STORED_VALUE,
+                                                          {}, {.share_hint = share_hint_t::SHARE});
+            const std::vector<std::byte> want = value_tlv_of(n);
+            const std::size_t half = want.size() / 2;
+            tr::view::segment_ptr_t whole = tr::view::heap_alloc(want.size());
+            tr::view::segment_ptr_t head = tr::view::heap_alloc(half);
+            tr::view::segment_ptr_t tail = tr::view::heap_alloc(want.size() - half);
+            std::memcpy(whole->bytes.data(), want.data(), want.size());
+            std::memcpy(head->bytes.data(), want.data(), half);
+            std::memcpy(tail->bytes.data(), want.data() + half, want.size() - half);
+            const auto rope = [&] {
+                tr::view::rope_t r;
+                r.append(tr::view::view_t::over(head));
+                r.append(tr::view::view_t::over(tail));
+                return r;
+            };
+            const auto lent_write = [&](vertex_handle_t v) {
+                std::vector<std::byte> buffer(want);
+                tr::view::lent_segment_t lent(buffer);
+                return g.write(v, lent.view()).has_value();
+            };
+            (void)g.write(cpy, tr::view::view_t::over(whole));  // warm each leg once
+            (void)g.write(def, rope());
+            (void)lent_write(shr);
+
+            std::size_t before = src.draws;
+            check(g.write(cpy, tr::view::view_t::over(whole)).has_value(), "COPY: the write lands");
+            const held_t c = held_at(g, "/r/copy");
+            check(src.draws - before == 1 && c.inline_copy && c.at != whole->bytes.data() &&
+                      c.bytes == want,
+                  "COPY vertex, owned bytes: 1 draw, 1 inline copy");
+
+            before = src.draws;
+            check(g.write(def, rope()).has_value(), "DEFAULT: the write lands");
+            const auto r = g.read(path_t("/r/rope"));
+            check(src.draws - before == 1 && r.has_value() && (*r)->link_count() == 2 &&
+                      !(*r)->is_inline() && (*r)->links()[0].bytes().data() == head->bytes.data() &&
+                      (*r)->links()[1].bytes().data() == tail->bytes.data(),
+                  "DEFAULT vertex, owned multi-link rope: 1 draw, shared, 0 copies");
+
+            before = src.draws;
+            check(lent_write(shr), "SHARE: the lent write lands");
+            const held_t l = held_at(g, "/r/share");
+            check(src.draws - before == 1 && l.inline_copy && l.bytes == want,
+                  "SHARE vertex, lent view: 1 draw, 1 inline copy, outlives its lender");
+            std::printf("    %zu B: ok\n", n);
+        }
+        check(src.live_allocs == 0, "graph destruction released every block it drew");
+    }
+}
+
 /** @brief Run @p body in a child; true iff it died of SIGABRT. Its stderr goes to @p err. */
 template <class Body>
 bool aborts_with(Body body, std::string& err) {
@@ -376,6 +444,7 @@ int main() {
     test_lent_segment_zero_draws();
     test_lent_into_retaining_vertex_copies_once();
     test_owning_into_stored_shares();
+    test_one_rule_on_local_writes();
     test_lent_outlived_is_a_fault();
     return tr::testing::summary("zero_block_write");
 }

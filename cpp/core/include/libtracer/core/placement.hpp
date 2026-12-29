@@ -263,10 +263,10 @@ template <class Cfg>
  *   class no smaller inside the table; above the last row, where blocks are exact, no fewer
  *   bytes), and copies otherwise.
  *
- * On every source, `SIZE_MAX` for @p held_block means the value does not sit in one block (it
- * spans several links, or its bytes are borrowed): it copies, so a default value is always one
- * link. Branch-free: the slab build adds @ref class_ceiling's arithmetic and a compare, and
- * the arena and heap builds keep the one `SIZE_MAX` compare.
+ * On every source, `SIZE_MAX` for @p held_block means the value sits in no owned block: it
+ * copies. A value that spans several owned links is not asked: `DEFAULT` shares it on every
+ * build (`value_t::copies`, #3563). Branch-free: the slab build adds @ref class_ceiling's
+ * arithmetic and a compare, and the arena and heap builds keep the one `SIZE_MAX` compare.
  */
 [[nodiscard]] constexpr bool share_fits(std::size_t held_block, std::size_t copy_block) noexcept {
     if constexpr (kSlabPool) {
