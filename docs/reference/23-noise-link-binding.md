@@ -667,9 +667,9 @@ datagram waits for the next demand.
   `udp` kind is: one link, one peer, one session. A multi-peer listener over UDP is not specified;
   over a WebSocket, §13.8 defines one.
 
-*Informative:* the reference implementation's block at rest is 112 B on an ESP32-C6 build with
-the PSA backend (a 40-byte session holding key ids, the 32-byte remote static key, the 33-byte
-subject, padding), asserted at compile time, plus the 8-byte mark and the two-word hook of the
+*Informative:* the reference implementation's block at rest is 104 B on an ESP32-C6 build with
+the PSA backend (a 40-byte session holding key ids, whose tail padding holds the start of the
+32-byte remote static key, the 33-byte subject, padding), asserted at compile time, plus the 8-byte mark and the two-word hook of the
 list `revoke` walks in the link object (RFC-0038 §10.2).
 
 ## 9. Failure: counted, never answered in clear
