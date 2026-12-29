@@ -285,7 +285,9 @@ span-nodes**: a header pointer, the body length, `end`, the type, the raw `opt` 
 the header length, read back as `type`, `opt()`, `wire()` (trailer-excluded), `body()` and `end`
 (16 B on ILP32, 24 B on LP64).
 Every span borrows the input frame; every node is drawn from the injected
-`block_source_t`.
+`block_source_t`. The router's span-tier terminus passes a `bump_source_t` over a 12-node table
+on its own stack, with its `rx` source behind it, so a frame of up to 12 nodes decodes with no
+draw (#3431).
 
 **The arena contract is structure only, never bytes** (ADR-0041, [terminus arena
 decode span contract][adr-0041]). The decode holds structure — node types, option

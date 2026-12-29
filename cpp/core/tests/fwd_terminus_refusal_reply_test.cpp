@@ -130,6 +130,7 @@ using tr::wire::type_t;
 using tr::testing::b_fwd;
 using tr::testing::b_path;
 using tr::testing::check;
+using tr::testing::past_terminus_stack;
 
 /** @brief `tr::flow::backpressure` (RFC-0002 §C), the registered code the reply must carry. */
 constexpr std::uint16_t kBackpressureCode = std::to_underlying(tr::wire::err_t::FLOW_BACKPRESSURE);
@@ -356,7 +357,8 @@ void test_arena_refusal_is_answered_without_allocating() {
 
     const std::vector<std::byte> dst = b_path({"sensor", "temp"});
     const std::vector<std::byte> src = b_path({"client", "back"});
-    const std::vector<std::byte> subscribe = b_subscribe(dst, src);
+    // Wider than the terminus's stack table (#3431), so the decode reaches the rx source.
+    const std::vector<std::byte> subscribe = past_terminus_stack(b_subscribe(dst, src));
 
     // Control FIRST, un-armed: the SUBSCRIBE resolves and is answered with a RESULT, so the
     // armed run below measures the refusal and not a frame that never resolved.
@@ -409,7 +411,7 @@ void test_bounded_pool_source_exhaustion_is_answered() {
 
     const std::vector<std::byte> dst = b_path({"sensor", "temp"});
     const std::vector<std::byte> src = b_path({"client"});
-    router.on_frame("client", b_subscribe(dst, src));
+    router.on_frame("client", past_terminus_stack(b_subscribe(dst, src)));
 
     check(rx.refused() > 0, "instrument: the pool refused (it is smaller than one arena)");
     check(client.count == 1, "one frame went back");
@@ -516,7 +518,8 @@ void test_refusal_echoes_the_wire_time_stamp() {
     const std::vector<std::byte> dst = b_path({"sensor", "temp"});
     const std::vector<std::byte> src = b_path({"client"});
     constexpr std::int64_t kStamp = 0x0102030405060708;
-    const std::vector<std::byte> read = stamped(b_fwd(fwd_op_t::READ, dst, src), kStamp);
+    const std::vector<std::byte> read =
+        stamped(past_terminus_stack(b_fwd(fwd_op_t::READ, dst, src)), kStamp);
 
     rx.arm();
     router.on_frame("client", read);
@@ -545,7 +548,7 @@ void test_frame_without_src_is_not_answered() {
     std::vector<std::byte> body;
     append(body, tr::testing::fwd_op_child(static_cast<std::uint8_t>(fwd_op_t::READ)));
     append(body, b_path({"sensor", "temp"}));
-    const std::vector<std::byte> no_src = tr::testing::fwd_envelope(body);
+    const std::vector<std::byte> no_src = past_terminus_stack(tr::testing::fwd_envelope(body));
 
     const router_stats_t before = router.drop_stats();
     rx.arm();
@@ -575,12 +578,12 @@ void test_empty_src_refusal_is_not_answered() {
     (void)router.attach_link("client", client);
 
     const std::vector<std::byte> dst = b_path({"sensor", "temp"});
-    const std::vector<std::byte> read = b_fwd(fwd_op_t::READ, dst, b_path({}));
+    const std::vector<std::byte> read = past_terminus_stack(b_fwd(fwd_op_t::READ, dst, b_path({})));
 
     // Control: the same READ with a real src is answered with BACKPRESSURE on the same arm.
     const std::vector<std::byte> src = b_path({"client"});
     rx.arm();
-    router.on_frame("client", b_fwd(fwd_op_t::READ, dst, src));
+    router.on_frame("client", past_terminus_stack(b_fwd(fwd_op_t::READ, dst, src)));
     check(client.count == 1 && is_backpressure_reply(client.frame(), dst, src),
           "control: a non-empty src is answered on the same refusal arm");
 
@@ -674,7 +677,9 @@ void test_terminus_and_bus_hop_refusals_are_one_frame() {
 
     for (const std::int64_t stamp : {std::int64_t{0}, kStamp}) {
         const auto frame = [&](std::span<const std::byte> d) {
-            std::vector<std::byte> f = b_fwd(fwd_op_t::READ, d, src);
+            // Past the terminus's stack table (#3431), so the contiguous terminus arm's decode
+            // reaches the rx source; no arm reads the trailing child.
+            std::vector<std::byte> f = past_terminus_stack(b_fwd(fwd_op_t::READ, d, src));
             return stamp == 0 ? f : stamped(std::move(f), stamp);
         };
         const char* const tag = stamp == 0 ? "unstamped" : "stamped";
@@ -785,7 +790,7 @@ void test_refusal_store_limit_is_exact() {
             fwd_router_t router(g, {.rx = &rx});
             fixed_link_t client;
             (void)router.attach_link("client", client);
-            std::vector<std::byte> f = b_fwd(fwd_op_t::READ, dst, src);
+            std::vector<std::byte> f = past_terminus_stack(b_fwd(fwd_op_t::READ, dst, src));
             if (stamp != 0) f = stamped(std::move(f), stamp);
             const router_stats_t before = router.drop_stats();
             rx.arm();
@@ -828,7 +833,8 @@ void test_route_larger_than_the_store_is_a_counted_drop() {
     std::vector<std::byte> src;
     tr::wire::emit_tlv(src, type_t::PATH, opt_t{}, body);
     check(src.size() > 384, "the src route alone is larger than the store");
-    const std::vector<std::byte> read = b_fwd(fwd_op_t::READ, b_path({"sensor", "temp"}), src);
+    const std::vector<std::byte> read =
+        past_terminus_stack(b_fwd(fwd_op_t::READ, b_path({"sensor", "temp"}), src));
 
     // Control: un-armed, the request is well-formed and answered.
     router.on_frame("client", read);

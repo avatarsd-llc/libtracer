@@ -257,4 +257,28 @@ inline bytes_t b_fwd_no_op(std::span<const std::byte> dst, std::span<const std::
     return detail::fwd_frame(fwd_op_child_empty(), dst, selector, src, {}, payload, true);
 }
 
+/** @brief The arena nodes the router's span-tier terminus decodes on its own stack (#3431). */
+inline constexpr std::size_t kTerminusStackNodes = 12;
+
+/**
+ * @brief @p frame with one more trailing child: a structured user-range record (`0x80`) holding
+ *        `kTerminusStackNodes` empty `VALUE`s.
+ *
+ * The decode of the result needs more nodes than the terminus's stack table, so it draws from the
+ * router's rx source: what a test of an rx refusal at the terminus needs since #3431, now that a
+ * small frame draws nothing. The terminus reads no child past `src` and the payload, so the frame
+ * resolves as @p frame did. Precondition: @p frame is a FWD with a 4-byte header and no trailer
+ * (stamp it after widening).
+ */
+inline bytes_t past_terminus_stack(std::span<const std::byte> frame) {
+    bytes_t body;
+    for (std::size_t i = 0; i < kTerminusStackNodes; ++i)
+        tr::wire::emit_tlv(body, tr::wire::type_t::VALUE, tr::wire::opt_t{},
+                           std::span<const std::byte>{});
+    bytes_t children(frame.begin() + 4, frame.end());
+    tr::wire::emit_tlv(children, static_cast<tr::wire::type_t>(0x80), tr::wire::opt_t{.pl = true},
+                       body);
+    return fwd_envelope(children);
+}
+
 }  // namespace tr::testing

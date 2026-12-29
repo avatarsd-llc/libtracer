@@ -164,17 +164,20 @@ struct node_t {
  * @brief Apply one burst of inbound pressure: @p count terminus `FWD{WRITE}` frames.
  *
  * Each frame goes through the public `on_frame` door — the same entry a transport receive
- * thread uses — and terminates here, because its `dst` matches no registered mount. Its decode
- * arena draws from the injected `rx` source, which a bump source never gives back, so every
+ * thread uses — and terminates here, because its `dst` matches no registered mount. It carries
+ * more nodes than the terminus's stack table, so its decode arena draws from the injected `rx`
+ * source, which a bump source never gives back, so every
  * frame is a draw on the net-plane store and nothing else touches it.
  *
  * @return How many bytes the net-plane store has handed out afterwards.
  */
 std::size_t apply_pressure(node_t& n, std::uint16_t count) {
-    const std::vector<std::byte> frame = tr::testing::b_fwd(
+    // Wider than the terminus's stack node table (#3431): a smaller frame decodes on the
+    // stack and draws nothing from `rx`, so it could not press on the net plane.
+    const std::vector<std::byte> frame = tr::testing::past_terminus_stack(tr::testing::b_fwd(
         tr::graph::fwd_op_t::WRITE, packed_path({"plane", "net", "flood"}), packed_path({"up"}), {},
         std::vector<std::byte>{std::byte{0x01}, std::byte{0x00}, std::byte{0x01}, std::byte{0x00},
-                               std::byte{0x2A}});
+                               std::byte{0x2A}}));
     for (std::uint16_t i = 0; i < count; ++i) n.router.on_frame(kInLink, frame);
     return n.net_src.used();
 }

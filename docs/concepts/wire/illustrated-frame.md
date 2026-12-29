@@ -111,7 +111,7 @@ others; its figures are on the generated [performance page](../../performance.md
 
 | Target | Flash | RAM |
 | --- | --- | --- |
-| NARROW | the frame codec, terminus arena and path module are required modules of the gated Cortex-M0 node | arena nodes for 5 records, from the injected source |
+| NARROW | the frame codec, terminus arena and path module are required modules of the gated Cortex-M0 node | arena nodes for 5 records, on the terminus's stack (up to 12 nodes; more draw from the injected source) |
 | MID | inside the reported ESP-IDF core | same |
 | WIDE | not measured | same |
 

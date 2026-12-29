@@ -204,7 +204,9 @@ void test_refusal_answer_leaves_on_inbound_link() {
     (void)router.attach_link("client", client);
 
     const auto src = b_path({"client", "back"});
-    client.inject(b_fwd(fwd_op_t::READ, b_path({"sensor", "temp"}), src));
+    // Past the terminus's stack table (#3431), so the decode asks the refusing source.
+    client.inject(
+        tr::testing::past_terminus_stack(b_fwd(fwd_op_t::READ, b_path({"sensor", "temp"}), src)));
     check(router.drop_stats().arena_dropped == 1, "instrument: the decode arena was refused");
     check(client.sent.size() == 1 && is_reply_to(client.sent[0], src),
           "the refusal was answered on the inbound link");
