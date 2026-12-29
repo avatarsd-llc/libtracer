@@ -518,6 +518,9 @@ jobs:
           # is simply omitted if a transport doesn't come up), but a publisher whose link went
           # down is named in the log, with its per-size LINK lines, and warned (#2899).
           bash cpp/bench/run_net.sh >>"$out" || echo "::warning::bench/run_net.sh: a publisher failed (link down or never up); see its LINK lines above"
+          # The two-process rows in the log as well, so a run that publishes nothing (a
+          # branch dispatch) still shows its net latencies: system, mode, size, p50, p99.
+          awk -F'\t' '$1 == "RESULT" && $3 ~ /^net-/ {print $2, $3, $4, "p50=" $10, "p99=" $11}' "$out" || true
       # The trend charts' source rules (#1769): the page opens on bench-local, the hosted
       # store is the portability envelope, and the zenoh ratio is same-pass only. Tested
       # here because this job is the one that renders the charts; it needs no build.

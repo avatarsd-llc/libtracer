@@ -340,7 +340,17 @@ jobs:
       - name: Batch-timing estimator test
         run: |
           cmake --build cpp/bench/build --target test_batch_timing --parallel "$BUILD_JOBS"
-          ./cpp/bench/build/test_batch_timing
+          rc=0; ./cpp/bench/build/test_batch_timing || rc=$?
+          # A refused timer (exit 4) is no verdict on the code: it reads INCONCLUSIVE, by the
+          # gate's own rule for this tier (blocking: exit 3, re-run on a host whose TSC
+          # verifies), and the summary names the refusal. Any other failure is the estimator's.
+          if [ "$rc" -eq 4 ]; then
+            echo "PERF: INCONCLUSIVE  [tier=blocking] — test_batch_timing refused its timer (BENCH_CLOCK_REFUSED, above); no timing gate can run on this host. Re-run the job."
+            echo "::error::perf gate INCONCLUSIVE — the bench timer was refused (BENCH_CLOCK_REFUSED); this is not a verdict on the code"
+            echo "**PERF: INCONCLUSIVE** — the bench timer was refused (BENCH_CLOCK_REFUSED); not a verdict on the code" >>"$GITHUB_STEP_SUMMARY"
+            exit 3
+          fi
+          exit "$rc"
       # TIER: blocking. This is the repo's only PRE-MERGE perf verdict, and it is the one
       # shape hardened against runner noise from the inside — same runner, interleaved
       # A/B, and a fail that needs effect + disjoint ranges + a majority of pairs (#763).
