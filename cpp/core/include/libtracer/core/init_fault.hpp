@@ -26,6 +26,8 @@ namespace tr {
 enum class init_fault_kind_t : std::uint8_t {
     SOURCE_EXHAUSTED, /**< @brief A memory source refused an allocation. */
     VERTEX_CEILING,   /**< @brief The graph's vertex ceiling refused a registration. */
+    LENT_OUTLIVED,    /**< @brief A lent segment descriptor ended while views still held it
+                       *          (a checked build's lifetime fault, #3563). */
 };
 
 /**
@@ -50,6 +52,13 @@ struct init_fault_t {
 struct stderr_fault_sink_t {
     /** @brief Write @p f to `stderr`. */
     static void report(const init_fault_t& f) noexcept {
+        if (f.kind == init_fault_kind_t::LENT_OUTLIVED) {
+            std::fprintf(stderr,
+                         "libtracer: %s: a lent segment ended with %zu references still held: "
+                         "a view outlived the bytes it was lent (#3563)\n",
+                         f.call, f.in_use);
+            return;
+        }
         if (f.kind == init_fault_kind_t::VERTEX_CEILING) {
             std::fprintf(stderr,
                          "libtracer: %s: the vertex ceiling (%zu vertices) refused a "

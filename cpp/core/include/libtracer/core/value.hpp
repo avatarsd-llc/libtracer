@@ -318,6 +318,65 @@ class value_t {
     }
 
     /**
+     * @brief THE store decision (#3563): the block a vertex RETAINS for @p links, drawn from
+     *        @p source.
+     *
+     * Owned bytes are retained by reference: one link block, one refcount clone per link
+     * (@ref make). A chain with any LENT link (`view_t::lent`: bytes the store does not own)
+     * is copied once, the whole chain into ONE inline block (@ref make_inline), so nothing a
+     * slot or a ring holds outlives its lender. Either arm is one `try_alloc`. Every retaining
+     * store takes this rule: the local write, a target's adopt of a value it cannot share, and
+     * a remote write the terminus hands to `graph_t::write`.
+     *
+     * @return The value holding ONE reference, or `nullptr` when @p source refused the block,
+     *         or when a lent link is in DEVICE space (the CPU cannot copy it; such a value can be
+     *         delivered, never retained).
+     */
+    [[nodiscard]] static value_t* make_stored(std::span<const view::view_t> links,
+                                              mem::block_source_t& source) noexcept {
+        if (!lends(links)) {
+            // Exactly one live inline value's bytes IS that value (as @ref make's rope form
+            // adopts it): one reference, no block.
+            if (links.size() == 1) {
+                value_t* const inl = inline_owner(links[0]);
+                if (inl != nullptr && inl->try_retain()) return inl;
+            }
+            return make(links, source);
+        }
+        std::size_t total = 0;
+        bool host = true;
+        for (const view::view_t& l : links) {
+            total += l.length;
+            host &= l.is_host();
+        }
+        if (!host) return nullptr;
+        value_t* const v = make_inline(total, source);
+        if (v == nullptr) return nullptr;
+        std::byte* out = v->inline_bytes().data();
+        for (const view::view_t& l : links) {
+            if (l.length != 0) std::memcpy(out, l.bytes().data(), l.length);
+            out += l.length;
+        }
+        return v;
+    }
+
+    /** @brief @ref make_stored over a rope the caller hands over: owned links MOVE in (no
+     *         refcount traffic, @ref make); a lent chain is copied and @p links left as it was. */
+    [[nodiscard]] static value_t* make_stored(view::rope_t&& links,
+                                              mem::block_source_t& source) noexcept {
+        const std::span<const view::view_t> in = std::as_const(links).links();
+        if (lends(in)) return make_stored(in, source);
+        return make(std::move(links), source);
+    }
+
+    /** @brief Whether any of @p links is lent (`view_t::lent`): what @ref make_stored copies. */
+    [[nodiscard]] static bool lends(std::span<const view::view_t> links) noexcept {
+        bool any = false;
+        for (const view::view_t& l : links) any |= l.lent();
+        return any;
+    }
+
+    /**
      * @brief The inline value whose embedded segment @p link is the WHOLE of, or `nullptr`.
      *
      * The backend identity says the segment lives inside a value block; the full-window test
@@ -475,30 +534,12 @@ class value_t {
      *
      * The bridge to every seam that speaks `rope_t` (egress, decode, a sink that keeps the
      * value past the call). A chain longer than the rope's inline buffer allocates the rope's
-     * spill; @ref try_rope is the nothrow spelling for a hot leg.
+     * spill.
      */
     [[nodiscard]] view::rope_t rope() const {
         view::rope_t r;
         for (const view::view_t& l : links()) r.append(l);
         return r;
-    }
-
-    /**
-     * @brief Nothrow @ref rope into @p out: reserves the chain first, so the appends cannot
-     *        reallocate.
-     *
-     * Out of line: until RFC-0028 slice 4 this was the delivery clone `dispatch_edge_target`
-     * took once per bound edge, and inlining the reserve-then-append loop there cost that
-     * pinned symbol ~100 B on the symbol ratchet. A target now ADOPTS the published block, and
-     * the adopting `store_value` takes this clone only where it cannot adopt (a HANDLER
-     * target, caller-owned storage) or to show an admission filter the links. One call keeps
-     * each of those bodies' shape; the loop itself is the same either way.
-     * @retval false The chain could not be reserved — @p out is left as it was.
-     */
-    [[gnu::noinline]] [[nodiscard]] bool try_rope(view::rope_t& out) const noexcept {
-        if (!out.try_reserve(n_)) return false;
-        for (const view::view_t& l : links()) out.append(l);
-        return true;
     }
 
    private:
@@ -733,7 +774,9 @@ class value_ref_t {
      * SHARED: one refcount bump, no allocation. A value with no source is caller-owned storage
      * on the writer's stack (`value_storage_t`, the relay and local-handler shape), which dies
      * when the call returns, so its links are cloned into ONE block — the payload bytes are
-     * never copied, only the links' references.
+     * never copied, only the links' references — unless a link is LENT, which the one store rule
+     * (@ref value_t::make_stored) copies once into that block, so a kept value never outlives
+     * its lender (#3563).
      *
      * Storage the graph built carries the graph's value source, and that block is PROMOTED
      * once per storage: the first keep draws it from that source and records it in the
@@ -756,10 +799,10 @@ class value_ref_t {
         auto& word = *reinterpret_cast<std::atomic<std::uintptr_t>*>(
             reinterpret_cast<std::uintptr_t>(&v) - sizeof(std::atomic<std::uintptr_t>));
         std::uintptr_t w = word.load(std::memory_order_acquire);
-        if (w == 0) return value_ref_t{value_t::make(v.links(), source)};
+        if (w == 0) return value_ref_t{value_t::make_stored(v.links(), source)};
         if ((w & 1U) == 0) {
             value_t* const mine =
-                value_t::make(v.links(), *reinterpret_cast<mem::block_source_t*>(w));
+                value_t::make_stored(v.links(), *reinterpret_cast<mem::block_source_t*>(w));
             if (mine == nullptr) {
                 w = word.load(std::memory_order_acquire);  // refused: another keep may have won
             } else {

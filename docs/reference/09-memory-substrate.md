@@ -668,7 +668,7 @@ Each entry: module-set membership, what it wraps, allocation supported, footprin
 - **Allocation**: no.
 - **Footprint**: ~40 bytes per registered region.
 - **When to use**: exposing GPIO registers, peripheral SFRs, or memory-mapped flash as libtracer vertices ([06-user-data-packing.md](06-user-data-packing.md) §GPIO register example).
-- **Note**: the truly zero-allocation static descriptor is not built in the reference implementation; `mem_borrowed` covers the same shape dynamically, at the cost of a heap-allocated control block per borrow.
+- **Note**: the reference implementation's zero-allocation descriptor is `view::lent_segment_t`, a segment the caller embeds that holds its own reference for its whole life; its views are lent, so a retaining store copies them. `mem_borrowed` covers the same shape with one control block drawn per borrow.
 
 ### `mem_shared`
 
@@ -912,7 +912,7 @@ The protocol does not mandate behavior under pressure; it specifies the **error 
 
 **Treating an exhaustion status as a parse error, or vice versa, is not safe.** The status a receiver returns on decode-arena exhaustion is not fixed across operations, and one in-tree operation reports it as a type mismatch. A peer that retries only on a resource status will not retry, and a peer that gives up on a schema status will give up on a transient condition.
 
-**Durably storing borrowed bytes is a use-after-free, not a copy elision.** A backend that declares `owns_bytes = false` hands out bytes whose lifetime ends with the receive callback. The write path must copy them before storing; an implementation that stores the view instead sees the value change under it or read freed memory.
+**Durably storing borrowed bytes is a use-after-free, not a copy elision.** A backend that declares `owns_bytes = false` hands out bytes whose lifetime ends with the receive callback. The write path must copy them before storing; an implementation that stores the view instead sees the value change under it or read freed memory. The reference implementation decides this at one site, `value_t::make_stored`: a lent link (`view_t::lent`) is copied once into the stored block, and a checked build asserts that no slot or ring holds one.
 
 ## History
 

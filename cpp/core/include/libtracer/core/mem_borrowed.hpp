@@ -8,7 +8,8 @@
  * byte-router / live-raw MVP (ADR-0012): point a segment at a register, a
  * program variable, a const ROM table, or any externally-owned buffer, and
  * libtracer routes those bytes — no copy, no CRC imposed. The caller guarantees
- * the bytes stay valid while any view holds them.
+ * the bytes stay valid while any view holds them. A view of borrowed bytes is LENT
+ * (`view_t::lent`): it is delivered by reference and never stored by reference (#3563).
  *
  * The single-argument helpers draw the control block from the default value source
  * (`mem::value_source()`) and return it there, never to the process heap: the host root's value
@@ -16,9 +17,8 @@
  * over an injected source draws its control blocks from that source instead, through a
  * `borrowed_backend_t` the deployer builds over `graph_t::value_source()` and hands to the
  * seam-taking `view::borrow` / `view::borrow_const` overloads (ADR-0079 Decision 4, #2660,
- * #2665). A truly zero-allocation
- * static descriptor — the permanent MMIO segment whose refcount is never released — is the
- * deferred mem_mmio backend.
+ * #2665). The zero-allocation form is `view::lent_segment_t`: a descriptor the caller embeds,
+ * holding its own reference for its whole life, so no control block is drawn at all.
  */
 #pragma once
 
@@ -28,6 +28,7 @@
 #include "libtracer/core/backend.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/segment.hpp"
+#include "libtracer/core/view.hpp"
 
 /**
  * @file
@@ -190,5 +191,50 @@ namespace tr::view {
 [[nodiscard]] inline segment_ptr_t borrow_device(std::span<std::byte> bytes) {
     return segment_ptr_t::adopt(mem::detail::borrowed_device_backend().wrap(bytes));
 }
+
+/**
+ * @brief A segment descriptor the CALLER embeds (a stack frame, a member, a static) over bytes
+ *        the caller owns: a lent view with NO control-block draw (#3563).
+ *
+ * The descriptor IS the segment: it holds one reference of its own for its whole life, so the
+ * count never reaches zero and nothing is ever destroyed or released through a source. Its
+ * views report @ref view_t::lent, so a vertex that retains nothing delivers them by reference
+ * (zero draws, zero copies: the callback sees the caller's own address) and a retaining store
+ * copies them once into a block of its own (`value_t::make_stored`), so nothing a slot or a
+ * ring holds outlives the descriptor.
+ *
+ * The caller's contract: no view of it is held when it ends. A checked (`!NDEBUG`) build checks
+ * that as the descriptor ends and reports a violation through the build's fault sink
+ * (`tr::graph::config_t::fault_sink_t`), then aborts; a release build trusts it.
+ *
+ * Not copyable or movable: views point at it.
+ */
+class lent_segment_t {
+   public:
+    /** @brief A descriptor over @p bytes, which must outlive it. Writable at the type level
+     *         only, as `%borrow_const`'s segment is: libtracer never writes through it. */
+    explicit lent_segment_t(std::span<const std::byte> bytes) noexcept
+        : seg_(&mem::detail::borrowed_backend(),
+               std::span<std::byte>(const_cast<std::byte*>(bytes.data()), bytes.size())) {}
+
+    lent_segment_t(const lent_segment_t&) = delete;
+    lent_segment_t& operator=(const lent_segment_t&) = delete;
+
+    /** @brief Ends the loan: a view still held is a lifetime fault (checked builds only). */
+    ~lent_segment_t() {
+#ifndef NDEBUG
+        const std::uint_least32_t refs = seg_.refcount.load_acquire();
+        if (refs != 1) mem::lent_outlived(refs - 1);
+#endif
+    }
+
+    /** @brief A view of the whole lent window: one refcount increment, no draw. */
+    [[nodiscard]] view_t view() noexcept {
+        return view_t{segment_ptr_t::retain(&seg_), 0, seg_.bytes.size()};
+    }
+
+   private:
+    segment_t seg_; /**< @brief The segment, its own reference held for the descriptor's life. */
+};
 
 }  // namespace tr::view
