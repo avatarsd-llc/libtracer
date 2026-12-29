@@ -2190,6 +2190,22 @@ void config_created_over_udp() {
                   tr::net::conn_spec_t("y").port(0).kind("noise").text("psk", "no-such-key").view())
                .has_value(),
           "  a SPEC naming a key the store does not hold is refused");
+    // The deadline keys #3412 removed are refused, never skipped: each on its own, so a refusal
+    // for any other reason cannot stand in for one of them.
+    for (const std::string_view key :
+         {"retry", "retry_cap", "attempt", "pending_expiry", "rekey_after", "reject_after"}) {
+        const auto refused =
+            b.g.write(path_t("/net/noise-server/conn"), tr::net::conn_spec_t("r")
+                                                            .port(0)
+                                                            .kind("noise")
+                                                            .text("psk", "link-psk")
+                                                            .u32(key, 2000)
+                                                            .view());
+        check(!refused.has_value() && refused.error() == tr::graph::status_t::TYPE_MISMATCH &&
+                  b.link("net/noise-server/r") == nullptr,
+              std::string("  a SPEC carrying the removed key ") + std::string(key) +
+                  " is refused with TYPE_MISMATCH");
+    }
     check(b.g.write(path_t("/net/noise-server/conn"),
                     tr::net::conn_spec_t("a").port(0).kind("noise").text("psk", "link-psk").view())
               .has_value(),

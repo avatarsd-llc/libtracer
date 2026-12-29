@@ -335,6 +335,15 @@ inline constexpr std::array<std::string_view, std::size_t(counter_t::COUNT)> kCo
     "noise_identity_refused",
 };
 
+/**
+ * @brief The deadline SPEC keys #3412 removed: the deadlines are the host's
+ *        (@ref tr::net::noise::timing_t). @ref tr::net::noise_transport_factory refuses a SPEC
+ *        that carries one, under any value type, rather than build it on deadlines it did not
+ *        ask for.
+ */
+inline constexpr std::array<std::string_view, 6> kRemovedDeadlineKeys = {  // config-keys: refused
+    "retry", "retry_cap", "attempt", "pending_expiry", "rekey_after", "reject_after"};
+
 /** @brief The replay window's width `W`: one word (reference/23 §5 requires at least 64). */
 inline constexpr std::uint64_t kReplayWindow = 64;
 
@@ -1541,7 +1550,9 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
 
     // The layout is the per-link RAM budget's (NARROW: 256 B per link at rest on rv32, #3412):
     // the one-byte state first, so it shares a word with the role, then the 4-byte words, then
-    // the 8-byte ones, with no padding between them on rv32. The deadlines' spans are the
+    // the 8-byte ones. On rv32 psa the 4-byte run ends 8-aligned with the 84-byte blocking lock
+    // and leaves 4 bytes of padding before the 8-byte run on a single-executor build, whose lock
+    // is empty (`tr::inline_sync_t`). The deadlines' spans are the
     // host's (noise::timing_t); the current session and the slot's are reached through `st_`
     // and `hs_`, never by pointers of their own.
     conn_role_t role_;              /**< @brief DIAL initiates, LISTEN answers. */
@@ -1614,7 +1625,10 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
  * | --- | --- | --- |
  * | `psk` | NAME, required | `psk_ref`: the key-store name the host resolves; never the key |
  *
- * The deadlines are not SPEC keys: they are the host's one set
+ * The deadlines are not SPEC keys. A SPEC that still carries one of the removed deadline keys
+ * (`retry`, `retry_cap`, `attempt`, `pending_expiry`, `rekey_after`, `reject_after`), under any
+ * value type, is refused with `TYPE_MISMATCH`: building it on deadlines it did not ask for would
+ * hide the change. The deadlines are the host's one set
  * (@ref tr::net::noise::timing_t), shared by every link built here, in the units of the `now`
  * the application passes to the node's `transport_vertex_t::sweep` (milliseconds on a node
  * with self-heal links). The universal `max_frame` is the largest Tracer frame, so the carrier
@@ -1661,6 +1675,11 @@ template <class Carrier, noise::crypto_backend B = noise::default_crypto_t, clas
         const std::optional<std::string_view> psk = reader.name("psk");
         const bool dial = s.role == conn_role_t::DIAL;
         if (!psk || (dial ? s.addr.empty() || s.port == 0 : !s.port_set))
+            return std::unexpected(graph::status_t::TYPE_MISMATCH);
+        // The deadline keys removed by #3412 are refused, never skipped (the host's
+        // timing() holds the deadlines now).
+        if (std::ranges::any_of(noise::kRemovedDeadlineKeys,
+                                [&reader](std::string_view key) { return reader.has(key); }))
             return std::unexpected(graph::status_t::TYPE_MISMATCH);
         Config config = *base;
         if (s.max_frame != 0) config.max_frame = s.max_frame + noise::kTransportOverhead;
