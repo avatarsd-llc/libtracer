@@ -39,8 +39,9 @@
 # HOW EXACTLY ONE EVENT IS PRODUCED PER GREEN HEAD. The label carries no SHA, so
 # two things are needed together:
 #
-#   * a push CLEARS it (the `requested` arm below), so "present"
-#     always means "this head, already labelled";
+#   * a push CLEARS it, so "present" always means "this head, already
+#     labelled". A label older than the head's newest `lint` run was earned by an
+#     earlier head, and whichever run sees it first removes it;
 #   * adding is therefore idempotent — present means exit, because a second add
 #     emits no `labeled` event anyway and the first already fired the routine.
 #
@@ -55,8 +56,13 @@
 # request from a fork it hands the job a READ-ONLY token. `workflow_run` runs with
 # the base repository's token for every pull request. `lint` has no path filter, so
 # its `requested` event marks every new head; a re-run of a workflow does not send
-# `requested`, so it cannot clear a label. A head with merge conflicts starts no
-# `pull_request` workflow and therefore keeps the old label until CI runs again.
+# `requested`, and leaves that run's creation time as it was. A head that starts no
+# `lint` run keeps the old label: one with merge conflicts, one pushed with
+# `[skip ci]`, or one whose `lint.yml` fails to start.
+#
+# The `requested` run only makes the clear prompt. It can be lost (a concurrency
+# group keeps one pending job), so `completed` runs check the label's age too, and
+# none of them can label, or trust a label, ahead of the clear.
 #
 # `ready_for_review` starts no CI run, so it needs the `pull_request` trigger. A
 # fork's token cannot label there: label such a PR by hand, or push again.
@@ -128,8 +134,8 @@ jobs:
     # Serialising per SHA stops them racing each other's label edit; all but the
     # last exit at the "still in flight" check, and any that get past it exit at
     # the idempotent-add check. Deduplication is those checks, NOT this block.
-    # On the JOB, so that a skipped run never enters the group and displaces a
-    # pending one.
+    # A newer pending job displaces an older one, which is why every run clears a
+    # stale label itself. On the JOB, so that a skipped run never enters the group.
     concurrency:
       group: reviewable-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
       cancel-in-progress: false
@@ -173,32 +179,6 @@ jobs:
             fi
           fi
 
-          # A new head clears the label and evaluates nothing. Without this the
-          # label outlives the head that earned it, and "present" stops meaning
-          # "this head is green".
-          if [ "$ACTION" = "requested" ]; then
-            # Decide WHETHER to remove by asking, and then let the remove fail
-            # the job if it fails. Swallowing its error would report "nothing to
-            # clear" for an auth or API failure too, and the stale label would
-            # ride onto the next head carrying a green claim nobody checked.
-            # Assigned, not used as an `if` condition. A pipeline in an `if`
-            # is exempt from `set -e`, and `pipefail` only makes its status
-            # non-zero — which is just the `else` branch. That made a failed
-            # `gh` call (a 401, a 5xx, a rate limit, a missing binary)
-            # indistinguishable from an absent label, and every one of them
-            # meant "nothing to clear, exit 0, green". A plain assignment from
-            # a command substitution DOES trip `set -e`, so a failure here is
-            # now fatal instead of a branch.
-            HAVE=$(gh pr view "$PR" --repo "$REPO" --json labels -q '.labels[].name')
-            if printf '%s\n' "$HAVE" | grep -qx "$LABEL"; then
-              echo "New head ${SHA:0:8} on #$PR — clearing '$LABEL' so it cannot outlive it."
-              gh pr edit "$PR" --repo "$REPO" --remove-label "$LABEL"
-            else
-              echo "New head ${SHA:0:8} on #$PR — '$LABEL' not present, nothing to clear."
-            fi
-            exit 0
-          fi
-
           # ONE read of the PR, assigned. Three separate reads were three
           # chances for a failed call to be mistaken for an answer, and one of
           # them was exactly that: `if [ "$(gh …)" = "true" ]` is exempt from
@@ -227,15 +207,33 @@ jobs:
             exit 0
           fi
 
-          # A draft is never labelled, per the reasoning above.
-          if [ "$DRAFT" = "true" ]; then
-            echo "#$PR is a draft — not labelling. Marking it ready re-runs this."
+          # A label applied before the newest `lint` run for this head was earned
+          # by an earlier head: remove it. Every fetch is a plain assignment, so a
+          # failed `gh` call kills the job instead of reading as an answer, and so
+          # does a failed remove.
+          if printf '%s\n' "$HAVE" | grep -qx "$LABEL"; then
+            PUSHED=$(gh api "repos/$REPO/actions/workflows/lint.yml/runs?head_sha=$SHA&event=pull_request&per_page=100" \
+                       --jq '[.workflow_runs[].created_at] | max // ""')
+            SINCE=$(gh api --paginate "repos/$REPO/issues/$PR/events" \
+                      --jq ".[] | select(.event == \"labeled\" and .label.name == \"$LABEL\") | .created_at" \
+                      | sort | tail -n 1)
+            # ISO 8601 UTC timestamps order as strings.
+            if ! [[ "$SINCE" < "$PUSHED" ]]; then
+              echo "#$PR already carries '$LABEL' for ${SHA:0:8} — the routine has been fired."
+              exit 0
+            fi
+            echo "Clearing '$LABEL' on #$PR: applied $SINCE, before ${SHA:0:8} started CI ($PUSHED)."
+            gh pr edit "$PR" --repo "$REPO" --remove-label "$LABEL"
+          fi
+
+          # `requested` evaluates nothing: CI has only just started.
+          if [ "$ACTION" = "requested" ]; then
             exit 0
           fi
 
-          # Already labelled for THIS head, since a push clears it.
-          if printf '%s\n' "$HAVE" | grep -qx "$LABEL"; then
-            echo "#$PR already carries '$LABEL' for ${SHA:0:8} — the routine has been fired."
+          # A draft is never labelled, per the reasoning above.
+          if [ "$DRAFT" = "true" ]; then
+            echo "#$PR is a draft — not labelling. Marking it ready re-runs this."
             exit 0
           fi
 
@@ -258,19 +256,11 @@ jobs:
           # free text and may contain a tab, so a name must never be a field in
           # something we count.
           # EVERY run of this workflow on this head must be excluded, not just
-          # the current one. Under the premise above — our check runs land on
-          # the SHA we inspect — one head also carries the clearing run and one
-          # run per CI completion, up to twenty of them. All are ours, none are
-          # CI, and any that FAILS leaves a completed check run with conclusion
-          # `failure` on the SHA.
-          #
-          # That is reachable, and the previous round's fix is what made it so:
-          # a transient failure on `--remove-label` now fails the job loudly, as
-          # it should. Excluding only `$GITHUB_RUN_ID` then means every LATER
-          # evaluation of that head computes RED=1 and refuses to label,
-          # reporting "a human fixes CI first" when CI is entirely green and
-          # there is nothing to fix. The label is never applied and nothing
-          # re-fires.
+          # the current one. Only `pull_request` runs (`ready_for_review`) put a
+          # check run on the PR head; `workflow_run` runs are recorded against
+          # `main`, so a failed clear does NOT show on the PR. One that did land
+          # and failed, excluded only by `$GITHUB_RUN_ID`, would make every later
+          # evaluation of that head compute RED=1 and refuse to label a green PR.
           OURS=$(gh api --paginate \
                    "repos/$REPO/actions/workflows/reviewable.yml/runs?head_sha=$SHA&per_page=100" \
                    --jq '.workflow_runs[].id')
