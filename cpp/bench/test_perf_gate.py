@@ -1042,6 +1042,19 @@ class InstructionGate(unittest.TestCase):
         self.assertAlmostEqual(banked[self.KEY]["instr"], 2.1 / 300, places=5)
         self.assertIn(f"| `{self.KEY}` | 8 |", out.getvalue())
 
+    def test_the_gate_blocks_only_on_the_self_hosted_bench_host(self):
+        """A hosted VM has no PMU: its gate leg runs advisory, so a missing counter there is
+        an INCONCLUSIVE that exits 0, while the bench host's stays blocking (#3559)."""
+        wf = (pathlib.Path(__file__).resolve().parents[2] / ".github/workflows/perf.yml").read_text()
+        self.assertIn("GATE_TIER: ${{ runner.environment == 'self-hosted' && 'blocking' || 'advisory' }}", wf)
+        self.assertIn('perf_gate.py --tier "$GATE_TIER"', wf)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(pg.render_verdict([], [], "advisory",
+                                               inconclusive=["inproc/64/1/1: no counter"]), 0)
+            self.assertEqual(pg.render_verdict([], [], "blocking",
+                                               inconclusive=["inproc/64/1/1: no counter"]),
+                             pg.EXIT_INCONCLUSIVE)
+
     def test_the_fwd_instruction_ratchet_with_no_rows_is_inconclusive(self):
         with unittest.mock.patch.object(pg, "COUNTER_UNAVAILABLE", []), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -1332,6 +1345,9 @@ class WorkflowsDeclareTheirTier(unittest.TestCase):
                 i += 1
         return found
 
+    # The one runner-dependent tier allowed (#3559): both of its values are valid tiers.
+    GATE_TIER = "GATE_TIER: ${{ runner.environment == 'self-hosted' && 'blocking' || 'advisory' }}"
+
     def test_there_is_at_least_one_invocation_to_check(self):
         """Without this the lint below passes loudest when it has nothing to read —
         a renamed workflow directory would make it vacuous rather than red."""
@@ -1350,6 +1366,9 @@ class WorkflowsDeclareTheirTier(unittest.TestCase):
                               f"verdict policy is whatever the default happens to be: "
                               f"{cmd}")
                 tier = cmd.split("--tier", 1)[1].split()[0]
+                if tier == '"$GATE_TIER"':  # blocking on the bench host, advisory hosted
+                    tier = "blocking" if self.GATE_TIER in (self.WORKFLOWS / name).read_text() \
+                        else tier
                 self.assertIn(tier, pg.TIERS, f"{name} declares --tier {tier}")
 
 

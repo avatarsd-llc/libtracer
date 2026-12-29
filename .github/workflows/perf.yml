@@ -365,13 +365,17 @@ jobs:
               taskset -a -p -c 2 "$pid"
             fi
           done
-      - name: Performance gate (INTERLEAVED same-runner A/B vs main) — BLOCKING tier
-        # Decides on instructions per operation (#3559); a runner without the counters (a
-        # hosted fallback with no virtual PMU) gets INCONCLUSIVE, never a time verdict. Every
-        # pair's figures go to the artifact below: an A/A run's file is what
+      - name: Performance gate (INTERLEAVED same-runner A/B vs main) — BLOCKING tier on the bench host
+        # Decides on instructions per operation (#3559). Only the self-hosted bench host has
+        # the counters, so only there is the tier blocking. A hosted ubuntu-24.04 VM has no
+        # PMU at all; there the gate runs at the advisory tier, says INCONCLUSIVE (no counter,
+        # or a TSC that failed verification) and exits 0, never a time verdict and never red.
+        # Every pair's figures go to the artifact below: an A/A run's file is what
         # `perf_gate.py bank-null` banks into cpp/bench/instr_null.json.
+        env:
+          GATE_TIER: ${{ runner.environment == 'self-hosted' && 'blocking' || 'advisory' }}
         run: |
-          python3 cpp/bench/perf_gate.py --tier blocking \
+          python3 cpp/bench/perf_gate.py --tier "$GATE_TIER" \
             --baseline-bench "$BASE_BENCH/build/bench_libtracer" \
             --baseline-bench-fwd "$BASE_BENCH/build/bench_forward_heap" \
             --samples-out "$RUNNER_TEMP/gate-samples.json"
