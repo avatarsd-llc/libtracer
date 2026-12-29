@@ -358,9 +358,6 @@ class self_heal_link_t final : public transport_t {
         mem::block_source_t* src = nullptr; /**< @brief Where this record came from, so the
                                                         last hold frees it without the engine,
                                                         which may be gone by then. */
-        std::uint64_t gen = 0;              /**< @brief Dial generation — a stale corpse's
-                                                        late down must not kill a healed
-                                                        successor. */
         std::uint32_t epoch = 0;            /**< @brief The connection's epoch (@ref
                                                         link_epoch), drawn per dial. */
         std::atomic<std::uint32_t> refs{1}; /**< @brief Holders: `inner_`, the corpse list,
@@ -423,8 +420,35 @@ class self_heal_link_t final : public transport_t {
         sock_t* s_ = nullptr; /**< @brief The held record, or null. */
     };
 
+    /**
+     * @brief The engine's state: the published `link_state_t` it shows, plus what the machine
+     *        does next. The first four values are the DIAL subset of `link_state_t`, with the
+     *        same numbers.
+     */
+    enum class engine_state_t : std::uint8_t {
+        DORMANT = 0,      /**< @brief No socket, nothing due (refcount 0, or a one-shot's dial
+                                      failed). */
+        DIALING = 1,      /**< @brief A dial is being built or is in flight. */
+        RECONNECTING = 2, /**< @brief Healing: waiting for the next attempt, or one is being
+                                      built or is in flight. */
+        UP = 3,           /**< @brief The socket is up. */
+        STOPPED = 4,  /**< @brief Terminal, set by @ref self_heal_link_t::stop ; shows `DORMANT`. */
+        DIAL_DUE = 5, /**< @brief Shows `DIALING`: an attempt is released. With a dial in
+                                  flight (#2857) it is owed if that dial fails: the event
+                                  that asked would have started it. */
+        HEAL_DUE = 6, /**< @brief Shows `RECONNECTING`, as `DIAL_DUE` shows `DIALING`. */
+    };
+
+    /** @brief The `link_state_t` that @p s shows. */
+    [[nodiscard]] static link_state_t shown(engine_state_t s) noexcept;
+
     /** @brief Marks `owed_` empty: every state is published. */
     static constexpr link_state_t kNothingOwed = static_cast<link_state_t>(0xFF);
+    /** @brief Marks `owed_` before @ref born: the owner's birth write is what is owed, so the
+     *         engine dials and publishes nothing (#2353). */
+    static constexpr link_state_t kBirthOwed = static_cast<link_state_t>(0xFE);
+    /** @brief `retry_at_` once @ref sweep has run, with no wait stamped. */
+    static constexpr std::uint64_t kUnstamped = 1;
 
     /**
      * @brief Run what the last transitions released, on this thread, unless a thread drives
@@ -438,18 +462,19 @@ class self_heal_link_t final : public transport_t {
      */
     std::optional<link_state_t> drive_locked(std::unique_lock<tr::mutex_t>& l, bool hand_out);
 
-    /** @brief `state_` becomes @p s ; the publish owes it unless an earlier state is still
-     *         owed (that one goes first). Caller holds `m_`. */
-    void set_state_locked(link_state_t s) noexcept;
+    /** @brief `state_` becomes @p s ; the publish owes what it shows unless an earlier state
+     *         is still owed (that one goes first). Caller holds `m_`. */
+    void set_state_locked(engine_state_t s) noexcept;
 
     /** @brief Park @p dead and shut it down with `m_` released, so a socket no longer
      *         wanted closes now rather than at its reap. Caller holds `m_`. */
     void close_locked(std::unique_lock<tr::mutex_t>& l, sock_ref_t dead);
 
     /** @brief One dial: run the factory (UNLOCKED; it starts a connect and returns),
-     *         wire the socket's sinks, adopt it as `inner_`. Returns true when adopted.
-     *         @p l is held on entry and exit. */
-    [[nodiscard]] bool attempt_locked(std::unique_lock<tr::mutex_t>& l);
+     *         wire the socket's sinks, adopt it as `inner_`. A socket not adopted is closed,
+     *         and fails the attempt (`lose_locked`) unless the link was released or stopped
+     *         meanwhile. @p l is held on entry and exit. */
+    void attempt_locked(std::unique_lock<tr::mutex_t>& l);
 
     /** @brief Install the engine's trampolines on a fresh socket and start it receiving
      *         (frames land in this engine's `rx_`, i.e. whatever the router installed).
@@ -462,8 +487,9 @@ class self_heal_link_t final : public transport_t {
      *         attempt. Never destroys. */
     void on_socket_down(sock_t& sock);
     /** @brief The live socket is gone — lost, failed before it came up, or abandoned by the
-     *         app's clock: it is parked, and the link heals or goes dormant. Caller holds `m_`
-     *         and runs what that released (`drive_locked`). */
+     *         app's clock — or an attempt failed before it had one: what there is is parked,
+     *         and the link heals or goes dormant. Caller holds `m_` and runs what that
+     *         released (`drive_locked`). */
     void lose_locked();
     /** @brief The live socket's connection came up (#2857): a dial the engine adopted while
      *         it was in flight is `UP` from here. */
@@ -512,27 +538,17 @@ class self_heal_link_t final : public transport_t {
     /** @brief Set once, before @ref born; until then a publish goes nowhere. */
     liveness_publish_fn_t publish_ = [](link_state_t) { return true; };
 
-    link_state_t state_ = link_state_t::DORMANT; /**< @brief The machine (DIAL subset). */
-    std::uint32_t refs_ = 0;                     /**< @brief Standing bindings (§4). */
-    std::uint64_t live_gen_ = 0;                 /**< @brief Generation of `inner_` (0 = none). */
-    bool attempt_due_ = false;                   /**< @brief An attempt is released: a dormant
-                                                             link was demanded, or a heal's
-                                                             wait ended. */
-    /** @brief An event asked for an attempt while a dial was in flight (#2857): if that dial
-     *         fails, the next attempt starts at once, as the event would have started it. */
-    bool redial_ = false;
+    engine_state_t state_ = engine_state_t::DORMANT; /**< @brief The machine. */
+    std::uint32_t refs_ = 0;                         /**< @brief Standing bindings (§4). */
     /** @brief The app's `now` at which the engine's timed step is due (#2304): the heal's
-     *         next attempt, or the abandoning of the dial in flight. 0 = not stamped yet. */
+     *         next attempt, or the abandoning of the dial in flight. 0 until @ref sweep has
+     *         run (no app clock spaces the retries), then `kUnstamped` while no wait is
+     *         stamped. */
     std::uint64_t retry_at_ = 0;
-    bool clocked_ = false; /**< @brief @ref sweep has run: the app's
-                                       `now` spaces the retries. */
-    /** @brief The first state not yet published, or `kNothingOwed`. A later one follows
-     *         from `state_` once it is out, so `DIALING` is published even when the dial
-     *         is up before anyone publishes. */
-    link_state_t owed_ = kNothingOwed;
-    bool stop_ = false; /**< @brief Terminal; set by @ref stop. */
-    bool born_ = false; /**< @brief @ref born has run: the engine may dial and
-                                    publish (#2353). */
+    /** @brief The first state not yet published, `kNothingOwed`, or `kBirthOwed` before
+     *         @ref born. A later one follows from `state_` once it is out, so `DIALING` is
+     *         published even when the dial is up before anyone publishes. */
+    link_state_t owed_ = kBirthOwed;
     /** @brief The epoch of the connection that left and is not reported yet, or 0. One at a
      *         time: no dial starts while it is owed (`drive_locked`). */
     std::uint32_t departed_ = 0;
@@ -540,18 +556,14 @@ class self_heal_link_t final : public transport_t {
     session_down_fn_t down_fn_ = [](void*, peer_handle_t, std::string_view, std::uint32_t) {};
     void* down_ctx_ = nullptr; /**< @brief Passed back to `down_fn_`. */
 
-    sock_ref_t inner_;          /**< @brief The live socket (UP only). */
+    sock_ref_t inner_;          /**< @brief The live socket: `UP`, or a dial in flight. A
+                                            socket's report counts only while it is this
+                                            one. */
     sock_t* corpses_ = nullptr; /**< @brief Dead sockets awaiting reap — an intrusive list
                                             through `sock_t::next_corpse`, one hold each. */
     /** @brief The thread driving the engine (`drive_locked`), or none. Also the re-entrancy
      *         guard: its own publish fan-out must not kick a dial (see `ready_socket`). */
     tr::detail::thread_id_t driver_{};
-    /**
-     * @brief Dial-generation mint. 64-bit ON PURPOSE (#1697): a generation is an identity a
-     *        stale socket is compared against, so it must never alias, and the one bump per
-     *        DIAL is cold — the rv32 libatomic call it costs is paid once per reconnect.
-     */
-    std::atomic<std::uint64_t> gen_ctr_{0};
     /** @brief The engine's own drops (#2482): its fail-fast sends, the frames its slot could
      *         not hand up — a span-only sink whose materialize was refused, or no sink (#2504)
      *         — and the shed counts of every socket it retired, so a re-dial keeps them
