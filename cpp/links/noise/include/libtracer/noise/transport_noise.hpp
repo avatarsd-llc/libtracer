@@ -437,9 +437,9 @@ struct noise_link_test_door_t;
  * @note Thread-safety: the carrier's receive thread, senders, `sweep` and `revoke` may run
  *       concurrently. One lock guards the session state; a datagram is decrypted under it. A
  *       frame is delivered with the lock released, so a receiver may send (an echo, a reply)
- *       from inside its callback. The lock is one 4-byte word (`tr::park_lock_t`): a contended
+ *       from inside its callback. The lock is one 4-byte word (`%tr::park_lock_t`): a contended
  *       locker sleeps on the park table, and the link holds no RTOS semaphore of its own. On a
- *       single-executor build (`tr::kSingleExecutor`, `tr::inline_sync_t`) it is an empty type
+ *       single-executor build (`%tr::kSingleExecutor`, `%tr::inline_sync_t`) it is an empty type
  *       and the link holds no byte of it.
  */
 template <noise::crypto_backend B, class Host, noise::datagram_carrier Carrier>
@@ -1582,7 +1582,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     std::size_t max_frame_ = 0;      /**< @brief The largest frame a send accepts. */
 
     /** @brief Guards the stage and the flags above and everything below. One word that sleeps
-     *         on the park table when contended (@ref tr::park_lock_t, #3550), not a semaphore of
+     *         on the park table when contended (`%tr::park_lock_t`, #3550), not a semaphore of
      *         the link's own. Empty, and no byte of the link, on a single-executor build
      *         (`tr::inline_sync_t`, #2596). */
     [[no_unique_address]] mutable std::conditional_t<tr::kSingleExecutor, tr::mutex_t,
