@@ -1108,8 +1108,11 @@ jobs:
           # run's own A/A arm: 3x |A/A - base| / base, floor 0.5%. Core cycles (RESULT_PMU) and
           # the time columns (RESULT 7 deliveries/s, 9 p50 ns, 11 mean ns; best of rounds, as
           # best_of_rounds.py) are reported beside it and never decide. A counter that was not
-          # available makes the row INCONCLUSIVE, never a time verdict.
-          K, FLOOR = 3.0, 0.005
+          # available makes the row INCONCLUSIVE, never a time verdict. A row whose A/A is past
+          # CAP (2%, perf_gate.py's INSTR_CAP) is UNJUDGEABLE: no threshold wide enough to hold
+          # its noise would catch a regression, so it is refused, never passed. Any REGRESS row
+          # makes the step exit non-zero after the summary is written.
+          K, FLOOR, CAP = 3.0, 0.005, 2.0
           TIMED = (("deliv/s", 7, max), ("p50 ns", 9, min), ("mean ns", 11, min))
           raw = pathlib.Path("ab-raw")
           if not (raw / "commands.txt").exists():
@@ -1164,6 +1167,8 @@ jobs:
                       d = pct(hm["instr"], bm["instr"])
                       if thr is None:
                           verdict = "no A/A"
+                      elif aa > CAP:
+                          verdict, thr = "UNJUDGEABLE", None
                       elif d > thr:
                           verdict = "REGRESS"
                       elif d < -thr:
@@ -1182,9 +1187,12 @@ jobs:
               s.write(f"### A/B bench on instructions per op, {os.environ['ROUNDS']} rounds\n\n"
                       f"base `{os.environ['BASE_SHA']}`, head `{os.environ['HEAD_SHA']}`, CPUs "
                       f"{os.environ['BENCH_CPU']}. Decides on instructions:u (median of rounds) "
-                      f"against 3x this run's A/A, floor 0.5%; cycles:u and ns are reported, never "
-                      f"deciding. Rows: {tally}.\n\n" + text + "\n")
+                      f"against 3x this run's A/A, floor 0.5%; a row whose A/A is past 2% is "
+                      f"UNJUDGEABLE. cycles:u and ns are reported, never deciding. Rows: {tally}."
+                      f"\n\n" + text + "\n")
           (raw / "summary.md").write_text(text + "\n")
+          if counts.get("REGRESS"):
+              raise SystemExit(f"{counts['REGRESS']} row(s) REGRESS on instructions per op")
           PY
 
       - name: Upload the raw rounds
