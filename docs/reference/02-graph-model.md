@@ -676,8 +676,9 @@ value is retained. A relay, a handler or a delivery that keeps nothing passes th
 bytes on with zero copies and zero draws, whatever the block size, and the block is free when the
 write returns. A delivery that waits (an app's `value_ref_t::keep`, a frame a TCP or WebSocket
 link queues for a stalled peer) retains the value too, so its keep takes the class test: one
-right-sized copy, drawn only when something keeps or queues the value, never the receive
-block. Lent
+right-sized copy, drawn only when something keeps or queues the value,
+never the receive block. On a vertex that declares `SHARE` its keeps keep the links themselves,
+as its store does. Owned DEVICE bytes are shared whatever the hint. Lent
 bytes (a borrowed span or a lent view) and a trailered TLV are copied whatever the hint.
 
 Copied, the value costs **one** allocation: the bytes land inline in the value's own

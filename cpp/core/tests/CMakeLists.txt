@@ -2184,6 +2184,16 @@ target_link_libraries(instrument_counters_test PRIVATE libtracer)
 libtracer_test_warnings(instrument_counters_test)
 add_test(NAME instrument_counters COMMAND instrument_counters_test)
 
+# #3563 — bench_pin_ratio's calibration, the reachability check its numbers rest on, run as a
+# test on this instrumented build: every expectation (the store rule as the one pin/copy site
+# included) is a CALIBRATE line in the log, and any FAIL exits 2. The bench's own build runs the
+# same binary for numbers; this one only proves the instrument's line.
+add_executable(pin_ratio_calibrate_test ${CMAKE_CURRENT_SOURCE_DIR}/../../bench/bench_pin_ratio.cpp)
+target_include_directories(pin_ratio_calibrate_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../bench)
+target_link_libraries(pin_ratio_calibrate_test PRIVATE libtracer)
+libtracer_test_warnings(pin_ratio_calibrate_test)
+add_test(NAME pin_ratio_calibrate COMMAND pin_ratio_calibrate_test --calibrate)
+
 # #1670 — kBusLinks / kSelfHealLinks are lean by default; the test build opts in through its
 # preset, and this pins the default itself (it fails on any build whose default carries either).
 add_executable(lean_link_defaults_test lean_link_defaults_test.cpp)
