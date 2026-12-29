@@ -42,6 +42,7 @@
 #include <string_view>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
@@ -213,6 +214,33 @@ struct script_guard_t {
     }
 };
 
+/** @brief The `fake` kind's factory over @p s : each run is one attempt, answered by the
+ *         script. */
+tr::net::transport_factory_t fake_factory(dial_script_t* s) {
+    return [s](const tr::net::conn_settings_t& settings, const tr::wire::tlv_node_t*,
+               tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
+        std::unique_lock l(s->m);
+        s->last = settings;
+        ++s->attempts;
+        s->cv.notify_all();
+        if (s->hold) s->cv.wait(l, [&] { return !s->outcomes.empty() || s->auto_fail; });
+        const bool pending = s->outcomes.empty();
+        if (pending && s->auto_fail) return std::unexpected(status_t::TRANSPORT_DOWN);
+        const bool up = pending || s->outcomes.front();
+        if (!pending) s->outcomes.pop_front();
+        if (!up) return std::unexpected(status_t::TRANSPORT_DOWN);
+        auto sock = tr::mem::make_poly<fake_sock_t>(src);
+        sock->in_flight.store(pending || s->in_flight);
+        sock->on_destroy = [s](fake_sock_t* gone) {
+            const std::lock_guard g(s->m);
+            std::erase(s->pending, gone);
+        };
+        s->built.push_back(sock.get());
+        if (pending) s->pending.push_back(sock.get());
+        return sock;
+    };
+}
+
 /**
  * @brief Register the scripted `fake` kind (engine-managed) and its DIAL module.
  *
@@ -220,31 +248,8 @@ struct script_guard_t {
  * holds its address for the engine's lifetime — the usual test stack order).
  */
 void declare_fake_engine_module(transport_vertex_t& net, dial_script_t& script) {
-    dial_script_t* const s = &script;
     net.register_transport_type(
-        "fake",
-        [s](const tr::net::conn_settings_t& settings, const tr::wire::tlv_node_t*,
-            tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
-            std::unique_lock l(s->m);
-            s->last = settings;
-            ++s->attempts;
-            s->cv.notify_all();
-            if (s->hold) s->cv.wait(l, [&] { return !s->outcomes.empty() || s->auto_fail; });
-            const bool pending = s->outcomes.empty();
-            if (pending && s->auto_fail) return std::unexpected(status_t::TRANSPORT_DOWN);
-            const bool up = pending || s->outcomes.front();
-            if (!pending) s->outcomes.pop_front();
-            if (!up) return std::unexpected(status_t::TRANSPORT_DOWN);
-            auto sock = tr::mem::make_poly<fake_sock_t>(src);
-            sock->in_flight.store(pending || s->in_flight);
-            sock->on_destroy = [s](fake_sock_t* gone) {
-                const std::lock_guard g(s->m);
-                std::erase(s->pending, gone);
-            };
-            s->built.push_back(sock.get());
-            if (pending) s->pending.push_back(sock.get());
-            return sock;
-        },
+        "fake", fake_factory(&script),
         tr::net::transport_kind_traits_t{.self_heal_dial = true, .delivers_ropes = false});
     (void)net.register_module("fake-client", "fake", conn_role_t::DIAL);
 }
@@ -2112,6 +2117,97 @@ void test_teardown_table() {
     }
 }
 
+/** @brief Every state an engine hands its owner or publishes, in order, from any thread. */
+struct state_log_t {
+    std::mutex m;
+    std::vector<link_state_t> seen;
+    bool operator()(link_state_t s) {
+        const std::lock_guard l(m);
+        seen.push_back(s);
+        return true;
+    }
+    std::vector<link_state_t> take() {
+        const std::lock_guard l(m);
+        return std::exchange(seen, {});
+    }
+};
+
+/** @brief An engine over the `fake` kind, driven directly (no `transport_vertex_t`). */
+std::unique_ptr<tr::net::self_heal_link_t> direct_engine(dial_script_t& script) {
+    tr::net::conn_settings_t settings;
+    settings.addr = "203.0.113.1";
+    settings.port = 9;
+    return std::make_unique<tr::net::self_heal_link_t>(fake_factory(&script), settings,
+                                                       std::span<const std::byte>{}, false,
+                                                       tr::mem::default_root());
+}
+
+/**
+ * @brief A binding taken and given back before the birth write leaves nothing owed (#3445):
+ *        the owner, which wrote `DORMANT` at birth, is handed no `DIALING` then `DORMANT`,
+ *        and nothing dials.
+ */
+template <bool kOn = tr::net::kSelfHealLinks>
+void test_hold_round_trip_before_birth_owes_nothing() {
+    if constexpr (kOn) {
+        std::printf("#3445: a hold taken and given back before birth owes nothing:
+");
+        dial_script_t script;
+        state_log_t log;
+        state_log_t* const lp = &log;
+        auto engine = direct_engine(script);
+        engine->set_liveness_publisher([lp](link_state_t s) {
+            return (*lp)(s); });
+        check(!engine->acquire().has_value(), "an acquire before birth hands nothing back");
+        check(!engine->release().has_value(), "nor does its release");
+        for (auto s = engine->born(); s; s = engine->born()) log(*s);
+        check(log.take().empty(), "the birth hands the owner nothing: no DIALING/DORMANT flap");
+        check(engine->state() == link_state_t::DORMANT, "the engine rests DORMANT");
+        const std::lock_guard l(script.m);
+        check(script.attempts == 0, "and nothing dialed");
+    }
+}
+
+/**
+ * @brief A dial refused after the last release, with a send's demand made during its build,
+ *        is a one-shot's failed dial (#3445): `DORMANT` is published once, and no second dial
+ *        runs only to be closed.
+ */
+template <bool kOn = tr::net::kSelfHealLinks>
+void test_build_failed_after_release_rests_once() {
+    if constexpr (kOn) {
+        std::printf("#3445: a build refused after the last release rests DORMANT once:
+");
+        dial_script_t script;
+        script.hold = true;  // the factory waits for its verdict: the build window
+        state_log_t log;
+        state_log_t* const lp = &log;
+        auto engine = direct_engine(script);
+        engine->set_liveness_publisher([lp](link_state_t s) {
+            return (*lp)(s); });
+        for (auto s = engine->born(); s; s = engine->born()) log(*s);
+        std::thread owner([&] {
+            for (auto s = engine->acquire(); s; s = engine->born()) log(*s);
+        });
+        check(script.await_attempts(1), "the binding's dial is being built");
+        for (auto s = engine->release(); s; s = engine->born()) log(*s);
+        const std::byte frame[1] = {std::byte{0x00}};
+        engine->send(std::span<const std::byte>(frame));  // demands a dial during the build
+        {
+            const std::lock_guard l(script.m);
+            script.hold = false;  // a second dial, if any, is not held
+        }
+        script.script(false);  // the build is refused
+        owner.join();
+        const std::vector<link_state_t> seen = log.take();
+        check(seen == std::vector<link_state_t>{link_state_t::DIALING, link_state_t::DORMANT},
+              "DIALING, then DORMANT once");
+        check(engine->state() == link_state_t::DORMANT, "the engine rests DORMANT");
+        const std::lock_guard l(script.m);
+        check(script.attempts == 1, "and no second dial ran");
+    }
+}
+
 int main() {
     // The subject is a MODULE (#1470): with `kSelfHealLinks = false` the engine is not in
     // this image and `register_transport_type` refuses the `self_heal_dial` kind every case
@@ -2138,6 +2234,8 @@ int main() {
     test_traffic_during_a_dial_retries_once();
     test_last_release_during_a_build_closes();
     test_refused_publish_is_sent_by_the_next_op();
+    test_hold_round_trip_before_birth_owes_nothing();
+    test_build_failed_after_release_rests_once();
     test_routed_subscription_holds_the_link();
     test_each_routed_subscription_is_one_hold();
     test_retiring_the_producer_releases_its_holds();

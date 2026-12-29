@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <iterator>
 #include <optional>
 #include <utility>
 
@@ -139,6 +140,9 @@ link_state_t self_heal_link_t::shown(engine_state_t s) noexcept {
     constexpr link_state_t kShows[] = {
         link_state_t::DORMANT, link_state_t::DIALING, link_state_t::RECONNECTING, link_state_t::UP,
         link_state_t::DORMANT, link_state_t::DIALING, link_state_t::RECONNECTING};
+    // One row per engine state, in the enum's order: the order is load-bearing (the index
+    // here, `drive_locked`'s cast back, and the `DIAL_DUE` floor its due test reads).
+    static_assert(std::size(kShows) == static_cast<std::size_t>(engine_state_t::HEAL_DUE) + 1);
     return kShows[static_cast<std::size_t>(s)];
 }
 
@@ -278,6 +282,9 @@ std::uint64_t self_heal_link_t::sweep(std::uint64_t now, std::uint64_t deadline)
         // a pending reconnect always answers a time strictly after `now`.
         if (shown(state_) == link_state_t::RECONNECTING ||
             (inner_ && state_ != engine_state_t::UP)) {
+            // Never below 2: `kUnstamped` (1) means "clocked, no wait stamped". A stamp of 1
+            // (now 0, wait 1) would read as no stamp, and the next call would stamp a whole new
+            // wait instead of firing. So that stamp is 2, one tick late. Keep the floor.
             if (retry_at_ == kUnstamped)
                 retry_at_ =
                     std::max(now + (inner_ ? settings_.connect_timeout_ms : settings_.backoff_ms),
@@ -438,8 +445,8 @@ std::optional<link_state_t> self_heal_link_t::drive_locked(std::unique_lock<tr::
         // Publish first, so each state goes out before the dial it released. The state after
         // it, if `state_` has moved on, is owed next.
         if (owed_ != kNothingOwed && may_publish) {
-            const link_state_t now = shown(state_);
-            const link_state_t s = std::exchange(owed_, owed_ == now ? kNothingOwed : now);
+            const link_state_t current = shown(state_);
+            const link_state_t s = std::exchange(owed_, owed_ == current ? kNothingOwed : current);
             if (hand_out) return s;  // the owner writes it, then `born` gives the seat back
             // With `m_` RELEASED: the write fans out to subscribers under graph locks, and a
             // subscriber edge routed through THIS link re-enters `send` (which takes `m_`).
