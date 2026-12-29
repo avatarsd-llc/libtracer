@@ -618,6 +618,17 @@ constexpr std::size_t kRefusalRouteBytes =
 constexpr std::size_t kReplyStoreBytes = 256;
 
 /**
+ * @brief The terminus decode's node table on the stack (#3431): this many arena nodes decode with
+ *        no draw at all.
+ *
+ * Twelve is the capacity hint `wire::decode_into` reserves (#3298): a stream delivery is five
+ * nodes, an acknowledged field write nine. A frame with more nodes grows the table, and the walk
+ * past its inline slots spills, both into the receiving link's own rx source, so a peer's larger
+ * frame is still paid for by that link and refused there (`arena_dropped`).
+ */
+constexpr std::size_t kTerminusNodes = 12;
+
+/**
  * @brief Answer a request this terminus could not serve for want of MEMORY with an addressed
  *        `FWD{REPLY, kind=ERROR, STATUS{ERROR{tr::flow::backpressure}}}` — built on the
  *        stack, from the request's own bytes, through no allocator at all (#1612).
@@ -2339,16 +2350,22 @@ void fwd_router_t::resolve_terminus(std::string_view inbound_name, std::span<con
                                     const child_rx_ctx_t* inbound_ctx,
                                     const wire::path_ref_element_t* dst_target,
                                     peer_handle_t peer) {
-    // Local request terminus (ADR-0041 §5): arena-decode straight from the
-    // node's injected resource (ADR-0039 §1) — the library keeps no buffer of
-    // its own; a bounded host injects a pool resource over its slab and the
+    // Local request terminus (ADR-0041 §5): arena-decode into a node table on this call's
+    // stack, past which the receiving link's injected source pays (ADR-0039 §1) — the library
+    // keeps no buffer of its own; a bounded host injects a pool resource over its slab and the
     // terminus allocates nothing from the global heap. The arena is released
     // before this call returns. Apply the op and route the FWD{REPLY} back over
     // the link the request arrived on (its dst is the request's accumulated
     // src). The inbound link makes a `:subscribers[]` WRITE bind a REMOTE
     // subscriber whose deliveries route back over it (#136); the latch
     // (transient-local) fires inside resolve.
-    const auto arena = wire::decode_into(frame, rx_for(inbound_ctx));
+    // The node table is on this frame (#3431), as the reply store below is: a frame of up to
+    // `kTerminusNodes` nodes decodes with no draw, and only a larger one reaches the receiving
+    // link's own source. Declared before the arena, which releases into it.
+    alignas(wire::arena_tlv_t) std::array<std::byte, kTerminusNodes * sizeof(wire::arena_tlv_t)>
+        node_store;
+    mem::bump_source_t nodes(node_store, rx_for(inbound_ctx));
+    const auto arena = wire::decode_into(frame, nodes);
     if (!arena) {
         // Two causes behind one `expected` (#1503 Q3): `TLV_NESTING_TOO_DEEP` is
         // documented as "exceeds this RECEIVER's decode resources" — the rx source refused
@@ -2376,7 +2393,7 @@ void fwd_router_t::resolve_terminus(std::string_view inbound_name, std::span<con
     // otherwise, so a per-writer subject is reachable at either setting of `peer_named`; the
     // ctx rides along as the opaque token the router's own subject supplier reads back.
     // The walk tables a composed read or `:children[]` listing builds draw from the receiving
-    // link's own source, as the arena did (#2872).
+    // link's own source, as a larger frame's arena does (#2872).
     const graph::inbound_ref_t inbound{inbound_name, terminus_peer(inbound_ctx, peer), inbound_ctx,
                                        terminus_kind(inbound_ctx), &rx_for(inbound_ctx)};
     // ADR-0084: a remote AWAIT is deferred, never waited for here — this is the receive
@@ -2409,7 +2426,7 @@ void fwd_router_t::resolve_terminus(std::string_view inbound_name, std::span<con
     if (reply->link_count() == 0) return;
     if (transport_t* const in = reply_link(inbound_name, inbound_ctx)) {
         // Nothrow scatter-gather egress on the failable seam (#1570, see `gather_reply_iov`),
-        // drawn from the SAME source this frame's own decode drew from two calls up: the
+        // drawn from the SAME source a larger frame's decode spills into two calls up: the
         // per-owner receive source (ADR-0067 §3), not the graph's control budget. The table
         // is a transient cost of THIS peer's request, charged on the receive thread, so it
         // belongs where the arena is charged — one peer's replies cannot then exhaust the
@@ -2468,7 +2485,7 @@ void fwd_router_t::resolve_terminus_rope(std::string_view inbound_name, view::ro
     // back over the inbound link, its dst the request's accumulated src, as at the arena
     // terminus.
     // The walk tables a composed read or `:children[]` listing builds draw from the receiving
-    // link's own source, as the arena did (#2872).
+    // link's own source, as the span tier's larger arenas do (#2872).
     const graph::inbound_ref_t inbound{inbound_name, terminus_peer(inbound_ctx, peer), inbound_ctx,
                                        terminus_kind(inbound_ctx), &rx_for(inbound_ctx)};
     bool deferred = false;  // ADR-0084, as at the arena terminus

@@ -127,10 +127,11 @@ struct router_stats_t {
      *         `kFwdMaxIov`. Both arms state one policy: drop, never truncate. */
     std::size_t forward_iov_dropped = 0;
     /** @brief Terminus requests dropped because the injected rx source could not serve the
-     *         decode arena — `TLV_NESTING_TOO_DEEP`, which RFC-0006 spells as "exceeds this
-     *         receiver's decode resources". The number a deployment grows `rx` against. The
-     *         request is still ANSWERED — an addressed `STATUS{BACKPRESSURE}` built on the
-     *         stack from its own bytes (#1612) — so this counts work lost, not silence. */
+     *         decode arena past its 12-node stack table (#3431) — `TLV_NESTING_TOO_DEEP`, which
+     *         RFC-0006 spells as "exceeds this receiver's decode resources". The number a
+     * deployment grows `rx` against. The request is still ANSWERED — an addressed
+     * `STATUS{BACKPRESSURE}` built on the stack from its own bytes (#1612) — so this counts work
+     * lost, not silence. */
     std::size_t arena_dropped = 0;
     /** @brief Terminus REPLIES dropped because reply assembly was refused memory — the
      *         resolver's BACKPRESSURE by value (#2256). The request is still answered from the
@@ -212,7 +213,9 @@ struct router_planes_t {
     mem::block_source_t* link_src = &mem::net_source();
 
     /**
-     * @brief The nothrow source the TERMINUS ARENA draws from (#588). Split from @p link_src
+     * @brief The nothrow source the TERMINUS ARENA draws from past its 12-node stack table
+     * (#588, #3431): a single-piece frame of up to 12 nodes decodes with no draw. Split from
+     * @p link_src
      * because the arena is built from a peer's frame, on the RX path, behind no ACL: a
      * `std::pmr::memory_resource` cannot report exhaustion by value, so on `-fno-exceptions` its
      * only failure mode is `abort()`. Drawing the arena from a @ref mem::block_source_t instead

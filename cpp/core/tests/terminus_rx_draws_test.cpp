@@ -1,7 +1,7 @@
 /**
  * @file
- * @brief #2264 — the receive-source draws one terminus request and its reply cost, pinned as a
- *        counted metric at 64 B, 1 KiB, 4 KiB and 16 KiB.
+ * @brief #2264, #3431 — the receive-source draws one terminus request and its reply cost, pinned
+ *        as a counted metric at 64 B, 1 KiB, 4 KiB and 16 KiB.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -9,9 +9,11 @@
  * Before #2264 a span-tier READ cost three draws on the receiving link's source: the decode
  * arena's node table, its open-node stack, and the reply's iov table. The open-node stack now
  * threads through the node table itself, and the reply gathers into the caller's inline table,
- * so the request costs exactly ONE draw (the node table) and a rope-tier request or forward of
- * a few links costs none. Only a reply wider than its inline table (4 links) spills into the
- * source, which `try_probe_window_test` and the wide-reply case below pin.
+ * so the request cost exactly ONE draw (the node table) and a rope-tier request or forward of
+ * a few links none. Since #3431 the node table of a frame of up to 12 nodes is on the
+ * terminus's stack, so a span-tier request costs no draw either. Only a reply wider than its
+ * inline table (4 links) spills into the source, which `try_probe_window_test` and the
+ * wide-reply case below pin.
  *
  * The instrument counts every `try_alloc` the router's `rx` plane serves. The link's state
  * source stays the heap, so nothing else is counted.
@@ -199,6 +201,41 @@ void test_forward_draws() {
 }
 
 /**
+ * @brief A received stored sample on the span tier, the stream delivery's shape (`FWD{WRITE, dst,
+ * src=<empty>, VALUE}`), costs one draw: its value block, from the graph's value source (#3431).
+ *
+ * Before #3431 it cost two, the decode arena's node table from the rx source and the value
+ * block. The graph here draws from a counting source of its own, so the value block is counted
+ * apart from the receiving link's draws.
+ */
+void test_stored_sample_draws() {
+    for (const std::size_t n : kSizes) {
+        counting_source_t rx;
+        counting_source_t values;
+        graph_t g{values};
+        (void)g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
+        rec_link_t in;
+        fwd_router_t router(g, {.rx = &rx});
+        (void)router.attach_link("in", in);
+        const auto sample =
+            b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({}), {}, value_tlv(n));
+
+        in.inject(sample);  // warm: one-time link and graph state lands here, not in the count
+        (void)rx.take();
+        (void)values.take();
+        constexpr int kSamples = 8;
+        for (int i = 0; i < kSamples; ++i) in.inject(sample);
+        const int rx_draws = rx.take();
+        const int value_draws = values.take();
+        std::printf("  span stored sample, %5zu B value: %d rx + %d graph draws / %d samples\n", n,
+                    rx_draws, value_draws, kSamples);
+        check(in.sent == 0, "a delivery with an empty src is not answered");
+        check(rx_draws == 0, "a stored sample draws nothing from the receiving link's source");
+        check(value_draws == kSamples, "a stored sample draws its value block, and nothing else");
+    }
+}
+
+/**
  * @brief An acknowledged terminus WRITE costs no rx draw beyond the request's own (#2871): the
  *        ack is one link, so it gathers into the reply's inline table.
  */
@@ -222,7 +259,7 @@ void test_ack_draws(bool ropes, int expected) {
                 ropes ? "rope" : "span", draws, kRequests, in.iov_entries);
     check(in.sent == kRequests && in.iov_entries == 1, "every WRITE was acknowledged, in one link");
     check(draws == expected * kRequests,
-          ropes ? "rope-tier ack: no rx draw" : "span-tier ack: the arena's draw only");
+          ropes ? "rope-tier ack: no rx draw" : "span-tier ack: no rx draw (#3431)");
 }
 
 /**
@@ -263,13 +300,14 @@ void test_wide_reply_draws(bool ropes, int request_draws) {
 }  // namespace
 
 int main() {
-    std::printf("#2264: receive-source draws per terminus request\n");
-    test_read_draws(/*ropes=*/false, /*expected=*/1);  // the arena node table, nothing else
+    std::printf("#2264, #3431: receive-source draws per terminus request\n");
+    test_read_draws(/*ropes=*/false, /*expected=*/0);  // node table on the stack (#3431)
     test_read_draws(/*ropes=*/true, /*expected=*/0);   // no arena, inline reply table
     test_forward_draws();
-    test_ack_draws(/*ropes=*/false, /*expected=*/1);
+    test_stored_sample_draws();
+    test_ack_draws(/*ropes=*/false, /*expected=*/0);
     test_ack_draws(/*ropes=*/true, /*expected=*/0);
-    test_wide_reply_draws(/*ropes=*/false, /*request_draws=*/1);
+    test_wide_reply_draws(/*ropes=*/false, /*request_draws=*/0);
     test_wide_reply_draws(/*ropes=*/true, /*request_draws=*/0);
     return tr::testing::summary("terminus_rx_draws");
 }

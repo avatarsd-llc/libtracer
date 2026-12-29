@@ -384,8 +384,10 @@ void test_arena_refusal_counts_apart_from_malformed() {
     rec_link_t up;
     (void)router.attach_link("up", up);
 
-    const std::vector<std::byte> write =
-        b_fwd(fwd_op_t::WRITE, b_path({"sink"}), b_path({"origin"}), {}, b_value_u32(0x1234u));
+    // Wider than the terminus's stack table (#3431): a smaller frame decodes without asking
+    // the rx source at all, so it could not be refused there.
+    const std::vector<std::byte> write = tr::testing::past_terminus_stack(
+        b_fwd(fwd_op_t::WRITE, b_path({"sink"}), b_path({"origin"}), {}, b_value_u32(0x1234u)));
 
     // Baseline FIRST, un-armed: the frame is a good one, so if it did not resolve cleanly
     // here the armed run below would be measuring the wrong thing.

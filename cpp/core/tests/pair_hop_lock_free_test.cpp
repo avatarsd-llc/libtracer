@@ -29,6 +29,11 @@
  *   this holds lock-free too; what the case pins is that the mint's shared hold keeps it
  *   true if the bump ever moves first again (ADR-0062's order). Measured: it fails with the
  *   hold removed and the bump moved first, and passes with either one kept.
+ * - **No lock at a PAIR terminus.** The same parked registration, and a WRITE whose `dst` is the
+ *   PAIR of a stored vertex on this node and nothing else, the shape a delivery takes when the
+ *   subscriber's target is spelled by PAIR (#3431). It must land: the terminus derefs the slot,
+ *   decodes the frame into a table on its own stack and stores the value, and none of that
+ *   waits on the map lock. A NAME-spelled `dst` would resolve through `find`, which takes it.
  * - **No door mid-retire.** A NAME hop through a connection vertex whose `:acl` admits only
  *   `admin` is refused for `p0`. One thread retires and revives that vertex, rewriting its
  *   `:acl` before each retire; another sends `p0`'s WRITE through the mount the whole time. A
@@ -42,6 +47,7 @@
  *   it cleared (3 runs of 13; that window is narrower). With both, 0 runs of 13.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -342,6 +348,54 @@ void no_door_mid_retire() {
     (void)router.remove_child("net/tcp/out");
 }
 
+/** @brief A WRITE terminating on a PAIR-spelled stored vertex lands while a registration holds
+ *         the map lock (#3431). */
+void pair_terminus_takes_no_lock() {
+    std::printf("a PAIR-spelled terminus WRITE lands while a registration holds the map lock:\n");
+    parking_source_t src;
+    graph_t g(src);
+    fwd_router_t router{g};
+    link_t in;
+    check(router.attach_link("net/tcp/in", in), "in mounted");
+    const auto v = g.register_vertex(path_t("/probe"), role_t::STORED_VALUE);
+    const auto slot = g.vertex_slot(v);
+    check(slot.has_value(), "the stored vertex has a slot");
+    bytes_t body;
+    tr::testing::emit_path_pair(body, slot.value_or(path_pair_t{}));
+    bytes_t dst;
+    tr::wire::emit_tlv(dst, type_t::PATH, opt_t{}, body);
+    const bytes_t value = value_byte();
+    // An empty `src`: a delivery, which asks for no reply (RFC-0004 Amendment 2).
+    const bytes_t frame =
+        tr::testing::b_fwd(fwd_op_t::WRITE, dst, tr::testing::b_path({}), {}, value);
+
+    src.arm();
+    std::thread writer([&] {
+        for (int i = 0; i < 64; ++i)
+            (void)g.register_vertex(path_t("/grow/v" + std::to_string(i)), role_t::STORED_VALUE);
+    });
+    check(src.wait_parked(5s), "the registration parked inside an allocation");
+    std::atomic<bool> done{false};
+    std::thread terminus([&] {
+        in.inject(frame);
+        done.store(true);
+    });
+    bool landed = false;
+    for (int i = 0; i < 400 && !landed; ++i) {
+        landed = done.load();
+        if (!landed) std::this_thread::sleep_for(5ms);
+    }
+    check(landed, "the terminus returned without waiting for the registration");
+    src.release_all();
+    terminus.join();
+    writer.join();
+    const auto r = g.read(v);
+    const std::span<const std::byte> stored =
+        r ? (*r)->only().bytes() : std::span<const std::byte>{};
+    check(std::ranges::equal(stored, value), "and the value it carried is stored");
+    (void)router.remove_child("net/tcp/in");
+}
+
 }  // namespace
 
 int main() {
@@ -349,5 +403,6 @@ int main() {
     hops_during_growth();
     mint_never_carries_successor();
     no_door_mid_retire();
+    pair_terminus_takes_no_lock();
     return tr::testing::summary("pair_hop_lock_free");
 }
