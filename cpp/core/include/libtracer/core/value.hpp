@@ -261,6 +261,27 @@ class value_t {
     }
 
     /**
+     * @brief A delivery block (#3563): @ref make over @p links past the stack bound, for a
+     *        vertex that retains nothing (a relay, a handler), marked so a later
+     *        @ref value_ref_t::keep runs the class test on its links unless @p keep_shares (the
+     *        delivering vertex declared `SHARE`). A keep of a published block still shares it.
+     */
+    [[nodiscard]] static value_t* make_delivered(std::span<const view::view_t> links,
+                                                 mem::block_source_t& source,
+                                                 bool keep_shares) noexcept {
+        value_t* const v = make(links, source);
+        if (v != nullptr && !keep_shares) v->n_ |= kKeepTests;
+        return v;
+    }
+    /** @brief @ref make_delivered over a rope the caller hands over (links MOVE in). */
+    [[nodiscard]] static value_t* make_delivered(view::rope_t&& links, mem::block_source_t& source,
+                                                 bool keep_shares) noexcept {
+        value_t* const v = make(std::move(links), source);
+        if (v != nullptr && !keep_shares) v->n_ |= kKeepTests;
+        return v;
+    }
+
+    /**
      * @brief Mint a value over a COPY of @p links (one refcount clone per link).
      *
      * The spelling for a chain the caller does not own — a subview of an inbound frame, another
@@ -425,7 +446,7 @@ class value_t {
 
     /** @brief Whether this value's bytes live in its own block (the copy arm). */
     [[nodiscard]] bool is_inline() const noexcept {
-        return n_ == 1 && slots()[0].owner.get() == embedded_segment() &&
+        return count() == 1 && slots()[0].owner.get() == embedded_segment() &&
                embedded_segment()->backend == &inline_value_backend();
     }
 
@@ -462,22 +483,25 @@ class value_t {
     /** @brief The block's size in bytes: @ref inline_bytes_for its length for an inline value,
      *         else @ref bytes_for its link count. */
     [[nodiscard]] std::size_t block_bytes() const noexcept {
-        return is_inline() ? inline_bytes_for(slots()[0].length) : bytes_for(n_);
+        return is_inline() ? inline_bytes_for(slots()[0].length) : bytes_for(count());
     }
 
     // ---- the read surface: `rope_t`'s read-only half ------------------------------------
 
     /** @brief The link chain, in order. */
     [[nodiscard]] std::span<const view::view_t> links() const noexcept {
-        return std::span<const view::view_t>(slots(), n_);
+        return std::span<const view::view_t>(slots(), count());
     }
 
     /** @brief Number of links in the chain. */
-    [[nodiscard]] std::size_t link_count() const noexcept { return n_; }
+    [[nodiscard]] std::size_t link_count() const noexcept { return count(); }
+    /** @brief Whether a keep runs the class test on this block's links: a delivery block
+     *         @ref make_delivered minted for a vertex that is not `SHARE`. */
+    [[nodiscard]] bool keep_tests() const noexcept { return (n_ & kKeepTests) != 0; }
 
     /** @brief The single link of a one-link value. Precondition: `link_count() == 1`. */
     [[nodiscard]] const view::view_t& only() const noexcept {
-        assert(n_ == 1);
+        assert(count() == 1);
         return slots()[0];
     }
 
@@ -508,14 +532,14 @@ class value_t {
      */
     [[nodiscard]] view::view_t materialize(
         mem::mem_backend_t& backend = mem::heap_backend()) const {
-        if (n_ == 1) return slots()[0];
+        if (count() == 1) return slots()[0];
         return rope().flatten(backend);
     }
 
     /** @brief The nothrow twin of @ref materialize — the flatten's refusal comes back by value. */
     [[nodiscard]] std::expected<view::view_t, view::flatten_err_t> try_materialize(
         mem::mem_backend_t& backend = mem::heap_backend()) const {
-        if (n_ == 1) return slots()[0];
+        if (count() == 1) return slots()[0];
         return rope().try_flatten(backend);
     }
 
@@ -534,7 +558,7 @@ class value_t {
      *         takes. Allocates the vector; @ref try_to_iovec is the nothrow spelling. */
     [[nodiscard]] std::vector<std::span<const std::byte>> to_iovec() const {
         std::vector<std::span<const std::byte>> iov;
-        iov.reserve(n_);
+        iov.reserve(count());
         for (const view::view_t& l : links()) iov.push_back(l.bytes());
         return iov;
     }
@@ -553,7 +577,7 @@ class value_t {
      *  @retval false @p out could not be reserved; it is left empty. */
     [[nodiscard]] bool try_to_iovec(std::vector<std::span<const std::byte>>& out) const noexcept {
         out.clear();
-        if (!tr::detail::try_reserve(out, n_)) return false;
+        if (!tr::detail::try_reserve(out, count())) return false;
         for (const view::view_t& l : links())
             out.push_back(l.bytes());  // reserved — no reallocation
         return true;
@@ -678,14 +702,12 @@ class value_t {
     /** @brief Destroy the links. The block itself is the caller's (see @ref release). */
     ~value_t() {
         view::view_t* s = slots();
-        for (std::size_t i = 0; i < n_; ++i) s[i].~view_t();
+        for (std::size_t i = 0; i < count(); ++i) s[i].~view_t();
     }
 
     /** @brief Draw and place a header for @p n links; the link slots are uninitialised. */
     [[nodiscard]] static value_t* place(std::size_t n, mem::block_source_t& source) noexcept {
-        if constexpr (sizeof(std::size_t) > sizeof(std::uint32_t)) {
-            if (n > UINT32_MAX) return nullptr;  // a chain the header cannot count
-        }
+        if (n >= kKeepTests) return nullptr;  // a chain the header cannot count
         void* p = source.try_alloc(bytes_for(n), kAlign);
         if (p == nullptr) return nullptr;
         return new (p) value_t(static_cast<std::uint32_t>(n), &source);
@@ -702,9 +724,14 @@ class value_t {
                                                      sizeof(value_t));
     }
 
+    /** The bit of `n_` that marks a delivery block (see keep_tests()); the rest is the count. */
+    static constexpr std::uint32_t kKeepTests = 1U << 31;
+    /** The link count, without the `kKeepTests` mark. */
+    [[nodiscard]] std::uint32_t count() const noexcept { return n_ & ~kKeepTests; }
+
     mutable std::atomic<std::uint32_t> refs_; /**< @brief Outstanding references. */
-    std::uint32_t n_;                         /**< @brief Link count — the block's size. */
-    mem::block_source_t* source_;             /**< @brief Where the block is released to. */
+    std::uint32_t n_; /**< @brief Link count — the block's size — and the keep_tests() mark. */
+    mem::block_source_t* source_; /**< @brief Where the block is released to. */
 };
 
 #if defined(__riscv) && __riscv_xlen == 32
@@ -837,11 +864,13 @@ class value_ref_t {
     [[nodiscard]] static value_ref_t keep(
         const value_t& v, mem::block_source_t& source = mem::value_source()) noexcept {
         if (v.source() != nullptr) {
-            // A sourced block whose links are LENT (a rope past the inline bound delivered in a
-            // block of its own) is copied once, as the store copies it: kept, it would outlive
-            // its lender.
-            if (!value_t::lends(v.links())) return share(&v);
-            return value_ref_t{value_t::make_stored(v.links(), share_hint_t::SHARE, source)};
+            // A published block is shared unless its links are LENT (kept, they would outlive
+            // the lender). A delivery block a relay or handler minted past the inline bound
+            // (`make_delivered`) takes the class test, as the stack storage does: a slow keeper
+            // must not pin whole receive blocks behind a vertex that never declared `SHARE`.
+            const share_hint_t hint = v.keep_tests() ? kDefaultShareHint : share_hint_t::SHARE;
+            if (!value_t::copies(v.links(), hint)) return share(&v);
+            return value_ref_t{value_t::make_stored(v.links(), hint, source)};
         }
         // The storage's promotion word sits right before its value (`value_storage_t`): the
         // source to draw from, or the promoted block tagged in bit 0, or 0 for no source.

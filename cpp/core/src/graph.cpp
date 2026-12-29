@@ -2535,7 +2535,8 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
         const value_storage_t<kUnstoredInline> sv{std::move(value), values_};
         return run(sv.get());
     }
-    const value_ref_t block = value_ref_t::adopt(value_t::make(std::move(value), *values_));
+    const value_ref_t block = value_ref_t::adopt(value_t::make_delivered(
+        std::move(value), *values_, v->share_hint() == share_hint_t::SHARE));
     if (!block) return std::unexpected(status_t::BACKPRESSURE);
     return run(*block);
 }
@@ -2556,7 +2557,8 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
         if (!written) return std::unexpected(written.error());
         return value_ref_t{};
     }
-    const value_ref_t block = value_ref_t::adopt(value_t::make(std::move(value), *values_));
+    const value_ref_t block = value_ref_t::adopt(value_t::make_delivered(
+        std::move(value), *values_, v->share_hint() == share_hint_t::SHARE));
     if (!block) return std::unexpected(status_t::BACKPRESSURE);
     const result_t<bool> written = handler_write(v, gen, *block, ctx);
     if (!written) return std::unexpected(written.error());
@@ -2588,10 +2590,11 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const
     // outlive their lender, or a `COPY` vertex). Shared links are cloned into the block (a
     // refcount each, no byte copy); copied bytes are copied once. One
     // draw either way, and a refusal is BACKPRESSURE by value, which the delivery leg counts as
-    // OUT_OF_MEMORY.
+    // OUT_OF_MEMORY. A relay's delivery block (`value_t::make_delivered`) is never adopted
+    // either: it carries the relay's keep mark, and what this vertex publishes keeps by its own.
     const share_hint_t hint = v->share_hint();
     value_ref_t own;
-    if (value.source() == nullptr || value_t::copies(value.links(), hint)) {
+    if (value.source() == nullptr || value.keep_tests() || value_t::copies(value.links(), hint)) {
         own = value_ref_t::adopt(value_t::make_stored(value.links(), hint, *values_));
         if (!own) return std::unexpected(status_t::BACKPRESSURE);
     }
@@ -2701,7 +2704,8 @@ void graph_t::deliver_unstored(vertex_t* v, const view::rope_t& value,
         (this->*fn)(v, sv.get());
         return;
     }
-    const value_ref_t heap = value_ref_t::adopt(value_t::make(value.links(), *values_));
+    const value_ref_t heap = value_ref_t::adopt(
+        value_t::make_delivered(value.links(), *values_, v->share_hint() == share_hint_t::SHARE));
     if (!heap) {
         count_drop(drop_reason_t::OUT_OF_MEMORY, width);
         return;
@@ -2852,7 +2856,8 @@ result_t<void> graph_t::relay_write(vertex_t* v, std::uint32_t gen, view::rope_t
                 const value_storage_t<kUnstoredInline> sv{value, values_};
                 return admit(v, sv.get(), caller, link);
             }
-            const value_ref_t block = value_ref_t::adopt(value_t::make(value.links(), *values_));
+            const value_ref_t block = value_ref_t::adopt(value_t::make_delivered(
+                value.links(), *values_, v->share_hint() == share_hint_t::SHARE));
             if (!block) return std::unexpected(status_t::BACKPRESSURE);
             return admit(v, *block, caller, link);
         }();

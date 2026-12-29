@@ -49,6 +49,8 @@
 #include <vector>
 
 #include "fake_link.hpp"
+#include "libtracer/core/graph.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -183,6 +185,88 @@ void test_queued_relay_value_is_right_sized() {
     check(block.use_count() == 1, "the receive block is not held by the queued frame");
     if (f != nullptr) egress_frame_t::release(f);
     check(src.live.load() == 0, "releasing the frame returns every block");
+}
+
+/**
+ * @brief #3563 — a relayed rope past the stack bound (9 links, so `deliver_unstored` mints a
+ *        delivery block) keeps right-sized copies: each link is an 8 B window of its own 1 473 B
+ *        receive block, written through a `retention_t::NONE` vertex to a callback that keeps the
+ *        value and queues it on an egress frame. On a vertex with the default hint both keeps
+ *        take the class test: one inline copy each, and every receive block is free when the
+ *        write returns. On a `SHARE` vertex both keep the delivery block, links and all.
+ */
+void test_relayed_rope_past_inline_bound_is_right_sized() {
+    std::printf("a relayed 9-link rope: right-sized copies unless the vertex declares SHARE\n");
+    constexpr std::size_t kLinks = 9;
+    constexpr std::size_t kPiece = 8;
+    // A VALUE TLV of exactly kLinks * kPiece bytes: the header widens with the length.
+    bytes_t tlv;
+    for (std::size_t payload = kLinks * kPiece; tlv.size() != kLinks * kPiece; --payload) {
+        tlv.clear();
+        tr::wire::emit_tlv(tlv, tr::wire::type_t::VALUE, tr::wire::opt_t{},
+                           bytes_t(payload, std::byte{0x3C}));
+    }
+    for (const bool share : {false, true}) {
+        counting_source_t src;
+        std::vector<tr::view::segment_ptr_t> blocks;
+        {
+            tr::graph::graph_t g(src);
+            tr::graph::vertex_policy_t policy;
+            policy.retention = tr::graph::retention_t::NONE;
+            if (share) policy.share_hint = tr::graph::share_hint_t::SHARE;
+            const tr::graph::vertex_handle_t relay =
+                g.register_vertex(tr::graph::path_t("/k/relay"), tr::graph::role_t::STORED_VALUE,
+                                  {}, std::move(policy));
+            tr::graph::value_ref_t kept;
+            egress_frame_t* queued = nullptr;
+            auto keeper = [&](const tr::graph::value_t& val) {
+                kept = tr::graph::value_ref_t::keep(val, src);
+                queued = egress_frame_t::make(
+                    src, 4,
+                    [](std::span<std::byte> head) {
+                        std::memset(head.data(), 0, head.size());
+                        return head.size();
+                    },
+                    &val);
+            };
+            check(g.subscribe(tr::graph::path_t("/k/relay"), keeper).has_value(),
+                  "the keeper subscribes");
+            {
+                tr::view::rope_t rope;
+                for (std::size_t k = 0; k < kLinks; ++k) {
+                    blocks.push_back(tr::view::heap_alloc(1473));
+                    std::memcpy(blocks.back()->bytes.data(), tlv.data() + k * kPiece, kPiece);
+                    rope.append(tr::view::view_t{
+                        tr::view::segment_ptr_t::retain(blocks.back().get()), 0, kPiece});
+                }
+                check(g.write(relay, std::move(rope)).has_value(), "the write lands");
+            }
+            const auto held = [&] {
+                std::size_t n = 0;
+                for (const tr::view::segment_ptr_t& b : blocks) n += b.use_count() > 1 ? 1 : 0;
+                return n;
+            };
+            check(kept && queued != nullptr && queued->value() != nullptr, "both keeps landed");
+            if (kept && queued != nullptr && queued->value() != nullptr) {
+                if (share) {
+                    check(kept->link_count() == kLinks && queued->value()->link_count() == kLinks,
+                          "SHARE: both keep the delivery block's links");
+                    check(held() == kLinks, "SHARE: every receive block is still held");
+                } else {
+                    for (const tr::graph::value_t* v : {kept.get(), queued->value()})
+                        check(v->is_inline() && v->total_length() == tlv.size() &&
+                                  v->block_bytes() ==
+                                      tr::graph::value_t::inline_bytes_for(tlv.size()),
+                              "default: one right-sized inline copy");
+                    check(held() == 0, "default: every receive block is free on return");
+                }
+            }
+            kept = {};
+            if (queued != nullptr) egress_frame_t::release(queued);
+            check(held() == 0, "releasing the keeps frees every receive block");
+        }
+        check(src.live.load() == 0, "every block drawn is returned");
+    }
 }
 
 /** @brief The marks of the 8-byte frames in @p got, in order (0 for a torn frame). */
@@ -1022,5 +1106,6 @@ int main() {
     test_a_held_role_rearms_after_release();
     test_a_waiter_mark_rearms_the_holder();
     test_queued_relay_value_is_right_sized();
+    test_relayed_rope_past_inline_bound_is_right_sized();
     return tr::testing::summary("egress_test");
 }
