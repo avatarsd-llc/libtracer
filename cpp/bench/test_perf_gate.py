@@ -27,6 +27,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import pathlib
 import random
 import re
@@ -970,6 +971,30 @@ class InstructionGate(unittest.TestCase):
         fails, _, _ = self.gate({self.KEY: self.arm(instr=303.0)}, null=null)  # +1% > 0.5%
         self.assertEqual(len(fails), 1)
 
+    def test_a_wide_a_a_spread_plus_a_real_regression_never_passes(self):
+        """A 7% A/A spread would derive x1.21 and pass +20%; past the 2% cap the row is
+        UNJUDGEABLE instead: INCONCLUSIVE, never a PASS, and the threshold is not widened."""
+        null = {self.KEY: {"instr": 0.07}}
+        self.assertEqual(pg.instr_factor(self.KEY, null), (None, "unjudgeable"))
+        fails, inc, _ = self.gate({self.KEY: self.arm(instr=360.0)}, null=null)  # +20%
+        self.assertEqual(fails, [])
+        self.assertEqual(len(inc), 1)
+        self.assertIn("UNJUDGEABLE", inc[0])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(pg.render_verdict(fails, [], "blocking", inconclusive=inc),
+                             pg.EXIT_INCONCLUSIVE)
+        # at the cap it is still judged, and +20% fails
+        fails, inc, _ = self.gate({self.KEY: self.arm(instr=360.0)},
+                                  null={self.KEY: {"instr": pg.INSTR_CAP}})
+        self.assertEqual((len(fails), inc), (1, []))
+
+    def test_a_report_only_row_past_the_cap_is_named_not_judged(self):
+        key = "poolalloc-mt4/64/1/1"
+        self.assertIn(key, pg.INSTR_REPORT_ONLY)
+        fails, inc, out = self.gate({key: self.arm(instr=360.0)}, null={key: {"instr": 0.07}})
+        self.assertEqual((fails, inc), ([], []))
+        self.assertIn("reported only", out)
+
     def test_time_and_cycles_never_decide(self):
         """Twice the ns and twice the cycles at the same count: reported, not failed."""
         fails, inc, out = self.gate({self.KEY: self.arm(p50=400.0, cycles=840.0)})
@@ -1573,6 +1598,71 @@ class HistoryKeepsOneRunnersTuple(unittest.TestCase):
         self.assertEqual(got["inproc 64B/fan1/1ep cycles/op"], ("cycles", 401.5))
         self.assertNotIn("mixed 0B/fan6/128ep instructions/op", got)
         self.assertNotIn("mixed 0B/fan6/128ep cycles/op", got)
+
+
+class RatchetIssueDedupe(unittest.TestCase):
+    """@brief The nightly ratchet tracks each instruction regression in ONE issue per row,
+    keyed by its exact title (#3559)."""
+
+    REG = {"row": "inproc/64/1/1", "cand": 1452.3, "base": 1410.0, "ratio": 1.03,
+           "ci": [1.029, 1.031], "factor": 1.005, "source": "A/A"}
+
+    def plan(self, regs, found):
+        import ratchet_issue as ri
+        return ri.plan(regs, found, "https://example.invalid/run/1", "abc123")
+
+    def test_a_new_row_opens_one_issue_with_the_exact_title(self):
+        acts = self.plan([self.REG], [])
+        self.assertEqual([(a[0], a[1]) for a in acts],
+                         [("create", "perf ratchet: inproc/64/1/1 instructions")])
+        self.assertIn("1,452.300", acts[0][2])
+        self.assertIn("https://example.invalid/run/1", acts[0][2])
+
+    def test_an_open_issue_with_the_exact_title_gets_a_comment(self):
+        found = [{"number": 7, "title": "perf ratchet: inproc/64/1/1 instructions"},
+                 {"number": 3, "title": "perf ratchet: inproc/64/1/1 instructions"},
+                 {"number": 9, "title": "perf ratchet: inproc/64/1/1 instructions (old)"},
+                 {"number": 5, "title": "perf ratchet: inproc/64/1/10 instructions"}]
+        acts = self.plan([self.REG], found)
+        self.assertEqual([(a[0], a[1]) for a in acts], [("comment", 3)])  # oldest exact match
+
+    def test_a_row_listed_twice_is_one_action_and_rows_stay_apart(self):
+        other = dict(self.REG, row="instr S=985", ci=None, factor=1.02, source="ratchet vs main")
+        acts = self.plan([self.REG, self.REG, other], [])
+        self.assertEqual([a[1] for a in acts], ["perf ratchet: inproc/64/1/1 instructions",
+                                                "perf ratchet: instr S=985 instructions"])
+
+    def test_no_regression_files_nothing_and_exits_0(self):
+        import ratchet_issue as ri
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "r.json"
+            f.write_text("[]\n")
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    unittest.mock.patch.object(ri, "gh", side_effect=AssertionError("no gh")):
+                self.assertEqual(ri.main(["ratchet_issue.py", str(f)]), 0)
+
+    def test_a_regression_files_then_turns_the_run_red(self):
+        import ratchet_issue as ri
+        calls = []
+
+        def fake(*args):
+            calls.append(args[:2])
+            return "[]" if args[:2] == ("issue", "list") else "https://example.invalid/i/1\n"
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1", "GITHUB_SHA": "abc"}
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "r.json"
+            f.write_text(json.dumps([self.REG]))
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    unittest.mock.patch.object(ri, "gh", side_effect=fake), \
+                    unittest.mock.patch.dict(os.environ, env):
+                self.assertEqual(ri.main(["ratchet_issue.py", str(f)]), 1)
+        self.assertEqual(calls, [("issue", "list"), ("issue", "create")])
+
+    def test_the_ratchet_job_files_issues_with_its_own_token_only(self):
+        wf = (pathlib.Path(__file__).resolve().parents[2] / ".github/workflows/perf.yml").read_text()
+        self.assertEqual(wf.count("issues: write"), 1)
+        self.assertIn("--regressions-out", wf)
+        self.assertIn("ratchet_issue.py", wf)
 
 
 if __name__ == "__main__":

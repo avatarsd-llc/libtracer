@@ -603,6 +603,14 @@ Details that make these trustworthy:
   arms build the same source (the gate writes every pair's figures with `--samples-out`, and
   `perf_gate.py bank-null` banks them and prints the A/A table: per row, the median and spread
   of instructions, cycles and ns, and the threshold). Re-bank when a gated row is added.
+- **A row whose A/A spread is past 2% is UNJUDGEABLE.** Its count is not near-deterministic,
+  and a threshold wide enough to hold the noise would pass a real regression (a 7% spread
+  would derive x1.21). It never widens the threshold and never passes: the run is
+  INCONCLUSIVE. The one gated row past the cap today, `poolalloc-mt4/64/1/1` (four workers
+  contend for one pool lock, so the retry count spreads 7.0%), is listed in `perf_gate.py`'s
+  `INSTR_REPORT_ONLY`: reported, and named on every run, not judged. The A/B bench in
+  `perf-local.yml` applies the same cap and marks such a row UNJUDGEABLE; any REGRESS row
+  makes that step fail.
 - **A counter that cannot be opened is INCONCLUSIVE.** A host with no virtual PMU, or a
   `perf_event_paranoid` above 2, prints `unavailable` for every row, and the gate renders
   INCONCLUSIVE (blocking tier: exit 3). It never falls back to time. Only the self-hosted
@@ -699,9 +707,12 @@ Details that make these trustworthy:
   false-failure sample sets must pass, and the recorded real regressions must still fail.
 - The **ratchet** re-runs that gate on the pinned bench host, HEAD against the last benched
   `main` commit, so a reported regression may come from any commit of the landing batch, not
-  only its last: one advisory replica per landing batch, three nightly. A regression that slips through
-  the PR gate is reported the moment it lands; no single run can fail `main`, and the 2-of-3
-  agreement over the nightly's replicas is not built yet.
+  only its last: one advisory replica per landing batch, three nightly. Its verdict is
+  advisory, but a row that regressed on instructions turns the run red and is tracked in one
+  issue per row, titled `perf ratchet: <row> instructions`
+  ([`ratchet_issue.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/ratchet_issue.py)):
+  a later run that sees the same row regress comments on that issue with its numbers instead
+  of opening another. The 2-of-3 agreement over the nightly's replicas is not built yet.
 - The **forward-hop zero-alloc gate** is the one **absolute** gate: it is a
   structural invariant, not a speed target. Steady-state forwarding must allocate
   nothing, so the threshold is literally zero.

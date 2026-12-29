@@ -2,10 +2,8 @@
  "meta": {
   "floor": 0.005,
   "k": 3.0,
-  "note": "worst of both runs per row, except inproc-mt4 and acl-inherit-d4-mt4, whose span moved to the release between the runs: those two from 52567194659 alone",
   "sources": [
-   "A/A gate run 52561813475 (8 pairs)",
-   "A/A gate run 52567194659 (8 pairs)"
+   "gate-samples.json"
   ],
   "statistic": "worst per-pair |cand/base - 1| of an A/A gate run (main against main)"
  },
@@ -17,13 +15,13 @@
    "instr": 7.5e-05
   },
   "chain-forward/64/1/1": {
-   "instr": 0.000224
+   "instr": 0.000149
   },
   "chain-terminus/64/1/1": {
-   "instr": 0.000104
+   "instr": 0.0
   },
   "cliff-alloc-heap/1000/1/1": {
-   "instr": 9.3e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/1008/1/1": {
    "instr": 9.3e-05
@@ -32,19 +30,19 @@
    "instr": 9.3e-05
   },
   "cliff-alloc-heap/1024/1/1": {
-   "instr": 9.3e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/1032/1/1": {
    "instr": 9.3e-05
   },
   "cliff-alloc-heap/1040/1/1": {
-   "instr": 9.3e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/1048/1/1": {
    "instr": 9.3e-05
   },
   "cliff-alloc-heap/1056/1/1": {
-   "instr": 9.3e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/1064/1/1": {
    "instr": 9.3e-05
@@ -56,16 +54,16 @@
    "instr": 9.3e-05
   },
   "cliff-alloc-heap/1088/1/1": {
-   "instr": 9.3e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/1096/1/1": {
    "instr": 9.3e-05
   },
   "cliff-alloc-heap/112/1/1": {
-   "instr": 9.3e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/128/1/1": {
-   "instr": 9.3e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/16/1/1": {
    "instr": 9.3e-05
@@ -77,7 +75,7 @@
    "instr": 0.0
   },
   "cliff-alloc-heap/16432/1/1": {
-   "instr": 8.6e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/176/1/1": {
    "instr": 9.3e-05
@@ -89,7 +87,7 @@
    "instr": 9.3e-05
   },
   "cliff-alloc-heap/208/1/1": {
-   "instr": 9.3e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/2096/1/1": {
    "instr": 0.0
@@ -119,13 +117,13 @@
    "instr": 8e-05
   },
   "cliff-alloc-heap/464/1/1": {
-   "instr": 9.3e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/512/1/1": {
    "instr": 9.3e-05
   },
   "cliff-alloc-heap/560/1/1": {
-   "instr": 9.3e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/64/1/1": {
    "instr": 9.3e-05
@@ -137,13 +135,13 @@
    "instr": 8.5e-05
   },
   "cliff-alloc-heap/65584/1/1": {
-   "instr": 7.5e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/80/1/1": {
    "instr": 0.0
   },
   "cliff-alloc-heap/8144/1/1": {
-   "instr": 8.6e-05
+   "instr": 0.0
   },
   "cliff-alloc-heap/8192/1/1": {
    "instr": 8.6e-05
@@ -200,7 +198,7 @@
    "instr": 0.000112
   },
   "cliff-alloc-pool/1080/1/1": {
-   "instr": 0.000112
+   "instr": 0.0
   },
   "cliff-alloc-pool/1088/1/1": {
    "instr": 0.000112
@@ -221,7 +219,7 @@
    "instr": 0.000112
   },
   "cliff-alloc-pool/16384/1/1": {
-   "instr": 0.000112
+   "instr": 0.0
   },
   "cliff-alloc-pool/16432/1/1": {
    "instr": 0.000112
@@ -236,7 +234,7 @@
    "instr": 0.0
   },
   "cliff-alloc-pool/208/1/1": {
-   "instr": 0.000112
+   "instr": 0.0
   },
   "cliff-alloc-pool/2096/1/1": {
    "instr": 0.000112
@@ -332,7 +330,7 @@
    "instr": 5.6e-05
   },
   "fwd-demux-value/16384/1/1": {
-   "instr": 0.0001
+   "instr": 0.0
   },
   "inproc-borrow/16384/1/1": {
    "instr": 0.0
@@ -347,7 +345,7 @@
    "instr": 0.0
   },
   "inproc-target-handler/64/8/1": {
-   "instr": 1e-06
+   "instr": 0.0
   },
   "inproc-target-stored/64/8/1": {
    "instr": 0.0
@@ -365,10 +363,10 @@
    "instr": 8.5e-05
   },
   "lkv-store-heap/1024/1/1": {
-   "instr": 0.000122
+   "instr": 0.0
   },
   "lkv-store-heap/16384/1/1": {
-   "instr": 0.000699
+   "instr": 0.000698
   },
   "lkv-store-heap/64/1/1": {
    "instr": 7.2e-05
@@ -386,7 +384,7 @@
    "instr": 0.070081
   },
   "store-lat-narrow-full/32/1/1": {
-   "instr": 0.000151
+   "instr": 0.0
   },
   "store-lat-narrow-graph-read/32/1/1": {
    "instr": 9.2e-05
@@ -395,16 +393,16 @@
    "instr": 0.000171
   },
   "store-lat-narrow-net-fwd/32/1/1": {
-   "instr": 1e-06
+   "instr": 0.0
   },
   "store-lat-wide-full/32/1/1": {
-   "instr": 0.000243
+   "instr": 0.0
   },
   "store-lat-wide-graph-read/32/1/1": {
    "instr": 0.000127
   },
   "store-lat-wide-graph-write/32/1/1": {
-   "instr": 0.000124
+   "instr": 1e-06
   },
   "store-lat-wide-net-fwd/32/1/1": {
    "instr": 0.0

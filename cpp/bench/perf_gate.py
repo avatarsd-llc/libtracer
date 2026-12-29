@@ -17,6 +17,8 @@ TSC timer. TSC ticks are not cycles: the TSC counts at a fixed reference rate.
   ./perf_gate.py --tier advisory         # the same comparison, reported, never fails
   ./perf_gate.py --sample-note "..."     # host_guard's per-sample verdict (see TIERS)
   ./perf_gate.py --samples-out FILE      # also write every pair's figures as JSON
+  ./perf_gate.py --regressions-out FILE  # also write the rows that failed on instructions
+                                         # (the nightly ratchet's tracking issues, ratchet_issue.py)
   ./perf_gate.py --bench PATH            # run PATH as the CANDIDATE instead of the build output
   ./perf_gate.py --bench-fwd PATH        # probe PATH for the candidate's per-vertex memory
   ./perf_gate.py --baseline-bench-fwd P  # the baseline binary's per-vertex memory
@@ -739,7 +741,11 @@ def step_metrics(key: str, rows: list[tuple]) -> dict[str, dict]:
 #   threshold — PER ROW, from an A/A run of main against main on the bench host, banked in
 #               `instr_null.json` (`bank-null` below): INSTR_K x the row's worst per-pair
 #               |ratio - 1| between the two arms of that run, never below INSTR_FLOOR. A row
-#               the bank lacks takes INSTR_UNBANKED and says so.
+#               the bank lacks takes INSTR_UNBANKED and says so. A row whose banked spread
+#               is past INSTR_CAP is UNJUDGEABLE: its count is not near-deterministic, so a
+#               threshold wide enough to hold it would pass a real regression. It never
+#               widens the threshold and never passes; it makes the run INCONCLUSIVE, unless
+#               it is listed in INSTR_REPORT_ONLY, where it is reported and named, not gated.
 #   evidence  — the per-pair ratio cand/base, its median, a bootstrap interval on that median
 #               (`BOOT_N` resamples, `BOOT_CONF`) that must exclude 1, and the arms' second-best
 #               samples past the threshold too (@ref paired_verdict). A count is near-
@@ -762,6 +768,14 @@ INSTR_NULL_FILE = HERE / "instr_null.json"
 INSTR_K = 3.0
 INSTR_FLOOR = 0.005
 INSTR_UNBANKED = 0.02
+INSTR_CAP = 0.02
+# Gated rows whose banked instruction spread is past INSTR_CAP, reported and named on every
+# run instead of judged. poolalloc-mt4's four workers contend for one pool lock, so how many
+# times each retries varies from run to run: 7.0% between the arms of an A/A run, where every
+# single-threaded row stays under 0.11%. Its timed rows are no steadier (p50 12.5%).
+INSTR_REPORT_ONLY = {
+    "poolalloc-mt4/64/1/1": "lock contention: its retry count spreads 7.0% A/A, past the cap",
+}
 # The legs the bank and the A/A table read, and their labels: instructions decide, the rest
 # are reported.
 AA_LEGS = (("instr", "instr:u"), ("cycles", "cycles:u"), ("p50_ns", "p50 ns"),
@@ -819,12 +833,15 @@ def load_instr_null(path: pathlib.Path = INSTR_NULL_FILE) -> dict[str, dict[str,
         return {}
 
 
-def instr_factor(k: str, null: dict[str, dict[str, float]]) -> tuple[float, str]:
+def instr_factor(k: str, null: dict[str, dict[str, float]]) -> tuple[float | None, str]:
     """@brief Row @p k's instruction threshold as a ratio, and where it came from: `A/A` (the
-    banked spread, INSTR_K x, floor INSTR_FLOOR) or `unbanked` (INSTR_UNBANKED)."""
+    banked spread, INSTR_K x, floor INSTR_FLOOR), `unbanked` (INSTR_UNBANKED), or None and
+    `unjudgeable` when the banked spread is past INSTR_CAP."""
     s = (null.get(k) or {}).get("instr")
     if s is None:
         return 1 + INSTR_UNBANKED, "unbanked"
+    if float(s) > INSTR_CAP:
+        return None, "unjudgeable"
     return 1 + max(INSTR_FLOOR, INSTR_K * float(s)), "A/A"
 
 
@@ -1122,6 +1139,10 @@ def reported_line(k: str, leg: str, label: str, unit: str, cs: list[dict],
             + (f" (layout ±{bar:.1%})" if bar is not None else ""))
 
 
+# The rows @ref gate_paired failed on instructions this run, for `--regressions-out`.
+REGRESSED: list[dict] = []
+
+
 def instr_verdict(k: str, cs: list[dict], bs: list[dict],
                   null: dict) -> tuple[str, dict | None, str]:
     """@brief How row @p k can be judged on instructions: ("judge", verdict, source), or
@@ -1131,6 +1152,8 @@ def instr_verdict(k: str, cs: list[dict], bs: list[dict],
       cost, #1847's rule for a missing figure);
     - either arm's counter could not be opened or read (`unavailable`): INCONCLUSIVE, never a
       fall-back to time;
+    - the row's banked A/A spread is past INSTR_CAP: INCONCLUSIVE (UNJUDGEABLE), or not gated
+      and named when INSTR_REPORT_ONLY lists it;
     - the baseline printed no count, or counted a different span (a baseline that predates
       this row's counter): not gated, said so;
     - otherwise judged by @ref paired_verdict against @ref instr_factor.
@@ -1155,6 +1178,15 @@ def instr_verdict(k: str, cs: list[dict], bs: list[dict],
                               f"{'/'.join(sorted(cscope))}, baseline {'/'.join(sorted(bscope))}): "
                               f"the baseline predates this row's counter")
     factor, source = instr_factor(k, null)
+    if factor is None:
+        spread = float(null[k]["instr"])
+        if k in INSTR_REPORT_ONLY:
+            return "skip", None, (f"reported only: {INSTR_REPORT_ONLY[k]} "
+                                  f"({spread:.1%} > {INSTR_CAP:.0%})")
+        return "inconclusive", None, (f"{k}: UNJUDGEABLE, its banked instruction A/A spread "
+                                      f"{spread:.1%} is past the {INSTR_CAP:.0%} cap, so no "
+                                      f"threshold can both hold its noise and catch a "
+                                      f"regression; report it or gate it on another statistic")
     return "judge", paired_verdict([float(x["instr"]) for x in cs],
                                    [float(x["instr"]) for x in bs], factor), source
 
@@ -1212,6 +1244,9 @@ def gate_paired(cand: dict[str, pathlib.Path], base: dict[str, pathlib.Path],
             print(paired_report(v, why))
             if v["fail"]:
                 lo, hi = v["ci"]
+                REGRESSED.append({"row": k, "cand": v["cand_med"], "base": v["base_med"],
+                                  "ratio": v["ratio"], "ci": [lo, hi], "factor": v["factor"],
+                                  "source": why})
                 fails.append(f"{k} instructions per op: {v['cand_med']:,.3f} vs base "
                              f"{v['base_med']:,.3f} (median pair ratio x{v['ratio']:.4f}, "
                              f"{BOOT_CONF:.0%} CI [{lo:.4f}..{hi:.4f}], threshold "
@@ -1403,6 +1438,9 @@ def instr_gate(cur: dict, base: dict | None) -> list[str]:
         c = cur[size]
         worst = max(worst, c / b if b else 1.0)
         if c > b * INSTR_REGRESS and (c - b) / 100 > INSTR_TICK:
+            REGRESSED.append({"row": f"instr {_instr_label(size)}", "cand": c / 100,
+                              "base": b / 100, "ratio": c / b, "ci": None,
+                              "factor": INSTR_REGRESS, "source": "ratchet vs main"})
             fails.append(f"instr {_instr_label(size)}: {b / 100:g} -> {c / 100:g} instructions per "
                          f"{_instr_unit(size)} (x{c / b:.3f}; ratchet vs main, over "
                          f"x{INSTR_REGRESS} and {INSTR_TICK:g})")
@@ -1835,7 +1873,8 @@ def bank_null(args: list[str]) -> int:
                 rows[k] = {"instr": round(spread, 6)}
             med = statistics.median(float(c[leg]) for c, _ in ps if c.get(leg))
             cells += [f"{med:,.3f}", f"{spread:.3%}"]
-        thr = f"x{instr_factor(k, rows)[0]:.4f}" if k in rows else "-"
+        f = instr_factor(k, rows)[0] if k in rows else None
+        thr = "-" if k not in rows else f"x{f:.4f}" if f else "UNJUDGEABLE"
         table.append(f"| `{k}` | {len(ps)} | " + " | ".join(cells) + f" | {thr} |")
     print("\n".join(table))
     if out is not None:
@@ -1883,6 +1922,9 @@ def main() -> int:
         pathlib.Path(args[args.index("--samples-out") + 1]).write_text(
             json.dumps({k: samples[k] for k in ("cand", "base")}, indent=1) + "\n")
     fails, inconclusive = gate_paired(cand_bins, base_bins, pairs, null, samples)
+    if "--regressions-out" in args:
+        pathlib.Path(args[args.index("--regressions-out") + 1]).write_text(
+            json.dumps(REGRESSED, indent=1) + "\n")
     fails += mem_ratchet(bench_fwd, base_fwd)
     inconclusive += COUNTER_UNAVAILABLE
     print_conditions()
