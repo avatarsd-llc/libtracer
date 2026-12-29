@@ -5,18 +5,16 @@
 # ghcr.io/avatarsd-llc/libtracer-ci. Why the image exists and how its tag is derived: the
 # header of that Dockerfile.
 #
-# SELF-HOSTED ONLY. The build runs on the `ci-local` runners and only for trusted runs (the
-# same guard core-ci.yml documents under RUNNER ROUTING). A fork PR never reaches this
-# machine, so for a fork PR the job is skipped, not rerouted to a hosted runner. The image
-# is pushed to the registry because the hosted fallback (CI_SELF_HOSTED=false) still
-# pulls it from there.
+# HOSTED (2026-12-29). The build runs on GitHub's ubuntu-24.04 image, which carries Docker,
+# and only for trusted runs (the guard core-ci.yml documents under RUNNER ROUTING, as an
+# `if:`): it holds `packages: write`, so a fork PR skips it. Nothing in it needs the
+# maintainer's host. Every job pulls the image from the public registry on both routes.
 #
 # CACHING, two levels:
 #   1. The tag is a content hash, so an unchanged Dockerfile means the tag already exists
 #      in the registry — the job checks that first and skips the build entirely.
-#   2. When the Dockerfile did change, the build reuses the host Docker daemon's own layer
-#      cache: these runners are persistent, so unchanged layers (the `ubuntu:24.04` base
-#      and any step above the edit) are not rebuilt or re-downloaded.
+#   2. When the Dockerfile did change, the build starts from a cold layer cache on the
+#      fresh VM. That happens only on a Dockerfile edit, and the image builds in minutes.
 name: ci-image
 
 on:
@@ -41,16 +39,11 @@ concurrency:
 
 jobs:
   build-push:
-    # Trusted runs only — the core-ci RUNNER ROUTING guard, as an `if:` instead of a
-    # fallback: there is no hosted route for this job.
+    # Trusted runs only: the core-ci RUNNER ROUTING guard, as an `if:` (header).
     if: github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: [self-hosted, ci-local]
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Check the runner workspace has room
-        # FIRST, before checkout: a full runner disk fails here, named, instead of as an
-        # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -64,8 +57,7 @@ jobs:
         # A Dockerfile edit must bump every `image:` reference in the same PR.
         run: python3 tools/check_ci_image_tag.py
       - name: Log in to ghcr.io
-        # Credentials go to a per-job DOCKER_CONFIG under $RUNNER_TEMP, never the runner
-        # user's ~/.docker: the runners are persistent and shared by other repositories.
+        # Credentials go to a per-job DOCKER_CONFIG under $RUNNER_TEMP, never ~/.docker.
         run: |
           echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/docker-config"
@@ -91,13 +83,3 @@ jobs:
       - name: Log out of ghcr.io
         if: always()
         run: rm -rf "$RUNNER_TEMP/docker-config"
-      - name: Clean this job's workspace off the host runner
-        # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
-        # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
-        # runner's own _temp/_* dirs back to the host runner user (#1538). Runs as root in a
-        # container job; a host job first takes root-owned leftovers back through a throwaway
-        # container (no sudo), so root-owned files go too.
-        # The workspace dir itself stays for the post steps. Gated, first step included,
-        # by tools/check_ci_workspace_cleanup.py.
-        if: always()
-        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
