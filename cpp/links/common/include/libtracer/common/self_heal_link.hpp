@@ -444,8 +444,8 @@ class self_heal_link_t final : public transport_t {
 
     /** @brief Marks `owed_` empty: every state is published. */
     static constexpr link_state_t kNothingOwed = static_cast<link_state_t>(0xFF);
-    /** @brief Marks `owed_` before @ref born: the owner's birth write is what is owed, so the
-     *         engine dials and publishes nothing (#2353). */
+    /** @brief Marks `owed_` before @ref self_heal_link_t::born : the owner's birth write is what is
+     * owed, so the engine dials and publishes nothing (#2353). */
     static constexpr link_state_t kBirthOwed = static_cast<link_state_t>(0xFE);
     /** @brief `retry_at_` once @ref sweep has run, with no wait stamped. */
     static constexpr std::uint64_t kUnstamped = 1;
