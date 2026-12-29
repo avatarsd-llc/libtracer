@@ -386,13 +386,16 @@ class value_t {
         return v;
     }
 
-    /** @brief @ref make_stored over a rope the caller hands over: a shared chain of two or more
-     *         links MOVES in (no refcount traffic, @ref make); one link (which may be a whole
-     *         inline value, adopted) and a copied chain leave @p links as they were. */
+    /** @brief @ref make_stored over a rope the caller hands over: a whole inline value is
+     *         adopted, as the span arm adopts it; shared links MOVE in (no refcount traffic,
+     *         @ref make, which may place an ingress loan); a copied chain leaves @p links as it
+     *         was. */
     [[nodiscard]] static value_t* make_stored(view::rope_t&& links, share_hint_t hint,
                                               mem::block_source_t& source) noexcept {
         const std::span<const view::view_t> in = std::as_const(links).links();
-        if (in.size() == 1 || copies(in, hint)) return make_stored(in, hint, source);
+        value_t* const inl = in.size() == 1 ? inline_owner(in[0]) : nullptr;
+        if (inl != nullptr && inl->try_retain()) return inl;
+        if (copies(in, hint)) return make_stored(in, hint, source);
         instrument::tick_pin();
         return make(std::move(links), source);
     }
