@@ -229,6 +229,11 @@ jobs:
           # The baseline may predate the cpp/ move (#3250): find its bench tree in either layout.
           bb=../main-baseline/cpp/bench; [ -d "$bb" ] || bb=../main-baseline/bench
           echo "BASE_BENCH=$bb" >>"$GITHUB_ENV"
+          # Both arms are timed by ONE instrument: the candidate's timer and estimators
+          # (bench_common.hpp). An arm on a different timer would turn a timer change into a
+          # verdict on the library, and a baseline whose timer reads the kernel clocksource
+          # cannot time a batch row on a host that fell back to acpi_pm.
+          cp cpp/bench/bench_common.hpp "$bb/"
           # A baseline that predates bench_chain_delivery (#1951) gets the candidate's copy: it
           # builds against that baseline's library unchanged, so the stream-delivery pair is
           # A/B-gated from its first run instead of reading "absent from one arm".
@@ -329,7 +334,9 @@ jobs:
           cmake --build cpp/bench/build --target test_delivery_count --parallel "$BUILD_JOBS"
           ./cpp/bench/build/test_delivery_count
       # The batch-row estimator (#1804): picosecond figures, every window over the 20 µs
-      # floor, the sample floor, and the clock floor every run records.
+      # floor, the sample floor, and the clock floor every run records. Its timer is the TSC,
+      # verified first (synchronised across the CPUs, one constant rate against the kernel
+      # clock); a host whose TSC fails that refuses here with BENCH_CLOCK_REFUSED.
       - name: Batch-timing estimator test
         run: |
           cmake --build cpp/bench/build --target test_batch_timing --parallel "$BUILD_JOBS"
@@ -614,6 +621,8 @@ jobs:
             # The baseline may predate the cpp/ move (#3250): find its bench tree in either layout.
             rb=../ratchet-baseline/cpp/bench; [ -d "$rb" ] || rb=../ratchet-baseline/bench
             echo "RATCHET_BENCH=$rb" >>"$GITHUB_ENV"
+            # One instrument for both arms, as the gate's baseline build does.
+            cp cpp/bench/bench_common.hpp "$rb/"
             # A baseline that predates bench_chain_delivery (#1951) gets this commit's copy, as
             # the gate's baseline build does.
             if ! grep -q bench_chain_delivery "$rb/CMakeLists.txt"; then

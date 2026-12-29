@@ -194,7 +194,7 @@ int main() {
     expect(dce.holds, "the dce-canary chains scale with their length");
 
     const bench::clock_floor_t f = bench::measure_clock_floor();
-    expect(f.res_ns > 0.0, "clock_getres reports a resolution");
+    expect(f.res_ns > 0.0, "the timer reports a resolution");
     expect(f.sample_ns > 0.0, "a timed sample costs something");
 
     std::printf("batch=%zu p50=%.3f ns window>=%llu ns | clock res %.3f ns, %.3f ns/sample\n",
