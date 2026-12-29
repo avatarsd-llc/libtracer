@@ -602,7 +602,10 @@ Details that make these trustworthy:
   not carry yet takes 2% and the report says `unbanked`. The A/A run is a gate run whose two
   arms build the same source (the gate writes every pair's figures with `--samples-out`, and
   `perf_gate.py bank-null` banks them and prints the A/A table: per row, the median and spread
-  of instructions, cycles and ns, and the threshold). Re-bank when a gated row is added.
+  of instructions, cycles and ns, and the threshold). Re-bank when a gated row is added. A
+  re-bank PR names in its body the gate run whose samples it banked, and the reviewer checks
+  that run; the file is `bank-null`'s output, unedited. No lint guards the bank: the 2% cap
+  below bounds how far a re-bank can widen a threshold (x1.06).
 - **A row whose A/A spread is past 2% is UNJUDGEABLE.** Its count is not near-deterministic,
   and a threshold wide enough to hold the noise would pass a real regression (a 7% spread
   would derive x1.21). It never widens the threshold and never passes: the run is
