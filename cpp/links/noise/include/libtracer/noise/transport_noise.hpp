@@ -1627,7 +1627,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
  *
  * The deadlines are not SPEC keys. A SPEC that still carries one of the removed deadline keys
  * (`retry`, `retry_cap`, `attempt`, `pending_expiry`, `rekey_after`, `reject_after`), under any
- * value type, is refused with `TYPE_MISMATCH`: building it on deadlines it did not ask for would
+ * value type, is refused with `SCHEMA_NOT_FOUND` (the key is not in this kind's schema), as a
+ * retired `quic` or `webtransport` key is: building it on deadlines it did not ask for would
  * hide the change. The deadlines are the host's one set
  * (@ref tr::net::noise::timing_t), shared by every link built here, in the units of the `now`
  * the application passes to the node's `transport_vertex_t::sweep` (milliseconds on a node
@@ -1680,7 +1681,7 @@ template <class Carrier, noise::crypto_backend B = noise::default_crypto_t, clas
         // timing() holds the deadlines now).
         if (std::ranges::any_of(noise::kRemovedDeadlineKeys,
                                 [&reader](std::string_view key) { return reader.has(key); }))
-            return std::unexpected(graph::status_t::TYPE_MISMATCH);
+            return std::unexpected(graph::status_t::SCHEMA_NOT_FOUND);
         Config config = *base;
         if (s.max_frame != 0) config.max_frame = s.max_frame + noise::kTransportOverhead;
         const noise_config_t nc{.psk_ref = *psk, .max_frame = s.max_frame, .memory = base->memory};
