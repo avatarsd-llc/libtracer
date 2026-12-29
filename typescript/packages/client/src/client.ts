@@ -217,7 +217,6 @@ export class LibtracerClient {
   private readonly transport: ClientTransport;
   private readonly replyEndpoint: string[];
   private readonly requestTimeoutMs: number;
-  private readonly valueHandlers = new Set<ValueHandler>();
   /**
    * @brief Each live subscription's handler, keyed by its target's last segment
    * (`sub<n>`, the one segment below the reply endpoint).
@@ -266,24 +265,18 @@ export class LibtracerClient {
 
   /* ---------------------------------------------------------- inbound --- */
 
-  /**
-   * @brief Register a handler for inbound VALUE deliveries.
-   *
-   * A delivery is a FWD{WRITE} (delivery-is-a-write, RFC-0004 §D); a bare VALUE
-   * or a single ROUTER wrapper is also accepted. Multiple handlers may be
-   * registered; each receives every delivery, including the ones a
-   * {@link subscribe} handler also receives.
-   */
-  onValue(handler: ValueHandler): void {
-    this.valueHandlers.add(handler);
-  }
-
   /** @brief Register the sink for inbound decode failures and other client-side errors. */
   onError(handler: (err: Error) => void): void {
     this.errorHandler = handler;
   }
 
-  /** @brief Decode one inbound frame: correlate a REPLY, deliver a write, or shed/deliver a VALUE. */
+  /**
+   * @brief Decode one inbound frame: correlate a REPLY, or deliver a write.
+   *
+   * A delivery is a `FWD{WRITE}` carrying a `VALUE` (delivery-is-a-write, RFC-0004 §D). Any
+   * other frame, a non-`FWD` one included, is dropped: no node sends a bare `VALUE` or a
+   * `ROUTER` envelope (ADR-0040).
+   */
   private dispatch(bytes: Uint8Array): void {
     let tlv: Tlv;
     try {
@@ -313,14 +306,7 @@ export class LibtracerClient {
       if (parsed.op === FWD_OP.WRITE && parsed.payload && parsed.payload.type === TYPE.VALUE) {
         this.deliver(parsed.payload, parsed.dst);
       }
-      return;
     }
-
-    // Non-FWD frame: shed exactly one ROUTER envelope, then deliver a VALUE
-    // (the directly-delivered / bridge-mounted path, ADR-0034 inbound rule).
-    const data =
-      tlv.type === TYPE.ROUTER && tlv.children.length > 0 ? tlv.children[tlv.children.length - 1] : tlv;
-    if (data.type === TYPE.VALUE) this.deliver(data, null);
   }
 
   /**
@@ -387,23 +373,20 @@ export class LibtracerClient {
   }
 
   /**
-   * @brief Hand a delivered VALUE to every {@link onValue} handler, and to the one
-   * subscription its `dst` names.
+   * @brief Hand a delivered VALUE to the one subscription its `dst` names.
    *
    * A producer addresses a delivery by the return route its subscribe request
    * carried, which is that subscription's own target `<reply-ep>/sub<n>`. `dst`
    * shrinks per hop, so what arrives is a TAIL of that target: its last segment
    * names the subscription and whatever precedes it must end the reply endpoint (a
    * node whose link shares the endpoint's first segment consumes that segment as a
-   * hop). A delivery whose `dst` names no live subscription (no `dst` at all, the bare
-   * reply endpoint, a detached or unknown subscription, a `PATH_REF` or an escaped
-   * path) reaches the {@link onValue} handlers only.
+   * hop). A delivery whose `dst` names no live subscription (the bare reply endpoint, a
+   * detached or unknown subscription, a `PATH_REF` or an escaped path) is dropped.
    *
    * @param value the delivered VALUE TLV
-   * @param dst   the delivery's `dst` route, or `null` for a bare / ROUTER-wrapped VALUE
+   * @param dst   the delivery's `dst` route
    */
-  private deliver(value: Tlv, dst: Tlv | null): void {
-    for (const handler of this.valueHandlers) handler(value.payload, value);
+  private deliver(value: Tlv, dst: Tlv): void {
     const segs = segmentsOf(dst);
     if (segs === null || segs.length === 0 || !endsWith(this.replyEndpoint, segs.slice(0, -1))) return;
     this.subscriptions.get(segs[segs.length - 1])?.(value.payload, value);

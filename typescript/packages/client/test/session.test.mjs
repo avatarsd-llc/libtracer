@@ -182,7 +182,8 @@ test('the retired ADVERTISE (0x11) and COMPACT (0x12) codes are unknown frames',
   const errors = [];
   client.onError((err) => errors.push(err));
   const values = [];
-  client.onValue((v) => values.push(v));
+  // A subscription's handler is live from the subscribe on, before any ack.
+  client.subscribe('/sensor/temp', (v) => values.push(v)).catch(() => {});
 
   // The shapes an older peer sent: ADVERTISE{ VALUE label(u16), PATH } and
   // COMPACT{ VALUE label(u16), VALUE }. Neither carries a value this client delivers.
