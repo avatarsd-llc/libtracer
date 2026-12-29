@@ -1,0 +1,411 @@
+{
+ "meta": {
+  "floor": 0.005,
+  "k": 3.0,
+  "sources": [
+   "gate-samples.json"
+  ],
+  "statistic": "worst per-pair |cand/base - 1| of an A/A gate run (main against main)"
+ },
+ "rows": {
+  "acl-inherit-d4-mt4/64/1/4": {
+   "instr": 0.042241
+  },
+  "chain-forward/16384/1/1": {
+   "instr": 7.5e-05
+  },
+  "chain-forward/64/1/1": {
+   "instr": 0.000224
+  },
+  "chain-terminus/64/1/1": {
+   "instr": 0.000104
+  },
+  "cliff-alloc-heap/1000/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/1008/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/1016/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/1024/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/1032/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/1040/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/1048/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/1056/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/1064/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/1072/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/1080/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/1088/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/1096/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/112/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/128/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/16/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/16336/1/1": {
+   "instr": 8e-05
+  },
+  "cliff-alloc-heap/16384/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/16432/1/1": {
+   "instr": 8.6e-05
+  },
+  "cliff-alloc-heap/176/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/2000/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/2048/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/208/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/2096/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/256/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/304/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/32720/1/1": {
+   "instr": 8.5e-05
+  },
+  "cliff-alloc-heap/32768/1/1": {
+   "instr": 8e-05
+  },
+  "cliff-alloc-heap/32816/1/1": {
+   "instr": 8e-05
+  },
+  "cliff-alloc-heap/4048/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/4096/1/1": {
+   "instr": 8e-05
+  },
+  "cliff-alloc-heap/4144/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/464/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/512/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/560/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/64/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/65488/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/65536/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/65584/1/1": {
+   "instr": 7.5e-05
+  },
+  "cliff-alloc-heap/80/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-heap/8144/1/1": {
+   "instr": 8.6e-05
+  },
+  "cliff-alloc-heap/8192/1/1": {
+   "instr": 8.6e-05
+  },
+  "cliff-alloc-heap/8240/1/1": {
+   "instr": 8.6e-05
+  },
+  "cliff-alloc-heap/960/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/968/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/976/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/984/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/985/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-heap/992/1/1": {
+   "instr": 9.3e-05
+  },
+  "cliff-alloc-pool/1000/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/1008/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/1016/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/1024/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/1032/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/1040/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/1048/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/1056/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/1064/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/1072/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/1080/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/1088/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/1096/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/112/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/128/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/16/1/1": {
+   "instr": 1.2e-05
+  },
+  "cliff-alloc-pool/16336/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/16384/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/16432/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/176/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/2000/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/2048/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/208/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/2096/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/256/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/304/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/32720/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/32768/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/32816/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/4048/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/4096/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/4144/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/464/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/512/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/560/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/64/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/65488/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/65536/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/65584/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/80/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/8144/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/8192/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/8240/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/960/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/968/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/976/1/1": {
+   "instr": 0.0
+  },
+  "cliff-alloc-pool/984/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/985/1/1": {
+   "instr": 0.000112
+  },
+  "cliff-alloc-pool/992/1/1": {
+   "instr": 0.000112
+  },
+  "eptype-stream/16384/1/1": {
+   "instr": 0.0
+  },
+  "eptype-stream/64/1/1": {
+   "instr": 0.0
+  },
+  "fold-b4/512/1/1": {
+   "instr": 0.0
+  },
+  "fwd-demux-fixed/61/1/1": {
+   "instr": 0.0001
+  },
+  "fwd-demux-scan/61/64/64": {
+   "instr": 5.6e-05
+  },
+  "fwd-demux-value/16384/1/1": {
+   "instr": 0.0001
+  },
+  "inproc-borrow/16384/1/1": {
+   "instr": 0.0
+  },
+  "inproc-borrow/64/1/1": {
+   "instr": 0.0
+  },
+  "inproc-mt4/64/1/4": {
+   "instr": 0.163154
+  },
+  "inproc-path/64/1/8192": {
+   "instr": 0.0
+  },
+  "inproc-target-handler/64/8/1": {
+   "instr": 1e-06
+  },
+  "inproc-target-stored/64/8/1": {
+   "instr": 0.0
+  },
+  "inproc/16384/1/1": {
+   "instr": 1e-06
+  },
+  "inproc/64/1/1": {
+   "instr": 0.0
+  },
+  "inproc/64/1024/1": {
+   "instr": 0.0
+  },
+  "lkv-alloc-heap/1024/1/1": {
+   "instr": 8.5e-05
+  },
+  "lkv-store-heap/1024/1/1": {
+   "instr": 0.000122
+  },
+  "lkv-store-heap/16384/1/1": {
+   "instr": 0.000699
+  },
+  "lkv-store-heap/64/1/1": {
+   "instr": 7.2e-05
+  },
+  "lkv-store-pool/16384/1/1": {
+   "instr": 0.0
+  },
+  "lkv-store-pool/64/1/1": {
+   "instr": 7.7e-05
+  },
+  "mixed/0/6/128": {
+   "instr": 0.0
+  },
+  "poolalloc-mt4/64/1/1": {
+   "instr": 0.051341
+  },
+  "store-lat-narrow-full/32/1/1": {
+   "instr": 0.000151
+  },
+  "store-lat-narrow-graph-read/32/1/1": {
+   "instr": 9.2e-05
+  },
+  "store-lat-narrow-graph-write/32/1/1": {
+   "instr": 0.000171
+  },
+  "store-lat-narrow-net-fwd/32/1/1": {
+   "instr": 1e-06
+  },
+  "store-lat-wide-full/32/1/1": {
+   "instr": 0.000243
+  },
+  "store-lat-wide-graph-read/32/1/1": {
+   "instr": 0.000127
+  },
+  "store-lat-wide-graph-write/32/1/1": {
+   "instr": 0.000124
+  },
+  "store-lat-wide-net-fwd/32/1/1": {
+   "instr": 0.0
+  }
+ }
+}
