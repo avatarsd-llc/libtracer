@@ -18,7 +18,8 @@
 /**
  * @file
  * @brief `%tr::park_wait` and `%tr::park_wake`: `std::atomic::wait` and `notify_all` spelled
- *        over a small address-striped table of mutex + condition-variable pairs (#2507).
+ *        over a small address-striped table of mutex + condition-variable pairs (#2507), and
+ *        `%tr::park_lock_t`, a one-word lock that sleeps on them (#3550).
  *
  * `std::atomic::wait` is free on a futex host, but libstdc++ builds it on every target over
  * one shared waiter table, `std::__detail::__waiter_pool_base::_S_for::__w`, 2,048 B of
@@ -101,5 +102,42 @@ void park_wake(const std::atomic<T>& word) {
     { const std::lock_guard<tr::mutex_t> lock(s.m); }
     s.cv.notify_all();
 }
+
+/**
+ * @brief A lock in one 4-byte word that sleeps on the park table when it is held (#3550).
+ *
+ * A `BasicLockable` for an object that is built many times and needs its own lock, where the
+ * build's `tr::mutex_t` would cost each object a whole RTOS semaphore (84 B on esp32c6). An
+ * uncontended lock and unlock are one atomic read-modify-write each. A contended locker marks
+ * the word and sleeps on it with @ref park_wait. It never spins, so a holder preempted while it
+ * holds the lock gets the CPU back from a higher-priority locker. The unlock wakes only when the
+ * word was marked.
+ *
+ * The word's three states: 0 free, 1 held, 2 held with a sleeper possible.
+ *
+ * @note Unlike a FreeRTOS mutex it does not lend the holder a sleeper's priority. Hold it for
+ *       bounded steps only.
+ */
+class park_lock_t {
+   public:
+    /** @brief Take the lock, sleeping while another holder has it. */
+    void lock() noexcept {
+        std::uint32_t was = 0;
+        if (word_.compare_exchange_strong(was, 1, std::memory_order_acquire,
+                                          std::memory_order_relaxed))
+            return;
+        // Contended: mark the word, so the holder's unlock wakes, and sleep until it is free.
+        while (word_.exchange(2, std::memory_order_acquire) != 0)
+            park_wait(word_, std::uint32_t{2}, std::memory_order_relaxed);
+    }
+
+    /** @brief Release the lock, and wake the sleepers if a locker marked the word. */
+    void unlock() noexcept {
+        if (word_.exchange(0, std::memory_order_release) == 2) park_wake(word_);
+    }
+
+   private:
+    std::atomic<std::uint32_t> word_{0}; /**< @brief 0 free, 1 held, 2 held and marked. */
+};
 
 }  // namespace tr
