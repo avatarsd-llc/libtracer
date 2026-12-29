@@ -246,6 +246,16 @@ name inside `tr::mem`.
   `cpp/core/STYLE.md`: ADR-0039's `bench_forward_heap == 0` steady-state hop and
   ADR-0067's rv32 text figure, both measured per PR — cite them rather than
   inventing a benchmark.
+- **An instruction pin or a re-bank is a claim the reviewer judges.** The perf gate decides
+  on instructions per operation, so `cpp/bench/instr_pins.json` and
+  `cpp/bench/instr_null.json` are the two files that move its thresholds.
+  - A **re-pin** accepts an intended cost: the PR body states why the row costs more, and the
+    reviewer judges that reason, not just its presence. Lint
+    (`tools/check_instr_pins.py`) only checks that a raised pin comes with a change to
+    measured code and carries a reason. A pin plus a trivial change to measured code, made
+    only to satisfy that check, is a review finding.
+  - A **re-bank** of `instr_null.json` names the gate run whose samples `bank-null` banked,
+    and the reviewer checks that run; the file is that command's output, unedited.
 - **The ≤16 KiB Cortex-M0 sentinel (ADR-0047 §5) is the gate that keeps
   aggressive templating honest.** A diff that adds a template above the ownership
   seam, or an abstraction with per-instantiation cost, owes the sentinel's number.

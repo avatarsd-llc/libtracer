@@ -10,14 +10,17 @@ key, so three nightly replicas and every later run that sees the same regression
 to one issue instead of opening more.
 
 The file carries the run's verdict. Issues are filed on a FAIL only. An INCONCLUSIVE run files
-nothing and only says so in the run summary. The first PASS closes every open tracking issue,
-with the run link: the ratchet's baseline advances only on a green run, so a PASS means each
-regressed row was fixed, or its cost accepted by a re-pin (`instr_pins.json`) that has landed.
+and closes nothing, says so in the run summary, and is red: a green run is the next ratchet
+baseline (ratchet_baseline.py takes successful runs only), and an unjudged one must not be.
+The first PASS closes every open tracking issue, with the run link: the baseline advances only
+on a green run, so a PASS means each regressed row was fixed, or its cost accepted by a re-pin
+(`instr_pins.json`) that has landed. A PASS against the first-parent fallback (no benched
+ancestor found, `RATCHET_FALLBACK` set) closes nothing: commits before it were compared nowhere.
 
   ratchet_issue.py REGRESSIONS.json   # perf_gate.py --regressions-out; needs GH_TOKEN and
                                       # GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID, GITHUB_SHA
 
-Exits 1 when the run FAILed on a regressed row (after filing), 0 otherwise.
+Exits 1 when the run FAILed on a regressed row (after filing) or was INCONCLUSIVE, else 0.
 """
 from __future__ import annotations
 
@@ -95,10 +98,15 @@ def main(argv: list[str]) -> int:
     got = json.loads(pathlib.Path(argv[1]).read_text())
     verdict, regs = got["verdict"], got["rows"]
     if verdict == "INCONCLUSIVE":
-        summary("ratchet: INCONCLUSIVE, no row judged; no tracking issue filed or closed")
-        return 0
+        summary("ratchet: INCONCLUSIVE, no row judged; no tracking issue filed or closed. The "
+                "run is red so that it never becomes the next ratchet baseline.")
+        return 1
     if verdict == "FAIL" and not regs:
         summary("ratchet: FAIL on something other than instructions; no tracking issue filed")
+        return 0
+    if verdict == "PASS" and os.environ.get("RATCHET_FALLBACK"):
+        summary("ratchet: PASS against the first-parent fallback; commits before it were "
+                "compared nowhere, so no tracking issue is closed")
         return 0
     repo = os.environ["GITHUB_REPOSITORY"]
     run_url = (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/"

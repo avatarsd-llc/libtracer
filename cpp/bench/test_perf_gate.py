@@ -1013,6 +1013,48 @@ class InstructionGate(unittest.TestCase):
             self.assertEqual(pg.instr_gate({985: 14000}, {985: 10000}), [])
             self.assertEqual(len(pg.instr_gate({985: 16000}, {985: 10000})), 1)
 
+    def test_a_pin_spends_once_a_second_cost_on_the_same_row_fails(self):
+        """PR A lands +6% under a x1.06 pin; PR B adds another +6% without touching the pin.
+        Against B's baseline (A merged), whose instr_pins.json already carries the pin, it is
+        spent: 10600 -> 11236 fails. A pin raised over the baseline's spends the increase."""
+        pin = {"instr S=985": {"ratio": 1.06, "reason": "A's cost"}}
+        self.assertEqual(pg.spendable_pins(pin, pin), {})
+        self.assertEqual(pg.spendable_pins(pin, {}), pin)
+        raised = {"instr S=985": {"ratio": 1.06 * 1.06, "reason": "B's cost"}}
+        self.assertAlmostEqual(pg.spendable_pins(raised, pin)["instr S=985"]["ratio"], 1.06)
+        with unittest.mock.patch.object(pg, "INSTR_PINS", pg.spendable_pins(pin, pin)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(len(pg.instr_gate({985: 1123600}, {985: 1060000})), 1)
+        with unittest.mock.patch.object(pg, "INSTR_PINS", pg.spendable_pins(pin, {})), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(pg.instr_gate({985: 1060000}, {985: 1000000}), [])
+
+    def test_main_reads_the_baseline_trees_own_pins(self):
+        """main() narrows the candidate's pins to the ones the baseline tree lacks."""
+        pin = {"rows": {self.KEY: {"ratio": 1.06, "reason": "A's cost"}}}
+        with tempfile.TemporaryDirectory() as d:
+            tree = pathlib.Path(d)
+            (tree / "build").mkdir()
+            (tree / "instr_pins.json").write_text(json.dumps(pin))
+            seen = {}
+
+            def gate(*_a):
+                seen.update(pg.INSTR_PINS)
+                return [], []
+            argv = ["perf_gate.py", "--tier", "advisory",
+                    "--baseline-bench", str(tree / "build" / "bench_libtracer")]
+            with unittest.mock.patch.object(sys, "argv", argv), \
+                    unittest.mock.patch.object(pg, "INSTR_PINS", dict(pin["rows"])), \
+                    unittest.mock.patch.object(pg, "lkv_ratio_report_paired"), \
+                    unittest.mock.patch.object(pg, "paired_samples", return_value={}), \
+                    unittest.mock.patch.object(pg, "gate_paired", side_effect=gate), \
+                    unittest.mock.patch.object(pg, "mem_ratchet", return_value=[]), \
+                    unittest.mock.patch.object(pg, "print_conditions"), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                pg.main()
+        self.assertEqual(seen, {})
+        self.assertIn("already in the baseline, so spent", out.getvalue())
+
     def test_the_committed_pin_file_loads(self):
         self.assertIsInstance(pg.load_instr_pins(), dict)
 
@@ -1741,9 +1783,18 @@ class RatchetIssueDedupe(unittest.TestCase):
                 rc = ri.main(["ratchet_issue.py", str(f)])
         return rc, calls
 
-    def test_an_inconclusive_run_files_and_closes_nothing(self):
+    def test_an_inconclusive_run_files_and_closes_nothing_and_is_red(self):
+        """Red, so ratchet_baseline.py (successful runs only) never takes it as a baseline."""
         rc, calls = self.run_main({"verdict": "INCONCLUSIVE", "rows": []})
+        self.assertEqual((rc, calls), (1, []))
+
+    def test_a_pass_against_the_first_parent_fallback_closes_nothing(self):
+        found = [{"number": 4, "title": "perf ratchet: inproc/64/1/1 instructions"}]
+        with unittest.mock.patch.dict(os.environ, {"RATCHET_FALLBACK": "1"}):
+            rc, calls = self.run_main({"verdict": "PASS", "rows": []}, found)
         self.assertEqual((rc, calls), (0, []))
+        wf = (pathlib.Path(__file__).resolve().parents[2] / ".github/workflows/perf.yml").read_text()
+        self.assertIn('echo "RATCHET_FALLBACK=1" >>"$GITHUB_ENV"', wf)
 
     def test_the_first_pass_closes_every_open_tracking_issue(self):
         found = [{"number": 4, "title": "perf ratchet: inproc/64/1/1 instructions"},

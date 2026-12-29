@@ -848,6 +848,20 @@ def load_instr_pins(path: pathlib.Path = INSTR_PINS_FILE) -> dict[str, dict]:
     return json.loads(path.read_text()).get("rows", {}) if path.exists() else {}
 
 
+def spendable_pins(cand: dict[str, dict], base: dict[str, dict]) -> dict[str, dict]:
+    """@brief The pins this comparison may spend: a pin spends ONCE, against the baseline
+    whose own instr_pins.json lacks it (the PR that adds the cost). A pin the baseline already
+    carries is spent, so a second cost on the same row fails; a pin the candidate raised over
+    the baseline's spends only the increase."""
+    out = {}
+    for k, v in cand.items():
+        ratio = float(v["ratio"]) / float(base[k]["ratio"]) if k in base else float(v["ratio"])
+        if ratio > 1.0:
+            out[k] = dict(v, ratio=ratio)
+    return out
+
+
+# The candidate's pins until main() narrows them to the ones the baseline tree lacks.
 INSTR_PINS: dict[str, dict] = load_instr_pins()
 
 
@@ -1943,6 +1957,15 @@ def main() -> int:
     base_bins = _siblings(base_bench)
     pairs = int(args[args.index("--pairs") + 1]) if "--pairs" in args else PAIRS_DEFAULT
     null = load_instr_null()
+    # The baseline tree's own pins sit beside its bench sources (`<tree>/build/<binary>`).
+    global INSTR_PINS
+    base_pins = load_instr_pins(pathlib.Path(base_bench).resolve().parent.parent
+                                / INSTR_PINS_FILE.name)
+    for k in sorted(set(INSTR_PINS) & set(base_pins)):
+        if float(INSTR_PINS[k]["ratio"]) <= float(base_pins[k]["ratio"]):
+            print(f"  instr pin {k!r}: already in the baseline, so spent; delete it from "
+                  f"instr_pins.json")
+    INSTR_PINS = spendable_pins(INSTR_PINS, base_pins)
     print(f"Per-loop perf gate (libtracer in-process, INTERLEAVED baseline/candidate, tier "
           f"{tier}; decides on instructions per operation, reports cycles and ns)")
     # The lkv ratio report runs FIRST: it is single-threaded, and the gate's

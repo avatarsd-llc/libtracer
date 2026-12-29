@@ -635,6 +635,8 @@ jobs:
             base="$(git cat-file -p HEAD | sed -n 's/^parent //p' | head -n 1)"
             [ -z "$base" ] || echo "::warning::no benched ancestor found; the ratchet falls back to HEAD's first parent ${base:0:8}, and a superseded batch member before it is compared nowhere"
             [ -z "$base" ] || echo "> **Fallback:** no benched ancestor found; batch members before \`${base:0:8}\` are compared nowhere." >>"$GITHUB_STEP_SUMMARY"
+            # A PASS against this baseline closes no tracking issue (ratchet_issue.py, #3559).
+            echo "RATCHET_FALLBACK=1" >>"$GITHUB_ENV"
           fi
           if [ -n "$base" ]; then
             echo "ratchet baseline: $base"
@@ -778,9 +780,11 @@ jobs:
       # that regressed on instructions per op turns this run red and is tracked (#3559):
       # one issue per row, titled exactly `perf ratchet: <row> instructions`;
       # a later run that sees it again comments on that issue instead of opening another.
-      # Filed on a FAIL only; an INCONCLUSIVE run goes in the run summary and files nothing.
-      # The first PASS closes the open tracking issues (the fix, or a re-pin, has landed).
-      # The bench host has gh (/usr/bin/gh; perf-local's bench-local job uses it too).
+      # Filed on a FAIL only. An INCONCLUSIVE run files and closes nothing, says so in the
+      # summary, and is red, so ratchet_baseline.py (successful runs only) never takes it as
+      # the next baseline. The first PASS closes the open tracking issues (the fix, or a
+      # re-pin, has landed), unless the baseline was the first-parent fallback.
+      # gh is installed on the bench host (/usr/bin/gh).
       - name: Track each instruction regression in one issue per row
         if: always()
         env:
