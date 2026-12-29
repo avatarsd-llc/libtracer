@@ -663,10 +663,15 @@ compile-time trait, `tr::mem::share_fits`; #2143 resolved the heap root):
 | **slab pool** (the host default) | share on a class fit | it shares when a copy would draw a block no smaller than the one the value already sits in (a class no smaller inside the table; above the last row, where blocks are exact, no fewer bytes), and copies otherwise — a small value inside a large receive block is copied out so the block goes back |
 
 A vertex declares `COPY` to override the default where the value is long-held, and `SHARE`
-where it knows the borrow is worth it. Bytes the receive path does not own (a borrowed span) and
-a trailered TLV are copied whatever the hint. On every block source, a value whose bytes span more than one
-receive link (a reassembled CAN group, for one) is copied by default, so a default value is one link;
-`SHARE` keeps such a value as a multi-link subrope.
+where it knows the borrow is worth it. Lent bytes (a borrowed span or a lent view) and a trailered
+TLV are copied whatever the hint. On every block source, a value whose owned bytes span more than
+one link (a reassembled CAN group, for one) is shared by default as a multi-link subrope, and
+holds every block it spans; declare `COPY` to gather it into one block.
+
+The rule is one for a local write and a received frame (`value_t::copies`, #3563): a `COPY`
+vertex copies a local write's owned bytes as it copies a received frame's, the class test reads
+the block a local write's one link sits in as it reads a receive block, and a lent view is
+copied once whatever the hint.
 
 Copied, the value costs **one** allocation: the bytes land inline in the value's own
 block, after its header ([RFC-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0028-lean-value-path.md) §5.1 — 80 B of header, link and embedded

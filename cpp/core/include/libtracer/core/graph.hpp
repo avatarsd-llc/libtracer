@@ -929,6 +929,10 @@ struct vertex_policy_t {
      * @brief The copy-or-share hint (RFC-0022 Amendment 3): whether a written value is stored
      *        by reference to its inbound receive block or as a copy.
      *
+     * The same rule governs a local write's own bytes (`value_t::copies`, #3563): `COPY`
+     * copies them too, `DEFAULT` shares an owned multi-link value on every build, and a lent
+     * view is copied whatever the hint.
+     *
      * Shared, a view-delivered, trailer-less WRITE is stored as a refcounted link to the
      * inbound receive segment — no allocation for the bytes, no copy; copied, it lands in the
      * value's own block. `DEFAULT` takes the build's @ref default_config_t::kDefaultShareHint,

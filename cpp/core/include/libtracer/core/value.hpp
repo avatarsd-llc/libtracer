@@ -318,30 +318,29 @@ class value_t {
     }
 
     /**
-     * @brief THE store decision (#3563): the block a vertex RETAINS for @p links, drawn from
-     *        @p source.
+     * @brief THE store decision (#3563): the block a vertex RETAINS for @p links under the
+     *        vertex's effective @p hint, drawn from @p source.
      *
-     * Owned bytes are retained by reference: one link block, one refcount clone per link
-     * (@ref make). A chain with any LENT link (`view_t::lent`: bytes the store does not own)
-     * is copied once, the whole chain into ONE inline block (@ref make_inline), so nothing a
-     * slot or a ring holds outlives its lender. Either arm is one `try_alloc`. Every retaining
-     * store takes this rule: the local write, a target's adopt of a value it cannot share, and
-     * a remote write the terminus hands to `graph_t::write`.
+     * One rule for the local write and the received frame alike (@ref copies): owned bytes
+     * are retained by reference, one link block and one refcount clone per link (@ref make),
+     * multi-link chains included, unless the vertex declared `COPY` or, on `DEFAULT`, the
+     * build's block source would draw a smaller block for the copy than the one link already
+     * sits in (`tr::mem::share_fits`). A chain with any LENT link (`view_t::lent`: bytes the
+     * store does not own) is copied whatever the hint, so nothing a slot or a ring holds
+     * outlives its lender. A copy is the whole chain in ONE inline block (@ref make_inline).
+     * Exactly one live inline value's bytes is that value, already a block of its own: one
+     * reference, no draw. Either arm is at most one `try_alloc`.
      *
      * @return The value holding ONE reference, or `nullptr` when @p source refused the block,
      *         or when a lent link is in DEVICE space (the CPU cannot copy it; such a value can be
-     *         delivered, never retained).
+     *         delivered, never retained). Owned DEVICE bytes the hint would copy are shared.
      */
     [[nodiscard]] static value_t* make_stored(std::span<const view::view_t> links,
+                                              share_hint_t hint,
                                               mem::block_source_t& source) noexcept {
-        if (!lends(links)) {
-            // Exactly one live inline value's bytes IS that value (as @ref make's rope form
-            // adopts it): one reference, no block.
-            if (links.size() == 1) {
-                value_t* const inl = inline_owner(links[0]);
-                if (inl != nullptr && inl->try_retain()) return inl;
-            }
-            return make(links, source);
+        if (links.size() == 1) {
+            value_t* const inl = inline_owner(links[0]);
+            if (inl != nullptr && inl->try_retain()) return inl;
         }
         std::size_t total = 0;
         bool host = true;
@@ -349,6 +348,7 @@ class value_t {
             total += l.length;
             host &= l.is_host();
         }
+        if (!copies(links, hint) || (!host && !lends(links))) return make(links, source);
         if (!host) return nullptr;
         value_t* const v = make_inline(total, source);
         if (v == nullptr) return nullptr;
@@ -360,13 +360,32 @@ class value_t {
         return v;
     }
 
-    /** @brief @ref make_stored over a rope the caller hands over: owned links MOVE in (no
-     *         refcount traffic, @ref make); a lent chain is copied and @p links left as it was. */
-    [[nodiscard]] static value_t* make_stored(view::rope_t&& links,
+    /** @brief @ref make_stored over a rope the caller hands over: shared links MOVE in (no
+     *         refcount traffic, @ref make); a copied chain leaves @p links as it was. */
+    [[nodiscard]] static value_t* make_stored(view::rope_t&& links, share_hint_t hint,
                                               mem::block_source_t& source) noexcept {
         const std::span<const view::view_t> in = std::as_const(links).links();
-        if (lends(in)) return make_stored(in, source);
+        if (copies(in, hint)) return make_stored(in, hint, source);
         return make(std::move(links), source);
+    }
+
+    /**
+     * @brief THE copy-or-share rule (RFC-0022 Amendment 3, #3563): whether a retaining store
+     *        copies @p links rather than referencing them, under the vertex's effective @p hint.
+     *
+     * A lent link always copies. `COPY` copies. `SHARE` shares. `DEFAULT` shares a multi-link
+     * chain, and shares one link when `tr::mem::share_fits` says a copy would draw no smaller a
+     * block than the one it sits in (true at compile time on the arena and heap-root builds).
+     */
+    [[nodiscard]] static bool copies(std::span<const view::view_t> links,
+                                     share_hint_t hint) noexcept {
+        if (lends(links) || hint == share_hint_t::COPY) return true;
+        if (hint == share_hint_t::SHARE || links.size() != 1) return false;
+        const view::view_t& l = links[0];
+        const std::size_t held =
+            l.owner ? mem::segment_block_bytes(l.owner->bytes.size(), alignof(std::max_align_t))
+                    : SIZE_MAX;
+        return !mem::share_fits(held, inline_bytes_for(l.length));
     }
 
     /** @brief Whether any of @p links is lent (`view_t::lent`): what @ref make_stored copies. */
@@ -799,10 +818,11 @@ class value_ref_t {
         auto& word = *reinterpret_cast<std::atomic<std::uintptr_t>*>(
             reinterpret_cast<std::uintptr_t>(&v) - sizeof(std::atomic<std::uintptr_t>));
         std::uintptr_t w = word.load(std::memory_order_acquire);
-        if (w == 0) return value_ref_t{value_t::make_stored(v.links(), source)};
+        if (w == 0)
+            return value_ref_t{value_t::make_stored(v.links(), share_hint_t::SHARE, source)};
         if ((w & 1U) == 0) {
-            value_t* const mine =
-                value_t::make_stored(v.links(), *reinterpret_cast<mem::block_source_t*>(w));
+            value_t* const mine = value_t::make_stored(v.links(), share_hint_t::SHARE,
+                                                       *reinterpret_cast<mem::block_source_t*>(w));
             if (mine == nullptr) {
                 w = word.load(std::memory_order_acquire);  // refused: another keep may have won
             } else {

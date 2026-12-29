@@ -2446,20 +2446,22 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
     //
     // THE one allocation a publish costs (RFC-0028 §5.1): the value's block, refcount and
     // link chain together, drawn from the graph's source under the one store rule
-    // (`value_t::make_stored`, #3563): owned links are moved — not cloned — out of the
-    // caller's rope, and a lent chain is copied once into the block, so the slot never holds
-    // a lender's bytes. Exhaustion is a `nullptr` by value; the rope is then still the
-    // caller's. It is minted BEFORE the filter runs, because the filter reads the value as a
-    // `value_t` (RFC-0028 D10) and this block is the one an admitted write publishes anyway:
-    // an admitted write still costs exactly one block, and only a refusal pays for one it frees.
-    value_ref_t block = value_ref_t::adopt(value_t::make_stored(std::move(value), *values_));
+    // (`value_t::make_stored`, #3563) under the vertex's share hint: shared links are moved —
+    // not cloned — out of the caller's rope, and a chain the rule copies (a lent one, or any
+    // under `COPY`) is copied once into the block, so the slot never holds a lender's bytes.
+    // Exhaustion is a `nullptr` by value; the rope is then still the caller's. It is minted BEFORE
+    // the filter runs, because the filter reads the value as a `value_t` (RFC-0028 D10) and this
+    // block is the one an admitted write publishes anyway: an admitted write still costs exactly
+    // one block, and only a refusal pays for one it frees.
+    const share_hint_t hint = v->share_hint();
+    value_ref_t block = value_ref_t::adopt(value_t::make_stored(std::move(value), hint, *values_));
     if (block && v->has_admission()) {
         admission_t decided = admit(v, *block, caller, link);
         if (!decided) return std::unexpected(decided.error());
         // Engaged ⇒ store the NORMALISED rope instead. The writer's block dies here, which is
         // the point: nothing downstream can reach the spelling the filter rejected.
         if (*decided)
-            block = value_ref_t::adopt(value_t::make_stored(std::move(**decided), *values_));
+            block = value_ref_t::adopt(value_t::make_stored(std::move(**decided), hint, *values_));
     }
     return publish_value(v, role, gen, std::move(block), drops, take);
 }
@@ -2582,13 +2584,15 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const
     // A value the target cannot share takes a block of its own under the one store rule
     // (`value_t::make_stored`, #3563): CALLER-OWNED storage (`value_storage_t`, the relay's and
     // a branch slice's stack value), whose reference would outlive the frame it lives in, and a
-    // block whose links are LENT, whose bytes would outlive their lender. Owned links are
-    // cloned into the block (a refcount each, no byte copy); lent bytes are copied once. One
+    // block the copy-or-share rule copies (`value_t::copies`: LENT links, whose bytes would
+    // outlive their lender, or a `COPY` vertex). Shared links are cloned into the block (a
+    // refcount each, no byte copy); copied bytes are copied once. One
     // draw either way, and a refusal is BACKPRESSURE by value, which the delivery leg counts as
     // OUT_OF_MEMORY.
+    const share_hint_t hint = v->share_hint();
     value_ref_t own;
-    if (value.source() == nullptr || value_t::lends(value.links())) {
-        own = value_ref_t::adopt(value_t::make_stored(value.links(), *values_));
+    if (value.source() == nullptr || value_t::copies(value.links(), hint)) {
+        own = value_ref_t::adopt(value_t::make_stored(value.links(), hint, *values_));
         if (!own) return std::unexpected(status_t::BACKPRESSURE);
     }
     const value_t& held = own ? *own : value;
@@ -2602,7 +2606,8 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const
         if (*decided)
             return publish_value(
                 v, role, gen,
-                value_ref_t::adopt(value_t::make_stored(std::move(**decided), *values_)), drops);
+                value_ref_t::adopt(value_t::make_stored(std::move(**decided), hint, *values_)),
+                drops);
     }
     // ADOPT (RFC-0028 D2): one more reference on the block that is already the value. Zero
     // allocations, zero copies — the target's slot and the source's hold the same block, which
