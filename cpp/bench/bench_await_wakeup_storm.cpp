@@ -62,6 +62,7 @@ constexpr auto kWindow = std::chrono::milliseconds(300);
 }  // namespace
 
 int main() {
+    (void)bench::now_ns();  // calibrate the timer before anything is timed
     graph_t g;
     const path_t path = *path_t::parse("/bench/wake");
     const vertex_handle_t v = g.register_vertex(path, role_t::STORED_VALUE);

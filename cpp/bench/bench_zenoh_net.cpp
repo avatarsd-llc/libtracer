@@ -91,6 +91,9 @@ void run_pub(std::string_view proto, std::uint16_t port) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Calibrate the timer here, before any socket or receive thread: a lazy calibration on
+    // the receive thread at the first probe would stall it for 120 ms of paced probes.
+    (void)bench::wire_stamp();
     if (argc < 4) {
         std::fprintf(stderr, "usage: %s <pub|sub> <udp|tcp|ws> <port>\n", argv[0]);
         return 2;

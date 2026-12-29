@@ -339,6 +339,7 @@ struct result_t {
 }  // namespace
 
 int main() {
+    (void)bench::now_ns();  // calibrate the timer before anything is timed
     const double seconds = window_seconds();
     const bool rev = reverse_sweep();
     std::vector<std::size_t> order(std::begin(kPeerCounts), std::end(kPeerCounts));

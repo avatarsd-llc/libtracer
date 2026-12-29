@@ -1572,9 +1572,9 @@ class NonZeroBenchExitIsInconclusive(unittest.TestCase):
     over a crash. A non-zero exit is not a verdict on the code, so it is neither PASS nor
     FAIL: the blocking tier exits `EXIT_INCONCLUSIVE`, the advisory tier 0."""
 
-    def timed_with_rc(self, rc: int) -> list[str]:
+    def timed_with_rc(self, rc: int, stderr: str = "boom") -> list[str]:
         errors: list[str] = []
-        fake = pg.bc.Measurement(["./bench_forward_demux"], "", "boom", rc, [])
+        fake = pg.bc.Measurement(["./bench_forward_demux"], "", stderr, rc, [])
         with unittest.mock.patch.object(pg.bc, "measure", lambda *a, **k: fake), \
                 unittest.mock.patch.object(pg, "LEDGER", unittest.mock.Mock(add=lambda m: m)), \
                 unittest.mock.patch.object(pg, "BENCH_ERRORS", errors), \
@@ -1587,6 +1587,46 @@ class NonZeroBenchExitIsInconclusive(unittest.TestCase):
 
     def test_timed_records_nothing_on_success(self):
         self.assertEqual(self.timed_with_rc(0), [])
+
+    def test_a_refused_timer_is_named_and_inconclusive_never_pass(self):
+        """A bench whose TSC failed verification exits `EXIT_CLOCK_REFUSED` with no figure:
+        the gate names the refusal and the verdict is INCONCLUSIVE in both tiers."""
+        why = "BENCH_CLOCK_REFUSED the TSC reference rate drifted (whole run, calibrated, GHz)"
+        errors = self.timed_with_rc(pg.EXIT_CLOCK_REFUSED, f"{why}\n")
+        self.assertEqual(errors, [f"bench_forward_demux refused its timer ({why})"])
+        for tier, code in (("blocking", pg.EXIT_INCONCLUSIVE), ("advisory", 0)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = pg.render_verdict([], [], tier, None, pg.bc.Ledger(), errors)
+            self.assertEqual(rc, code)
+            self.assertIn("PERF: INCONCLUSIVE", out.getvalue())
+            self.assertNotIn("PERF: PASS", out.getvalue())
+            self.assertIn("refused its timer", out.getvalue())
+
+    def test_a_calibrated_run_without_its_exit_recheck_is_inconclusive(self):
+        """A process that printed TIMER and exited 0 without TIMER_EXIT is not trusted."""
+        errors: list[str] = []
+        fake = pg.bc.Measurement(["./b"], "TIMER\ttsc\t2600.000\t40\t1\nRESULT\tx\n", "", 0, [])
+        with unittest.mock.patch.object(pg.bc, "measure", lambda *a, **k: fake), \
+                unittest.mock.patch.object(pg, "LEDGER", unittest.mock.Mock(add=lambda m: m)), \
+                unittest.mock.patch.object(pg, "BENCH_ERRORS", errors), \
+                unittest.mock.patch.object(pg, "TIMER_LINES", []), \
+                contextlib.redirect_stdout(io.StringIO()):
+            pg.timed(["./b"], timeout=1)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("printed no TIMER_EXIT", errors[0])
+
+    def test_the_timer_lines_of_every_execution_reach_the_summary(self):
+        """Each timed execution's TIMER/TIMER_EXIT lines are kept for the verdict's summary."""
+        lines: list[str] = []
+        fake = pg.bc.Measurement(["./b"], "TIMER\ttsc\t2600.000\t40\t4\nRESULT\tx\n"
+                                 "TIMER_EXIT\t2600.000\t0\n", "", 0, [])
+        with unittest.mock.patch.object(pg.bc, "measure", lambda *a, **k: fake), \
+                unittest.mock.patch.object(pg, "LEDGER", unittest.mock.Mock(add=lambda m: m)), \
+                unittest.mock.patch.object(pg, "TIMER_LINES", lines), \
+                contextlib.redirect_stdout(io.StringIO()):
+            pg.timed(["./b"], timeout=1)
+        self.assertIn("exit re-check ok in 1/1", pg.hg.timer_line("\n".join(lines)))
 
     def verdict(self, tier: str, fails: list[str]) -> tuple[int, str]:
         out = io.StringIO()

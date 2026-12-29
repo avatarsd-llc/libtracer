@@ -74,7 +74,7 @@
  *          8     2  index     0..K-1, position within the group
  *         10     1  phase     @ref phase_t
  *         11     1  reserved  0
- *         12     8  send_ts   CLOCK_MONOTONIC ns, or 0 when unstamped
+ *         12     8  send_ts   bench::wire_stamp(), or 0 when unstamped
  *         20     4  run_id    the DRIVER's per-point nonce — see below
  *         24        filler    to `len`
  *
@@ -90,8 +90,9 @@
  * 32-bit nonce collision instead of by luck. Neither process has a default for it: there is no
  * value of `run_id` that means "unchecked".
  *
- * CLOCK_MONOTONIC is system-wide on Linux, so `recv_ts - send_ts` across the two processes on
- * one host is a valid one-way latency.
+ * The stamp is the host's shared TSC (bench::wire_stamp), aged by the receiver with
+ * bench::wire_ns at its own calibrated rate, so it is a valid one-way latency across the two
+ * processes on one host; a stamp later than its receipt refuses the run.
  */
 #pragma once
 
@@ -234,6 +235,7 @@ class sub_counter_t {
     bool on_message(std::span<const std::byte> d) {
         if (done_.load(std::memory_order_relaxed)) return false;
         const std::uint64_t now = now_ns();
+        const std::uint64_t wire_now = wire_stamp();
         std::size_t off = 0;
         bool counted_message = false;
         bool counted_thru_message = false;
@@ -273,7 +275,7 @@ class sub_counter_t {
                     counted_thru_message = true;
                 }
             } else {
-                observe_latency(r, now);
+                observe_latency(r, wire_now);
             }
         }
         return true;
@@ -388,12 +390,12 @@ class sub_counter_t {
      * composite arm those are the same instant; on a per-value arm they are not, and timing
      * record 0 alone would quietly measure the easier thing for that engine.
      */
-    void observe_latency(std::span<const std::byte> r, std::uint64_t now) {
+    void observe_latency(std::span<const std::byte> r, std::uint64_t wire_now) {
         const auto idx = static_cast<std::size_t>(get_le(r, kOffIndex, 2));
         const std::uint64_t ts = get_le(r, kOffTs, 8);
         if (idx == 0) group_ts_ = ts;
         if (idx + 1 == width_ && group_ts_ != 0) {
-            lat_.add(now - group_ts_);
+            lat_.add(wire_ns(group_ts_, wire_now));
             group_ts_ = 0;
         }
     }
