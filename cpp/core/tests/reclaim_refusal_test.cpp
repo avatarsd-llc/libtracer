@@ -328,7 +328,12 @@ void sweep_creation(const char* what, Create create, Exists exists) {
         gate_source_t src;
         {
             graph_t g{src};
-            fwd_router_t router(g);
+            // The router keeps the net pool, as before #3486: the sweep refuses the graph's
+            // and the transport vertex's draws, not the router's.
+            fwd_router_t router(g, {.link_src = &tr::mem::net_source(),
+                                    .rx = &tr::mem::net_source(),
+                                    .flat = &tr::mem::net_backend(),
+                                    .egress = &tr::mem::net_backend()});
             transport_vertex_t net(g, router);
             p2p_link_t link;
             const auto r = create(g, net, link, src, allow);
