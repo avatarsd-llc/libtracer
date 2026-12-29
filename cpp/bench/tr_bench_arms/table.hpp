@@ -97,4 +97,8 @@ void plain_value_arms(table_t& out);
  */
 void shared_arm_sets(table_t& out);
 
+/** @brief The Noise-over-UDP set (esp-idf/noise_arms.cpp): ESP-only, over lwIP loopback and PSA,
+ *         run after the shared sets by @ref tr_bench_delivery_run. */
+void noise_arms(table_t& out);
+
 }  // namespace tr::bench
