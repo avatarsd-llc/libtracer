@@ -712,7 +712,18 @@ Details that make these trustworthy:
   issue per row, titled `perf ratchet: <row> instructions`
   ([`ratchet_issue.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/ratchet_issue.py)):
   a later run that sees the same row regress comments on that issue with its numbers instead
-  of opening another. The 2-of-3 agreement over the nightly's replicas is not built yet.
+  of opening another. Issues are filed on a FAIL only; an INCONCLUSIVE run says so in its
+  summary and files nothing. The first passing run closes the open tracking issues. The
+  2-of-3 agreement over the nightly's replicas is not built yet.
+- **An intended instruction cost is accepted by a re-pin.** The PR that adds the instructions
+  raises that row's pin in
+  [`cpp/bench/instr_pins.json`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/instr_pins.json)
+  in the same diff, with the reason in the PR body, and the reviewer judges it. A pin
+  multiplies the row's threshold, on `gate-pr` and in the ratchet, so the first ratchet run
+  after the merge passes and closes the row's tracking issue. Once the baseline carries the
+  cost the gate prints `pin UNSPENT`, and the entry is deleted. A re-pin is the only way a pin
+  moves: `tools/check_instr_pins.py` (the `lint` job) fails a diff that adds or raises a pin
+  without changing compiled code in a tree `perf.yml` measures, and a pin without a reason.
 - The **forward-hop zero-alloc gate** is the one **absolute** gate: it is a
   structural invariant, not a speed target. Steady-state forwarding must allocate
   nothing, so the threshold is literally zero.
