@@ -16,10 +16,12 @@
  *    not vacuous. The reply arm covers the borrowed-span reply copy, which drew from the
  *    process heap until it took `flat`;
  * 3. the complement: no block source but the roots reaches the platform heap while both nodes
- *    live. Every library source that ends on the heap draws through the NOTHROW `operator
- *    new` (the heap source, the slab pools' growth), which this binary counts; the roots draw
- *    through the throwing form, so a nothrow count of zero says every draw was a root's. On a
- *    build whose net pool keeps a census, it also holds no more bytes than before;
+ *    live (after one warm-up store, which pays a hazard_slot_t build's process-wide hazard node
+ *    class its first slab: a graph draw, by design). Every library source that ends on the heap
+ * draws through the NOTHROW `operator new` (the heap source, the slab pools' growth), which this
+ * binary counts; the roots draw through the throwing form, so a nothrow count of zero says every
+ * draw was a root's. On a build whose net pool keeps a census, it also holds no more bytes than
+ * before;
  * 4. both roots balance to zero once the nodes are gone;
  * 5. an explicitly injected plane is still the router's: the default only fills null members.
  *
@@ -136,6 +138,16 @@ void unset_planes_draw_from_the_root() {
     // Every path is parsed before the window: a path literal's block is the process table
     // source's, not a router draw.
     const path_t sensor("/sensor/temp"), mirror_path("/mirror/temp"), remote("/b/mirror/temp");
+    // One value store before the window. On a hazard_slot_t build the first store takes a node
+    // from the process-wide hazard node class, which cuts its first slab from the platform
+    // heap (#1782, ADR-0083 D8): a graph draw, not a router draw, so it is paid here.
+    {
+        counting_root_t warm("warm");
+        graph_t g(warm);
+        const auto v = g.register_vertex(sensor, role_t::STORED_VALUE);
+        const auto val = tr::view::over_bytes(value_of(1), g.value_backend());
+        check(val && g.write(v, *val), "the warm-up store lands");
+    }
     const std::size_t net_before = net_pool_in_use();
     const std::size_t heap_before = g_nothrow_news.load();
     std::size_t heap_mark = heap_before;
