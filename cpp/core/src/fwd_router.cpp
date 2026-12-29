@@ -2554,8 +2554,13 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
     // naming a mount or a bus peer EXACTLY (nothing below it to deliver to), are the same
     // answer: a mount was named, and no directed delivery can be bound through it (RFC-0021
     // §4.B.3, never degraded, §F). Bound locally, the exact mount would be the connection vertex
-    // itself, whose value is the link's published liveness state.
-    if (hit.link == nullptr || walk.end_of(hit.strip_k) >= key.size())
+    // itself, whose value is the link's published liveness state. A bus peer whose link answers
+    // no session for it (the default `bus_link_t::peer_route`, as on CAN) is the same answer
+    // too: the pair would name no peer, so every delivery would leave by the link's broadcast
+    // and the peer's departure would not match the edge. Only a link that delivers to a peer by
+    // the pair it stores (the TCP and WebSocket servers) takes a peer-hop edge.
+    if (hit.link == nullptr || (!hit.peer.empty() && !hit.session.valid()) ||
+        walk.end_of(hit.strip_k) >= key.size())
         return graph::wire_target_split_t{.unroutable = true};
     // The residual packed records are reused verbatim: the key suffix IS the route payload.
     // The edge's pair names who it delivers to (#1941): a bus PEER first hop names that peer's
