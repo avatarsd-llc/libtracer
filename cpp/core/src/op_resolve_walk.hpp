@@ -62,10 +62,7 @@ using wire::type_t;
 
 namespace {
 
-/** @brief What @ref held_block_of reads in place of a missing link on the slab build: no owner,
- *         no bytes. Constant-initialized, and a variable template, so it exists only where the
- *         slab arm instantiates it. */
-template <class = void>
+/** @brief What @ref held_block_of reads in place of a missing link: no owner, no bytes. */
 constinit const view_t kNoLink{};
 /** @brief What @ref held_block_of reads in place of a missing owner's bytes: none. */
 constexpr std::span<std::byte> kNoBytes{};
@@ -73,27 +70,21 @@ constexpr std::span<std::byte> kNoBytes{};
 /**
  * @brief The block a stored value already sits in, for @ref tr::mem::share_fits: the one block
  *        of @p link's owning segment when @p link (null for none) is owned and covers @p need
- *        bytes, 0 (always fits) when it is owned and covers less, that is, the value spans more
- *        than one link, which `DEFAULT` shares on every build (#3563), and `SIZE_MAX` when
- *        there is no owner.
+ *        bytes, 0 when it is owned and covers less, and `SIZE_MAX` when there is no owner.
  *
- * On the slab build, where the class test is the store decision, it is branch-free so that
- * decision stays the one branch it was (#2143): a missing link or owner is replaced by a
- * sentinel through a select. The arena and heap-root builds only ask "owned?" (`share_fits`
- * reads no size there), so they answer 0 for yes with the plain tests.
+ * 0 means the payload spans more than one link: the terminus pins it, and the store applies
+ * the class test to every link (`value_t::copies`, #3563), so a group of small frames in large
+ * receive blocks is copied there, once. Branch-free so the store decision stays the one branch
+ * it was (#2143): a missing link or owner is replaced by a sentinel through a select. The same
+ * on every build.
  */
-template <bool Slab = mem::kSlabPool>
-[[nodiscard]] std::size_t held_block_of(const view_t* link, std::size_t need) noexcept {
-    if constexpr (Slab) {
-        const view_t& l = *(link != nullptr ? link : &kNoLink<>);
-        const view::segment_t* const owner = l.owner.get();
-        const std::size_t bytes = (owner != nullptr ? &owner->bytes : &kNoBytes)->size();
-        const std::size_t one =
-            l.length >= need ? mem::segment_block_bytes(bytes, alignof(std::max_align_t)) : 0;
-        return owner != nullptr ? one : SIZE_MAX;
-    } else {
-        return link != nullptr && link->owner ? 0 : SIZE_MAX;
-    }
+[[nodiscard]] inline std::size_t held_block_of(const view_t* link, std::size_t need) noexcept {
+    const view_t& l = *(link != nullptr ? link : &kNoLink);
+    const view::segment_t* const owner = l.owner.get();
+    const std::size_t bytes = (owner != nullptr ? &owner->bytes : &kNoBytes)->size();
+    const std::size_t one =
+        l.length >= need ? mem::segment_block_bytes(bytes, alignof(std::max_align_t)) : 0;
+    return owner != nullptr ? one : SIZE_MAX;
 }
 
 /**
@@ -233,17 +224,9 @@ struct arena_node {
     /**
      * @brief The block this TLV already sits in, for @ref tr::mem::share_fits: the owning
      *        frame segment's one block, or `SIZE_MAX` when the frame is borrowed.
-     *
-     * Off the slab build no size is read, and a borrowed frame is the one case `pin_wire`
-     * already refuses (falling back to the copy), so the answer there is a constant.
      */
     [[nodiscard]] std::size_t held_block(const view::view_t* frame_view) const noexcept {
-        if constexpr (mem::kSlabPool) {
-            return held_block_of(frame_view, 0);
-        } else {
-            (void)frame_view;
-            return 0;
-        }
+        return held_block_of(frame_view, 0);
     }
 
     /**
@@ -737,8 +720,8 @@ template <class N>
  *             declared). `COPY` never
  *             shares; `SHARE` shares whatever can be shared; `DEFAULT` asks @ref
  *             tr::mem::share_fits whether a copy would draw a block no smaller than the one
- *             the value already sits in, which the arena and heap-root builds answer `true` at
- *             compile time.
+ *             the value already sits in; a payload over several links is pinned, and the store
+ *             applies that test to every link (`value_t::copies`).
  *
  * What sharing HOLDS — the whole receive block, for the value's lifetime — is the retention
  * hazard `COPY` exists for, and it is the owner's call (RFC-0022 Amendment 2).
