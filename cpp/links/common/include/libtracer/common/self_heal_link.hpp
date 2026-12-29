@@ -441,7 +441,7 @@ class self_heal_link_t final : public transport_t {
                                   flight (#2857) it is owed if that dial fails: the event
                                   that asked would have started it. */
         HEAL_DUE = 6, /**< @brief Shows `RECONNECTING`, as `DIAL_DUE` shows `DIALING`. */
-        COUNT = 7,    /**< @brief The number of states; not a state. */
+        COUNT,        /**< @brief The number of states; not a state. */
     };
 
     /** @brief The `link_state_t` that @p s shows. */
