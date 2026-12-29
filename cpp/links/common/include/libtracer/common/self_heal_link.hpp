@@ -424,6 +424,10 @@ class self_heal_link_t final : public transport_t {
      * @brief The engine's state: the published `link_state_t` it shows, plus what the machine
      *        does next. The first four values are the DIAL subset of `link_state_t`, with the
      *        same numbers.
+     *
+     * The order is load-bearing: `shown` indexes a table by it, `drive_locked` casts a due
+     * state's shown value back to a state, and the due test reads `DIAL_DUE` as a floor. A new
+     * state goes before `COUNT`, with its row in `shown`'s table.
      */
     enum class engine_state_t : std::uint8_t {
         DORMANT = 0,      /**< @brief No socket, nothing due (refcount 0, or a one-shot's dial
@@ -437,6 +441,7 @@ class self_heal_link_t final : public transport_t {
                                   flight (#2857) it is owed if that dial fails: the event
                                   that asked would have started it. */
         HEAL_DUE = 6, /**< @brief Shows `RECONNECTING`, as `DIAL_DUE` shows `DIALING`. */
+        COUNT = 7,    /**< @brief The number of states; not a state. */
     };
 
     /** @brief The `link_state_t` that @p s shows. */

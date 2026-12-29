@@ -2150,14 +2150,12 @@ std::unique_ptr<tr::net::self_heal_link_t> direct_engine(dial_script_t& script) 
 template <bool kOn = tr::net::kSelfHealLinks>
 void test_hold_round_trip_before_birth_owes_nothing() {
     if constexpr (kOn) {
-        std::printf("#3445: a hold taken and given back before birth owes nothing:
-");
+        std::printf("#3445: a hold taken and given back before birth owes nothing:\n");
         dial_script_t script;
         state_log_t log;
         state_log_t* const lp = &log;
         auto engine = direct_engine(script);
-        engine->set_liveness_publisher([lp](link_state_t s) {
-            return (*lp)(s); });
+        engine->set_liveness_publisher([lp](link_state_t s) { return (*lp)(s); });
         check(!engine->acquire().has_value(), "an acquire before birth hands nothing back");
         check(!engine->release().has_value(), "nor does its release");
         for (auto s = engine->born(); s; s = engine->born()) log(*s);
@@ -2176,15 +2174,13 @@ void test_hold_round_trip_before_birth_owes_nothing() {
 template <bool kOn = tr::net::kSelfHealLinks>
 void test_build_failed_after_release_rests_once() {
     if constexpr (kOn) {
-        std::printf("#3445: a build refused after the last release rests DORMANT once:
-");
+        std::printf("#3445: a build refused after the last release rests DORMANT once:\n");
         dial_script_t script;
         script.hold = true;  // the factory waits for its verdict: the build window
         state_log_t log;
         state_log_t* const lp = &log;
         auto engine = direct_engine(script);
-        engine->set_liveness_publisher([lp](link_state_t s) {
-            return (*lp)(s); });
+        engine->set_liveness_publisher([lp](link_state_t s) { return (*lp)(s); });
         for (auto s = engine->born(); s; s = engine->born()) log(*s);
         std::thread owner([&] {
             for (auto s = engine->acquire(); s; s = engine->born()) log(*s);

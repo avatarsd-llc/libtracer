@@ -140,9 +140,8 @@ link_state_t self_heal_link_t::shown(engine_state_t s) noexcept {
     constexpr link_state_t kShows[] = {
         link_state_t::DORMANT, link_state_t::DIALING, link_state_t::RECONNECTING, link_state_t::UP,
         link_state_t::DORMANT, link_state_t::DIALING, link_state_t::RECONNECTING};
-    // One row per engine state, in the enum's order: the order is load-bearing (the index
-    // here, `drive_locked`'s cast back, and the `DIAL_DUE` floor its due test reads).
-    static_assert(std::size(kShows) == static_cast<std::size_t>(engine_state_t::HEAL_DUE) + 1);
+    // One row per engine state, in the enum's order (see `engine_state_t`).
+    static_assert(std::size(kShows) == static_cast<std::size_t>(engine_state_t::COUNT));
     return kShows[static_cast<std::size_t>(s)];
 }
 
