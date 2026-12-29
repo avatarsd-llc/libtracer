@@ -92,3 +92,4 @@ for r in rows:
               f"p50 libtracer={us(r['p50'])} zenoh={us(z['p50'])}")
 if not printed:
     print("  (no zenoh rows — run ./fetch_zenoh.sh and rebuild for the comparison)")
+# A/A proof for #3559: this line changes no binary.
