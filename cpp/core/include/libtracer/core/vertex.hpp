@@ -1148,7 +1148,7 @@ class vertex_t {
         return registered_.load(std::memory_order_relaxed) != kPlaceholder;
     }
 
-    /** @brief True while a registration below this vertex is refused (@ref seal). Read under
+    /** @brief True while a registration below this vertex is refused (`seal`). Read under
      *         the graph's map lock. */
     [[nodiscard]] bool sealed() const noexcept {
         return registered_.load(std::memory_order_relaxed) == kSealed;
@@ -1247,14 +1247,14 @@ class vertex_t {
     }
 
     /** @brief With @p on, refuse every registration below this just-filled vertex until
-     *         @ref unseal or its retirement; without, leave it registered. Map-lock state,
+     *         `unseal` or its retirement; without, leave it registered. Map-lock state,
      *         written under the unique map lock. */
     void seal(bool on) noexcept {
         registered_.store(static_cast<std::uint8_t>(kRegistered + std::uint8_t{on}),
                           std::memory_order_relaxed);
     }
 
-    /** @brief Lift @ref seal; a vertex retired meanwhile stays a placeholder. */
+    /** @brief Lift `seal`; a vertex retired meanwhile stays a placeholder. */
     void unseal() noexcept {
         std::uint8_t sealed = kSealed;
         (void)registered_.compare_exchange_strong(sealed, kRegistered, std::memory_order_relaxed);
