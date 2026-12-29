@@ -1283,7 +1283,7 @@ it has to price the move on the bench before the pin is allowed to move with it.
 - **The timer is the TSC, and a bench checks it before it trusts it.** `bench::now_ns()`
   reads the TSC itself (`rdtscp`, then `lfence`), not the kernel's clocksource. A guest
   whose kernel fell back to `acpi_pm` pays 20–32 µs per `clock_gettime`, which no batch row
-  survives. Each bench process measures the TSC rate against `CLOCK_MONOTONIC_RAW` over
+  survives. Each bench process measures the TSC reference rate against `CLOCK_MONOTONIC_RAW` over
   three 40 ms windows. It checks that the TSC is synchronised across every CPU of its
   affinity mask and that the windows agree within 0.5 %. At exit it checks that the rate
   over the whole run still agrees. It prints a `TIMER` line for the calibration and a
@@ -1291,8 +1291,8 @@ it has to price the move on the bench before the pin is allowed to move with it.
   print both as one verification line. A process that fails a check prints
   `BENCH_CLOCK_REFUSED` and exits 4 with no figure. The gate then reads INCONCLUSIVE, never
   PASS. Both arms of every A/B build with the candidate's `bench_common.hpp`, so a
-  comparison never mixes two timers. A row's ns figure times the `TIMER` rate gives its
-  TSC tick count.
+  comparison never mixes two timers. The rate it prints is the TSC reference rate, not
+  the core clock: the cores run at their own, varying frequency.
 
 **The A/B protocol — what a two-arm comparison may and may not vary.** An A/B of a code change runs two binaries and attributes the difference to the change.
 That attribution is only sound if **nothing else** differed. Two things that look

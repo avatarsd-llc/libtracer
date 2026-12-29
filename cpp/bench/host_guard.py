@@ -472,12 +472,12 @@ def clock_floor(text: str) -> str | None:
 def timer_line(text: str) -> str:
     """@brief The bench timer's verification over every process in @p text, as one line.
 
-    Every timing process prints `TIMER tsc <MHz> <spread ppm> <CPUs>` when its TSC passes
+    Every timing process prints `TIMER tsc <TSC reference rate, MHz> <spread ppm> <CPUs>` when its TSC passes
     calibration (one constant rate across the windows, synchronised across its CPUs), and
-    `TIMER_EXIT <MHz> <drift ppm>` when the exit re-check passes (bench_common.hpp). A
+    `TIMER_EXIT <rate over the run, MHz> <drift ppm>` when the exit re-check passes (bench_common.hpp). A
     process that printed TIMER but no TIMER_EXIT failed the exit re-check or crashed; a
     refused process prints neither and exits non-zero, which the gate reads as
-    INCONCLUSIVE. Returns e.g. `timer tsc 2600.000..2600.001 MHz · window spread <= 40 ppm ·
+    INCONCLUSIVE. Returns e.g. `timer tsc reference rate 2600.000..2600.001 MHz · window spread <= 40 ppm ·
     cross-CPU check ok on up to 4 CPU(s) · exit re-check ok in 3/3 process(es), drift <= 2
     ppm`, or `timer not verified (no TIMER line)` for a steady_clock target or a binary that
     predates the line.
@@ -496,7 +496,7 @@ def timer_line(text: str) -> str:
     if not cal:
         return "timer not verified (no TIMER line)"
     mhz = [c[0] for c in cal]
-    head = (f"timer tsc {min(mhz):.3f}..{max(mhz):.3f} MHz · window spread <= "
+    head = (f"timer tsc reference rate {min(mhz):.3f}..{max(mhz):.3f} MHz · window spread <= "
             f"{max(c[1] for c in cal):.0f} ppm · cross-CPU check ok on up to "
             f"{max(c[2] for c in cal)} CPU(s)")
     drift = f", drift <= {max(abs(e[1]) for e in ends):.0f} ppm" if ends else ""
