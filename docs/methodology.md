@@ -605,7 +605,10 @@ Details that make these trustworthy:
   of instructions, cycles and ns, and the threshold). Re-bank when a gated row is added.
 - **A counter that cannot be opened is INCONCLUSIVE.** A host with no virtual PMU, or a
   `perf_event_paranoid` above 2, prints `unavailable` for every row, and the gate renders
-  INCONCLUSIVE (blocking tier: exit 3). It never falls back to time. A candidate that prints
+  INCONCLUSIVE (blocking tier: exit 3). It never falls back to time. Only the self-hosted
+  bench host has the counters, so only there is the gate blocking; on a hosted VM, which has
+  no PMU, it runs at the advisory tier, and its INCONCLUSIVE (no counter, or a TSC that failed
+  verification) exits 0. A hosted leg records ns only, and its history carries no count. A candidate that prints
   no count for a gated row fails, like a missing row (#1847); a baseline that predates the
   count, or counted a different span, is named and not gated for that run.
 - **What instructions give up.** The count is of user-mode instructions only. A slowdown that
