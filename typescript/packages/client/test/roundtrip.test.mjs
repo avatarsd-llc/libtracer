@@ -253,6 +253,34 @@ test('a stale unsubscribe rejects with the NOT_FOUND the producer answers', asyn
   assert.deepEqual(got, [], 'the handler is detached all the same');
 });
 
+test('a refused unsubscribe rejects with the refusal and still detaches the handler', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const got = [];
+  const p = client.subscribe('/sensor/temp', (value) => got.push(value[0]));
+  t.inject(resultReply(entryValue(0, 5)));
+  const { unsubscribe } = await p;
+  const unsubP = unsubscribe();
+  t.inject(errorReply(0x0050)); // tr::access::denied: the entry may still be live
+  await assert.rejects(unsubP, (err) => err.name === 'FwdError' && err.codeName === 'PERMISSION_DENIED');
+  t.inject(delivery(new Uint8Array([0x0b])));
+  assert.deepEqual(got, [], 'the producer answered, so the handler is detached');
+});
+
+test('a subscription addresses its clear by a copy of the caller\'s path', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const path = ['sensor', 'temp'];
+  const p = client.subscribe(path, () => {});
+  t.inject(resultReply(entryValue(0, 2)));
+  const { entry, unsubscribe } = await p;
+  path[1] = 'hum';
+  const unsubP = unsubscribe();
+  assert.ok(sameBytes(t.sent[1], guardedClear(entry)), 'the clear still names /sensor/temp');
+  t.inject(resultReply());
+  await unsubP;
+});
+
 test('an unsubscribe with no reply keeps its handler attached', async () => {
   const t = new FakeTransport();
   const client = new LibtracerClient(t, { requestTimeoutMs: 20 });

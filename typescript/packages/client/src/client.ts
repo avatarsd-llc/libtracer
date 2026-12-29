@@ -659,9 +659,11 @@ export class LibtracerClient {
    * transport, and detaches `handler` once the producer replies. The clear reaches this entry
    * only: once the entry is gone or its slot holds another, the producer answers NOT_FOUND,
    * clears nothing, and `unsubscribe()` rejects with that {@link FwdError} (RFC-0030 §9.7).
-   * Every other refusal rejects the same way, after the detach. With no reply (a deadline or a
-   * closed transport) it rejects and `handler` stays attached, since the entry may still be
-   * live.
+   * Every other refusal (PERMISSION_DENIED, say) also detaches `handler` and rejects: the entry
+   * may still be live then, but the producer has answered, and detaching is the only way left
+   * to stop the handler firing. With no reply (a deadline or a closed transport) it rejects and
+   * `handler` stays attached: the clear may not have reached the producer, so the caller can
+   * retry it.
    *
    * @param producerPath the producer vertex path (string or segments)
    * @param handler      invoked with each inbound VALUE delivery
@@ -680,7 +682,8 @@ export class LibtracerClient {
     handler: ValueHandler,
     opts: SubscriberOptions = {},
   ): Promise<Subscription> {
-    const dst = splitPath(producerPath);
+    // A copy: the clear `unsubscribe` sends later must not follow a caller's edits to their array.
+    const dst = [...splitPath(producerPath)];
     const key = `sub${this.nextSubscription++}`;
     const target = [...this.replyEndpoint, key];
     const subscriber = encodeSubscriber(target, opts);
