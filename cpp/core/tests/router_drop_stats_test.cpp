@@ -110,10 +110,11 @@ class arming_source_t final : public tr::mem::block_source_t {
     arming_source_t() noexcept : block_source_t("test_arming_src") {}
 
     [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
-        if (armed_) {
+        if (armed_ || budget_ == 0) {
             ++refusals_;
             return nullptr;
         }
+        if (budget_ > 0) --budget_;
         ++draws_;
         return tr::mem::heap_source().try_alloc(bytes, align);
     }
@@ -123,8 +124,13 @@ class arming_source_t final : public tr::mem::block_source_t {
 
     /** @brief Refuse every subsequent draw. */
     void arm() noexcept { armed_ = true; }
-    /** @brief Serve again. */
-    void disarm() noexcept { armed_ = false; }
+    /** @brief Serve the next @p k draws, then refuse every one after them. */
+    void serve_only(int k) noexcept { budget_ = k; }
+    /** @brief Serve again, without limit. */
+    void disarm() noexcept {
+        armed_ = false;
+        budget_ = -1;
+    }
     /** @brief How many draws were REFUSED — the instrument check. */
     [[nodiscard]] int refusals() const noexcept { return refusals_; }
     /** @brief How many draws were SERVED — what a leg that allocates nothing leaves unmoved. */
@@ -132,6 +138,7 @@ class arming_source_t final : public tr::mem::block_source_t {
 
    private:
     bool armed_ = false;
+    int budget_ = -1;  // draws left before refusing; negative: no limit
     int refusals_ = 0;
     int draws_ = 0;
 };
@@ -627,6 +634,148 @@ void test_terminus_rope_growth_refused() {
           "and counts nothing");
 }
 
+/** @brief A `VALUE` TLV of 48 bytes that leads with @p seq, so each request stores apart. */
+std::vector<std::byte> b_value_48(std::uint32_t seq) {
+    std::array<std::byte, 48> raw{};
+    tr::detail::store_le(std::span<std::byte>(raw), seq, 4);
+    std::vector<std::byte> out;
+    tr::wire::emit_tlv(out, type_t::VALUE, opt_t{}, raw);
+    return out;
+}
+
+/**
+ * @brief Refuse the receiving link's source at EVERY draw a terminus request takes, one sweep
+ *        step per draw: step k serves the first k draws and refuses the next.
+ *
+ * The request is split into twelve links, so its 48-byte payload spans three or more of them.
+ * Every step must end one of two ways: the request lands and no counter moves (the refused
+ * draw had a fallback, as a pinned value has its copy arm), or it is not applied and exactly
+ * one `assemble_dropped` is counted. The process stays up at every step, the sweep refuses at
+ * least once with a counted drop, and the link serves the next request afterwards.
+ *
+ * @param make   The request for sequence number `seq`.
+ * @param landed Whether the request for `seq` was applied.
+ */
+template <class Make, class Landed>
+void sweep_rx_refusals(std::string_view arm, fwd_router_t& router, rec_link_t& up,
+                       arming_source_t& rx, Make make, Landed landed) {
+    constexpr std::size_t kLinks = 12;
+    std::uint32_t seq = 1;
+    const int from = rx.draws();
+    up.inject(as_rope(make(seq), kLinks));
+    const int whole = rx.draws() - from;
+    check(landed(seq), std::string(arm) + ": control: the request lands when served whole");
+    check(whole >= 1, std::string(arm) + ": instrument: the request draws the link's source");
+
+    bool every_step_settles = true;
+    int drops = 0;
+    for (int k = 0; k < whole; ++k) {
+        ++seq;
+        const router_stats_t before = router.drop_stats();
+        rx.serve_only(k);
+        up.inject(as_rope(make(seq), kLinks));
+        rx.disarm();
+        const router_stats_t after = router.drop_stats();
+        const bool lands = landed(seq);
+        const bool dropped = only_moved(before, after, &router_stats_t::assemble_dropped, 1);
+        const bool quiet = only_moved(before, after, &router_stats_t::assemble_dropped, 0);
+        every_step_settles = every_step_settles && ((lands && quiet) || (!lands && dropped));
+        drops += dropped ? 1 : 0;
+    }
+    std::printf("  %.*s: %d draws per request, %d of %d refusal steps dropped\n",
+                static_cast<int>(arm.size()), arm.data(), whole, drops, whole);
+    check(every_step_settles,
+          std::string(arm) + ": every refusal step lands uncounted or drops counted once");
+    check(drops > 0, std::string(arm) + ": and at least one step is a counted drop");
+    ++seq;
+    up.inject(as_rope(make(seq), kLinks));
+    check(landed(seq), std::string(arm) + ": the link still serves the next request");
+}
+
+/** @brief The creation hook's state: the graph, and the parent the children land under. */
+struct creator_t {
+    graph_t* g = nullptr;
+    int made = 0;
+};
+
+/** @brief A creation hook that registers the named child under `/dir`. */
+tr::graph::result_t<void> create_child(void* ctx, vertex_handle_t, std::span<const std::byte>,
+                                       std::string_view, const tr::view::rope_t&) {
+    auto* c = static_cast<creator_t*>(ctx);
+    const std::string path = "/dir/c" + std::to_string(c->made);
+    (void)c->g->register_vertex(*path_t::parse(path), role_t::STORED_VALUE);
+    return {};
+}
+
+/** @brief The k-th-draw sweep on each store arm: a pinned value, a lent field, a create. */
+void test_terminus_refusal_at_every_draw() {
+    std::printf("terminus refusal at every draw of the receiving link's source:\n");
+    graph_t g;
+    arming_source_t rx;
+    fwd_router_t router(g, {.rx = &rx});
+    rec_link_t up(/*ropes=*/true);
+    (void)router.attach_link("rope", up);
+
+    // A value write the vertex shares: the payload is pinned as a subrope of the frame.
+    const vertex_handle_t shared =
+        g.register_vertex(*path_t::parse("/shared"), role_t::STORED_VALUE);
+    check(g.set_policy(shared, {.share_hint = tr::graph::share_hint_t::SHARE}).has_value(),
+          "(setup: /shared is declared SHARE)");
+    sweep_rx_refusals(
+        "pinned value write", router, up, rx,
+        [](std::uint32_t seq) {
+            return b_fwd(fwd_op_t::WRITE, b_path({"shared"}), b_path({"origin"}), {},
+                         b_value_48(seq));
+        },
+        [&](std::uint32_t seq) { return stored(g, shared) == b_value_48(seq); });
+
+    // A field write: the payload is lent to the field surface as a subrope of the frame.
+    const vertex_handle_t dev = g.register_vertex(*path_t::parse("/dev"), role_t::STORED_VALUE);
+    std::vector<tr::graph::app_field_t> table;
+    table.push_back(tr::graph::app_field_t{.name = "kp", .access = tr::graph::app_access_t::RW});
+    check(g.set_policy(dev, {.app_fields = std::move(table)}).has_value(),
+          "(setup: /dev declares :settings.app.kp)");
+    std::vector<std::byte> names;
+    for (const char* n : {"settings", "app", "kp"}) tr::wire::emit_name(names, n);
+    std::vector<std::byte> selector;
+    tr::wire::emit_tlv(selector, type_t::FIELD, opt_t{.pl = true}, names);
+    tr::graph::field_path_t kp;
+    for (const char* n : {"settings", "app", "kp"})
+        (void)kp.steps.push_back(tr::graph::field_step_t{.name = n});
+    sweep_rx_refusals(
+        "lent field write", router, up, rx,
+        [&](std::uint32_t seq) {
+            return b_fwd(fwd_op_t::WRITE, b_path({"dev"}), b_path({"origin"}), selector,
+                         b_value_48(seq));
+        },
+        [&](std::uint32_t seq) {
+            const auto r = g.read(dev, kp);
+            if (!r || !*r) return false;
+            std::vector<std::byte> got;
+            for (const tr::view::view_t& l : (*r)->links())
+                got.insert(got.end(), l.bytes().begin(), l.bytes().end());
+            return got == b_value_48(seq);
+        });
+
+    // A write that creates its target through the parent's hook, each request a new child.
+    creator_t creator{.g = &g};
+    const vertex_handle_t dir = g.register_vertex(*path_t::parse("/dir"), role_t::STORED_VALUE);
+    check(g.set_creation_hook(dir, {&create_child, &creator}).has_value(),
+          "(setup: /dir creates its children)");
+    sweep_rx_refusals(
+        "creating write", router, up, rx,
+        [&](std::uint32_t seq) {
+            creator.made = static_cast<int>(seq);
+            const std::string child = "c" + std::to_string(seq);
+            return b_fwd(fwd_op_t::WRITE, b_path({"dir", child}), b_path({"origin"}), {},
+                         b_value_48(seq));
+        },
+        [&](std::uint32_t seq) {
+            const auto v = g.find(path_t::parse("/dir/c" + std::to_string(seq))->key());
+            return v.has_value() && stored(g, *v) == b_value_48(seq);
+        });
+}
+
 }  // namespace
 
 int main() {
@@ -650,6 +799,8 @@ int main() {
     test_delivery_draws_nothing_from_the_source();
     std::printf("\n");
     test_terminus_rope_growth_refused();
+    std::printf("\n");
+    test_terminus_refusal_at_every_draw();
     std::printf("\n");
 
     return tr::testing::summary("router_drop_stats");

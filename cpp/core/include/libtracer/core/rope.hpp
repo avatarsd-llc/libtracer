@@ -89,8 +89,9 @@ class rope_t {
     rope_t(view_t v) noexcept : n_(1) { ::new (static_cast<void*>(inline_)) view_t(std::move(v)); }
 
     /** @brief Copy: the links are cloned (refcount bumps) into a chain from the same source.
-     *         A refused growth here has no failure channel (`failed_growth`); a caller that
-     *         must survive exhaustion copies with @ref try_copy. */
+     *         A refused growth here has no failure channel (`failed_growth`), so a rope whose
+     *         link count a peer chose (a receive path's frame or any subrope of it) is never
+     *         copied this way: it is copied with @ref try_copy, or moved. */
     rope_t(const rope_t& o) : src_(o.src_) {
         if (o.n_ > kInline && !grow(o.n_)) failed_growth();
         const view_t* from = o.data();

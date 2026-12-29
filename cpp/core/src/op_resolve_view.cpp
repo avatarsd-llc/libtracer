@@ -130,10 +130,12 @@ class view_node {
      *         than a rope holds inline spills its chain into the frame's source, which
      *         `op_resolver_t::resolve` made the receiving link's own, so the peer that split it
      *         pays from its own link's budget. A refused chain is the empty rope, which the
-     *         walk answers `BACKPRESSURE`. */
+     *         walk answers `BACKPRESSURE`, recorded so the resolve counts it as a drop. */
     [[nodiscard]] view::rope_t lend_wire(lender_t& /*lent*/) const {
         std::optional<view::rope_t> sub = v_->wire().subrope(0, wire_size());
-        return sub ? std::move(*sub) : view::rope_t{};
+        if (sub) return std::move(*sub);
+        note_refusal();
+        return view::rope_t{};
     }
 
     /**
@@ -362,10 +364,12 @@ result_t<view::rope_t> op_resolver_t::resolve(const wire::tlv_view_t& fwd,
         resolve_node(graph_, root, inbound.link, subject, frame_view, root.backend(), egress, ack,
                      retained_backend(root.backend()), reverse_ref_fn_, reverse_ref_ctx_,
                      dst_target, link_token_seam(inbound), await_defer_seam(deferred));
-    // A child the walk could not carve (its chain refused) ends a child sweep early, and a
-    // request parsed short of a child reads as malformed. That verdict is this node's memory
-    // state, not the peer's frame, so a refusal anywhere in the walk answers BACKPRESSURE.
-    if (!reply && seam.refused) return std::unexpected(status_t::BACKPRESSURE);
+    // A refusal anywhere in the walk (a flatten, a child it could not carve, a payload chain)
+    // answers BACKPRESSURE by value, whatever the walk built: the router counts it as a drop and
+    // answers from the stack. A request parsed short of a refused child would otherwise read as
+    // malformed, and an unacknowledged WRITE refused this way would go uncounted. No refusal
+    // the seam records lets the walk reach the graph, so nothing was applied.
+    if (seam.refused) return std::unexpected(status_t::BACKPRESSURE);
     return reply;
 }
 

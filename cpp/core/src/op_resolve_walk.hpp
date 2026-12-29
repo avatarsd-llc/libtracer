@@ -966,7 +966,7 @@ template <class N, class ReplyError>
             // of the frame (refcount, zero copy; multi-link on the rope tier). An empty rope is
             // an allocation failure.
             typename N::lender_t lent;  // empty on the rope tier
-            const stored_tlv_t value =
+            stored_tlv_t value =
                 !field.empty() && trailer_less(payload_node)
                     ? stored_tlv_t{payload_node.lend_wire(lent), value_ref_t{}}
                     : share_or_copy_tlv(payload_node, frame_view, graph.share_hint(v),
@@ -979,8 +979,10 @@ template <class N, class ReplyError>
             // its PAIR (#1941) so the edge leaves with that session, whatever subject it bound,
             // and one that names its link with no pair is refused there. (A field write interns
             // its link's token as a subscribe would; the link's departure releases it.)
-            w = graph.write(v, field, value.rope, subject, link_token.link_kind, inbound_link,
-                            carried.link, &id);
+            // The rope is MOVED in: `write` takes it by value, and a copy of a chain a peer
+            // split across many links would grow it again with no failure channel.
+            w = graph.write(v, field, std::move(value.rope), subject, link_token.link_kind,
+                            inbound_link, carried.link, &id);
         }
         std::array<std::byte, 4 + wire::kPairBytes> identity;  // written whole just below
         wire::store_header(identity, type_t::VALUE, wire::opt_t{}, wire::kPairBytes);
