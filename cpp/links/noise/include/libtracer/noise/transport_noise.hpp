@@ -135,6 +135,7 @@
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/link_kind.hpp"
 #include "libtracer/core/pair.hpp"
+#include "libtracer/core/park.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/noise/security_noise.hpp"
@@ -436,9 +437,10 @@ struct noise_link_test_door_t;
  * @note Thread-safety: the carrier's receive thread, senders, `sweep` and `revoke` may run
  *       concurrently. One lock guards the session state; a datagram is decrypted under it. A
  *       frame is delivered with the lock released, so a receiver may send (an echo, a reply)
- *       from inside its callback. The lock is the build's `tr::mutex_t`: on a single-executor
- *       build (`%tr::kSingleExecutor`, `tr::inline_sync_t`) it is an empty type and the link
- *       holds no byte of it.
+ *       from inside its callback. The lock is one 4-byte word (`tr::park_lock_t`): a contended
+ *       locker sleeps on the park table, and the link holds no RTOS semaphore of its own. On a
+ *       single-executor build (`tr::kSingleExecutor`, `tr::inline_sync_t`) it is an empty type
+ *       and the link holds no byte of it.
  */
 template <noise::crypto_backend B, class Host, noise::datagram_carrier Carrier>
     requires noise::link_host<Host, B>
@@ -1555,11 +1557,11 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
 
     // The layout is the per-link RAM budget's (NARROW: 256 B per link at rest on rv32, #3412):
     // the one-byte state first, so it shares a word with the role, then the 4-byte words, then
-    // the 8-byte ones. On rv32 psa the 4-byte run ends 8-aligned with the 84-byte blocking lock
-    // and leaves 4 bytes of padding before the 8-byte run on a single-executor build, whose lock
-    // is empty (`tr::inline_sync_t`). The deadlines' spans are the
-    // host's (noise::timing_t); the current session and the slot's are reached through `st_`
-    // and `hs_`, never by pointers of their own.
+    // the 8-byte ones. On rv32 psa the 4-byte run ends 8-aligned with the 4-byte lock word, and
+    // leaves 4 bytes of padding before the 8-byte run on a single-executor build, whose lock is
+    // empty (`tr::inline_sync_t`): the link is the same size either way. The deadlines' spans
+    // are the host's (noise::timing_t); the current session and the slot's are reached through
+    // `st_` and `hs_`, never by pointers of their own.
     conn_role_t role_;              /**< @brief DIAL initiates, LISTEN answers. */
     stage_t stage_ = stage_t::IDLE; /**< @brief The handshake's stage (under `mu_`). */
     bool peer_fresh_ : 1 = false;   /**< @brief The handshake's peer started with no session. */
@@ -1579,9 +1581,12 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     mem::block_source_t* io_src_;    /**< @brief `memory.io`: the per-send seal block's store. */
     std::size_t max_frame_ = 0;      /**< @brief The largest frame a send accepts. */
 
-    /** @brief Guards the stage and the flags above and everything below. Empty, and no byte of
-     *         the link, on a single-executor build (`tr::inline_sync_t`, #2596). */
-    [[no_unique_address]] mutable tr::mutex_t mu_;
+    /** @brief Guards the stage and the flags above and everything below. One word that sleeps
+     *         on the park table when contended (@ref tr::park_lock_t, #3550), not a semaphore of
+     *         the link's own. Empty, and no byte of the link, on a single-executor build
+     *         (`tr::inline_sync_t`, #2596). */
+    [[no_unique_address]] mutable std::conditional_t<tr::kSingleExecutor, tr::mutex_t,
+                                                     tr::park_lock_t> mu_;
     state_t* st_ = nullptr;    /**< @brief The block at rest; null when the link is inert. */
     hs_block_t* hs_ = nullptr; /**< @brief The handshake slot; null when none is drawn. */
     const noise::psk_t* psk_ = nullptr; /**< @brief The key store's PSK, borrowed. */

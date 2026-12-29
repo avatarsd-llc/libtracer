@@ -15,6 +15,8 @@
  *     wake on their own word's store, and none is lost.
  *  5. A wake after the waited-on object is gone: the last sender stores, the drainer frees
  *     the word, and the sender's wake (which reads only the address) still runs clean.
+ *  6. `tr::park_lock_t` (#3550): lockers on several threads exclude one another, every
+ *     contended locker that sleeps is woken by an unlock, and the word is one 4-byte word.
  *
  * The only clock is the bounded wait in `wait_flag` that keeps a lost wake from hanging the
  * suite; park itself takes none.
@@ -26,6 +28,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -194,6 +197,39 @@ void wake_after_object_gone() {
     check(true, "a wake after the word is freed runs clean");
 }
 
+void park_lock_excludes() {
+    static_assert(sizeof(tr::park_lock_t) == 4, "a park lock is one 4-byte word");
+    // Plain counters under the lock: a lost exclusion shows as a lost increment (and TSan
+    // reports the race); a lost wake hangs a locker, which the bounded join wait catches.
+    constexpr int kThreads = 4;
+    constexpr int kRounds = 20000;
+    tr::park_lock_t lock;
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+    std::atomic<int> done{0};
+    std::vector<std::thread> lockers;
+    for (int t = 0; t < kThreads; ++t)
+        lockers.emplace_back([&] {
+            for (int i = 0; i < kRounds; ++i) {
+                const std::lock_guard guard(lock);
+                ++a;
+                if ((i & 63) == 0) std::this_thread::yield();  // hold across a reschedule
+                ++b;
+            }
+            done.fetch_add(1, std::memory_order_acq_rel);
+        });
+    std::atomic<bool> all{false};
+    std::thread watch([&] {
+        while (done.load(std::memory_order_acquire) != kThreads) std::this_thread::yield();
+        all.store(true, std::memory_order_release);
+    });
+    check(wait_flag(all), "every contended locker is woken and finishes");
+    watch.join();
+    for (auto& t : lockers) t.join();
+    check(a == std::uint64_t{kThreads} * kRounds && a == b,
+          "the lock excludes: no increment under it is lost");
+}
+
 }  // namespace
 
 int main() {
@@ -202,5 +238,6 @@ int main() {
     spurious_wake_rechecks();
     stripe_collisions();
     wake_after_object_gone();
+    park_lock_excludes();
     return tr::testing::summary("park");
 }
