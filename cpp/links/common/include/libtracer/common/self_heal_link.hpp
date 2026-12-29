@@ -291,10 +291,14 @@ class self_heal_link_t final : public transport_t {
 
     /**
      * @brief Report each connection's departure as a session's (`transport_t`): the handle is
-     *        that connection's @ref link_epoch. Fired by the driving thread after the socket
-     *        left (a loss, or the last @ref release), with no lock of the engine held. Not by
-     *        @ref self_heal_link_t::stop , as the link's removal from the router, which comes
-     * first, takes every connection's edges.
+     *        that connection's @ref link_epoch.
+     *
+     * Fired by the driving thread after the socket left (a loss, or the last @ref release),
+     * with no lock of the engine held. Not by @ref self_heal_link_t::stop , as the link's
+     * removal from the router, which comes first, takes every connection's edges. So
+     * @ref shut_down reports no departure: an embedder that drives the link itself removes it
+     * from the router (`fwd_router_t::remove_child`) before it shuts the link down, as
+     * `transport_vertex_t` does.
      */
     void set_session_down_notifier(session_down_fn_t fn, void* ctx) noexcept override;
 
