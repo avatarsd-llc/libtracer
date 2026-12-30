@@ -123,6 +123,17 @@ class quic_transport_t final : public transport_t {
      * bound port (an ephemeral 0 request resolved) is observable via
      * local_port(). The peer opens the frame stream.
      *
+     * @par Re-dialling a listener whose peer left (#3031)
+     * The listener takes the next peer once the previous connection has closed. After a peer's
+     * close msquic drains that connection for 15 ms or two round trips, whichever is longer. A
+     * dial that arrives before then is refused: it ends like any failed handshake
+     * (@ref dial_ended, one link-down), and the app dials again. The listener's own link-down
+     * can fire before that wait ends, so it is not a sign that a dial will be taken.
+     * A peer that vanishes without a close (killed, or cut off) keeps the slot: the idle timeout
+     * is off, so the listener learns of it only when a frame it sent stays unacknowledged for
+     * msquic's disconnect timeout (16 s by default). An app whose listener only receives must
+     * send on the link from time to time to free it.
+     *
      * @param bind_port UDP port to listen on (host byte order; 0 → ephemeral).
      * @param cert_file PEM server-certificate path (tools/gen-dev-cert.sh
      *                  emits a self-signed dev pair).

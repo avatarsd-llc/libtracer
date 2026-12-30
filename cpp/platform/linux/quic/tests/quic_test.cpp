@@ -52,6 +52,7 @@
 #include "libtracer/tracer.hpp"
 #include "link_edge_log.hpp"
 #include "link_teardown_table.hpp"
+#include "reaccept_cycles.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 #include "transport_vertex_test_access.hpp"
@@ -1147,6 +1148,16 @@ void test_dial_does_not_wait() {
           "the fire that found no notifier is reported to the late install");
 }
 
+/** @brief #3031: a listener whose peer left accepts the next one, one up for each. */
+void test_reaccept() {
+    std::printf("QUIC — a listener re-accepts after each peer leaves (#3031):\n");
+    quic_transport_t listener(std::uint16_t{0}, g_cert, g_key);
+    check(listener.ok(), "listener started");
+    tr::testing::check_reaccept(listener, [&](std::optional<quic_transport_t>& link) {
+        link.emplace("127.0.0.1", listener.local_port(), dev_tls());
+    });
+}
+
 /**
  * @brief #2835 — the link-state notifier reports an up at CONNECTED: a listener reads up,
  *        then down when its peer leaves, and a dialer's connect is an up, each agreeing with
@@ -1232,6 +1243,7 @@ int main() {
                       .name = "wrongca", .ca_file = g_other_cert, .cert_file = {}, .key_file = {}}};
 
     test_dial_does_not_wait();
+    test_reaccept();
     test_raw_frame_duplex();
     test_split_and_coalesced();
     test_one_peer_stream_per_connection();
