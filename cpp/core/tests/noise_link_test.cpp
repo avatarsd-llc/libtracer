@@ -346,14 +346,15 @@ constexpr noise::timing_t kUdpTiming{.retry = 20'000'000,
  */
 struct test_host_t {
     /** @brief A host whose node key is device @p device's (0 = A, 1 = B), or, for 2, the
-     *         vectors' bare X25519 client key (device C here), and whose links run on
-     *         @p timing. */
+     *         vectors' bare X25519 client key (device C here), or, for 3, no key at all, and
+     *         whose links run on @p timing. */
     explicit test_host_t(int device = 0, noise::timing_t timing = kMemTiming) : deadlines(timing) {
         (void)B::init();
         if (device == 2) {
             installed = key_.install_x25519(key(kDeviceCPrivate));
             return;
         }
+        if (device == 3) return;
         const device_t& d = device == 0 ? kDeviceA : kDeviceB;
         installed = key_.install_ed25519(key(d.seed), key(d.ed_public));
     }
@@ -1671,6 +1672,24 @@ void state_from_the_links_own_source() {
     check(!unknown.ok(), "  an unknown PSK reference leaves the link inert");
 }
 
+/** @brief #3533: a link whose node static key did not install reports `BIND_FAILED`, whatever
+ *         its role, and a demand does not change that. */
+void inert_link_reports_bind_failed() {
+    std::printf("a link with no installed node key reports BIND_FAILED:\n");
+    test_host_t h{3};
+    mem_wire_t w;
+    mem_link_t dialer(conn_role_t::DIAL, h, mem_config(), w, 0);
+    mem_link_t listener(conn_role_t::LISTEN, h, mem_config(), w, 1);
+    check(!h.installed && !dialer.ok() && !listener.ok(), "  (setup: both links are inert)");
+    check(listener.state() == link_state_t::BIND_FAILED, "  on LISTEN");
+    check(dialer.state() == link_state_t::BIND_FAILED, "  on DIAL");
+    dialer.dial();
+    dialer.send(std::span<const std::byte>(value_frame("demand")));
+    (void)dialer.sweep(1, 0);
+    check(dialer.state() == link_state_t::BIND_FAILED && w.log.empty(),
+          "  ... and still after a dial, a send and a sweep, with nothing sent");
+}
+
 /**
  * @brief A verifier refusal on each side and in each pattern (RFC-0038 §6.6): counted in
  *        `noise_identity_refused`, nothing sent, nothing kept; a refused DIAL link is held
@@ -2725,6 +2744,7 @@ int main() {
     key_slots_exhausted();
     link_state_edges();
     state_from_the_links_own_source();
+    inert_link_reports_bind_failed();
     verifier_refusals();
     changed_key_never_falls_back();
     revoke_cases();

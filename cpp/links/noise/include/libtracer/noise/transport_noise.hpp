@@ -684,7 +684,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         return sw.next;
     }
 
-    /** @brief The connection's RFC-0014 liveness (reference/23 §10). */
+    /** @brief The connection's RFC-0014 liveness (reference/23 §10); `BIND_FAILED`, in either
+     *         role, on a link that did not come up (@ref ok false). */
     [[nodiscard]] link_state_t state() const {
         const std::lock_guard lock(mu_);
         return state_locked();
@@ -1482,11 +1483,12 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         release_hs();
     }
 
-    /** @brief The liveness byte (§10): a DIAL link is `UP` once its session is acknowledged. */
+    /** @brief The liveness byte (§10): a link that did not come up is `BIND_FAILED` in either
+     *         role (#3533), a DIAL link is `UP` once its session is acknowledged. */
     [[nodiscard]] link_state_t state_locked() const noexcept {
-        if (role_ == conn_role_t::LISTEN)
-            return st_ != nullptr ? link_state_t::LISTENING : link_state_t::BIND_FAILED;
-        if (st_ != nullptr && st_->current.live) return link_state_t::UP;
+        if (st_ == nullptr) return link_state_t::BIND_FAILED;
+        if (role_ == conn_role_t::LISTEN) return link_state_t::LISTENING;
+        if (st_->current.live) return link_state_t::UP;
         if (stage_ == stage_t::IDLE) return link_state_t::DORMANT;
         return lost_ ? link_state_t::RECONNECTING : link_state_t::DIALING;
     }
