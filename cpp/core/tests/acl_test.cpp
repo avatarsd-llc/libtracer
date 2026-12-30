@@ -587,6 +587,7 @@ void test_gated_ops() {
     {
         std::vector<std::byte> sub;
         tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"sink"}));
+        (void)g.register_vertex(path_t("/sink"), role_t::STORED_VALUE);
         const auto field = path_t::parse("/x:subscribers[]");
         check(g.write(v, field->field(), make_value(sub), "peer-r").has_value(),
               ":subscribers[] append allowed for a READ-granted subject");
@@ -1078,7 +1079,7 @@ void test_remote_path() {
         tr::wire::emit_tlv(field, type_t::FIELD, opt_t{.pl = true}, field_body);
 
         std::vector<std::byte> sub;
-        tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"sink"}));
+        tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, {});
 
         const std::vector<std::byte> fwd =
             b_fwd(fwd_op_t::WRITE, b_path({"x"}), b_path({"ret"}), field, sub);
@@ -1146,6 +1147,7 @@ void test_gates_no_test_defended() {
     {
         std::vector<std::byte> sub;
         tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"sink"}));
+        (void)g.register_vertex(path_t("/sink"), role_t::STORED_VALUE);
         check(g.write(v, path_t::parse("/g:subscribers[]")->field(), make_value(sub), "peer-a")
                   .has_value(),
               "peer-a appends slot 0");
@@ -1155,7 +1157,7 @@ void test_gates_no_test_defended() {
         check(denied(g.write(v, slot->field(), make_value(evict), "peer-b")),
               "an indexed :subscribers[N] write is DENIED without the READ bit");
         check(!denied(g.write(v, slot->field(), make_value(evict), "peer-a")),
-              "and is not denied for a READ-granted caller (its target is unregistered, so open)");
+              "and is not denied for a READ-granted caller (its target carries no :acl, so open)");
     }
 
     // graph.cpp:1945 — read_subtree_folded's ROOT gate. The composed branch read walks
@@ -1249,6 +1251,7 @@ void test_resolver_deny_arm_is_denied_at_every_gate() {
     {
         std::vector<std::byte> sub;
         tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"sink"}));
+        (void)g.register_vertex(path_t("/sink"), role_t::STORED_VALUE);
         const auto field = path_t::parse("/g:subscribers[]");
         check(g.write(v, field->field(), make_value(sub), "peer-ok").has_value(),
               "subscribe: the nameable caller may append an edge");
@@ -1618,16 +1621,20 @@ void test_any_party_creates_and_clears() {
           "a caller with READ and WRITE everywhere cannot clear the owner's callback edge");
     check(write_u8(g, cb, 1).has_value() && calls == 1, "…which still delivers");
 
-    // A target that does not exist yet: admitted, then judged by the delivery gate once it binds.
-    check(write_subscribers(g, a, "/a:subscribers[]", subscriber_to("later"), "third").has_value(),
-          "subscribe-before-create: the third party subscribes /a -> /later before /later exists");
+    // A target that does not exist yet is the owner's to name (RFC-0021 Amendment 2 rule 3), and
+    // the edge is judged on it once it does.
+    check(fails_with(write_subscribers(g, a, "/a:subscribers[]", subscriber_to("later"), "third"),
+                     status_t::NOT_FOUND),
+          "subscribe-before-create: the third party may not subscribe /a -> /later");
+    check(write_subscribers(g, a, "/a:subscribers[]", subscriber_to("later"), {}).has_value(),
+          "…and the owner may");
     const vertex_handle_t later = g.register_vertex(path_t("/later"), role_t::STORED_VALUE);
     (void)g.write(path_t("/later:acl"),
                   make_value(make_acl({{.subject = "subscriber", .mask = rw}})));
-    check(write_u8(g, a, 10).has_value() && !g.read(later).has_value(),
-          "…once /later exists, its delivery is refused: the third party may not write it");
+    check(write_u8(g, a, 10).has_value() && g.read(later).has_value(),
+          "…once /later exists, the owner's edge delivers into it");
     check(denied(write_subscribers(g, a, "/a:subscribers[0]", clear, "third")),
-          "…and its clear is judged on /later now, so the third party cannot clear it");
+          "…and a clear is judged on /later now, so the third party cannot clear it");
     check(write_subscribers(g, a, "/a:subscribers[0]", clear, "subscriber").has_value(),
           "…while the subscriber, with WRITE on /later, can");
 }
@@ -1662,7 +1669,7 @@ void test_remote_target_is_judged_on_its_connection_vertex() {
     std::vector<std::byte> field;
     tr::wire::emit_tlv(field, type_t::FIELD, opt_t{.pl = true}, field_body);
     std::vector<std::byte> sub;
-    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"sink"}));
+    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, {});
     const std::vector<std::byte> fwd =
         b_fwd(fwd_op_t::WRITE, b_path({"x"}), b_path({"ret"}), field, sub);
 

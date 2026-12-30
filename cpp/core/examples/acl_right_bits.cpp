@@ -117,6 +117,7 @@ int main() {
     graph_t g;
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
     const vertex_handle_t v = g.register_vertex(path_t("/x"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/sink"), role_t::STORED_VALUE);
     (void)g.write(v, some_value());  // trusted local seed, so a refused read is the only failure
 
     // One ACE per right, one subject per ACE, and one subject holding both.
@@ -139,7 +140,7 @@ int main() {
           "READ: the reader reads the :acl, a field like any other");
     check(ok, g.write(v, subscribers->field(), subscriber_to("sink"), "reader").has_value(),
           "READ: the reader subscribes — a subscription delivers what a read would, and the "
-          "unregistered target /sink has no ACL to refuse it");
+          "target /sink has no ACL to refuse it");
     check(ok, denied(g.write(v, subscribers->field(), subscriber_to("sink"), "writer")),
           "READ: a WRITE grant does not buy a subscription");
 

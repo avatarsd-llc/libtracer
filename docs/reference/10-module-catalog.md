@@ -328,7 +328,7 @@ bool tx_delivers_ropes (const transport_t *t);
 
 /* Fired with up = false when this transport's one connection dies —
    remote hangup, protocol close, or a fatal receive error. The forwarder
-   evicts the link's subscriber edges on a down. up = true is a connection
+   evicts the link's temporary subscriber edges on a down. up = true is a connection
    that comes up after creation: a reconnect, an accept, a connect, a flat
    server's first open session. Ups and downs alternate.
    True: it went down before this install. An up before the install is

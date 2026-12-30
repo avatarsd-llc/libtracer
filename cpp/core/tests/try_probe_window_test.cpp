@@ -246,10 +246,9 @@ std::vector<std::byte> b_field_subscribers_append() {
     return out;
 }
 
-/** @brief SUBSCRIBER{ PATH target, SETTINGS{ NAME "delivery_compact" VALUE 0 } }. */
-std::vector<std::byte> b_subscriber(const std::vector<std::byte>& target) {
+/** @brief SUBSCRIBER{ SETTINGS{ NAME "delivery_compact" VALUE 0 } }: its target is the writer. */
+std::vector<std::byte> b_subscriber() {
     std::vector<std::byte> body;
-    append(body, target);
     std::vector<std::byte> qos;
     tr::wire::emit_name(qos, "delivery_compact");
     const std::array<std::byte, 1> zero{std::byte{0}};
@@ -309,7 +308,7 @@ void test_delivery_iov_on_the_seam() {
     const auto p = path_t::parse("/sensor/temp");
     auto v = g.register_vertex(*p, role_t::STORED_VALUE);
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
-                      b_field_subscribers_append(), b_subscriber(b_path({"display"}))));
+                      b_field_subscribers_append(), b_subscriber()));
     (void)link.take();  // discard the subscribe REPLY
 
     // A single-link value: head + route + empty src + 1 payload span, all by reference.
