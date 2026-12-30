@@ -98,7 +98,7 @@ QUIC; a WebSocket arm in `bench_transports` would.
 The MID figures are the pinned `stream (TCP)` and `socket endpoint (shared by UDP and TCP)` rows
 of `tools/esp_size_gate.py`, linked into the ESP-IDF `full_node` image on an ESP32-C6. That image
 never creates a WebSocket connection, so the `WebSocket (server + client link)` row is
-pinned in `FOOTPRINT_PINS` on the footprint-only `transport_footprint` image instead.
+pinned on the footprint-only `transport_footprint` image instead (`tools/esp_pins.jsonl`).
 On NARROW both transports need BSD sockets and an RTOS binding for `config_t::sync_t`, and the
 Cortex-M0 gate's row table says so. The WIDE figures are the `bench_conn_ram` pins. A receive
 also holds one frame-sized segment while a frame is being read, up to `max_frame`.

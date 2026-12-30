@@ -48,6 +48,7 @@
 #if defined(LIBTRACER_TEST_HAS_WS)
 #include "libtracer/ws/transport_ws.hpp"
 #endif
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 
@@ -395,6 +396,7 @@ void subscribe_toward_an_inbound_peer(const char* kind) {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
 #if defined(LIBTRACER_TEST_HAS_TCP)
     push_to_a_reused_slot<tr::net::tcp_server_transport_t, tr::net::tcp_transport_t,
                           tr::net::tcp_server_config_t>("tcp");

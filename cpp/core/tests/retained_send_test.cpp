@@ -35,6 +35,7 @@
 
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/tracer.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -240,6 +241,7 @@ void test_tcp_retained_race() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_default_lowering();
     test_tcp_retained_race();
     return tr::testing::summary("retained_send");

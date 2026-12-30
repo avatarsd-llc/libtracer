@@ -57,6 +57,7 @@
 #endif
 #if defined(LIBTRACER_TEST_HAS_UDP)
 #include "libtracer/udp/transport_udp.hpp"
+#include "own_thread_links.hpp"
 #endif
 
 namespace {
@@ -416,6 +417,7 @@ void udp_sources_share_one_link_cap() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
 #if defined(LIBTRACER_TEST_HAS_TCP)
     replies_go_to_the_asking_session<tr::net::tcp_server_transport_t, tr::net::tcp_transport_t>(
         "tcp");
