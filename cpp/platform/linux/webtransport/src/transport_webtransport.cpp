@@ -942,6 +942,7 @@ webtransport_transport_t::webtransport_transport_t(std::string_view peer_host,
     : impl_(mem::make_poly<impl_t>(config.memory.state_or_default(),
                                    config.memory.state_or_default(),
                                    config.memory.io_or_default())) {
+    set_egress_source(config.memory.io_or_default());  // the base's own draws too (#3602)
     if (!impl_) return;  // the link's store refused the endpoint: inert, ok() is false
     const std::size_t max_frame = config.max_frame;
     const std::size_t max_handshake = config.max_handshake;
@@ -996,6 +997,7 @@ webtransport_transport_t::webtransport_transport_t(std::uint16_t bind_port,
     : impl_(mem::make_poly<impl_t>(config.memory.state_or_default(),
                                    config.memory.state_or_default(),
                                    config.memory.io_or_default())) {
+    set_egress_source(config.memory.io_or_default());  // the base's own draws too (#3602)
     if (!impl_) return;  // the link's store refused the endpoint: inert, ok() is false
     const std::size_t max_frame = config.max_frame;
     const std::size_t max_handshake = config.max_handshake;

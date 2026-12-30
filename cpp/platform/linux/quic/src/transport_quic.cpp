@@ -145,6 +145,7 @@ struct quic_transport_t::impl_t : msquic_endpoint_t {
 quic_transport_t::quic_transport_t(std::string_view peer_host, std::uint16_t peer_port,
                                    quic_dial_tls_t tls, const quic_config_t& config)
     : impl_(mem::make_poly<impl_t>(config.memory.state_or_default())) {
+    set_egress_source(config.memory.io_or_default());  // the base's own draws too (#3602)
     if (!impl_) return;  // the link's store refused the endpoint: inert, ok() is false
     impl_t& i = *impl_;
     i.tx_src = &config.memory.io_or_default();
@@ -177,6 +178,7 @@ quic_transport_t::quic_transport_t(std::string_view peer_host, std::uint16_t pee
 quic_transport_t::quic_transport_t(std::uint16_t bind_port, std::string_view cert_file,
                                    std::string_view key_file, const quic_config_t& config)
     : impl_(mem::make_poly<impl_t>(config.memory.state_or_default())) {
+    set_egress_source(config.memory.io_or_default());  // the base's own draws too (#3602)
     if (!impl_) return;  // the link's store refused the endpoint: inert, ok() is false
     impl_t& i = *impl_;
     i.tx_src = &config.memory.io_or_default();

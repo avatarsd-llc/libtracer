@@ -44,6 +44,7 @@
 #include <utility>
 #include <vector>
 
+#include "ctor_egress.hpp"
 #include "fwd_frame_builder.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/tlv_emit.hpp"
@@ -1174,6 +1175,19 @@ void test_up_at_every_connect() {
     check(log.wait_for("UD", 5000ms) && !listener.link_up(), "the peer leaving is one down");
 }
 
+/** @brief #3602: either role's constructor points the base's egress store at `memory.io`. */
+void test_ctor_wires_the_base_egress() {
+    std::printf("quic — the base's egress store is the link's memory.io (#3602):\n");
+    tr::testing::counted_io_t io;
+    quic_transport_t listener(std::uint16_t{0}, g_cert, g_key, {.memory = {.io = &io}});
+    check(listener.ok(), "the listener came up");
+    tr::testing::check_ctor_wires_egress(listener, io);
+    // No peer, so the dialer's own handshake threads draw nothing from the counted store.
+    tr::testing::counted_io_t dial_io;
+    quic_transport_t dialer("127.0.0.1", 9, dev_tls(), {.memory = {.io = &dial_io}});
+    tr::testing::check_ctor_wires_egress(dialer, dial_io);
+}
+
 }  // namespace
 
 /** @brief The teardown table's QUIC rig (#2813): the listener under test, a dialer sending it
@@ -1247,6 +1261,7 @@ int main() {
     test_spec_dial_trust_keys();
     test_spec_cannot_name_tls_files();
     test_app_default_profile();
+    test_ctor_wires_the_base_egress();
     test_teardown_table();
     test_up_at_every_connect();
     return tr::testing::summary("quic");

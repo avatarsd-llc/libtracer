@@ -471,6 +471,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
           host_(host),
           state_src_(&config.memory.state_or_default()),
           io_src_(&config.memory.io_or_default()) {
+        set_egress_source(*io_src_);  // the base's own draws too (#3602)
         if (!B::init() || !host_.node_key().installed()) return;
         void* const p = state_src_->try_alloc(sizeof(state_t), alignof(state_t));
         if (p == nullptr) return;

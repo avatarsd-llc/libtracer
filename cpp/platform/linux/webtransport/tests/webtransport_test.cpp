@@ -46,6 +46,7 @@
 #include <vector>
 
 #include "../src/wt_h3.hpp"
+#include "ctor_egress.hpp"
 #include "fwd_frame_builder.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/tlv_emit.hpp"
@@ -1672,6 +1673,19 @@ void test_start_receiving_is_inert_where_it_must_be() {
     check(!dead.session_up(), "arming a link that never came up changed nothing");
 }
 
+/** @brief #3602: either role's constructor points the base's egress store at `memory.io`. */
+void test_ctor_wires_the_base_egress() {
+    std::printf("webtransport — the base's egress store is the link's memory.io (#3602):\n");
+    tr::testing::counted_io_t io;
+    webtransport_transport_t listener(std::uint16_t{0}, g_cert, g_key, {.memory = {.io = &io}});
+    check(listener.ok(), "the listener came up");
+    tr::testing::check_ctor_wires_egress(listener, io);
+    // No peer, so the dialer's own handshake threads draw nothing from the counted store.
+    tr::testing::counted_io_t dial_io;
+    webtransport_transport_t dialer("127.0.0.1", 9, "/", dev_tls(), {.memory = {.io = &dial_io}});
+    tr::testing::check_ctor_wires_egress(dialer, dial_io);
+}
+
 }  // namespace
 
 /** @brief The teardown table's WebTransport rig (#2813): the listener under test, a dialled
@@ -1755,6 +1769,7 @@ int main() {
     test_peer_stream_cycling_is_bounded();
     test_push_on_session_waits_for_start_receiving();
     test_start_receiving_is_inert_where_it_must_be();
+    test_ctor_wires_the_base_egress();
     test_teardown_table();
     return tr::testing::summary("webtransport");
 }

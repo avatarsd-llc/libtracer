@@ -52,6 +52,7 @@
 #include <utility>
 #include <vector>
 
+#include "ctor_egress.hpp"
 #include "fwd_frame_builder.hpp"
 #include "graph_sinks.hpp"
 #include "libtracer/common/conn_spec.hpp"
@@ -1690,6 +1691,19 @@ void inert_link_reports_bind_failed() {
           "  ... and still after a dial, a send and a sweep, with nothing sent");
 }
 
+/** @brief #3602: the constructor points the base's egress store at `memory.io`. */
+void ctor_wires_the_base_egress() {
+    std::printf("the base's egress store is the link's memory.io:\n");
+    tr::testing::counted_io_t io;
+    noise_config_t c = mem_config();
+    c.memory.io = &io;
+    test_host_t h;
+    mem_wire_t w;
+    mem_link_t link(conn_role_t::LISTEN, h, c, w, 1);
+    check(link.ok(), "  (setup: the link came up)");
+    tr::testing::check_ctor_wires_egress(link, io);
+}
+
 /**
  * @brief A verifier refusal on each side and in each pattern (RFC-0038 §6.6): counted in
  *        `noise_identity_refused`, nothing sent, nothing kept; a refused DIAL link is held
@@ -2745,6 +2759,7 @@ int main() {
     link_state_edges();
     state_from_the_links_own_source();
     inert_link_reports_bind_failed();
+    ctor_wires_the_base_egress();
     verifier_refusals();
     changed_key_never_falls_back();
     revoke_cases();
