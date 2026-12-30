@@ -6,7 +6,7 @@
   "decoded": {
     "type": "0x0F FWD",
     "structured": true,
-    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/reply-ep, SUBSCRIBER{ target=/reply-ep } } — subscribe is a field-write",
+    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/reply-ep, SUBSCRIBER{ target=/reply-ep } } — subscribe is a field-write; the target is a place on the producer (RFC-0021 Amendment 2)",
     "note": "RFC-0004 §B/§C canonical bytes; structured TLV, opt.PL=1, no trailers (at-rest form)"
   }
 }
