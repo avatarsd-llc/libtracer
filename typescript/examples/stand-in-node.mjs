@@ -8,8 +8,8 @@
  * The TypeScript packages are a codec and a client: there is no TS node to answer
  * a request. So that each example can stay on its one concept and still run with no
  * C++ build, this answers the three operations they use, in memory: READ (or
- * `NOT_FOUND`), WRITE (store, then deliver to subscribers), a `:subscribers[]` append,
- * answered with the new entry's slot and generation, and a clear of one entry by that identity
+ * `NOT_FOUND`), WRITE (store, then deliver to subscribers), a `:subscribers[]` append that
+ * names no target, answered with the new entry's slot and generation, and a clear of one entry by that identity
  * (every other field write is `NOT_FOUND`). Against a real node the same client code runs
  * unchanged.
  */
@@ -58,7 +58,8 @@ export function standInNode() {
     }
     if (req.op === FWD_OP.WRITE && req.field) {
       // Two field writes are served: `:subscribers[]` appends a SUBSCRIBER into the first free
-      // slot, and `:subscribers[N]` carrying a generation clears that one entry (the payload
+      // slot (it names no target, so the request's `src` over this link is the target; this
+      // node has no vertex or link a spelled target could name), and `:subscribers[N]` carrying a generation clears that one entry (the payload
       // is the empty STATUS). Anything else names nothing here.
       let levels;
       try {
@@ -74,7 +75,10 @@ export function standInNode() {
       const subs = subscribers.get(key) ?? [];
       const append = level.mode === 'ELEMENT' && level.index === undefined;
       if (append && req.payload?.type === TYPE.SUBSCRIBER) {
-        const target = pathSegments(req.payload.children.find((c) => c.type === TYPE.PATH));
+        if (req.payload.children.some((c) => c.type === TYPE.PATH)) {
+          return reply(FWD_KIND.ERROR, errorStatus(FWD_ERROR.NOT_FOUND));
+        }
+        const target = pathSegments(req.src);
         const free = subs.indexOf(null);
         const slot = free === -1 ? subs.length : free;
         subs[slot] = { target, send, generation: ++generations };

@@ -31,6 +31,7 @@ import {
   encodeSubscriber,
   encodeConnSpec,
   DELIVERY_DURABILITY_REQUEST,
+  DELIVERY_PERMANENT,
   DELIVERY_CLASS,
   deliveryClassBits,
   deliveryClassOf,
@@ -89,9 +90,8 @@ test('encodeSubscriber emits the RFC-0022 delivery-policy vectors byte-for-byte'
   );
   assert.equal(DELIVERY_DURABILITY_REQUEST, 0x0020, 'durability_request is bit 5');
 
-  // §5.3 — every reserved bit (8-15) set, plus delivery_class=3 and reliability=1 under
-  // them. A sender MUST be able to emit them verbatim; masking them here would change the
-  // bytes — and RFC-0025 §4.1.2 clause 7 repairs this vector IN PLACE, same bytes.
+  // §5.3 — every reserved bit (11-15) set, plus bits 6-10 and reliability=1 under them. A
+  // sender MUST be able to emit them verbatim; masking them here would change the bytes.
   const reserved = vector('subscriber/policy-reserved-bits');
   assert.ok(
     sameBytes(encodeSubscriber(['client'], { deliveryPolicy: 0xffc1 }), reserved),
@@ -183,9 +183,9 @@ test('a SUBSCRIBER whose target is a VALUE string carries no target PATH', () =>
 
 /**
  * @brief `subscriber/no-target-refused`: a SUBSCRIBER without a target PATH is not an
- * unsubscribe (RFC-0009 erratum 2026-10-08). The client never emits one, since
- * `encodeSubscriber` always writes the target, and the bytes are not the slot-clear
- * sentinel, which is the empty STATUS. The graph-side refusal is pinned by the C++ core.
+ * unsubscribe (RFC-0009 erratum 2026-10-08). The bytes are not the slot-clear sentinel, which
+ * is the empty STATUS; a client's own durable subscribe sends them, always with a return
+ * address. The refusal without one is pinned by the C++ core.
  */
 test('the no-target SUBSCRIBER vector carries no PATH and is not the sentinel', () => {
   const bytes = vector('subscriber/no-target-refused');
@@ -193,15 +193,16 @@ test('the no-target SUBSCRIBER vector carries no PATH and is not the sentinel', 
   assert.equal(tlv.type, TYPE.SUBSCRIBER);
   assert.equal(tlv.children.filter((c) => c.type === TYPE.PATH).length, 0, 'no target PATH');
   assert.ok(sameBytes(encode(tlv), bytes), 'round-trips');
+  assert.ok(sameBytes(encodeSubscriber(null, { deliveryPolicy: DELIVERY_DURABILITY_REQUEST }), bytes));
   const sentinel = vector('framing/empty-status-ok');
   assert.ok(!sameBytes(bytes, sentinel), 'not the empty-STATUS sentinel');
 });
 
 /**
  * @brief `subscriber/no-target`: a routed `:subscribers[]` append needs no target (#2016).
- * The record has no children, so it names no target PATH; on the routed append its delivery
- * rides the return route (RFC-0021 §4.D, erratum 2026-10-08). The graph-side admission is
- * pinned by the C++ core.
+ * The record has no children, so it names no target PATH; on the routed append it means the
+ * writer (RFC-0021 Amendment 2, rule 2). It is what `subscribe` sends. The graph-side
+ * admission is pinned by the C++ core.
  */
 test('the no-target SUBSCRIBER vector is a SUBSCRIBER with no children', () => {
   const bytes = vector('subscriber/no-target');
@@ -209,6 +210,34 @@ test('the no-target SUBSCRIBER vector is a SUBSCRIBER with no children', () => {
   assert.equal(tlv.type, TYPE.SUBSCRIBER);
   assert.equal(tlv.children.length, 0, 'no children: no target PATH');
   assert.ok(sameBytes(encode(tlv), bytes), 'round-trips');
+  assert.ok(sameBytes(encodeSubscriber(null), bytes), 'a null target encodes to these bytes');
+  assert.throws(() => encodeSubscriber([]), /at least one segment/, 'an empty path is not an omitted one');
+});
+
+/**
+ * @brief The appends of RFC-0021 Amendments 2 and 3, and the permanent record: the builders
+ * produce the vectors. What a producer does with each is pinned by the C++ core.
+ */
+test('the RFC-0021 target and permanent vectors match the builders byte-for-byte', () => {
+  const append = (target, deliveryPolicy) =>
+    encodeFwd({
+      op: FWD_OP.WRITE,
+      dst: ['sensor', 'temp'],
+      field: ':subscribers[]',
+      src: ['x'],
+      payload: encodeSubscriber(target, { deliveryPolicy }),
+    });
+  assert.equal(DELIVERY_PERMANENT, 0x0400, 'permanent is bit 10');
+  const mount = ['net', 'ws-client'];
+  for (const [name, built] of [
+    ['target-local', append(['control', 'input'])],
+    ['target-unresolved', append(['control', 'missing'])],
+    ['duplicate-other-party', append([...mount, 'client1', 'control', 'input'])],
+    ['same-target-replaces', append(['control', 'input'], 0x0001)],
+    ['permanent-unnamed-peer', append(null, DELIVERY_PERMANENT)],
+    ['policy-permanent', encodeSubscriber([...mount, 'b', 'control', 'input'], { deliveryPolicy: DELIVERY_PERMANENT })],
+  ])
+    assert.ok(sameBytes(built, vector(`subscriber/${name}`)), `${name}: built ${hex(built)}`);
 });
 
 /** @brief The decode half: the policy word is read back out of the vectors' own bytes. */
@@ -229,15 +258,17 @@ test('the delivery-policy word decodes out of the policy vectors', () => {
   };
   assert.equal(policyOf(vector('subscriber/policy-absent')), null, 'absent => no policy word');
   assert.equal(policyOf(vector('subscriber/policy-durability')), 0x0020);
+  assert.equal(policyOf(vector('subscriber/policy-permanent')), DELIVERY_PERMANENT);
   const rsvd = policyOf(vector('subscriber/policy-reserved-bits'));
   assert.equal(rsvd, 0xffc1);
   // The honoured bits decode from UNDER the reserved ones, and nothing leaks up.
   assert.equal(rsvd & 0x0003, 1, 'reliability = 1');
   assert.equal((rsvd >> 2) & 0x0007, 0, 'priority = 0');
   assert.equal((rsvd & 0x0020) !== 0, false, 'durability_request clear');
-  // The RFC-0025 §4.1 narrowing: bits 6-7 are the delivery class, 8-15 are what is reserved.
+  // Bits 6-7 are the delivery class, bit 10 is permanent, 11-15 are what is reserved.
   assert.equal(deliveryClassOf(rsvd), DELIVERY_CLASS.STREAM, 'delivery_class = 3 (stream)');
-  assert.equal(rsvd >> 8, 0xff, 'and the reserved range is 8-15');
+  assert.equal(rsvd & DELIVERY_PERMANENT, DELIVERY_PERMANENT, 'permanent set');
+  assert.equal(rsvd >> 11, 0x1f, 'and the reserved range is 11-15');
 });
 
 /** @brief The delivery class packs into bits 6-7 and reads back out of them, and CONFLATE
