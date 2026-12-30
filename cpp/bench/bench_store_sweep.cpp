@@ -152,6 +152,9 @@ void emit_lat(int round, const char* tag, const char* arm, const char* leg,
                 static_cast<unsigned long long>(t.p50_ps + 0.5),
                 static_cast<unsigned long long>(t.mean_ps + 0.5), t.samples, t.batch);
     std::fflush(stdout);
+    // The counts over the same windows (#3559), keyed as perf_gate.py keys this row.
+    const std::string mode = std::string("store-lat-") + arm + "-" + leg;
+    bench::emit_pmu("libtracer", mode.c_str(), bench_store::kValueBytes, 1, 1, t.pmu);
 }
 
 /** @brief `RESULT_STORE_TPUT` — one arm's one leg at one thread count in one round. */

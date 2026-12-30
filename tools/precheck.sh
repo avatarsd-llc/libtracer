@@ -38,6 +38,7 @@ if python3 -c 'import lizard' 2>/dev/null; then gate check_ccn python3 tools/che
 else skip check_ccn "lizard not installed"; fi
 
 gate check_changelog_fragment python3 tools/check_changelog_fragment.py --base "$base" --head HEAD
+gate check_instr_pins python3 tools/check_instr_pins.py --base "$base" --head HEAD
 gate check_no_binaries python3 tools/check_no_binaries.py --base "$base" --head HEAD
 gate changelog_assemble python3 tools/changelog_assemble.py --check
 for t in check_ci_image_tag check_ci_workspace_cleanup check_config_keys \

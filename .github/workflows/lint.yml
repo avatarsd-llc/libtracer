@@ -98,6 +98,9 @@ jobs:
       - name: A public header change carries a fragment
         if: ${{ !cancelled() }}
         run: python3 tools/check_changelog_fragment.py --base "$BASE" --head "$HEAD"
+      - name: An instruction pin moves only with measured code (re-pin, #3559)
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_instr_pins.py --base "$BASE" --head "$HEAD"
       - name: CCN ratchet + agent-doc cap (distribution in the job summary)
         if: ${{ !cancelled() }}
         run: python3 tools/check_ccn.py --base "$BASE"
