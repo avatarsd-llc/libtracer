@@ -64,6 +64,12 @@ The amendment's only gain — node-assigned naming — now exists where it is co
   > What survives: the *creation* half (step 1 — a remote creator write under a creator-chosen name) works end to end, and offline computability of the target **string** is real. What fails is the inference that an identical write yields an identical *binding* — the binding is derived from the **arrival session**, which differs for a third party. ADR-0026 is not contradicted; the conclusion drawn from it here was.
   >
   > **A companion RFC IS needed** (RFC-0004 §D territory): a ruled behaviour for a wire SUBSCRIBER whose target routes through a mount — presumably resolving it through the ADR-0061 descent and storing the mount link, so the edge outlives the writer. Tracked on #491, which is back in `needs-triage`. `reference/13` §Boundaries already flagged this gap; its open-question wording was the accurate one.
+  >
+  > **Note (2026-12-30):** that RFC is
+  > [RFC-0021](../spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md). With its
+  > Amendments 2 and 3 the recipe works as the bullet says: the target is read in the producer's
+  > frame whoever writes it, and the record's `permanent` bit keeps the edge when the delivery
+  > link drops.
 - The #409 walk's `routable: false` special case for bus links becomes removable once §2 and §3 land.
 - One predicate to maintain; a future minting boundary (e.g. #603's label tables, if labels ever surface as names) adopts it rather than re-deriving the rule.
 
@@ -73,3 +79,28 @@ The amendment's only gain — node-assigned naming — now exists where it is co
 
 The rest of §2 stands. The slot is still the identity the transport uses internally: the slot part (`net::session_slot_of`) keys what is bounded by the slot, such as the session anchor ([ADR-0044](0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md) amendment). The full name keys what belongs to one session, such as edges, labels, pending awaits and the peer-link lookup. A name with a stale generation, or with no generation, resolves to no open session. The `src` bytes grow by the generation's digits, which is the cost the §2 rationale weighed; the shortest-name argument now yields to "a name is never inherited by a later session".
 
+## Amendment (2026-12-30): a session may carry a lasting name
+
+*Accepted for [#3513](https://github.com/avatarsd-llc/libtracer/issues/3513) with
+[RFC-0031](../spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md) Amendment 1, which
+holds the rule. Not implemented yet.*
+
+§2 gains a middle tier. A session with no creator is named, in this order, by:
+
+1. the owner, who writes the session's `:name`;
+2. the link, from a name the application's admission result supplies or from a key the handshake
+   proved;
+3. the fallback `p<slot>~<gen>`, unchanged.
+
+**What stays.** The application still decides: it writes `:name`, it supplies the admission result,
+or it chooses a link that proves keys. §1's predicate still gates every name, and a lasting name
+also refuses `~`. That character is the whole difference between the tiers: a name with `~` belongs
+to one session, a name without it may return.
+
+**What §2 rejected stays rejected.** A sanitized address "lies about stability across slot
+recycling". A link may now show an address in a session name, but with the generation behind it
+(`ip-10-0-0-5~41`), so it promises no more than `p0~41` does.
+
+**Keys inside the node do not move.** Edges, awaits, labels and the anchor stay keyed by the slot
+and the generation. Where the 2026-10-20 amendment says that the full name keys what belongs to one
+session, read the fallback name, whatever name is in effect.

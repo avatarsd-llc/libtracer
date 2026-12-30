@@ -45,12 +45,12 @@ def path(*segs: str) -> bytes:
     return tlv(0x06, 0, b"".join(bytes([len(s)]) + s.encode() for s in segs))
 
 
-def subscribe_frame(dst: tuple[str, ...], target: tuple[str, ...]) -> bytes:
-    """@brief FWD{op=WRITE, dst, FIELD :subscribers[], src=target, SUBSCRIBER{target}}."""
+def subscribe_frame(dst: tuple[str, ...], reply_to: tuple[str, ...]) -> bytes:
+    """@brief FWD{op=WRITE, dst, FIELD :subscribers[], src=reply_to, SUBSCRIBER{}}: subscribe me."""
     op = tlv(0x01, 0, b"\x01")
     field = tlv(0x10, 0x40, tlv(0x02, 0, b"subscribers") + tlv(0x01, 0, b"\x01"))
-    sub = tlv(0x04, 0x40, path(*target))
-    return tlv(0x0F, 0x40, op + path(*dst) + field + path(*target) + sub)
+    sub = tlv(0x04, 0x40, b"")
+    return tlv(0x0F, 0x40, op + path(*dst) + field + path(*reply_to) + sub)
 
 
 def bucket(n: int) -> int:
@@ -118,10 +118,10 @@ async def run(url: str, n: int, seconds: float) -> None:
 
 
 def self_test() -> None:
-    """@brief The encoder reproduces conformance vector subscriber/append-idempotent."""
+    """@brief The encoder reproduces a routed append of conformance vector subscriber/no-target."""
     want = bytes.fromhex(
-        "0F403D00010001000106000C000673656E736F720474656D70104014000200"
-        "0B007375627363726962657273010001000106000200017804400600060002000178")
+        "0F403700010001000106000C000673656E736F720474656D70104014000200"
+        "0B007375627363726962657273010001000106000200017804400000")
     got = subscribe_frame(("sensor", "temp"), ("x",))
     assert got == want, got.hex()
     assert bucket(1030) == 1024 and bucket(63) == 0 and bucket(16500) == 16384

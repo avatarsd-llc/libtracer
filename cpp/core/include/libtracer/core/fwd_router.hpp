@@ -1561,7 +1561,8 @@ class fwd_router_t {
     }
     /** @brief @ref link_down with the departed link's pair in hand — the body every
      *         departure seam runs. Returns the number of edges the eviction reclaimed. */
-    std::size_t link_gone(std::string_view link_name, graph::link_pair_t link);
+    std::size_t link_gone(std::string_view link_name, graph::link_pair_t link,
+                          bool removed = false);
     /** @brief The `graph::stats_sampler_fn_t` trampoline: `ctx` is the router
      *         (RFC-0010 Amendment 2). */
     static bool stats_sampler_thunk(void* ctx, std::string_view seam_class,

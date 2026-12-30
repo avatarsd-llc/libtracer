@@ -73,7 +73,8 @@ enum class delivery_mode_t { IF_NEWER, UNCONDITIONAL, EXPLICIT };
 // (RFC-0028 §4.12, D12). Nothing is inherited (§3.F).
 
 struct delivery_policy_t {  // ONE subscription's delivery policy (RFC-0022 §3.A) — 2 B packed
-    std::uint16_t bits;     // 0-1 reliability | 2-4 priority | 5 durability_request | 6-15 rsvd
+    std::uint16_t bits;     // 0-1 reliability | 2-4 priority | 5 durability_request | 6-7 delivery_class
+                            // 8 one_shot | 9 suspended | 10 permanent | 11-15 rsvd
 };
 
 struct write_ctx_t {         // the per-call context a write carries into on_write (#375)
@@ -233,6 +234,12 @@ so once it is unsubscribed a later subscribe may reuse the slot, and a second or
 `unsubscribe`, `set_suspended` or `is_suspended` through the old handle answers `NOT_FOUND`
 and leaves the new edge installed. A `:subscribers[N]` clear or replace that carries the
 generation lands only on that entry.
+
+One target has one entry: a second subscribe to the same target answers the live entry when its
+policy is the same, and replaces it in its slot under a new generation when it is not. An edge to
+a vertex on this node stands until it is cleared. An edge through a mount ends when that mount's
+link goes down, unless its policy sets `permanent`
+([05 §Entry lifetime](../reference/05-protocol-tlvs.md#entry-lifetime)).
 
 ```{admonition} `ctx` lives until the reclamation policy's grace point — and the library tells you when
 :class: important
@@ -542,7 +549,7 @@ the seam: clearing a sink does not stop a dispatch already in flight.
 | `set_identity(kind, key)` / `clear_identity()` | installs the node-scoped record `read <vertex>:identity` serves, byte-identical from every vertex | absent — `:identity` answers `SCHEMA_NOT_FOUND` |
 | `graph_hooks_t::remote_delivery` | where the producer fan-out hands each **remote** subscriber's delivery (the router installs it) | **null — remote subscriber slots are stored but never deliver** |
 | `graph_hooks_t::subject_lookup` | maps a caller context to a subject token, written into the gate's buffer, and supplies the application's `now` for ACE expiry ([RFC-0037](../spec/rfcs/0037-ace-expiry-takes-the-applications-now.md)), enabling ACL evaluation | **none — enforcement is entirely off; every operation is allowed** |
-| `subscribe_wire(v, source, route, link, reverse, caller)` | the inbound `:subscribers[]` append: one parse, the SUBSCRIBE gate, the slot append, the durability latch the subscriber requested. `link` is WHERE the edge delivers; `caller` is WHO subscribed (empty ⇒ the same as `link`, every pre-#375-Part-2 caller) | — (called by the FWD resolver, not a default) |
+| `subscribe_wire(v, source, route, link, reverse, caller)` | a `:subscribers[]` append with its return address given apart: a record with no `PATH` binds to `route` over `link`, and a `PATH` is a place on this node (RFC-0021 Amendment 2). One parse, the READ gate, the append, the durability latch the subscriber requested. `caller` is WHO subscribed (empty ⇒ the same as `link`) | — (for an embedder with its own terminus; the FWD resolver writes the field) |
 
 The two defaults in bold are load-bearing and are the two failure modes a node wired by
 hand hits first. A graph with no remote-delivery sink accepts remote subscribes and
@@ -931,13 +938,15 @@ the memo's 23 bits.
 Compiled in only with `config_t::kSessionAdmission` (off by default); without it,
 `graph_hooks_t::session_admission` is an empty type, and installing a hook does not compile.
 
-The hook is offered every remote subscription as `ADMIT` before the edge exists, and its `false`
-refuses with `BACKPRESSURE`. Every admitted edge is given back exactly once, in one of two ways:
+The hook is offered every subscription a peer writes as `ADMIT` before the edge exists, and its
+`false` refuses with `BACKPRESSURE`. `session` names the connection in the edge's target path; it
+is empty for an edge into a vertex of this node, which no departure ends. Every admitted edge is given back exactly once, in one of two ways:
 
 - `RELEASE`, once per edge, when the edge ends by any route other than its session's departure:
   it failed to land, it was cleared, a `[N]` replace displaced it, a route refusal reclaimed it,
   or its producer retired.
-- `END`, when the session departs (`evict_link_edges`).
+- `END`, when the session departs (`evict_link_edges`). A departure that leaves permanent edges in
+  place sends `RELEASE` for each edge it takes instead, and those stay charged.
 
 `END` fires **at least once** per departure and is safe to repeat: a bus peer's arrival also
 clears its name, and a child link's down notifier and its removal both depart it. No `END` fires

@@ -6,7 +6,7 @@
   "decoded": {
     "type": "0x04 SUBSCRIBER",
     "structured": true,
-    "meaning": "SUBSCRIBER{ PATH{ NAME \"client\" }, SETTINGS{ NAME \"delivery_policy\" VALUE u16=0xFFC1 } } — every reserved bit (8–15) set: MUST be ignored, never rejected; reliability=1 and delivery_class=3 below them still apply (RFC-0022 §5.3, RFC-0025 §4.1 as amended). Same bytes as before the narrowing — RFC-0025 §4.1.2 clause 7 repairs this vector in place",
-    "note": "an implementation that rejects unknown bits fails this vector; so does one that lets them leak into reliability, priority or the delivery class"
+    "meaning": "SUBSCRIBER{ PATH{ NAME \"client\" }, SETTINGS{ NAME \"delivery_policy\" VALUE u16=0xFFC1 } } — every reserved bit (11–15) set: MUST be ignored, never rejected; the fields below them still apply: reliability=1, delivery_class=3, one_shot=1 (bit 8), suspended=1 (bit 9) and permanent=1 (bit 10) (RFC-0022 §5.3, narrowed by RFC-0025 §4.1, RFC-0030 §10.4, RFC-0035 §3 and RFC-0021 Amendment 3). Same bytes as before each narrowing",
+    "note": "an implementation that rejects unknown bits fails this vector; so does one that lets them leak into the assigned fields"
   }
 }

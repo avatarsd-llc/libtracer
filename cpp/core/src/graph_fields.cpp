@@ -457,7 +457,7 @@ namespace {
  * @brief Parse a SUBSCRIBER TLV into slot fields — the ONE parse every admission door shares
  *        (ADR-0049; the resolver's parallel subscriber_compact() parse is retired).
  *
- * Extracts the first PATH child's target key (may stay empty — the wire door ignores it) and,
+ * Extracts the first PATH child's target key (may stay empty) and,
  * from the SETTINGS child, the packed `delivery_policy` (NAME "delivery_policy" VALUE u16,
  * RFC-0022 §3.A). A SUBSCRIBER carrying none keeps the all-zero default policy. Every other
  * SETTINGS member is unknown here and skipped, and that includes the retired
@@ -502,9 +502,8 @@ namespace {
  * The three doors are `graph_t::subscribe_wire` and the `:subscribers[]` append and
  * `:subscribers[N]` replace of the field surface (graph_fields.cpp). What is deliberately NOT
  * in here is everything the doors disagree about: the `[N]` arm's READ-and-target gate and
- * its empty-STATUS eviction sentinel (both of which run before this), the field-write
- * door's `require a PATH child` rule, and `subscribe_wire`'s inverse — it CLEARS `target_key`,
- * because a PATH child there names the consumer at ITS origin and delivery rides the return route.
+ * its empty-STATUS eviction sentinel, both of which run before this. What the target resolves to
+ * is `graph_t::admit_record`'s, one rule for all three.
  *
  * The record is taken by reference and retained by a refcount clone. Taking it BY VALUE so
  * the wire door could move it in measured **+1980 bytes** of graph.cpp `.text` at -O3 — a
@@ -513,9 +512,9 @@ namespace {
  *
  * @param record The record as written: one TLV, validated here.
  * @param s      Filled on success, its `source_view` the zero-copy retain a later
- *               `:subscribers[]` read ropes into the REPLY (ADR-0035) — kept as-is only by
- *               `subscribe_wire`; the field door, lent its record for the call (#3297),
- *               replaces it with its own copy; untouched on a type
+ *               `:subscribers[]` read ropes into the REPLY (ADR-0035) — kept as-is for a record
+ *               a link carried; the field door, lent any other for the call (#3297), replaces
+ *               it with its own copy; untouched on a type
  *               refusal. On a source refusal it may hold part of the record, and the door
  *               drops it: the slot was never admitted.
  * @param src    The graph's table source, which the cold half draws from.
@@ -534,33 +533,18 @@ namespace {
 
 namespace {
 
-/** @brief The two things a SUBSCRIBER record says that make it a distinct subscription:
- *         its first `PATH` child's bytes and its delivery policy word. */
-struct subscription_key_t {
-    std::span<const std::byte> path;
-    std::uint16_t policy = 0;
-    bool operator==(const subscription_key_t& o) const noexcept {
-        return policy == o.policy && std::ranges::equal(path, o.path);
-    }
-};
-
-/** @brief @p record's subscription key, read the way `parse_subscriber_tlv` reads it. */
-[[nodiscard]] subscription_key_t subscription_key(const view::view_t& record) noexcept {
-    subscription_key_t k;
+/** @brief @p record's delivery policy word, read the way `parse_subscriber_tlv` reads it. */
+[[nodiscard]] delivery_policy_t policy_of(const view::view_t& record) noexcept {
+    delivery_policy_t policy;
     const auto tlv = wire::tlv_node_t::over(record);
-    if (!tlv) return k;
-    bool named = false;
+    if (!tlv) return policy;
     for (const tlv_node_t child : tlv->children()) {
-        if (child.type() == type_t::PATH && !named) {
-            k.path = child.body();
-            named = true;
-        } else if (child.type() == type_t::SETTINGS) {
-            const wire::config_reader_t qos(&child);
-            if (const std::optional<std::uint16_t> word = qos.u16("delivery_policy"))
-                k.policy = *word;
-        }
+        if (child.type() != type_t::SETTINGS) continue;
+        const wire::config_reader_t qos(&child);
+        if (const std::optional<std::uint16_t> word = qos.u16("delivery_policy"))
+            policy.bits = *word;
     }
-    return k;
+    return policy;
 }
 
 /** @brief Whether the edge of generation @p held is the entry @p field names: any edge when the
@@ -575,7 +559,7 @@ struct subscription_key_t {
 }  // namespace
 
 bool same_subscription(const view::view_t& live, const view::view_t& offered) noexcept {
-    return subscription_key(live) == subscription_key(offered);
+    return policy_of(live).same_subscription(policy_of(offered));
 }
 
 /**
@@ -763,56 +747,27 @@ struct graph_t::field_surface_t {
         subscriber_t s;
         // The shared door parse (ADR-0049, #869): decode, type check, parse and retain — the
         // same steps `subscribe_wire` runs. On `[N]` it sits AFTER the slot gate and AFTER the
-        // sentinel discrimination above, which are that arm's alone. A record with no PATH
-        // child names no target, here or under a mount, and this door has nowhere else to
-        // deliver.
+        // sentinel discrimination above, which are that arm's alone.
         if (const auto parsed = parse_wire_subscriber(value, s, g.table_source()); !parsed)
             return std::unexpected(parsed.error());
-        // The record is lent for the call (`lent_bytes_t`, #3297), and the entry outlives it:
-        // the edge keeps its own copy, drawn from the graph's value backend, which a
-        // `:subscribers` read ropes into its reply. The parse above kept no other view of it.
-        // One refusal, indexed: no target first (TYPE_MISMATCH), then a refused copy.
-        std::optional<view::view_t> kept = view::over_bytes(value.bytes(), *g.value_backend_);
-        if (const unsigned refused = unsigned{!s.target_key} | (unsigned{!kept} << 1u);
-            refused != 0) {
-            constexpr status_t kRefused[] = {status_t::TYPE_MISMATCH, status_t::TYPE_MISMATCH,
-                                             status_t::BACKPRESSURE, status_t::TYPE_MISMATCH};
-            return std::unexpected(kRefused[refused]);
+        // The entry outlives the call. A record a link carried is an owning view already; any
+        // other is lent for the call (`lent_bytes_t`, #3297), so the edge keeps its own copy,
+        // drawn from the graph's value backend, which a `:subscribers` read ropes into its reply.
+        // The parse above kept no other view of it.
+        if (ctx.back == nullptr) {
+            std::optional<view::view_t> kept = view::over_bytes(value.bytes(), *g.value_backend_);
+            if (!kept)
+                return std::unexpected(s.target_key ? status_t::BACKPRESSURE
+                                                    : status_t::TYPE_MISMATCH);
+            s.source_view = std::move(*kept);
         }
-        s.source_view = std::move(*kept);
-        // The edge's SESSION — the name its departure evicts it by (`vertex_t::evict_link_edges`)
-        // — is the link a write carried in, stored as its PAIR (#1941) with NO route (#2135).
-        // The subject is not that key: since #1846 an authenticated session's subject is its
-        // bound identity, which two sessions can share and which no departure evicts by. A
-        // write no link carried (an embedder's `graph_t::write` naming its inbound link as the
-        // caller, with no pair) stores none, and its departure finds the edge by the caller
-        // (#943). Only an edge with a cold half has a session (#2814): an owner's local edge is
-        // handed none, so the admission step never offers it to the session seam nor indexes it.
-        // A target under a mount replaces all of this with the mount's (`admit_record`).
-        //
-        // Reachability: the one in-tree wire door (`op_resolve_walk.hpp`'s WRITE case) routes a
-        // remote `:subscribers[]` append bearing a SUBSCRIBER to `subscribe_wire` instead, so a
-        // non-empty caller on an append is reached only through the public
-        // `graph_t::write(v, field, value, caller)`. `[N]` has no such diversion and IS reached
-        // from the wire.
-        //
-        // A write that names the link it arrived over and carries no pair for it is refused,
-        // as `subscribe_wire` refuses a subscribe with none: the transport plane answers no
-        // pair for a session it no longer resolves, and an edge stored for one would hold a
-        // name no departure evicts. `named > paired` is that one combination.
-        const bool named = !ctx.session.empty();
-        if (named > ctx.session_link.valid()) return std::unexpected(status_t::INVALID_PATH);
-        const std::string_view keys[] = {ctx.subject, ctx.session};
-        const std::string_view session =
-            ctx.subject.empty() ? std::string_view{} : keys[ctx.session_link.valid()];
-        // The one door's tail (#3447): the mount lookup, the cold half and the single admission
-        // step (ADR-0049), under the writer's subject, empty for the trusted owner. An append
-        // or a replace that installs an edge names it (§9.7 items 1 and 3): its slot and the
-        // generation the admission minted, a duplicate's when the append was one.
-        const auto r =
-            g.admit_record(v, v->retire_gen(), std::move(s), ctx.subject,
-                           graph_t::record_route_t{.session = session, .pair = ctx.session_link},
-                           link, slot, edge_gen, entry);
+        // The one door's tail (#3447): what the target resolves to, the cold half and the single
+        // admission step (ADR-0049), under the writer's subject, empty for the trusted owner. An
+        // append or a replace that installs an edge names it (§9.7 items 1 and 3): its slot and
+        // the generation the admission minted, a duplicate's when the append was one.
+        const auto r = g.admit_record(v, v->retire_gen(), std::move(s), ctx.subject, ctx.session,
+                                      ctx.back != nullptr ? *ctx.back : return_address_t{}, link,
+                                      slot, edge_gen, entry);
         if (!r) {
             const status_t refused[] = {r.error(), status_t::NOT_FOUND};
             return std::unexpected(refused[slot && v->retire_gen() != gen]);
@@ -1240,6 +1195,130 @@ result_t<void> graph_t::field_write(vertex_t* v, const field_path_t& field,
     if (field_surface_t::names_no_entry(*row, field)) return std::unexpected(status_t::NOT_FOUND);
     subscriber_entry_t unasked;
     return row->write(*this, v, field, value, ctx, entry != nullptr ? *entry : unasked);
+}
+
+result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_view,
+                                       view::view_t return_route, std::string_view link,
+                                       view::view_t reverse_route, std::string_view caller,
+                                       link_id_t link_token, link_pair_t link_pair,
+                                       subscriber_entry_t* entry) {
+    // A handle from an earlier registration is refused first, before anything reads the vertex
+    // or reaches the gate, the session seam or the link holds (#3428); the admission below
+    // re-tests the handle's registration where it lands, for a retire that overtakes the call.
+    vertex_t* const v = vh.get();
+    // The return address is this door's precondition (#1055, #2135, #1941): a route, the link's
+    // name and its pair, all three. One refusal, indexed: a stale handle's NOT_FOUND ahead of a
+    // malformed address's INVALID_PATH.
+    const bool malformed = return_route.empty() || link.empty() || !link_pair.valid();
+    if (const std::size_t refusal = 2u * (v == nullptr) + malformed; refusal != 0) {
+        constexpr status_t kRefused[] = {status_t::NOT_FOUND, status_t::INVALID_PATH,
+                                         status_t::NOT_FOUND, status_t::NOT_FOUND};
+        return std::unexpected(kRefused[refusal]);
+    }
+    subscriber_t s;
+    if (const auto parsed = parse_wire_subscriber(source_view, s, *tables_); !parsed)
+        return std::unexpected(parsed.error());
+    // A record that names its target is not the writer's own (RFC-0021 Amendment 2 rule 1). An
+    // illegally spelled one names a target too, and is refused rather than read as none.
+    for (const tlv_node_t child : wire::tlv_node_t::over(source_view)->children())
+        if (child.type() == type_t::PATH) return_route = reverse_route = {};
+    subscriber_entry_t unasked;
+    // The subject the subscribe (READ) gate and every delivery run under (#81, ADR-0026, RFC-0021
+    // §E): the WRITER's, and the link's own name for a caller that supplied none (ADR-0082).
+    return admit_record(v, vh.gen(), std::move(s), caller.empty() ? link : caller, link,
+                        return_address_t{.route = std::move(return_route),
+                                         .reverse = std::move(reverse_route),
+                                         .link = link_pair,
+                                         .token = link_token},
+                        link, std::nullopt, 0, entry != nullptr ? *entry : unasked);
+}
+
+result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_t s,
+                                     std::string_view gate, std::string_view session,
+                                     const return_address_t& back, std::string_view link,
+                                     std::optional<std::size_t> slot, std::uint32_t expect,
+                                     subscriber_entry_t& entry) {
+    // What the target resolves to decides the delivery, and nothing else does (RFC-0021
+    // Amendment 2 rule 3). Either way it is a PATH in THIS (the producer's) frame, the frame a
+    // `FWD`'s `dst` is resolved in, because a delivery IS a write (RFC-0004 §D).
+    //
+    // With a return address the target is the writer itself, over the link that carried the
+    // request. A request whose session has left names no pair, and an edge for it would hold a
+    // name no departure evicts: it is refused as a mount nothing can be delivered through.
+    wire_target_split_t split{
+        .link = session, .token = back.token, .pair = back.link, .unroutable = !back.link.valid()};
+    view::view_t route = back.route;
+    // A mount's split may name its session by a segment of the key: the key is held to the end
+    // of this call. The copy shares the key's refcounted block, so the hold costs a count.
+    const target_key_t key_hold = s.target_key;
+    if (route.empty()) {
+        if (!s.target_key) return std::unexpected(status_t::TYPE_MISMATCH);
+        split = {};
+        if (const auto hook = wire_target_.get(); hook.fn != nullptr)
+            split = hook.fn(hook.ctx, *s.target_key);
+        if (!split.link.empty()) {
+            // The residual as ONE owned PATH TLV — the single copy of the route every later
+            // delivery clones by refcount (ADR-0041 §2), the shape the accumulated `src`
+            // arrives in. An empty residual never reaches here: the descent reports a mount
+            // named exactly as `unroutable`.
+            mem::bytes_t tlv(*tables_);
+            if (!wire::emit_tlv(tlv, type_t::PATH, opt_t{}, split.residual))
+                return std::unexpected(status_t::BACKPRESSURE);
+            std::optional<view::view_t> residual =
+                view::over_bytes(mem::as_span(tlv), *value_backend_);
+            if (!residual) return std::unexpected(status_t::BACKPRESSURE);
+            route = *std::move(residual);
+        }
+    }
+    // RFC-0021 Amendment 3 rule 6: a permanent entry needs a target that can come back. A peer
+    // of a nameless listener cannot, nor one whose name the listener made up for this one
+    // connection: those carry the `~` no lasting name has (ADR-0073).
+    const bool permanent = s.policy.permanent();
+    const bool fleeting = back.unnamed_peer |
+                          (!split.pair.whole_link() & split.link.contains(net::kTenancySeparator));
+    // §F: a target that names a mount it cannot deliver through is an error, never a silent
+    // degrade.
+    if (split.unroutable | (permanent & fleeting)) return std::unexpected(status_t::INVALID_PATH);
+    // A routed edge delivers over its route alone (RFC-0004 §D), never through a local
+    // re-dispatch. The record keeps the PATH, so `:subscribers[]` reads it back.
+    const bool routed = !route.empty();
+    if (routed) s.target_key.reset();
+    // The cold half: every routed edge, and a local one a subject made, whose deliveries run
+    // under that subject's fan-in gate (#81). An owner's local edge has none. It and the caller
+    // name draw from the table source (#1885), and a refusal there is BACKPRESSURE before
+    // anything was admitted.
+    if (routed || !gate.empty()) {
+        subscriber_remote_t* const r = s.make_remote(*tables_, gate);
+        if (r == nullptr) return std::unexpected(status_t::BACKPRESSURE);
+        r->link = split.pair;
+        r->return_route = std::move(route);
+        r->permanent = permanent;
+        r->unnamed_peer = back.unnamed_peer;
+        // A permanent edge is of no one connection: it names the link itself, so whichever
+        // connection is up carries it, and it keeps no reverse chain (Amendment 3 rule 4), whose
+        // references a reconnect would outlive. Any other keeps the completed reverse bound
+        // route of its writer (RFC-0024 §7.1 amendment 1), stored WITHOUT validation beyond what
+        // the resolver already did: element 0 is this node's own mint, re-validated on every
+        // delivery.
+        if (permanent)
+            r->link = split.pair.without_epoch();
+        else
+            r->reverse_route = back.reverse;
+        // The shape of the per-peer ring a routed edge's deliveries wait in (ADR-0087 §2): the
+        // local vertex's own declaration, read once here so the delivery leg reads nothing new.
+        // A vertex that never declared a depth reads 1, a SAMPLE.
+        r->lane_depth = static_cast<std::uint16_t>(std::min<std::uint32_t>(
+            v->retention_depth(), std::numeric_limits<std::uint16_t>::max()));
+        r->lane_reliable = v->ring_reliable();
+    }
+    // The single admission step (ADR-0049): READ gate → append (or replace at `slot`) → latch.
+    // It answers the entry's identity, the generation it minted (#3429), or the live entry's
+    // when the append changed nothing.
+    const auto made =
+        admit_subscriber(v, gen, std::move(s), gate, slot, split.token, expect, split.link, link);
+    if (!made) return std::unexpected(made.error());
+    entry = made->entry();
+    return {};
 }
 
 result_t<value_ref_t> graph_t::read_field_composed(vertex_handle_t vh, const field_path_t& field,

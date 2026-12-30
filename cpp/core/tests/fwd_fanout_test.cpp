@@ -113,15 +113,13 @@ std::vector<std::byte> b_value_u16(std::uint16_t v) {
     tr::wire::emit_tlv(out, type_t::VALUE, opt_t{}, std::span<const std::byte>(b));
     return out;
 }
-/** @brief SUBSCRIBER{ PATH target, SETTINGS qos{ NAME "delivery_compact"  VALUE u8,
- *                                                NAME "delivery_policy"   VALUE u16 } } —
+/** @brief SUBSCRIBER{ SETTINGS qos{ NAME "delivery_compact"  VALUE u8,
+ *                                   NAME "delivery_policy"   VALUE u16 } } —
  *         both keys in the ONE SETTINGS child, per RFC-0022 §3.A. The policy member is
  *         omitted when zero, which is the absent (default) case. `delivery_compact` is the
  *         member an OLDER peer sends; this node no longer knows it (#1951). */
-std::vector<std::byte> b_subscriber(const std::vector<std::byte>& target, bool compact,
-                                    std::uint16_t policy = 0) {
+std::vector<std::byte> b_subscriber(bool compact, std::uint16_t policy = 0) {
     std::vector<std::byte> body;
-    append(body, target);
     std::vector<std::byte> qos;
     append(qos, b_name("delivery_compact"));
     append(qos, b_value_u8(compact ? 1 : 0));
@@ -246,7 +244,7 @@ void test_full_route_fanout() {
     auto v = graph.register_vertex(*p, role_t::STORED_VALUE);  // volatile (durability 0)
     // Subscribe: dst=/sensor/temp, src=/client (the return route).
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
-                      b_field_subscribers_append(), b_subscriber(b_path({"display"}), false)));
+                      b_field_subscribers_append(), b_subscriber(false)));
     link.drain();  // discard the subscribe REPLY
 
     (void)graph.write(v, make_value(b_value_u32(0xCAFEBABE)));
@@ -264,7 +262,7 @@ void test_full_route_fanout() {
     // A volatile producer does NOT latch: a second, later subscriber sees no immediate
     // delivery (only future writes).
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
-                      b_field_subscribers_append(), b_subscriber(b_path({"display"}), false)));
+                      b_field_subscribers_append(), b_subscriber(false)));
     const auto after = link.drain();
     bool any_write = false;
     for (const auto& f : after) {
@@ -292,7 +290,7 @@ void test_full_route_fanout_multilink() {
     const auto p = path_t::parse("/sensor/temp");
     auto v = graph.register_vertex(*p, role_t::STORED_VALUE);
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
-                      b_field_subscribers_append(), b_subscriber(b_path({"display"}), false)));
+                      b_field_subscribers_append(), b_subscriber(false)));
     link.drain();  // discard the subscribe REPLY
 
     // Split one VALUE TLV across three rope links (zero-copy subviews of one
@@ -353,7 +351,7 @@ void test_full_route_fanout_zerocopy() {
     const auto p = path_t::parse("/sensor/temp");
     auto v = graph.register_vertex(*p, role_t::STORED_VALUE);
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
-                      b_field_subscribers_append(), b_subscriber(b_path({"display"}), false)));
+                      b_field_subscribers_append(), b_subscriber(false)));
     link.drain();  // discard the subscribe REPLY (and its recorded iovs)
 
     // A 3-link rope over ONE segment (zero-copy subviews). Record each link's ORIGIN pointer BEFORE
@@ -406,8 +404,7 @@ void test_transient_local_latch() {
     // producer carries no durability flag any more.
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
                       b_field_subscribers_append(),
-                      b_subscriber(b_path({"display"}), false,
-                                   tr::graph::delivery_policy_t::kDurabilityRequest)));
+                      b_subscriber(false, tr::graph::delivery_policy_t::kDurabilityRequest)));
     const auto sent = link.drain();
     int writes = 0;
     std::uint32_t latched = 0;
@@ -424,8 +421,8 @@ void test_transient_local_latch() {
     // The ablation: the same producer, the same seeded LKV, a second remote subscriber
     // that asks for nothing. It gets NO replay — which before RFC-0022 was impossible to
     // express, because the producer's one flag latched for every subscriber.
-    link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
-                      b_field_subscribers_append(), b_subscriber(b_path({"display"}), false)));
+    link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client", "plain"}),
+                      b_field_subscribers_append(), b_subscriber(false)));
     int plain_writes = 0;
     for (const auto& f : link.drain()) {
         const auto d = tr::wire::decode(f);
@@ -456,7 +453,7 @@ void test_retired_compact_opt_in_is_unknown() {
     const auto p = path_t::parse("/sensor/temp");
     auto v = graph.register_vertex(*p, role_t::STORED_VALUE);
     auto child = graph.register_vertex(*path_t::parse("/sensor/temp/x"), role_t::STORED_VALUE);
-    const std::vector<std::byte> record = b_subscriber(b_path({"display"}), true);
+    const std::vector<std::byte> record = b_subscriber(true);
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
                       b_field_subscribers_append(), record));
     const auto reply = link.drain();
@@ -492,12 +489,16 @@ void test_retired_compact_opt_in_is_unknown() {
         check(d && fwd_payload_u32(*d) == 0xC3C3C3C3u, "carrying the child's value");
     }
 
-    // The record is served back with the retired key exactly as the peer wrote it (§6.2).
+    // The record is served back with the retired key exactly as the peer wrote it (§6.2), behind
+    // the PATH this node composed for it: its own name for the link, then the subscribe's `src`.
+    std::vector<std::byte> stored = b_path({"client", "client"});
+    stored.insert(stored.end(), record.begin() + 4, record.end());
+    std::vector<std::byte> want;
+    tr::wire::emit_tlv(want, type_t::SUBSCRIBER, opt_t{.pl = true}, stored);
     const auto slot = graph.read(*path_t::parse("/sensor/temp:subscribers[0]"));
     const tr::view::view_t back = slot ? (*slot)->flatten() : tr::view::view_t{};
-    check(
-        slot && std::equal(back.bytes().begin(), back.bytes().end(), record.begin(), record.end()),
-        ":subscribers[0] returns the record with the retired key as written");
+    check(slot && std::ranges::equal(back.bytes(), want),
+          ":subscribers[0] returns the record with the retired key as written");
 }
 
 /**
@@ -605,7 +606,7 @@ void test_unknown_outer_type_keeps_the_link() {
           "and nothing was written");
 
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
-                      b_field_subscribers_append(), b_subscriber(b_path({"display"}), false)));
+                      b_field_subscribers_append(), b_subscriber(false)));
     link.drain();
     (void)graph.write(v, make_value(b_value_u32(0x01020304)));
     check(link.drain().size() == 1, "a FWD after the unknown frame is served as before");
@@ -670,7 +671,7 @@ void test_retired_label_frames_are_unknown() {
 
     // The link is not poisoned: a FWD after them still subscribes and is still delivered to.
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
-                      b_field_subscribers_append(), b_subscriber(b_path({"display"}), false)));
+                      b_field_subscribers_append(), b_subscriber(false)));
     link.drain();
     (void)graph.write(v, make_value(b_value_u32(0x01020304)));
     const auto sent = link.drain();

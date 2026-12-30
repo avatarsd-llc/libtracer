@@ -204,6 +204,24 @@ enum class role_t : std::uint8_t {
 };
 
 /**
+ * @brief Where a request a link carried came from, in the producer's frame, as the edge that
+ *        answers a `SUBSCRIBER` record with no `PATH` keeps it (RFC-0021 Amendment 2 rule 2).
+ *
+ * The record it travels with already spells the same address as its `PATH`: @ref link's mount
+ * run, the peer's segment and @ref route. This is that path resolved, by the link that carried
+ * the request rather than by a walk, so it also reaches a peer that has no name. The views are
+ * owning, and the record's own bytes are too, so the entry keeps all three as they are.
+ */
+struct return_address_t {
+    view::view_t route{};      /**< @brief The request's `src`, a `PATH` TLV; empty when the
+                                *         record names its own target. */
+    view::view_t reverse{};    /**< @brief The reverse bound route (RFC-0029 §7.1), or empty. */
+    link_pair_t link{};        /**< @brief The link the request arrived on. */
+    link_id_t token{};         /**< @brief That link's carried index token (#1417). */
+    bool unnamed_peer = false; /**< @brief It is a listener whose peers have no names. */
+};
+
+/**
  * @brief The per-call context a write carries into a HANDLER's `on_write` (#375).
  *
  * A HANDLER is the one seam where application code REACTS to a write, so it is the one
@@ -301,15 +319,11 @@ struct write_ctx_t {
     std::string_view session;
 
     /**
-     * @brief The PAIR of the link named by @ref session (`%link_pair_t`, #1941) — what a
-     *        `:subscribers[N]` replace stores as the edge's session; not valid when no link
-     *        carried the write.
-     *
-     * Set beside @ref session, by the router, on a field write it carries. The edge keeps the
-     * pair and not the name, so its departure finds it by the link and its delivery never
-     * resolves a name.
+     * @brief The way back to the writer of a `:subscribers` record, or null: the target of a
+     *        record that names none (RFC-0021 Amendment 2 rule 2). Set beside @ref session, by
+     *        the router, on such a write only.
      */
-    link_pair_t session_link{};
+    const return_address_t* back = nullptr;
 };
 
 /**
@@ -2168,19 +2182,23 @@ class vertex_t {
     // -- subscription edges -----------------------------------------------------------
 
     /**
-     * @brief Whether a live entry's retained SUBSCRIBER record names the same target and
-     *        delivery policy as an offered one (RFC-0030 §9.7 rule 2).
+     * @brief Whether a live entry's retained SUBSCRIBER record carries the delivery policy an
+     *        offered one does, `suspended` aside (RFC-0021 Amendment 3 rule 7).
      *
-     * Supplied by the graph, which owns the record grammar: the vertex compares what it holds
-     * itself (the local target and the return route) and asks this for the rest.
+     * Supplied by the graph, which owns the record grammar: the vertex compares the resolved
+     * target itself and asks this for the options.
      */
     using same_subscription_fn_t = bool (*)(const view::view_t& live,
                                             const view::view_t& offered) noexcept;
-    /** @brief What @ref add_edge found instead of appending: a live entry the append
-     *         duplicates, and that entry's generation. */
+    /** @brief What an append found instead of a free target: the one live entry with its target,
+     *         which it either duplicates or replaced (RFC-0021 Amendment 3 rule 7). */
     struct edge_match_t {
-        bool found = false;           /**< @brief A live entry matched; nothing was appended. */
+        bool found = false;           /**< @brief A live entry has this target. */
+        bool same = false;            /**< @brief ... and these options, so nothing changed. */
+        bool was_suspended = false;   /**< @brief The entry replaced was suspended (#1533). */
         std::uint32_t generation = 0; /**< @brief Its generation (#3429: never 0 for an edge). */
+        remote_ptr_t remote;          /**< @brief The cold half of the entry it replaced. */
+        view::view_t record;          /**< @brief The record of the entry it replaced. */
     };
 
     /**
@@ -2223,10 +2241,11 @@ class vertex_t {
      * ADR-0049's Dekker pairing against a skipping publisher is byte-for-byte the one #708
      * landed. Displaced arrays are scanned AFTER the lock is dropped, on this thread.
      *
-     * With @p same given, an append that names the same subscription as a live entry (the
-     * same target and, by @p same, the same SUBSCRIBER record target and delivery policy)
-     * installs nothing (RFC-0030 §9.7 rule 2): it answers that entry's slot and fills
-     * @p match, which must then be non-null, with its generation. No latch is taken for it.
+     * With @p same given, one target has one entry (RFC-0021 Amendment 3 rule 7). An append
+     * whose target a live entry already has answers that entry's slot and fills @p match, which
+     * must then be non-null. With the same options it installs nothing and takes no latch; with
+     * others it replaces the entry in its slot, exactly as @ref replace_edge does, and
+     * @p match carries what it displaced.
      *
      * @return The occupied slot's index (the `:subscribers[N]` slot number), or @ref kNoSlot
      *         when the edge array could not be allocated, or when every slot up to
@@ -2245,14 +2264,25 @@ class vertex_t {
             if (b == nullptr) return kNoSlot;  // OOM on the block itself: admit nothing
             // A duplicate append installs nothing and answers the live entry (RFC-0030 §9.7
             // rule 2), decided under this lock so two identical appends cannot both land.
-            if (const std::size_t at = live_duplicate(b, s, same, match); at != kNoSlot) return at;
-            // The lowest free slot: the first index the live entries, in slot order, skip — or
-            // one past the end of the table (#2737: there is no table to search).
-            idx = 0;
-            for (const pub_edge_t& e : b->published()) {
-                if (e.cleared) continue;
-                if (e.slot != idx) break;
-                ++idx;
+            idx = live_duplicate(b, s, same, match);
+            if (idx != kNoSlot && match->same) return idx;
+            // The slot of the entry this replaces, else the lowest free one: the first index the
+            // live entries, in slot order, skip — or one past the end of the table (#2737: there
+            // is no table to search).
+            if (idx == kNoSlot) {
+                idx = 0;
+                for (const pub_edge_t& e : b->published()) {
+                    if (e.cleared) continue;
+                    if (e.slot != idx) break;
+                    ++idx;
+                }
+            } else {
+                // Read BEFORE the republish retires its array, as `replace_edge` does.
+                const std::size_t at = live_entry(*b, idx);
+                const pub_edge_t& old = b->published()[at];
+                match->was_suspended = !old.active.load(std::memory_order_relaxed);
+                match->remote = old.remote;
+                match->record = b->published_views()[at];
             }
             // A published entry names its slot in the liveness padding (#1533): 16 bits on
             // ILP32, so a narrow target refuses the slot it could not name. The table grows
@@ -2325,15 +2355,17 @@ class vertex_t {
         return true;
     }
 
-    /** @brief Outcome of @ref replace_edge — tells the caller which bookkeeping it owes. The three
-     *         refusals come first, in this order: `graph_t::admit_subscriber` tests them with
-     *         one comparison and indexes its status table by them. */
+    /** @brief Outcome of @ref replace_edge — tells the caller which bookkeeping it owes. The
+     *         outcomes that wrote nothing come first, in this order: `graph_t::admit_subscriber`
+     *         tests them with one comparison and indexes its answers by them. */
     enum class edge_replace_t {
         OUT_OF_RANGE,    /**< @brief No slot @p idx exists; nothing was written. */
         REFUSED,         /**< @brief The array carrying the replacement could not be published; the
                           *   slot and its edge are exactly as they were (#1622). */
         EDGE_CHANGED,    /**< @brief The slot no longer carries the edge the write was checked
                           *   against (RFC-0036 §3.4, Amendment 1); nothing was written. */
+        DUPLICATE,       /**< @brief An append's alone: a live entry is already this one, and
+                          *   nothing was written. */
         FILLED_EMPTY,    /**< @brief The slot existed but was cleared — this is an ADD. */
         REPLACED_ACTIVE, /**< @brief A live edge was swapped out; the listener count is unchanged.
                           */
@@ -2373,10 +2405,9 @@ class vertex_t {
      *              @ref edge_replace_t::EDGE_CHANGED.
      * @param latch Optional durability latch; snapshotted iff the REPLACING subscriber
      *              requested durability (RFC-0022 §3.A) and the vertex holds an LKV.
-     * @param displaced_remote Optional out-parameter receiving the displaced edge's cold
-     *              `remote` half (#1816), moved out under the lock. A cleared slot holds none,
-     *              so it stays empty unless a live remote edge was displaced.
-
+     * @param displaced Optional out-parameter receiving the displaced edge's cold half (#1816),
+     *              its record and its generation. Untouched by a refusal; empty for a cleared
+     *              slot.
      * @return Which case applied — see @ref edge_replace_t.
      */
     // Inlined into its one caller (`graph_t::admit_subscriber`) on every build: GCC 15 outlined
@@ -2385,7 +2416,7 @@ class vertex_t {
     [[gnu::always_inline]] edge_replace_t replace_edge(std::size_t idx, subscriber_t s,
                                                        std::uint32_t expect,
                                                        edge_latch_t* latch = nullptr,
-                                                       remote_ptr_t* displaced_remote = nullptr) {
+                                                       edge_match_t* displaced = nullptr) {
         edge_block_t* b = nullptr;
         edge_replace_t result = edge_replace_t::OUT_OF_RANGE;
         {
@@ -2398,17 +2429,18 @@ class vertex_t {
             // Read the displaced entry BEFORE the republish retires its array: once retired,
             // another mutator's scan may free it.
             bool was_suspended = false;
-            remote_ptr_t displaced;
+            edge_match_t old_edge;
             // A cleared slot holds generation 0, the one no edge is minted with.
             if ((was_active ? b->published()[at].generation : 0U) != expect)
                 return edge_replace_t::EDGE_CHANGED;
             if (was_active) {
                 const pub_edge_t& old = b->published()[at];
                 was_suspended = !old.active.load(std::memory_order_relaxed);
-                displaced = old.remote;
+                old_edge = {
+                    .generation = expect, .remote = old.remote, .record = b->published_views()[at]};
             }
             if (!try_publish_edges(*b, &s, idx)) return edge_replace_t::REFUSED;
-            if (displaced_remote != nullptr) *displaced_remote = std::move(displaced);
+            if (displaced != nullptr) *displaced = std::move(old_edge);
             if (latch != nullptr && s.policy.durability_request()) {
                 if (value_ref_t lkv = lkv_.load()) {
                     latch->value = std::move(lkv);
@@ -2490,51 +2522,34 @@ class vertex_t {
      *        link @p link — the per-vertex half of peer-departure eviction (RFC-0009
      *        §D, extended to link teardown).
      *
-     * An edge made on a flat link carries that link's epoch, and the departure, which names the
-     * link alone, takes it whichever epoch it is: the link's departures come one at a time.
+     * Matches each active slot on the link it DELIVERS over (`subscriber_remote_t::link`, asked
+     * of @p pair by `belongs_to`, #1941): the one connection in its target's path. An edge into
+     * a vertex of this node stores none, so no departure takes it, whoever wrote it (RFC-0021
+     * Amendment 3 rule 5). An edge made on a flat link may carry that link's epoch, and the
+     * departure of the link as a whole takes it whichever epoch it is.
      *
-     * Matches each active slot on the link it was ADMITTED over: the cold half's
-     * `subscriber_remote_t::link` when it carries one (asked of @p pair by `belongs_to`,
-     * #1941), and otherwise its `subscriber_remote_t::caller` (compared to @p link) — the
-     * two spellings the two admission doors leave behind for the SAME fact. `subscribe_wire` (the
-     * `SUBSCRIBE` op and the wire `:subscribers[]` append) stores both; `graph_t::field_write`'s
-     * `:subscribers[]` / `:subscribers[N]` arms store the arrival link too when a link
-     * carried the write (#2135), with no route, because those edges deliver to a LOCAL
-     * target. The caller fallback is what is left of #943 for the arm reached without a
-     * link — an embedder's `graph_t::write` naming its inbound link as the caller — whose
-     * edge would otherwise be permanently un-evictable. It is NOT the departure key of a
-     * write a link carried: since #1846 that caller is the session's bound SUBJECT, which
-     * two sessions can share and which is not the name their departure evicts by. A local edge
-     * still never matches a real link name: a local door passes the EMPTY context and leaves both
-     * spellings empty. An EMPTY @p link matches nothing at all and returns 0 — a link with no name
-     * never subscribed, and without that rule the empty key compared equal to exactly those empty
-     * spellings and reclaimed every local edge carrying a cold half on the vertex (#1056). Unlike
-     * @ref clear_edge, a matched slot is RECLAIMED, not just flagged: the stored SUBSCRIBER view,
-     * the return-route refcount pin, the target key, and the whole `subscriber_remote_t` block are
-     * released in place (the slot shell stays — §D.2 index stability — and
-     * @ref add_edge reuses it). An in-flight delivery is unaffected: its
-     * @ref edge_view_t snapshot HOLDS the target key and the whole `subscriber_remote_t`
-     * by refcount (ADR-0041 §2, #1448), so releasing the slot's pin here never dangles a
-     * dispatch — the record it reads outlives this eviction by construction.
-     * @param link   This node's NAME for the departed link — what a caller-keyed edge's
-     *        context is compared to.
-     * @param pair   The departed link's pair — what a stored link is compared to.
-     * @param routed Incremented once per evicted edge that was ROUTED through @p link —
-     *        stored a return route to deliver over it, not only its name — which
-     *        is the count of link holds the eviction gives back (#1816).
+     * A permanent edge stays (rule 4) and delivers over the link's next connection, unless
+     * @p removed: the link itself is gone from this node, so nothing brings it back.
+     *
+     * Unlike @ref clear_edge, a matched slot is RECLAIMED, not just flagged: the stored
+     * SUBSCRIBER view, the return-route refcount pin, the target key, and the whole
+     * `subscriber_remote_t` block are released in place (the slot shell stays — §D.2 index
+     * stability — and @ref add_edge reuses it). An in-flight delivery is unaffected: its
+     * @ref edge_view_t snapshot HOLDS the whole `subscriber_remote_t` by refcount (ADR-0041 §2,
+     * #1448), so releasing the slot's pin here never dangles a dispatch — the record it reads
+     * outlives this eviction by construction.
+     * @param pair    The departed link's pair — what a stored link is compared to. One that is
+     *        not valid matches nothing.
+     * @param removed Whether the link was removed rather than disconnected.
+     * @param kept    Incremented once per permanent edge that stays.
      * @param suspended Incremented once per evicted edge that was suspended (#1533), which the
      *        RFC-0005 bookkeeping never counted.
-     * @return The number of edges evicted (the caller unwinds this many, less
-     *         @p suspended, from the RFC-0005 listener bookkeeping).
+     * @return The number of edges evicted, which is also the count of link holds the eviction
+     *         gives back (#1816); the caller unwinds this many, less @p suspended, from the
+     *         RFC-0005 listener bookkeeping.
      */
-    std::size_t evict_link_edges(std::string_view link, link_pair_t pair, std::size_t& routed,
+    std::size_t evict_link_edges(link_pair_t pair, bool removed, std::size_t& kept,
                                  std::size_t& suspended) {
-        // The EMPTY key matches NOTHING (#1056). Every local door leaves both spellings empty,
-        // so without this an empty parameter compared EQUAL to a local edge's admitting link
-        // and reclaimed it — reachable for any local edge that carries a cold half. A
-        // non-empty key is unaffected: an empty
-        // `admitted_over` can never equal it, so this only ever short-circuits the no-op case.
-        if (link.empty()) return 0;
         edge_block_t* b = nullptr;
         std::size_t n = 0;
         {
@@ -2546,13 +2561,11 @@ class vertex_t {
             edge_pub_t* const p = b->pub.load(std::memory_order_relaxed);
             for (pub_edge_t& e : b->published()) {
                 if (e.cleared || e.remote == nullptr) continue;
-                // The link this edge was ADMITTED over — see the declaration comment: the
-                // stored link's pair (#1941), or the caller of a field-write that named none
-                // (#943).
-                if (e.remote->link.valid() ? !e.remote->link.belongs_to(pair)
-                                           : e.remote->caller() != link)
+                if (!e.remote->link.belongs_to(pair)) continue;
+                if (e.remote->permanent && !removed) {
+                    ++kept;
                     continue;
-                routed += static_cast<std::size_t>(!e.remote->return_route.empty());
+                }
                 suspended += static_cast<std::size_t>(!e.active.load(std::memory_order_relaxed));
                 e.cleared = true;
                 p->views()[&e - p->entries()] = {};  // frees the retained view in place
@@ -2577,8 +2590,8 @@ class vertex_t {
      * let any link speak for another's edges — both keys are required, and the route compare
      * is BYTE-equal on the stored PATH TLV (the same bytes `deliver_remote` emits as the
      * delivery `dst`, which are the bytes the refusing hop echoes back — see
-     * `reject_bus_name_hop`'s swap). Only `subscribe_wire`-door edges qualify: a field-write
-     * edge stores no route, and `route` never compares equal to its empty view. A @p link
+     * `reject_bus_name_hop`'s swap). Only routed edges qualify: an edge into this node
+     * stores no route, and `route` never compares equal to its empty view. A @p link
      * that is not valid, or an EMPTY @p route, matches nothing, as in @ref evict_link_edges
      * (#1056).
      *
@@ -2598,7 +2611,7 @@ class vertex_t {
      */
     std::size_t evict_route_edges(link_pair_t link, std::span<const std::byte> route,
                                   bool bound_echo, std::size_t& suspended) {
-        if (!link.valid() || route.empty()) return 0;
+        if (route.empty()) return 0;
         edge_block_t* b = nullptr;
         std::size_t n = 0;
         {
@@ -2608,12 +2621,10 @@ class vertex_t {
             edge_pub_t* const p = b->pub.load(std::memory_order_relaxed);
             for (pub_edge_t& e : b->published()) {
                 if (e.cleared || e.remote == nullptr) continue;
-                // The stored link, not the caller fallback. A route implies a link
-                // (`subscribe_wire` refuses either empty), but a link does not imply a route:
-                // a field-write edge stores its arrival link with none (#2135). Such an edge
-                // never matches below — its empty route is never byte-equal to a refused
-                // one, and the bound arm needs a stored reverse route.
-                if (!e.remote->link.belongs_to(link)) continue;
+                // `belongs_to` is false for a pair that names no link (#1056). A permanent edge is
+                // ended by no refusal: the hop that answered may only have lost its own next
+                // connection (RFC-0021 Amendment 3 rule 4).
+                if (e.remote->permanent || !e.remote->link.belongs_to(link)) continue;
                 bool hit = false;
                 if (!bound_echo) {
                     const std::span<const std::byte> stored = e.remote->return_route.bytes();
@@ -3973,41 +3984,35 @@ class vertex_t {
     }
 
     /**
-     * @brief The slot of a live entry that @p s duplicates, with @p match filled, or
-     *        @ref kNoSlot (RFC-0030 §9.7 rule 2).
+     * @brief The slot of the live entry that has the target of @p s, with @p match filled, or
+     *        @ref kNoSlot (RFC-0021 Amendment 3 rule 7).
      *
-     * Only an append that a link or a caller admitted (one with a cold half) can duplicate: an
-     * owner's local doors hand back their own handles and are never merged. The same subscription
-     * is then the same party and the same record: no callback on the live entry, a cold half
-     * that names the same link, the same caller and the same return route bytes, and a
-     * SUBSCRIBER record that @p same judges to name the same target and policy. The target is
-     * compared by spelling, not by key record (each admission makes its own): the key bytes
-     * first, which turns another target away before the record is parsed. Two sessions, or a
-     * session and the owner, that append the same record therefore hold an edge each. A
-     * suspended entry is live and matches; a cleared one does not. Nothing is looked up
-     * without a table or @p same; @p match is written only on a match. Out of line and cold: only
-     * an append that carries a record runs it, and it walks every entry.
+     * The RESOLVED target is compared, whoever wrote either record: the key of a vertex on this
+     * node, or the link address and the route below it. On a listener whose peers have no names
+     * the route does not tell them apart, so there the caller is compared as well. An in-process
+     * callback has no target and matches nothing; a suspended entry is live and matches; a
+     * cleared one does not. `same` is set only when @p same judges the options equal and the
+     * entry was made in the connection @p s was: an entry of a connection that has gone waits for
+     * its eviction, and the append takes its slot instead of being answered with it. Nothing is
+     * looked up without a table or @p same. Out of line and cold: it walks every entry.
      */
     [[nodiscard, gnu::noinline, gnu::cold]] static std::size_t live_duplicate(
         const edge_block_t* b, const subscriber_t& s, same_subscription_fn_t same,
         edge_match_t* match) noexcept {
-        const subscriber_remote_t* const ours = s.remote.get();
-        if (b == nullptr || same == nullptr || s.source_view.empty() || ours == nullptr)
-            return kNoSlot;
+        if (b == nullptr || same == nullptr || s.callback != nullptr) return kNoSlot;
         const std::span<const pub_edge_t> live = b->published();
-        const view::view_t* const views = b->published_views();
-        for (std::size_t i = 0; i < live.size(); ++i) {
-            const pub_edge_t& e = live[i];
-            const subscriber_remote_t* const theirs = e.remote.get();
-            if (e.cleared || e.callback != nullptr || theirs == nullptr ||
-                ours->link != theirs->link || ours->caller() != theirs->caller() ||
-                !std::ranges::equal(ours->return_route.bytes(), theirs->return_route.bytes()) ||
-                !std::ranges::equal(*e.target_key, *s.target_key) || !same(views[i], s.source_view))
-                continue;
-            *match = {.found = true, .generation = e.generation};
-            return e.slot;
-        }
-        return kNoSlot;
+        const auto at = std::ranges::find_if(live, [&s](const pub_edge_t& e) {
+            if (s.target_key)
+                return !e.cleared && e.target_key &&
+                       std::ranges::equal(*e.target_key, *s.target_key);
+            return !e.cleared && e.remote != nullptr && s.remote->same_target(*e.remote.get());
+        });
+        if (at == live.end()) return kNoSlot;
+        match->found = true;
+        match->generation = at->generation;
+        match->same = (s.target_key || at->remote->link.belongs_to(s.remote->link)) &&
+                      same(b->published_views()[at - live.begin()], s.source_view);
+        return at->slot;
     }
 
     /**
