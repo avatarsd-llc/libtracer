@@ -164,7 +164,39 @@ class MapTest(unittest.TestCase):
     def test_a_placed_function_counts_its_literals(self):
         errors, report = cif.check_map({"delivery": [("graph", FAN_OUT)]}, cif.map_placements(MAP))
         self.assertEqual(errors, [])
-        self.assertEqual(report, [f"delivery: {0x13C + 8} bytes of IRAM, 1 of 1 functions"])
+        self.assertEqual(report, [f"delivery: {0x13C + 8} bytes of IRAM, 1 of 1 functions",
+                                  f"     {0x13C + 8} graph:{FAN_OUT}"])
+
+    def test_functions_are_listed_largest_first(self):
+        placed = {("graph", FAN_OUT): (".iram0.text", 10), ("graph", WRITE): (".iram0.text", 20)}
+        _, report = cif.check_map({"g": list(placed)}, placed)
+        self.assertEqual(report[1:], [f"      20 graph:{WRITE}", f"      10 graph:{FAN_OUT}"])
+
+    def test_a_clone_left_in_flash_fails_until_an_entry_names_it(self):
+        for suffix in (".part.0", ".constprop.0", ".isra.0.part.1"):
+            with self.subTest(suffix=suffix):
+                clone = ("graph", FAN_OUT + suffix)
+                row = (f" .text.{clone[1]}\n                0x42000300       0x90 "
+                       "esp-idf/libtracer/libtracer.a(graph.cpp.obj)\n")
+                placed = cif.map_placements(MAP + row)
+                errors, _ = cif.check_map({"g": [("graph", FAN_OUT)]}, placed)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"{clone[1]}: a clone of {FAN_OUT}, linked into .flash.text",
+                              errors[0])
+                placed[clone] = (".iram0.text", 0x90)
+                entries = [("graph", FAN_OUT), clone]
+                self.assertEqual(cif.check_map({"g": entries}, placed)[0], [])
+
+    def test_a_clone_of_a_function_the_link_dropped_still_counts(self):
+        placed = {("graph", FAN_OUT + ".constprop.0"): (".flash.text", 8),
+                  ("graph", WRITE): (".iram0.text", 8)}
+        errors, _ = cif.check_map({"g": [("graph", FAN_OUT), ("graph", WRITE)]}, placed)
+        self.assertEqual(len(errors), 1)
+
+    def test_another_objects_or_a_longer_name_is_not_a_clone(self):
+        placed = {("graph", FAN_OUT): (".iram0.text", 8), ("other", FAN_OUT + ".part.0"):
+                  (".flash.text", 8), ("graph", FAN_OUT + "x"): (".flash.text", 8)}
+        self.assertEqual(cif.check_map({"g": [("graph", FAN_OUT)]}, placed)[0], [])
 
     def test_a_function_left_in_flash_fails(self):
         errors, _ = cif.check_map({"delivery": [("graph", FAN_OUT), ("graph", WRITE)]},
