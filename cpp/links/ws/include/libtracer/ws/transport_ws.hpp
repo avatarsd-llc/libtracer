@@ -360,6 +360,21 @@ struct ws_client_config_t {
      *        the RESPONSE header block the dialled server may make this node accumulate.
      */
     std::size_t max_handshake = 0;
+    /**
+     * @brief The server's name, sent in the request's `Host` header with the port behind it
+     *        (#2296). Empty: the address dialled. The link resolves no name; the address it
+     *        dials is always the constructor's. Read during construction only.
+     */
+    std::string_view server_name{};
+    /** @brief The path the opening handshake requests, with its query if it has one (#2296).
+     *         Empty: `/`. Read during construction only. */
+    std::string_view path{};
+
+    /** @brief Whether @ref server_name and @ref path can go into a request line and header:
+     *         printable ASCII with no space, the path starting with `/` and holding no
+     *         `#`. A client built with a config that fails this has not dialled (`ok()`
+     *         false). */
+    [[nodiscard]] bool request_ok() const noexcept;
 };
 
 /**
