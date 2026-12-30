@@ -101,8 +101,9 @@ struct handlers_t {                                       // seven hooks, 112 B 
 };                            // keep a value past on_write/on_admit: value_ref_t::keep(value)
 
 using subscriber_fn_t = void (*)(void* ctx, const value_t& value);
-class  subscription_t { /* opaque: producer vertex + :subscribers[] slot index; graph_t is the
-                           sole friend. Public: default-construct, copy, operator==. */ };
+struct subscriber_entry_t { std::uint32_t slot, generation; };  // one :subscribers[] entry
+class  subscription_t { /* opaque: producer vertex + its subscriber_entry_t; graph_t is the
+                           sole friend. Public: default-construct, copy, operator==, entry(). */ };
 
 template <class Fn> struct graph_hook_t { Fn fn; void* ctx; };  // one graph-wide seam
 struct graph_hooks_t {        // the graph-wide seams as ONE aggregate (RFC-0028 D9)
@@ -201,8 +202,8 @@ class graph_t {
     result_t<value_ref_t> await(const path_t&, std::uint64_t now, std::uint64_t deadline);
 
     // subscriptions
-    result_t<void>           subscribe(const path_t& src, const path_t& target,
-                                       delivery_policy_t policy = {});
+    result_t<subscriber_entry_t> subscribe(const path_t& src, const path_t& target,
+                                           delivery_policy_t policy = {});
     result_t<subscription_t> subscribe(const path_t& src, subscriber_fn_t fn, void* ctx,
                                        delivery_policy_t policy = {});
     template <typename F>
@@ -224,6 +225,14 @@ exceed the small-buffer size
 ([ADR-0047 — build-time closed module sets, compile-time seams](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md)).
 The templated overload binds `callback` **by address**, so it takes an lvalue only — a
 temporary lambda does not compile.
+
+Every admitted edge, an owner's local one included, carries a generation beside its slot
+([#3429](https://github.com/avatarsd-llc/libtracer/issues/3429)): the target form answers
+the entry, and `subscription_t::entry()` reads it off a handle. A handle names that entry alone,
+so once it is unsubscribed a later subscribe may reuse the slot, and a second or stale
+`unsubscribe`, `set_suspended` or `is_suspended` through the old handle answers `NOT_FOUND`
+and leaves the new edge installed. A `:subscribers[N]` clear or replace that carries the
+generation lands only on that entry.
 
 ```{admonition} `ctx` lives until the reclamation policy's grace point — and the library tells you when
 :class: important
