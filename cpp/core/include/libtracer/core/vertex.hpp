@@ -1145,7 +1145,13 @@ class vertex_t {
      *        check's recheck (`graph_t::acl_allows`) and the slot deref (#1939), each of
      *        which follows this relaxed load with an acquire fence. */
     [[nodiscard]] bool registered() const noexcept {
-        return registered_.load(std::memory_order_relaxed);
+        return registered_.load(std::memory_order_relaxed) != kPlaceholder;
+    }
+
+    /** @brief True while a registration below this vertex is refused (`seal`). Read under
+     *         the graph's map lock. */
+    [[nodiscard]] bool sealed() const noexcept {
+        return registered_.load(std::memory_order_relaxed) == kSealed;
     }
 
     /**
@@ -1193,7 +1199,7 @@ class vertex_t {
      * a lock a retire also takes), and a retire unregisters and bumps before it clears anything.
      */
     [[nodiscard]] bool same_registration(std::uint32_t gen) const noexcept {
-        return registered_.load(std::memory_order_relaxed) &&
+        return registered_.load(std::memory_order_relaxed) != kPlaceholder &&
                retire_gen_.load(std::memory_order_relaxed) == gen;
     }
 
@@ -1215,7 +1221,7 @@ class vertex_t {
     [[nodiscard]] bool fill(role_t role, const handlers_t& handlers, tr::mem::block_source_t& src) {
         if (!adopt_identity(handlers, src)) return false;
         role_.store(role, std::memory_order_relaxed);  // atomic since #1477 — see @ref role
-        registered_.store(true, std::memory_order_release);
+        registered_.store(kRegistered, std::memory_order_release);
         // Maintain the parent's lock-free fork bit (#652). Setting is unconditional and
         // idempotent; the root has no parent, and nothing asks about the root's parent.
         if (parent_ != nullptr) parent_->set_flag(flag_t::REGISTERED_CHILD, true);
@@ -1229,14 +1235,31 @@ class vertex_t {
      *         and runs BEFORE it: a release store, so an access check that read the cleared
      *         ACEs sees the flag down (`graph_t::acl_allows`). */
     void mark_unregistered() noexcept {
-        if (!registered_.load(std::memory_order_relaxed)) return;  // placeholders too
-        registered_.store(false, std::memory_order_release);
+        if (registered_.load(std::memory_order_relaxed) == kPlaceholder)
+            return;                                                  // placeholders too
+        registered_.store(kPlaceholder, std::memory_order_release);  // a seal goes with it
         // Clearing needs to know whether any SIBLING is still registered, so it recomputes
         // rather than decrementing. That is a walk of the parent's children — but only at
         // retirement, under the unique map lock the caller already holds, and only for a
         // vertex that was actually registered. A counter would avoid the walk and cost four
         // bytes of `vertex_t`, which the size gate does not have to spare.
         if (parent_ != nullptr) parent_->refresh_registered_child();
+    }
+
+    /** @brief With @p on, refuse every registration below this just-filled vertex until
+     *         `unseal` or its retirement; without, leave it registered. Map-lock state,
+     *         written under the unique map lock. */
+    void seal(bool on) noexcept {
+        // Release, as `fill`'s own store: a lock-free reader that sees this value and fences
+        // (`graph_t::registered_vertex_at`) is ordered after the registration it completes.
+        registered_.store(static_cast<std::uint8_t>(kRegistered + std::uint8_t{on}),
+                          std::memory_order_release);
+    }
+
+    /** @brief Lift `seal`; a vertex retired meanwhile stays a placeholder. */
+    void unseal() noexcept {
+        std::uint8_t sealed = kSealed;
+        (void)registered_.compare_exchange_strong(sealed, kRegistered, std::memory_order_relaxed);
     }
 
     /**
@@ -4261,7 +4284,12 @@ class vertex_t {
     // false => placeholder intermediate (invisible to find). Written under the unique map lock,
     // read with NONE by the access check's recheck and the lock-free slot deref (#1939), hence
     // atomic; one byte either way.
-    std::atomic<bool> registered_{false};
+    // kPlaceholder, kRegistered, or kSealed (registered, refusing registrations below it,
+    // `graph_t::register_vertex_key`'s rollback room): one byte either way.
+    static constexpr std::uint8_t kPlaceholder = 0;
+    static constexpr std::uint8_t kRegistered = 1;
+    static constexpr std::uint8_t kSealed = kRegistered + 1;  // `seal`'s arithmetic
+    std::atomic<std::uint8_t> registered_{kPlaceholder};
     /**
      * @brief Bumped every time this vertex is re-virginized by retirement (ADR-0062).
      *

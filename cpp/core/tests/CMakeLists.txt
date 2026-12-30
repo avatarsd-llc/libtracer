@@ -475,6 +475,15 @@ if(LIBTRACER_NET_PLANE)
 endif()
 
 if(LIBTRACER_NET_PLANE)
+    # #3486 — a router's unset planes take its graph's net plane: over an injected root,
+    # `fwd_router_t r(g)` draws every router allocation from that root.
+    add_executable(router_planes_default_test router_planes_default_test.cpp)
+    target_link_libraries(router_planes_default_test PRIVATE libtracer)
+    libtracer_test_warnings(router_planes_default_test)
+    add_test(NAME router_planes_default COMMAND router_planes_default_test)
+endif()
+
+if(LIBTRACER_NET_PLANE)
     # `make_connection` under the same REFUSING allocator (#930): a connection whose link cannot
     # be wired into the router is rolled back rather than published as a live-looking dead
     # connection. Its own binary for the same whole-program reason as mount_add_oom_test.

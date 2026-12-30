@@ -167,17 +167,19 @@ struct router_stats_t {
  * @brief The router's allocation planes as ONE aggregate (RFC-0028 §8.2, slice 10) — what
  *        `fwd_router_t`'s constructor takes in place of six positional, defaulted seams.
  *
- * Every member defaults to the process net sub-pool (`mem::net_source()` /
- * `mem::net_backend()`, #1777), so
- * `router_planes_t{}` is the unbounded host router and a bounded node names only the planes
- * it points at its own slab:
+ * Every member defaults to null, meaning the bound graph's net plane: @ref
+ * graph::graph_t::net_source for a source plane, @ref graph::graph_t::net_backend for a byte
+ * backend (#3486). On a default graph that is the process net sub-pool (#1777), so
+ * `router_planes_t{}` is the unbounded host router; on a graph built over an injected root it is
+ * that root, so the root alone bounds the node and no plane needs naming:
  *
  * @code
- * tr::mem::pool_source_t links{...};  // before the graph: a subscription's segment lives in it
- * tr::graph::graph_t graph{...};
- * tr::net::fwd_router_t router{graph, {.link_src = &links, .rx = &rx_pool,
- *                                      .flat = &flat_pool, .egress = &flat_pool}};
+ * tr::graph::graph_t graph{root};      // root: a synchronized pool over the node's one slab
+ * tr::net::fwd_router_t router{graph}; // every plane draws from root
  * @endcode
+ *
+ * A node names a plane only to split it from the root, e.g. a separate @p rx pool sized
+ * against decode scratch.
  *
  * Every plane must outlive the router, and every injected one must be thread-safe (several
  * transport receive threads reach them concurrently). Since slice 10 a `mem_backend_t` IS a
@@ -190,7 +192,8 @@ struct router_planes_t {
      * receive context, the bus token caches, the bound-path scratch and each deferred AWAIT's
      * waiter (#2902) — the library holds no buffer of its own. A bounded node injects a @ref
      * mem::pool_source_t over its static slab (one slab, whole stack — ADR-0039 §2); the default
-     * is the process net sub-pool (`mem::net_source()`; the static arena on an MCU build). Must
+     * (null) is the bound graph's net source (@ref graph::graph_t::net_source), which is its
+     * injected root, else the process net sub-pool (the static arena on an MCU build). Must
      * outlive the router, and must be thread-safe: several transport receive threads draw from
      * it, and a writer's thread releases a deferred AWAIT's waiter to it (and draws that reply's
      * scatter table from it) when the write answers the AWAIT. A remote subscription's retained
@@ -209,7 +212,7 @@ struct router_planes_t {
      * variant is declined too. Split from @p rx deliberately (ADR-0079's per-plane default): @p rx
      * is per-frame decode scratch, while link state is LONG-LIVED.
      */
-    mem::block_source_t* link_src = &mem::net_source();
+    mem::block_source_t* link_src = nullptr;
 
     /**
      * @brief The nothrow source the TERMINUS ARENA draws from (#588). Split from @p link_src
@@ -218,10 +221,10 @@ struct router_planes_t {
      * only failure mode is `abort()`. Drawing the arena from a @ref mem::block_source_t instead
      * makes an over-large frame a `TLV_NESTING_TOO_DEEP` refusal, counted as `arena_dropped` and
      * answered with an addressed `STATUS{BACKPRESSURE}` that draws from no source at all (#1612).
-     * A bounded node points
-     * this at the same slab as @p link_src. Must outlive the router.
+     * The default (null) is the bound graph's @ref graph::graph_t::net_source, as for
+     * @p link_src. Must outlive the router.
      */
-    mem::block_source_t* rx = &mem::net_source();
+    mem::block_source_t* rx = nullptr;
 
     /**
      * @brief The byte backend EVERY rope flatten on the router's forward AND terminus paths draws
@@ -261,9 +264,11 @@ struct router_planes_t {
      * before injection: `mem::synchronized_pool_t<>` guards it with the build's one reader
      * guard — the host `mutex_guard_t`, or `tr::mem::critical_pool_t`'s interrupt-masked
      * `critical_guard_t` on an MCU. A bounded node points this at the same slab as @p link_src /
-     * @p rx only through such a composition. Must outlive the router.
+     * @p rx only through such a composition. The default (null) is the bound graph's net
+     * backend (@ref graph::graph_t::net_backend), which is a backend over its injected root,
+     * else the process net sub-pool's. Must outlive the router.
      */
-    mem::mem_backend_t* flat = &mem::net_backend();
+    mem::mem_backend_t* flat = nullptr;
 
     /**
      * @brief The byte backend the terminus REPLY's egress-construction segments draw from (#795,
@@ -278,13 +283,13 @@ struct router_planes_t {
      * reply head is egress construction sized against ROUTE bytes, so widening @p flat's contract
      * would silently re-scope a slab deployments already set for flattens (a node could begin
      * refusing replies it used to send). Passed straight to the @ref graph::op_resolver_t.
-     * The default is the net sub-pool; only a bounded node that points it at its slab gets the
-     * bound. A refusal degrades
+     * The default (null) is the bound graph's @ref graph::graph_t::net_backend, as for @p flat.
+     * A refusal degrades
      * through the same empty-rope → `or_backpressure` → addressed `STATUS{BACKPRESSURE}` path OOM
      * already takes — answered by value, never an abort. MUST be thread-safe on the same terms as
      * @p flat. Must outlive the router.
      */
-    mem::mem_backend_t* egress = &mem::net_backend();
+    mem::mem_backend_t* egress = nullptr;
 
     /**
      * @brief The backend for what a REMOTE SUBSCRIBE keeps for the LIFE OF THE SUBSCRIPTION — the
@@ -350,25 +355,18 @@ class fwd_router_t {
      * reference already requires.
      *
      * @param graph The node's local graph.
-     * @param planes The router's allocation planes (@ref router_planes_t); every member
-     *               defaults to the process net sub-pool. Each must outlive the router.
+     * @param planes The router's allocation planes (@ref router_planes_t); every member left
+     *               null takes @p graph's net plane (#3486). Each must outlive the router.
      */
     explicit fwd_router_t(graph::graph_t& graph, const router_planes_t& planes = {})
-        : graph_(graph),
-          // The terminus tier draws flatten from the SAME seam (#766), reply egress from
-          // `egress` (#795), and subscription-scoped retention from `retained` (#1610), else
-          // from the long-lived link plane (#2875).
-          resolver_(graph, planes.flat, planes.egress,
-                    planes.retained != nullptr ? planes.retained : &link_backend_),
-          link_src_(planes.link_src),
-          rx_(planes.rx),
-          flat_(planes.flat),
-          egress_(planes.egress),
-          // The NAME->link demux table's chunks are long-lived control state whose high-water
-          // mark is the count of DISTINCT link names ever registered, so they take the LINK
-          // store rather than the per-frame `rx` one (#873 phase 1).
-          registry_(planes.link_src != nullptr ? *planes.link_src : mem::net_source()),
-          link_backend_(planes.link_src != nullptr ? *planes.link_src : mem::net_source()) {
+        : fwd_router_t(
+              graph,
+              {.link_src = planes.link_src != nullptr ? planes.link_src : &graph.net_source(),
+               .rx = planes.rx != nullptr ? planes.rx : &graph.net_source(),
+               .flat = planes.flat != nullptr ? planes.flat : &graph.net_backend(),
+               .egress = planes.egress != nullptr ? planes.egress : &graph.net_backend(),
+               .retained = planes.retained},
+              bound_planes_t{}) {
         // The captureless {fn, ctx} pair the ADR-0047 doctrine prescribes (#1049) — the same
         // shape as `on_reverse_ref` below. The graph publishes it through a `sink_slot_t`,
         // so `this` must outlive every write that can still reach the producer fan-out;
@@ -1049,6 +1047,31 @@ class fwd_router_t {
     // Test-only: hop_mint, session_tenant (#2413, the tenancy word in the bus token cache),
     // on_frame_rope.
     friend struct fwd_router_test_door_t;
+
+    /** @brief Tags the constructor whose @p planes are already resolved: none null but
+     *         `retained`. */
+    struct bound_planes_t {};
+
+    /**
+     * @brief Bind the members to resolved @p planes; the public constructor resolves them and
+     *        installs the seams.
+     */
+    fwd_router_t(graph::graph_t& graph, const router_planes_t& planes, bound_planes_t /*tag*/)
+        : graph_(graph),
+          // The terminus tier draws flatten from the SAME seam (#766), reply egress from
+          // `egress` (#795), and subscription-scoped retention from `retained` (#1610), else
+          // from the long-lived link plane (#2875).
+          resolver_(graph, planes.flat, planes.egress,
+                    planes.retained != nullptr ? planes.retained : &link_backend_),
+          link_src_(planes.link_src),
+          rx_(planes.rx),
+          flat_(planes.flat),
+          egress_(planes.egress),
+          // The NAME->link demux table's chunks are long-lived control state whose high-water
+          // mark is the count of DISTINCT link names ever registered, so they take the LINK
+          // store rather than the per-frame `rx` one (#873 phase 1).
+          registry_(*planes.link_src),
+          link_backend_(*planes.link_src) {}
 
     /**
      * @brief Brackets one inbound frame, or one origination, on this thread.
