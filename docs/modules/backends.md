@@ -244,6 +244,11 @@ draws from that source alone. A build that binds `kSlabPool = false` (the MCU de
 :members:
 ```
 
+```{doxygenclass} tr::mem::split_pool_t
+:project: libtracer
+:members:
+```
+
 ```{doxygenclass} tr::mem::arena_t
 :members:
 ```
@@ -297,6 +302,22 @@ draws from that source alone. A build that binds `kSlabPool = false` (the MCU de
 ```
 
 ```{doxygenfunction} tr::mem::io_source
+:project: libtracer
+```
+
+```{doxygenvariable} tr::mem::kLinkIoClasses
+:project: libtracer
+```
+
+```{doxygenfunction} tr::mem::link_io_split
+:project: libtracer
+```
+
+```{doxygenvariable} tr::mem::kLinkIoCounts
+:project: libtracer
+```
+
+```{doxygenvariable} tr::mem::kLinkIoBlockBytes
 :project: libtracer
 ```
 
