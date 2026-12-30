@@ -40,6 +40,15 @@ struct stm32_config_t : default_config_t {
     static constexpr std::size_t kInlineFanout = 2;   /**< @brief Stack per publish, as on ESP. */
     static constexpr std::size_t kEdgePinSlots = 8;   /**< @brief Tasks that publish at once. */
     static constexpr std::size_t kQsbrParticipants = kEdgePinSlots; /**< @brief One per task. */
+    // The sizes ESP-IDF's component binds on its one-core chips: core's own are a host's.
+    static constexpr std::size_t kVertexLockStripes = 4; /**< @brief Shared by every vertex. */
+    static constexpr std::size_t kParkStripes = 4;       /**< @brief Where a drain sleeps. */
+    static constexpr std::size_t kParkEntries = 64;      /**< @brief Retirements held at once. */
+    /** @brief The longest message a CAN link takes, about 600 classic frames. What it admits is
+     *         drawn from the link's own receive source; a link's config may state its own. */
+    static constexpr std::size_t kCanMaxMessageBytes = 4096;
+    /** @brief Two of them in reassembly at once, with their presence bits. */
+    static constexpr std::size_t kCanRxInflightBytes = 2 * (kCanMaxMessageBytes + 1024);
     static constexpr bool kListedWaitSources = true; /**< @brief What wait_lwip.cpp links with. */
     static constexpr bool kSlabPool = false;         /**< @brief A static arena, not the heap. */
     static constexpr bool kCxxExceptions = false;    /**< @brief CubeMX builds without them. */

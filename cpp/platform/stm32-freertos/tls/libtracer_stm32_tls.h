@@ -16,9 +16,9 @@
  * The linker script defines `__tls_base`, `__tls_size`, `__tls_align`, `__tdata_source`,
  * `__tdata_size` and `__arm32_tls_tcb_offset`, the names picolibc uses.
  *
- * A task that ends does not run the destructors of its `thread_local` objects: the compiler's
- * runtime for this target registers them for program exit. Keep a task that calls libtracer
- * running, rather than starting one per job.
+ * A task's `thread_local` destructors run when the kernel deletes the task, which is how a task
+ * that ended gives its places in libtracer's per-thread tables back (`src/tls.cpp`). They run with
+ * the scheduler suspended, so one must not block.
  */
 #ifndef LIBTRACER_STM32_TLS_H
 #define LIBTRACER_STM32_TLS_H
@@ -47,6 +47,9 @@ extern void* volatile libtracer_stm32_tls_storage;
 /* Linker-script symbols: the value is the address. */
 extern char __tdata_source[], __tdata_size[], __tls_size[], __tls_align[];
 
+/** @brief Run the ended task's `thread_local` destructors and free its newlib state. */
+extern void libtracer_stm32_tls_deinit(libtracer_stm32_tls_t* tls);
+
 /** @brief Carve @p tls's storage off the stack that ends at @p top; returns the new top. */
 static inline void* libtracer_stm32_tls_init(libtracer_stm32_tls_t* tls, void* top) {
     const uintptr_t align = (uintptr_t)__tls_align < 8U ? 8U : (uintptr_t)__tls_align;
@@ -73,6 +76,6 @@ static inline void* libtracer_stm32_tls_init(libtracer_stm32_tls_t* tls, void* t
         libtracer_stm32_tls_storage = (tls).storage; \
         _impure_ptr = &(tls).reent;                  \
     } while (0)
-#define configDEINIT_TLS_BLOCK(tls) _reclaim_reent(&(tls).reent)
+#define configDEINIT_TLS_BLOCK(tls) libtracer_stm32_tls_deinit(&(tls))
 
 #endif /* LIBTRACER_STM32_TLS_H */

@@ -23,8 +23,10 @@
  * @endcode
  *
  * On bxCAN they are `HAL_CAN_RxFifo0MsgPendingCallback` and the three
- * `HAL_CAN_TxMailbox*CompleteCallback`. The interrupt's priority must be one FreeRTOS calls are
- * allowed from (`configMAX_SYSCALL_INTERRUPT_PRIORITY`).
+ * `HAL_CAN_TxMailbox*CompleteCallback`, and `Init.TransmitFifoPriority` is `ENABLE`, so frames
+ * leave in the order written and not by identifier. The interrupt's priority must be one FreeRTOS
+ * calls are allowed from
+ * (`configMAX_SYSCALL_INTERRUPT_PRIORITY`).
  */
 #pragma once
 
@@ -34,9 +36,8 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
-#include "freertos/semphr.h"
 #include "libtracer/can/transport_can.hpp"
-#include "libtracer/core/sync.hpp"
+#include "libtracer/platform/critical_guard.hpp"
 #include "libtracer/platform/sync.hpp"
 #include "libtracer/stm32_can/hal_can.hpp"
 
@@ -45,22 +46,23 @@ namespace tr::net {
 /** @brief Static configuration of a @ref stm32_can_link_t. */
 struct stm32_can_link_config_t {
     std::uint32_t rx_queue_depth = 16; /**< @brief Interrupt to dispatch queue depth, frames. */
-    std::uint32_t tx_timeout_ms = 20;  /**< @brief How long a write waits for the controller to
-                                            finish a frame before it drops its own, counted. */
+    std::uint32_t tx_queue_depth = 16; /**< @brief Frames that wait for a full controller. */
     std::size_t stack_size = 0;        /**< @brief The dispatch task's stack in bytes, 0 for the
                                             static thread's default. */
-    link_memory_t memory{}; /**< @brief `state` holds the receive queue, `stack` the dispatch
-                                 task; both must outlive the link. `rx` and `io` are unused. */
+    link_memory_t memory{};            /**< @brief `state` holds both queues, `stack` the dispatch
+                                            task; both must outlive the link. `rx` and `io` are unused. */
 };
 
 /**
  * @brief The STM32 `can_link_t`: 29-bit data frames, CAN-FD where the controller has it.
  *
  * A write copies its frame into the controller, so nothing of the caller's outlives the call.
- * When the controller is full the writer waits for a transmit to complete; one that waits
- * `tx_timeout_ms` without any completing drops its frame and counts it (@ref tx_dropped). The
- * wait holds no lock. An inbound frame is copied to a queue in the interrupt and delivered on the
- * link's own dispatch task, so no user code runs in the interrupt.
+ * It never waits: a frame that finds the controller full goes to the link's transmit queue, which
+ * the transmit-complete interrupt empties, and one that finds the queue full too is dropped and
+ * counted (@ref tx_dropped). So a message must fit `tx_queue_depth` and the controller's own
+ * transmit buffers together: three on a bxCAN, and on an FDCAN what the application gave its FIFO.
+ * An inbound frame is copied to a queue in the interrupt and delivered on the link's own dispatch
+ * task, so no user code runs in the interrupt.
  *
  * **Not on a build bound to `reclaim_strict_t`** (#3384): the link delivers on a second task,
  * which that policy rules out, so it is refused there and @ref ok is false.
@@ -68,21 +70,23 @@ struct stm32_can_link_config_t {
 class stm32_can_link_t final : public can_link_t {
    public:
     /**
-     * @brief Draw the queue and start @p controller , initialised by the application.
+     * @brief Draw both queues and start @p controller , initialised by the application.
      * @param controller The HAL handle; it must outlive the link.
-     * @param config     Depths, the backpressure window and the link's memory.
+     * @param config     The queues' depths, the task's stack and the link's memory.
      */
     explicit stm32_can_link_t(hal_can::handle_t& controller,
                               const stm32_can_link_config_t& config = {});
 
-    /** @brief Stop the controller, wait out any writer and the dispatch task. No interrupt of
-     *         this controller may call @ref rx_isr or @ref tx_isr afterwards. */
+    /** @brief Stop the controller and join the dispatch task. A frame still queued is
+     *         abandoned. No interrupt of this controller may call @ref rx_isr or @ref tx_isr
+     *         afterwards. */
     ~stm32_can_link_t();
 
     stm32_can_link_t(const stm32_can_link_t&) = delete;
     stm32_can_link_t& operator=(const stm32_can_link_t&) = delete;
 
-    /** @brief Write one frame; drops an FD frame on a classic controller. See the class. */
+    /** @brief Write one frame, or drop it: an FD frame on a classic controller, and, counted, one
+     *         that finds the controller and the transmit queue full, or the link closing. */
     void write_raw(const can_frame_data_t& frame) override;
 
     /** @brief Register the inbound-frame sink, before @ref start. */
@@ -93,18 +97,18 @@ class stm32_can_link_t final : public can_link_t {
      *         through before this. */
     void start() override;
 
-    /** @brief True when the queue was drawn and the controller started. */
+    /** @brief True when the queues were drawn and the controller started. */
     [[nodiscard]] bool ok() const noexcept { return ok_; }
 
     /** @brief True once @ref start has started the dispatch task. */
     [[nodiscard]] bool receiving() const noexcept { return thread_.joinable(); }
 
-    /** @brief Frames a full or stopped controller did not take. */
+    /** @brief Frames neither the controller nor the transmit queue had room for. */
     [[nodiscard]] std::uint32_t tx_dropped() const noexcept {
         return tx_dropped_.load(std::memory_order_relaxed);
     }
 
-    /** @brief Inbound frames dropped because the queue was full. */
+    /** @brief Inbound frames dropped because the receive queue was full. */
     [[nodiscard]] std::uint32_t rx_dropped() const noexcept {
         return rx_dropped_.load(std::memory_order_relaxed);
     }
@@ -112,30 +116,30 @@ class stm32_can_link_t final : public can_link_t {
     /** @brief Drain RX FIFO 0; call from the HAL's RX FIFO 0 callback. */
     void rx_isr() noexcept;
 
-    /** @brief A transmit completed; call from the HAL's transmit-complete callback. */
+    /** @brief A transmit completed: queued frames move on to the controller. Call it from the HAL's
+     *         transmit-complete callback. */
     void tx_isr() noexcept;
 
    private:
     /** @brief The dispatch task: the queue to the registered sink. */
     void run();
-    /** @brief Try to hand @p frame over under the write lock; @p full tells why it was not. */
-    [[nodiscard]] bool submit(const can_frame_data_t& frame, bool& full) noexcept;
+    /** @brief Hand queued frames to the controller while it takes them, under @ref tx_guard_. */
+    void drain() noexcept;
 
-    hal_can::handle_t* hal_;                   /**< @brief The controller. */
-    mem::block_source_t* src_;                 /**< @brief `memory.state`: the receive queue. */
-    mem::block_source_t* stack_src_;           /**< @brief `memory.stack`: the dispatch task. */
-    std::size_t rx_bytes_;                     /**< @brief The receive queue's size. */
-    void* rx_storage_ = nullptr;               /**< @brief Its records. */
-    StaticQueue_t rx_queue_buf_{};             /**< @brief @ref rx_queue_ 's control block. */
-    QueueHandle_t rx_queue_ = nullptr;         /**< @brief Interrupt to dispatch task. */
-    StaticSemaphore_t tx_room_buf_{};          /**< @brief @ref tx_room_ 's control block. */
-    SemaphoreHandle_t tx_room_;                /**< @brief Given when a transmit completes. */
-    rx_fn_t rx_;                               /**< @brief The sink, set before @ref start. */
-    tr::mutex_t write_m_;                      /**< @brief Serializes submission and teardown. */
-    std::atomic<std::uint32_t> writers_{0};    /**< @brief Writers inside @ref write_raw . */
+    hal_can::handle_t* hal_;             /**< @brief The controller. */
+    mem::block_source_t* src_;           /**< @brief `memory.state`: both queues. */
+    mem::block_source_t* stack_src_;     /**< @brief `memory.stack`: the dispatch task. */
+    std::uint32_t rx_depth_;             /**< @brief The receive queue's records. */
+    std::uint32_t tx_depth_;             /**< @brief The transmit queue's records. */
+    can_frame_data_t* frames_ = nullptr; /**< @brief The receive records, then the transmit. */
+    StaticQueue_t rx_queue_buf_{};       /**< @brief @ref rx_queue_ 's control block. */
+    QueueHandle_t rx_queue_ = nullptr;   /**< @brief Interrupt to dispatch task. */
+    rx_fn_t rx_;                         /**< @brief The sink, set before @ref start. */
+    std::uint32_t tx_head_ = 0;          /**< @brief The oldest queued transmit. */
+    std::uint32_t tx_count_ = 0;         /**< @brief How many are queued. */
+    critical_guard_t tx_guard_;          /**< @brief Writers against each other and tx_isr. */
     std::atomic<std::uint32_t> tx_dropped_{0}; /**< @brief @ref tx_dropped . */
     std::atomic<std::uint32_t> rx_dropped_{0}; /**< @brief @ref rx_dropped . */
-    TickType_t tx_window_;                     /**< @brief `tx_timeout_ms` in ticks. */
     std::size_t stack_size_;                   /**< @brief The dispatch task's stack. */
     bool ok_ = false;                          /**< @brief @ref ok . */
     std::atomic<bool> closing_{false};         /**< @brief Set by the destructor. */

@@ -27,8 +27,6 @@ void stop(handle_t& h) noexcept {
     (void)HAL_CAN_Stop(&h);
 }
 
-bool has_room(handle_t& h) noexcept { return HAL_CAN_GetTxMailboxesFreeLevel(&h) != 0; }
-
 bool send(handle_t& h, const can_frame_data_t& frame) noexcept {
     CAN_TxHeaderTypeDef hdr{};
     hdr.ExtId = frame.id;

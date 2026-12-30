@@ -31,9 +31,9 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Generic")
                         "'${CMAKE_SYSTEM_NAME}'.")
 endif()
 
-set(LIBTRACER_PLATFORM_SEAMS sync thread_id socket wait bus crypto)
+set(LIBTRACER_PLATFORM_SEAMS sync thread_id random socket wait bus crypto)
 set(LIBTRACER_PLATFORM_INCLUDE_DIRS
-    "${CMAKE_CURRENT_LIST_DIR}/include"              # the kernel's and lwIP's names, stm32_config_t
+    "${CMAKE_CURRENT_LIST_DIR}/include"              # the kernel's and lwIP's names, random, stm32_config_t
     "${CMAKE_CURRENT_LIST_DIR}/tls"                  # thread_local per task, for FreeRTOSConfig.h
     "${LIBTRACER_BLOCKS_DIR}/freertos/include"       # sync, thread_id, the critical guard and pool
     "${LIBTRACER_BLOCKS_DIR}/inline/include"         # tr::inline_sync_t, for a fragment to bind
