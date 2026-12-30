@@ -1136,16 +1136,23 @@ void test_dial_does_not_wait() {
           "the handshake that never completed ends in one link-down fire");
     if (hole >= 0) ::close(hole);
 
-    // A refusal that lands BEFORE any notifier is installed is kept, not lost: the install
-    // reports it, so the installer runs its notifier itself (what the router does).
+    // A refusal that races the install is told exactly once. `dial_ended()` reads true a moment
+    // before msquic's thread fires the down, so the install either finds the fire kept and
+    // reports it (the installer then runs its notifier itself, as the router does) or is in
+    // place in time to be called. The kept arm alone is pinned, without a race, by
+    // transport_vertex_test's `gone_at_birth_link_t`.
     quic_transport_t listener(std::uint16_t{0}, g_cert, g_key);
     std::atomic<int> late{0};
     quic_transport_t refused("127.0.0.1", listener.local_port(),
                              quic_dial_tls_t{.ca_file = g_other_cert});
     check(refused.ok() && await_ended(refused) && !refused.link_up(),
           "a wrong-CA dial is started, then ends on its refused handshake");
-    check(refused.set_link_state_notifier(count, &late) && late.load() == 0,
-          "the fire that found no notifier is reported to the late install");
+    const int kept = refused.set_link_state_notifier(count, &late) ? 1 : 0;
+    const auto told_by = std::chrono::steady_clock::now() + 5s;
+    while (kept + late.load() == 0 && std::chrono::steady_clock::now() < told_by)
+        std::this_thread::sleep_for(1ms);
+    check(kept + late.load() == 1,
+          "a down that races the install is told once, by the install or by the notifier");
 }
 
 /** @brief #3031: a listener whose peer left accepts the next one, one up for each. */
