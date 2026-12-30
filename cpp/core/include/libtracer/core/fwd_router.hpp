@@ -158,8 +158,8 @@ struct router_stats_t {
      *         device-memory link or too short for a TLV header, an outer type that is neither
      *         `FWD`, retired nor a bare `ERROR` report, and one from a removed child or from a
      *         bus peer its link does not name. So a rise can also mean a peer still sending on
-     *         a connection this node has taken down. Not counted anywhere: a refused hop that cannot
-     *         be answered, a delivery its door denies, and a `REPLY` with no sink. */
+     *         a connection this node has taken down. Not counted anywhere: a refused hop that
+     * cannot be answered, a delivery its door denies, and a `REPLY` with no sink. */
     std::size_t malformed_rx = 0;
     /** @brief Outer frames of a RETIRED core type code — `0x11`, `0x12`, `0x13`, the
      *         `ADVERTISE` / `COMPACT` / `HANDLE_NACK` an older peer still sends (RFC-0032
