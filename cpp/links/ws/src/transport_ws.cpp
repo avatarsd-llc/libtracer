@@ -946,7 +946,7 @@ void ws_client_transport_t::send(std::span<const std::span<const std::byte>> iov
 void ws_client_transport_t::send(std::span<const std::span<const std::byte>> head,
                                  const graph::value_t& value, const graph::delivery_lane_t& lane) {
     // The record's spans on the stack, masked as they are gathered (#2145): never flattened
-    // first. A record longer than a block keeps the value instead (#3505). An unusually wide
+    // first, or, past a link I/O pool block, as the socket takes them (#3505). An unusually wide
     // record takes the base's general lowering (the copy path).
     std::array<std::span<const std::byte>, kMaxInlineIov> parts;
     const std::size_t n = retained_parts(parts, head, value);
@@ -961,8 +961,8 @@ namespace {
 
 /** @brief Masks a kept value's bytes on their way out (`egress_frame_t::stage_t`): the key and
  *         where the payload starts are read back from the frame's own header. */
-void mask_stage(std::byte* out, std::span<const std::byte> in, std::span<const std::byte> head,
-                std::size_t at) noexcept {
+[[maybe_unused]] void mask_stage(std::byte* out, std::span<const std::byte> in,
+                                 std::span<const std::byte> head, std::size_t at) noexcept {
     const ws::header_t h = ws::decode_header(head, ws::kNoPayloadCap);
     (void)ws::detail::mask_copy(out, in, h.mask_key, at - h.size);
 }
@@ -974,68 +974,41 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
                                         const graph::value_t* value) {
     // One MASKED record per frame, through the link's egress (ADR-0087 §2). A client frame
     // MUST be masked (RFC 6455 §5.1), so unlike every server-side send this one cannot write
-    // the caller's bytes by reference. Its wire bytes go into blocks `once` draws from the
-    // link's own egress source (#2267), none wider than kLinkIoBlockBytes (#3505):
-    //  - a frame that fits one block is gathered and masked into it in ONE pass
-    //    (`ws::detail::mask_copy`, #2145);
-    //  - a longer one with no value to keep, the same into as many blocks as it needs;
-    //  - a longer one with a published value takes one block: the header, the head, and room
-    //    the value is masked through, piece by piece, as the socket takes it. The value is
-    //    kept by reference and only read: its vertex and other subscribers share those bytes.
-    // Either way every draw comes before the first byte is written, so a refused one drops the
-    // frame whole (#848, #932) and the stream never holds half a frame for want of memory. A
-    // write the socket holds keeps the SAME frame on the wire, and a publisher that arrives
-    // while a write is in flight shares it, so the link keeps no buffer between sends. The
-    // writer never waits (#2252).
+    // the caller's bytes by reference: they are gathered and masked in ONE pass
+    // (`ws::detail::mask_copy`, #2145) into the one frame `once` draws from the link's own
+    // egress source (#2267). On a build with a link I/O pool, a published value too long for the
+    // pool's widest block (#3505) is kept by reference instead, and masked through what the block
+    // has left as the socket takes it: its vertex and other subscribers share those bytes, so
+    // they are only read. Either way the draw comes before the first byte is written, so a
+    // refused one drops the frame whole (#848, #932) and the stream never holds half a frame for
+    // want of memory. A write the socket holds keeps the SAME frame on the wire, and a publisher
+    // that arrives while a write is in flight shares it, so the link keeps no buffer between
+    // sends. The writer never waits (#2252).
     const std::uint32_t epoch = epoch_.of(0);  // before anything is drawn
     const std::uint32_t key = next_mask_key();
     std::size_t len = 0;
     for (const std::span<const std::byte>& part : frame) len += part.size();
     egress_once_t once([&]() -> egress_frame_t* {
-        constexpr std::size_t kRoom = mem::kLinkIoBlockBytes - sizeof(egress_frame_t);
-        static_assert(mem::kLinkIoBlockBytes > sizeof(egress_frame_t) + ws::kMaxClientFrameHeader,
-                      "the pool's largest class holds a frame's header and payload behind it");
         const std::size_t wire = ws::detail::client_frame_bytes(len);
-        if (wire <= kRoom)
-            return egress_frame_t::make(*io_src_, wire, [&](std::span<std::byte> out) {
-                return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, frame, key, true);
-            });
-        std::array<std::byte, ws::kMaxClientFrameHeader> header{};
-        const std::size_t hlen =
-            ws::detail::put_client_header(header, ws::opcode_t::BINARY, len, key, true);
-        const std::array<std::uint8_t, 4> mk = ws::detail::mask_key_bytes(key);
-        std::size_t at = 0;    // payload bytes masked so far
-        std::size_t part = 0;  // the span they reach into
-        std::size_t skip = 0;  // its bytes among them
-        const auto fill = [&](std::span<std::byte> out) {
-            if (at == 0) {  // the first block, which has room for more than the header
-                std::memcpy(out.data(), header.data(), hlen);
-                out = out.subspan(hlen);
+        // A pool of 64 B blocks alone has no room for a header, a head and a window to mask in.
+        if constexpr (mem::kLinkIoBytes != 0 && mem::kLinkIoBlockBytes >= 128) {
+            constexpr std::size_t kRoom = mem::kLinkIoBlockBytes - sizeof(egress_frame_t);
+            // At least half the block is left to mask the value through; a head that long has no
+            // business in front of a value, and takes the copy.
+            if (value != nullptr && wire > kRoom && wire - value->total_length() <= kRoom / 2) {
+                const auto head = frame.first(frame.size() - value->link_count());
+                return egress_frame_t::make(
+                    *io_src_, kRoom,
+                    [&](std::span<std::byte> out) {
+                        return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, head, key,
+                                                            true, value->total_length());
+                    },
+                    value, &mask_stage);
             }
-            while (!out.empty()) {
-                const std::span<const std::byte> rest = frame[part].subspan(skip);
-                const std::span<const std::byte> in = rest.first(std::min(rest.size(), out.size()));
-                at = ws::detail::mask_copy(out.data(), in, mk, at);
-                out = out.subspan(in.size());
-                skip += in.size();
-                if (in.size() == rest.size()) {
-                    ++part;
-                    skip = 0;
-                }
-            }
-        };
-        const std::size_t head = wire - (value != nullptr ? value->total_length() : 0);
-        // At least half the block is left to mask the value through; a head that long has no
-        // business in front of a value, and takes the copy.
-        if (value != nullptr && head <= kRoom / 2)
-            return egress_frame_t::make(
-                *io_src_, kRoom,
-                [&](std::span<std::byte> out) {
-                    fill(out.first(head));
-                    return head;
-                },
-                value, &mask_stage);
-        return egress_frame_t::make_chained(*io_src_, wire, mem::kLinkIoBlockBytes, fill);
+        }
+        return egress_frame_t::make(*io_src_, wire, [&](std::span<std::byte> out) {
+            return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, frame, key, true);
+        });
     });
     egress_send(
         once,

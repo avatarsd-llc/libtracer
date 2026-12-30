@@ -332,10 +332,9 @@ struct ws_client_config_t {
     /**
      * @brief The link's memory (@ref link_memory_t). `rx`: the receive seam, as the server's;
      *        a single-frame message's block carries the RFC-0028 §6.9 ingress-loan reserve.
-     *        `io`: the ADR-0079 EGRESS store (#873) the masked frames' blocks, none wider than
-     *        `mem::kLinkIoBlockBytes` (#3505), the waiting frames' rings AND the base class's
-     *        gather temporary draw from — one egress store per link; null means
-     *        `mem::io_source()`. Both bound once, at construction.
+     *        `io`: the ADR-0079 EGRESS store (#873) the masked frames, the waiting frames'
+     *        rings AND the base class's gather temporary draw from — one egress store per
+     *        link; null means `mem::io_source()`. Both bound once, at construction.
      */
     link_memory_t memory{};
     /** @brief Receive cap (0 → `ws_server_transport_t::kMaxFrame`); tighten-only — see
@@ -767,11 +766,10 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
     /**
      * @brief Send @p frame as one client→server MASKED BINARY WebSocket message.
      *
-     * Masks @p frame once (FIN=1, MASK=1, fresh per-frame key) into blocks drawn from the
-     * link's egress source for this send (#2267), none wider than `mem::kLinkIoBlockBytes`
-     * (#3505), and writes them to the peer; the link keeps no buffer between sends. Every
-     * block is drawn before the first byte is written: a refused draw drops the whole frame,
-     * counted, and the stream stays in step. No-op once the connection has been torn down.
+     * Masks @p frame once (FIN=1, MASK=1, fresh per-frame key) into one block drawn from the
+     * link's egress source for this send (#2267), and writes it to the peer; the link keeps no
+     * buffer between sends. A refused draw drops the whole frame, counted, before a byte of it
+     * is written. No-op once the connection has been torn down.
      * Thread-safe (the socket write is guarded).
      *
      * @param frame A complete TLV's bytes.
@@ -786,11 +784,14 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
 
     /**
      * @brief Retained send: @p head then @p value as one MASKED BINARY message, waiting in
-     *        @p lane's ring if it waits (ADR-0087 §2). A client frame is masked, so a message
-     *        that fits one block is written into it once, gathered from @p head and the value's
-     *        links and masked in the same pass (#2145). A longer one keeps @p value by
-     *        reference and masks it a block at a time as the socket takes it (#3505): the send
-     *        draws one block whatever the value's length, and never writes the value's bytes.
+     *        @p lane's ring if it waits (ADR-0087 §2). A client frame is masked, so the payload
+     *        is written once, gathered from @p head and the value's links and masked in the
+     *        same pass (#2145); it is never flattened first.
+     *
+     * On a build with a link I/O pool (`config_t::kLinkIoBytes`), a message wider than
+     * `mem::kLinkIoBlockBytes` keeps @p value by reference and masks it through one such block
+     * as the socket takes it (#3505): each byte is still masked once, whatever the number of
+     * write turns, and the value's own bytes are only read.
      */
     void send(std::span<const std::span<const std::byte>> head, const graph::value_t& value,
               const graph::delivery_lane_t& lane) override;
@@ -887,10 +888,10 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
     static void on_conn(void* ctx, wait_source_t& self, std::uint8_t ready);
     struct framing_t;               // this end of the RFC 6455 receive rules (defined in the .cpp)
     std::uint32_t next_mask_key();  // per-frame masking key (varied, not crypto)
-    /** @brief The one send body: @p frame's spans as one masked message through the egress, in
-     *         @p lane, no draw wider than `mem::kLinkIoBlockBytes` (#3505). @p value , when not
-     *         null, is the published value whose links end @p frame : one too long for a block
-     *         is kept and masked as it is written, never copied whole. */
+    /** @brief The one send body: @p frame's spans as one masked message through the egress,
+     *         gathered and masked in one pass, in @p lane. @p value , when not null, is the
+     *         published value whose links end @p frame : one too long for the link I/O pool's
+     *         widest block is kept and masked as it is written (#3505). */
     void send_masked(std::span<const std::span<const std::byte>> frame,
                      const graph::delivery_lane_t& lane, const graph::value_t* value = nullptr);
 

@@ -615,9 +615,9 @@ struct default_config_t {
      * starve another (#3505): a draw whose class has no free block is refused even while other
      * classes have some. A draw wider than the largest class is always refused. A refused draw
      * drops the frame, counted in the link's `dropped_tx` and in the pool's `stats().refused`
-     * and `largest_refused`. A WebSocket client's send is never one draw past the largest
-     * class (`tr::mem::kLinkIoBlockBytes`): a published value is masked through one block, and
-     * a frame of borrowed bytes takes as many blocks as it needs, all or none.
+     * and `largest_refused`. A WebSocket client sends a published value of any length through
+     * one block of the largest class (`tr::mem::kLinkIoBlockBytes`), masking it as it goes. A
+     * frame of borrowed bytes still needs one block as wide as the frame.
      *
      * Not read where @ref kSlabPool is `true` or @ref kArenaBytes is 0. A multiple of 64 that
      * leaves the arena at least its smallest size class. The ESP-IDF component binds
@@ -632,9 +632,9 @@ struct default_config_t {
      *
      * All 0, the default, derives them from @ref kLinkIoBytes (`tr::mem::link_io_split`): the
      * largest class is at most a quarter of the pool, and each class takes half of what the
-     * larger ones left. A build that names its own counts names all of them, and they add up to
-     * exactly @ref kLinkIoBytes. Not read where that is 0. Override fragment:
-     * `static constexpr std::array<std::size_t, 7> kLinkIoCounts{8, 4, 2, 1, 2, 0, 0};`.
+     * larger ones left. A build that names its own counts names all of them, each at most
+     * 65535, and they add up to exactly @ref kLinkIoBytes. Not read where that is 0. Override
+     * fragment: `static constexpr std::array<std::size_t, 7> kLinkIoCounts{8, 4, 2, 1, 2, 0, 0};`.
      */
     static constexpr std::array<std::size_t, 7> kLinkIoCounts{};
 

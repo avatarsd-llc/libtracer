@@ -521,13 +521,13 @@ class stream_endpoint_t : protected posix_endpoint_t {
     static write_result_t write_all_iov(int fd, std::span<const ::iovec> vec);
 
     /**
-     * @brief One egress write turn: @p f from its byte @p off, gathered — the copied bytes,
+     * @brief One egress write turn: @p f from its byte @p off, gathered — the copied head,
      *        then a kept value's links straight from the published block, or through the
      *        frame's stage.
      *
      * The gather table is on the stack and nothing is drawn: a frame of more spans than it
-     * holds, or a staged one, goes out in several writes, so no source can refuse a frame
-     * that is part-written (#3505).
+     * holds, or a staged one, goes out in several writes, each but the last held for the next
+     * (@ref more_follows_t), so no source can refuse a frame that is part-written (#3505).
      *
      * @param fd  The destination fd.
      * @param f   The frame.

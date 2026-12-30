@@ -27,7 +27,7 @@
  * @file
  * @brief The static arena (`tr::mem::arena_t`), its size-classed sub-pool
  *        (`tr::mem::arena_pool_t`), the pre-split pool (`tr::mem::split_pool_t`) and the MCU
- * default root (`tr::mem::arena_root_t`).
+ *        default root (`tr::mem::arena_root_t`).
  */
 
 namespace tr::mem {
@@ -299,14 +299,16 @@ class split_pool_t final : public block_source_t {
    public:
     /** @brief The highest alignment a block can be asked for. */
     static constexpr std::size_t kMaxAlign = 64;
+    /** @brief The most blocks one class can own. */
+    static constexpr std::size_t kMaxCount = UINT16_MAX;
 
     /**
      * @brief A pool over @p region.
      *
      * @param name   The census name.
      * @param bytes  Block size per class: ascending, every row a multiple of @ref kMaxAlign.
-     * @param counts Blocks per class; 0 leaves the class out, and its requests go to the next
-     *               one up. `bytes` and `counts` must outlive the pool.
+     * @param counts Blocks per class, each at most @ref kMaxCount ; 0 leaves the class out, and its
+     * requests go to the next one up. `bytes` and `counts` must outlive the pool.
      * @param region Aligned to @ref kMaxAlign and exactly the sum of the classes' bytes.
      */
     constexpr split_pool_t(const char* name, std::span<const std::size_t, N> bytes,
