@@ -422,6 +422,20 @@ jobs:
             bench_forward_demux bench_chain_delivery \
             bench_conn_ram bench_ram_census_tcp bench_store_sweep bench_peer_counts -j "$(nproc)"
 
+      # The Zenoh control arm, fetched and compiled HERE, before the quiescence wait and the
+      # timed legs, so no compile sits between the A/A pair. Optional: a failed vendor fetch
+      # or build must never cost the commit its history point; the run step below then finds
+      # no binary and says so.
+      - name: Build the Zenoh control arm (optional)
+        run: |
+          if bash cpp/bench/fetch_zenoh.sh; then
+            cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
+            cmake --build cpp/bench/build --target bench_zenoh -j "$(nproc)" || \
+              echo "::warning::bench_zenoh did not build — no Zenoh point this commit"
+          else
+            echo "::warning::the Zenoh fetch failed — no Zenoh point this commit"
+          fi
+
       # QUIESCENCE (#1236). The build above just ran `-j$(nproc)` and the 1-minute load
       # average is still carrying it, so this WAITS for the machine rather than checking
       # it — a bare check placed here would refuse every run. A host that never settles
@@ -504,19 +518,17 @@ jobs:
       # the HOST changing (thermal, neighbour), not the code — on a fixed machine the
       # control is what turns "the series moved" into a diagnosis. Optional: a failed
       # vendor fetch must never cost the commit its history point.
-      # NIGHTLY ONLY (#2466): the scheduled catch-up and a manual dispatch run it, a push
-      # does not (3 min of the bench machine per push). The zenoh ÷ libtracer ratio view
-      # therefore draws only the points those runs bank.
+      # EVERY RUN THAT BANKS A POINT runs it (#3424), best effort: a banked libtracer point
+      # gets a Zenoh point from the same pass when this step succeeds, and a failure here
+      # banks the libtracer point alone, with a warning. The `zenoh-pairing` job below goes
+      # red after three unpaired banked runs. About 3 min of the bench machine per run, and
+      # a landing batch measures once, not once per push. Until #3424 it ran nightly only
+      # (#2466).
       - name: Run the Zenoh comparison bench (control series, optional)
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
-          if bash cpp/bench/fetch_zenoh.sh; then
-            cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
-            # Compile-only on the un-quota'd bench runner; keeps `nproc` (#1637, see above).
-            if cmake --build cpp/bench/build --target bench_zenoh -j "$(nproc)"; then
-              python3 cpp/bench/bench_conditions.py run --out cpp/bench/bench_zenoh_raw.txt \
-                -- ./cpp/bench/build/bench_zenoh || true
-            fi
+          if [ -x ./cpp/bench/build/bench_zenoh ]; then
+            python3 cpp/bench/bench_conditions.py run --out cpp/bench/bench_zenoh_raw.txt \
+              -- ./cpp/bench/build/bench_zenoh || true
           fi
           [ -s cpp/bench/bench_zenoh_raw.txt ] || \
             echo "::warning::no Zenoh transcript — the control series will not be recorded this commit"
@@ -742,7 +754,9 @@ jobs:
           # to move the trend identically, with nothing recorded to tell them apart)
           # and the A/A verdict, so a suspect point declares itself in the store, and the
           # CLOCK FLOOR the transcript recorded (#1804): clock resolution and per-sample
-          # timer cost, so a reader can judge how fine a row could be on this host.
+          # timer cost, so a reader can judge how fine a row could be on this host, and the
+          # timer's verification (TIMER lines: TSC reference rate, window spread, cross-CPU check,
+          # exit re-check), printed to the log and the step summary as well.
           python3 cpp/bench/host_guard.py stamp \
             --json cpp/bench/benchmark_output.json \
             --json cpp/bench/benchmark_throughput.json \
@@ -959,10 +973,10 @@ jobs:
   # A/B BENCH (workflow_dispatch with `base_sha`). Builds the
   # cpp/bench tree of two commits and runs each dispatched bench invocation in interleaved
   # rounds: base, head and an A/A arm (the base binary again) once per round, the arm order
-  # rotating each round, so a drift in the host lands on every arm alike. The reduction is
-  # best-of-rounds per RESULT row (cpp/bench/best_of_rounds.py says why, never a median), and
-  # each row prints head-vs-base beside the A/A spread, which is the noise floor of that row in
-  # that window. The A/A arm re-runs one binary, so it does not capture a code-layout null
+  # rotating each round, so a drift in the host lands on every arm alike. Each row is decided
+  # on instructions per operation (#3559; the median over rounds, against 3x the row's A/A,
+  # floor 0.5%), and its cycles and time (best of rounds, cpp/bench/best_of_rounds.py) are
+  # printed head-vs-base beside it, never deciding. The A/A arm re-runs one binary, so it does not capture a code-layout null
   # between two builds; BENCH_CXX_FLAGS aligns functions as perf.yml's gate does to shrink it.
   #
   # Measurement setup is gate-pr's (perf.yml): bench.slice, the runner's own processes moved to
@@ -974,6 +988,42 @@ jobs:
   # repository (a fork PR's head is not), so fork code still never runs on the bench machine.
   # Commands are argv, never a shell string: the first word names a cpp/bench target and the
   # rest are passed to it as arguments.
+  # ZENOH PAIRING TRIPWIRE (#3424). The Zenoh control series is best effort: a failed
+  # fetch, build or run banks the libtracer point with a warning, and that pass has no
+  # Zenoh line in the comparison's history. So that this cannot thin the comparison out
+  # silently, this job counts off the SETTLED store, after bench-local has pushed (no new
+  # state), how many of the newest banked runs carry no Zenoh point. At three it goes red
+  # and opens or comments on ONE tracking issue with a fixed title; a paired newest run
+  # closes it. Only commits that contain zenoh_pairing.py count: the store's older entries
+  # predate per-run pairing. It is its own job so that a trip never skips a bench-local
+  # step; docs.yml's page rebuild keys on bench-local's own conclusion, not the run's.
+  # Hosted, like `density`: it reads the store and the tracker and never touches the
+  # bench host.
+  zenoh-pairing:
+    needs: bench-local
+    if: always() && (needs.bench-local.result == 'success' || needs.bench-local.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    # A checkout, one gh-pages fetch and two gh calls: well under a minute. 10 = headroom
+    # for a slow fetch.
+    timeout-minutes: 10
+    steps:
+      # Full history without blobs: the eligibility test reads each banked commit's tree.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Three unpaired banked runs = red, one tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags --depth=1 origin gh-pages
+          python3 cpp/bench/store_load.py mirror --ref FETCH_HEAD --dir dev/bench-local --out "$RUNNER_TEMP"
+          python3 cpp/bench/zenoh_pairing.py --data "$RUNNER_TEMP/data.js" \
+            --since-path cpp/bench/zenoh_pairing.py --file-issue
+
   ab-bench:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
@@ -1042,6 +1092,9 @@ jobs:
             if [ "$side" = base ]; then sha="$BASE_SHA"; else sha="$HEAD_SHA"; fi
             git worktree add --detach "$AB_TREES/$side" "$sha"
             [ -d "$AB_TREES/$side/cpp/bench" ] || { echo "::error::$sha has no cpp/bench (it predates #3250)"; exit 1; }
+            # One instrument for both sides: the dispatched ref's timer (bench_common.hpp), as
+            # perf.yml's gate and ratchet baselines do.
+            cp cpp/bench/bench_common.hpp "$AB_TREES/$side/cpp/bench/"
             cmake -S "$AB_TREES/$side/cpp/bench" -B "$AB_TREES/$side/cpp/bench/build" -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
             cmake --build "$AB_TREES/$side/cpp/bench/build" --target "${bins[@]}" --parallel "$BUILD_JOBS"
@@ -1093,71 +1146,101 @@ jobs:
           done
           exit "$fail"
 
-      - name: Best of rounds per row, head against base, beside the A/A spread
+      - name: Instructions per op decide, head against base beside the A/A; cycles and ns reported
         if: always()
         run: |
           python3 - <<'PY'
-          import os, pathlib
-          # RESULT columns (bench_common.hpp): 7 deliveries/s (bigger is better), 9 p50 ns and
-          # 11 mean ns (smaller is better). Best per metric, as perf_gate.py and best_of_rounds.py.
-          METRICS = (("deliv/s", 7, max), ("p50 ns", 9, min), ("mean ns", 11, min))
+          import os, pathlib, statistics
+          # #3559: each row is decided on user-mode instructions per operation (its RESULT_PMU
+          # line, bench_common.hpp), the median over rounds, against a threshold from this
+          # run's own A/A arm: 3x |A/A - base| / base, floor 0.5%. Core cycles (RESULT_PMU) and
+          # the time columns (RESULT 7 deliveries/s, 9 p50 ns, 11 mean ns; best of rounds, as
+          # best_of_rounds.py) are reported beside it and never decide. A counter that was not
+          # available makes the row INCONCLUSIVE, never a time verdict. A row whose A/A is past
+          # CAP (2%, perf_gate.py's INSTR_CAP) is UNJUDGEABLE: no threshold wide enough to hold
+          # its noise would catch a regression, so it is refused, never passed. Any REGRESS row
+          # makes the step exit non-zero after the summary is written.
+          K, FLOOR, CAP = 3.0, 0.005, 2.0
+          TIMED = (("deliv/s", 7, max), ("p50 ns", 9, min), ("mean ns", 11, min))
           raw = pathlib.Path("ab-raw")
           if not (raw / "commands.txt").exists():
               raise SystemExit("no rounds ran")
           cmds = (raw / "commands.txt").read_text().splitlines()
-          def best(path):
+          def load(path):
               rows = {}
               if not path.exists():
                   return rows
               for line in path.read_text(errors="replace").splitlines():
                   f = line.split("\t")
-                  if len(f) != 12 or f[0] != "RESULT":
-                      continue
-                  cur = rows.setdefault(tuple(f[1:6]), {})
-                  for name, col, pick in METRICS:
-                      v = float(f[col])
-                      if v > 0:
-                          cur[name] = pick(cur.get(name, v), v)
+                  if len(f) == 12 and f[0] == "RESULT":
+                      cur = rows.setdefault(tuple(f[1:6]), {})
+                      for name, col, pick in TIMED:
+                          v = float(f[col])
+                          if v > 0:
+                              cur[name] = pick(cur.get(name, v), v)
+                  elif len(f) == 9 and f[0] == "RESULT_PMU":
+                      cur = rows.setdefault(tuple(f[1:6]), {})
+                      if f[8] == "unavailable":
+                          cur["unavailable"] = True
+                      else:
+                          cur.setdefault("instr", []).append(float(f[6]))
+                          cur.setdefault("cycles", []).append(float(f[7]))
+              for cur in rows.values():
+                  for k in ("instr", "cycles"):
+                      if k in cur:
+                          cur[k] = statistics.median(cur[k])
               return rows
           def pct(a, b):
               return (a - b) / b * 100.0
-          out = ["| command | row (system mode size fanout endpoints) | metric | base | head | head vs base | A/A | verdict |",
-                 "|---|---|---|---:|---:|---:|---:|---|"]
+          out = ["| command | row (system mode size fanout endpoints) | instr:u base | head | head vs base | A/A | threshold | verdict | cycles:u head vs base | p50 ns head vs base | mean ns head vs base | deliv/s head vs base |",
+                 "|---|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|"]
+          counts = {}
           for i, cmd in enumerate(cmds):
-              b, h, a = (best(raw / f"{i}-{arm}.txt") for arm in ("base", "head", "aa"))
+              b, h, a = (load(raw / f"{i}-{arm}.txt") for arm in ("base", "head", "aa"))
               if not b:
-                  out.append(f"| `{cmd}` | no RESULT rows; the raw output is in the artifact | | | | | | |")
+                  out.append(f"| `{cmd}` | no RESULT rows; the raw output is in the artifact |" + " |" * 10)
                   continue
               for key, bm in b.items():
-                  for name, _, pick in METRICS:
-                      if name not in bm or name not in h.get(key, {}):
-                          continue
-                      d = pct(h[key][name], bm[name])
-                      aa = pct(a[key][name], bm[name]) if name in a.get(key, {}) else None
-                      # + = head better, whichever way the metric points.
-                      gain = d if pick is max else -d
-                      noise = max(abs(aa), 1.0) if aa is not None else None
-                      if noise is None:
+                  hm, am = h.get(key, {}), a.get(key, {})
+                  rep = []
+                  for name, src in (("cycles", "cycles"), ("p50 ns", "p50 ns"), ("mean ns", "mean ns"), ("deliv/s", "deliv/s")):
+                      rep.append(f"{pct(hm[src], bm[src]):+.2f}%" if src in bm and src in hm else "-")
+                  if any(m.get("unavailable") for m in (bm, hm, am)):
+                      verdict, cells = "INCONCLUSIVE (no counter)", ["-"] * 5
+                  elif "instr" not in bm or "instr" not in hm:
+                      verdict, cells = "no count", ["-"] * 5
+                  else:
+                      aa = abs(pct(am["instr"], bm["instr"])) if "instr" in am else None
+                      thr = max(FLOOR * 100, K * aa) if aa is not None else None
+                      d = pct(hm["instr"], bm["instr"])
+                      if thr is None:
                           verdict = "no A/A"
-                      elif abs(aa) > 10.0:
-                          verdict = "UNJUDGEABLE"
-                      elif gain < -noise:
+                      elif aa > CAP:
+                          verdict, thr = "UNJUDGEABLE", None
+                      elif d > thr:
                           verdict = "REGRESS"
-                      elif gain > noise:
+                      elif d < -thr:
                           verdict = "BETTER"
                       else:
                           verdict = "flat"
-                      aa_s = f"{aa:+.2f}%" if aa is not None else "-"
-                      out.append(f"| `{cmd}` | {' '.join(key)} | {name} | {bm[name]:.0f} | {h[key][name]:.0f} "
-                                 f"| {d:+.2f}% | {aa_s} | {verdict} |")
+                      cells = [f"{bm['instr']:,.3f}", f"{hm['instr']:,.3f}", f"{d:+.3f}%",
+                               f"{aa:.3f}%" if aa is not None else "-",
+                               f"±{thr:.3f}%" if thr is not None else "-"]
+                  counts[verdict.split()[0]] = counts.get(verdict.split()[0], 0) + 1
+                  out.append(f"| `{cmd}` | {' '.join(key)} | " + " | ".join(cells) + f" | {verdict} | " + " | ".join(rep) + " |")
           text = "\n".join(out)
           print(text)
+          tally = ", ".join(f"{n} {v}" for v, n in sorted(counts.items()))
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as s:
-              s.write(f"### A/B bench, best of {os.environ['ROUNDS']} rounds\n\n"
+              s.write(f"### A/B bench on instructions per op, {os.environ['ROUNDS']} rounds\n\n"
                       f"base `{os.environ['BASE_SHA']}`, head `{os.environ['HEAD_SHA']}`, CPUs "
-                      f"{os.environ['BENCH_CPU']}. Verdict: noise = max(|A/A|, 1%); |A/A| > 10% is "
-                      "unjudgeable.\n\n" + text + "\n")
+                      f"{os.environ['BENCH_CPU']}. Decides on instructions:u (median of rounds) "
+                      f"against 3x this run's A/A, floor 0.5%; a row whose A/A is past 2% is "
+                      f"UNJUDGEABLE. cycles:u and ns are reported, never deciding. Rows: {tally}."
+                      f"\n\n" + text + "\n")
           (raw / "summary.md").write_text(text + "\n")
+          if counts.get("REGRESS"):
+              raise SystemExit(f"{counts['REGRESS']} row(s) REGRESS on instructions per op")
           PY
 
       - name: Upload the raw rounds

@@ -31,6 +31,7 @@
  *      will drive: one link goes silent and comes back, the other keeps receiving.
  */
 
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstddef>
@@ -82,7 +83,7 @@ void count(void* ctx, const value_t& v) {
 
 /** @brief How many entries the vertex behind @p h has PUBLISHED for the fan-out to walk. */
 std::size_t published(vertex_handle_t h) {
-    return std::bit_cast<tr::graph::vertex_t*>(h)->published_edges();
+    return std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(h)[0]->published_edges();
 }
 
 /** @brief A source that serves @ref arm's budget of blocks and then refuses, by value. */
@@ -275,25 +276,30 @@ void test_remote_slot_toggles() {
                                tr::testing::test_link("b"))
                   .has_value(),
           "two routed edges, slots 0 (link a) and 1 (link b)");
-    tr::graph::vertex_t& raw_v = *std::bit_cast<tr::graph::vertex_t*>(v);
+    tr::graph::vertex_t& raw_v = *std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(v)[0];
     using edge_suspend_t = tr::graph::vertex_t::edge_suspend_t;
 
-    check(raw_v.set_edge_suspended(0, true) == edge_suspend_t::CHANGED, "suspend slot 0");
-    check(raw_v.edge_suspended(0).value_or(false) && published(v) == 2,
+    const std::uint32_t gen0 = raw_v.edge_generation(0);
+    check(gen0 != 0, "an admitted edge has a generation (#3429)");
+    check(raw_v.set_edge_suspended(0, gen0, true) == edge_suspend_t::CHANGED, "suspend slot 0");
+    check(raw_v.edge_suspended(0, gen0).value_or(false) && published(v) == 2,
           "... it reads back suspended and keeps its entry");
     (void)g.write(v, byte_value(0x21));
     check(seen.a == 0 && seen.b == 1, "... link a receives nothing, link b still does");
 
-    check(raw_v.set_edge_suspended(0, false) == edge_suspend_t::CHANGED, "resume slot 0");
+    check(raw_v.set_edge_suspended(0, gen0, false) == edge_suspend_t::CHANGED, "resume slot 0");
     (void)g.write(v, byte_value(0x22));
     check(seen.a == 1 && seen.b == 2, "... and both links receive the next write, no replay");
-    check(raw_v.set_edge_suspended(0, false) == edge_suspend_t::UNCHANGED &&
-              raw_v.set_edge_suspended(2, true) == edge_suspend_t::NOT_FOUND,
-          "a no-change toggle is UNCHANGED; an empty slot is NOT_FOUND");
+    check(raw_v.set_edge_suspended(0, gen0, false) == edge_suspend_t::UNCHANGED &&
+              raw_v.set_edge_suspended(2, 0, true) == edge_suspend_t::NOT_FOUND &&
+              raw_v.set_edge_suspended(0, gen0 + 1, true) == edge_suspend_t::NOT_FOUND,
+          "a no-change toggle is UNCHANGED; an empty slot, or another generation, is NOT_FOUND");
 }
 
 /** @brief The raw vertex behind @p h, for the RFC-0005 counters. */
-tr::graph::vertex_t& raw(vertex_handle_t h) { return *std::bit_cast<tr::graph::vertex_t*>(h); }
+tr::graph::vertex_t& raw(vertex_handle_t h) {
+    return *std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(h)[0];
+}
 
 /** @brief (6) 0 live + M suspended is a vertex with no subscribers, to every reader. */
 void test_counts_are_delivering_edges() {
@@ -386,6 +392,76 @@ void test_toggle_races_a_writer() {
 
 }  // namespace
 
+/** @brief Contexts the release hook was handed, for the stale-unsubscribe case. */
+std::vector<void*> g_released;
+
+/** @brief The release hook: records its context. */
+void record_release(void* ctx) { g_released.push_back(ctx); }
+
+/** @brief (#3429) A subscription handle names one entry by its slot and generation: a second or
+ *         stale unsubscribe, whose slot a later subscribe reused, clears nothing, releases
+ *         nothing, and leaves the later edge delivering. */
+void test_stale_handle_names_nothing() {
+    std::printf("a stale subscription handle leaves the edge that reused its slot alone:\n");
+    graph_t g;
+    const vertex_handle_t src = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+    counter_t a, b;
+    const auto sa = g.subscribe(path_t("/s"), &count, &a);
+    check(sa.has_value() && sa->entry().slot == 0 && sa->entry().generation != 0,
+          "A's local edge lands in slot 0 under a non-zero generation");
+    if (!sa.has_value()) return;
+    check(g.unsubscribe(*sa).has_value(), "A unsubscribes");
+    const auto sb = g.subscribe(path_t("/s"), &count, &b);
+    check(sb.has_value() && sb->entry().slot == 0 &&
+              sb->entry().generation != sa->entry().generation && !(*sa == *sb),
+          "B reuses slot 0 under its own generation: a different handle");
+    if (!sb.has_value()) return;
+
+    const auto again = g.unsubscribe(*sa);
+    check(!again.has_value() && again.error() == status_t::NOT_FOUND,
+          "a second unsubscribe through A's handle answers NOT_FOUND");
+    const auto hooked = g.unsubscribe(*sa, &record_release);
+    check(!hooked.has_value() && hooked.error() == status_t::NOT_FOUND && g_released.empty(),
+          "... with a release hook too, and B's context is not released");
+    const auto toggled = g.set_suspended(*sa, true);
+    const auto asked = g.is_suspended(*sa);
+    check(!toggled.has_value() && toggled.error() == status_t::NOT_FOUND && !asked.has_value() &&
+              asked.error() == status_t::NOT_FOUND,
+          "suspend and its read through A's handle answer NOT_FOUND");
+    (void)g.write(src, byte_value(0x31));
+    check(a.seen == 0 && b.seen == 1 && b.last == 0x31,
+          "B stays installed and receives; A receives nothing");
+    check(g.is_suspended(*sb).has_value() && !*g.is_suspended(*sb), "B is live and not suspended");
+    check(g.unsubscribe(*sb, &record_release).has_value() && g_released.size() == 1 &&
+              g_released[0] == &b,
+          "B's own handle unsubscribes it and releases B's context once");
+}
+
+/** @brief (#3429, maintainer decision 2026-12-27) An owner's target-form subscribe answers its
+ * entry with a non-zero generation, and a guarded `:subscribers[N]` clear lands only with it. */
+void test_owner_entry_is_guarded() {
+    std::printf("an owner edge has a generation, and a guarded clear needs it:\n");
+    graph_t g;
+    const vertex_handle_t src = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/t"), role_t::STORED_VALUE);
+    const auto entry = g.subscribe(path_t("/s"), path_t("/t"));
+    check(entry.has_value() && entry->generation != 0,
+          "the target-form subscribe answers its slot and a non-zero generation");
+    if (!entry.has_value()) return;
+    const std::byte evict_bytes[4] = {std::byte{0x09}, std::byte{0}, std::byte{0}, std::byte{0}};
+    const path_t slot0("/s:subscribers[0]");  // outlives f: its steps view these bytes
+    auto guarded = [&](std::uint32_t gen) {
+        tr::graph::field_path_t f = slot0.field();
+        f.steps.set_generation(gen);
+        return g.write(src, f, make_value(evict_bytes));
+    };
+    const auto stale = guarded(entry->generation + 1);
+    check(!stale.has_value() && stale.error() == status_t::NOT_FOUND && g.own_subs(src) == 1,
+          "a clear naming another generation answers NOT_FOUND and leaves the edge");
+    check(guarded(entry->generation).has_value() && g.own_subs(src) == 0,
+          "a clear naming the entry's own generation removes it");
+}
+
 int main() {
     test_suspend_and_resume_deliver_correctly();
     test_slot_survives();
@@ -394,5 +470,7 @@ int main() {
     test_counts_are_delivering_edges();
     test_toggle_races_a_writer();
     test_remote_slot_toggles();
+    test_stale_handle_names_nothing();
+    test_owner_entry_is_guarded();
     return tr::testing::summary("subscriber_suspend");
 }

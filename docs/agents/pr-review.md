@@ -246,6 +246,16 @@ name inside `tr::mem`.
   `cpp/core/STYLE.md`: ADR-0039's `bench_forward_heap == 0` steady-state hop and
   ADR-0067's rv32 text figure, both measured per PR — cite them rather than
   inventing a benchmark.
+- **An instruction pin or a re-bank is a claim the reviewer judges.** The perf gate decides
+  on instructions per operation, so `cpp/bench/instr_pins.json` and
+  `cpp/bench/instr_null.json` are the two files that move its thresholds.
+  - A **re-pin** accepts an intended cost: the PR body states why the row costs more, and the
+    reviewer judges that reason, not just its presence. Lint
+    (`tools/check_instr_pins.py`) only checks that a raised pin comes with a change to
+    measured code and carries a reason. A pin plus a trivial change to measured code, made
+    only to satisfy that check, is a review finding.
+  - A **re-bank** of `instr_null.json` names the gate run whose samples `bank-null` banked,
+    and the reviewer checks that run; the file is that command's output, unedited.
 - **The ≤16 KiB Cortex-M0 sentinel (ADR-0047 §5) is the gate that keeps
   aggressive templating honest.** A diff that adds a template above the ownership
   seam, or an abstraction with per-instantiation cost, owes the sentinel's number.
@@ -431,25 +441,29 @@ and breaks a matrix cell is still broken; name the cell.
 These are maintainer rulings about the CI itself. A diff to `.github/workflows/`
 that breaks one of them is a finding; cite the rule.
 
-- **Self-hosted local runners only.** CI runs on the project's self-hosted
-  `ci-local` runners, never on GitHub-hosted ones; no GitHub-hosted build, test
-  or lint job remains (the arm64 leg was dropped). The hosted jobs left are not
-  CI: release and npm publishing and the docs deploy (they hold secrets), the
-  `reviewable` trigger, and perf's push-only ratchet/history and perf-local's
-  `density` check (kept off the bench host on purpose). Jobs that cannot run in a container (the
-  `setarch -R` sanitizer, TSan, QSBR and QUIC legs, `can-vcan-e2e`,
-  `mesh-testbed`) run on the ci-local host itself as the runner user. A new job
-  never runs hosted. `CI_SELF_HOSTED=false` is the operator's
-  switch for an outage, not a route a workflow is designed around.
+- **GitHub-hosted by default; perf gates on studio-bench** (maintainer decision
+  2026-12-29: the public repository's hosted minutes are free). With the repository
+  variable `CI_SELF_HOSTED=false`, every job on the trusted-run routing expression runs
+  on `ubuntu-24.04`, the CI image's container jobs and the host jobs (the `setarch -R`
+  sanitizer, TSan, QSBR and QUIC legs, `can-vcan-e2e`, `mesh-testbed`) alike, and a new
+  job is written so that it runs there. Unset, the same expression routes trusted runs
+  to the self-hosted `ci-local` runners, so both routes stay working. Pinned to
+  self-hosted, each with a comment saying why: the perf verdict jobs and series on
+  studio-bench (`bench-local`; a hosted perf leg beside them is recorded, never gated)
+  and the HIL device job. Hosted jobs that are not CI stay as they were: release and npm
+  publishing and the docs deploy (they hold secrets) and the `reviewable` trigger.
 - **Fork PRs never run CI.** Every job skips for a pull request from a fork.
   To test one, a maintainer reviews it, pushes its head to `ci/fork-<N>` and opens
   a pull request from that branch, where it runs as trusted code. A fork PR is never
   merged on its own checks.
-- **No `sudo` in any workflow.** Container jobs are root inside their container. A
-  host job that has to reclaim root-owned files does it through a throwaway
-  container, which reads its own `/proc/self/uid_map` to pick the owner: the
-  runner user's uid under a rootful daemon, its own root (which is the runner
-  user) under a rootless one (#2765). The fleet may mix both modes.
+- **`sudo` only on a GitHub-hosted VM, never on a self-hosted runner.** A hosted VM is
+  the job's own and is discarded, so a step guarded by
+  `runner.environment == 'github-hosted'` may use its sudo (load `vcan`, lower
+  `perf_event_paranoid`, apt-install ccache). On a self-hosted runner, container jobs
+  are root inside their container, and a host job that has to reclaim root-owned files
+  does it through a throwaway container, which reads its own `/proc/self/uid_map` to
+  pick the owner: the runner user's uid under a rootful daemon, its own root (which is
+  the runner user) under a rootless one (#2765). The fleet may mix both modes.
 - **Container jobs run in `runners-ci.slice`** (`--cgroup-parent`), so the slice's
   CPU and memory limits bound them. Under a rootless daemon that slice lives in the
   runner user's systemd manager; the `BUILD_JOBS` count reads both trees through the

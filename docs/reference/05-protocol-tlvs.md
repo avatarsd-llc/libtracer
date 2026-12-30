@@ -1498,12 +1498,13 @@ positional list.
 The price is +3 B per element over RFC-0024's bare array, on the subscribe request leg only: the
 steady-state delivery frame spells the learned chain in `dst` and does not grow.
 
-**Edges with no request leg.** A mount-routed subscription (whose reverse chain spells the way back
-to the *writer*, not to the third-party consumer) and a host-local `subscribe_toward` edge both start
-with no chain. Such an edge learns on its **first fire**: it sends that delivery with a non-empty
-`src` — its node's **one** learn endpoint, the edge identified in the tail — so the terminus answers
-a `REPLY` whose `src` carries the forward chain (§`0x06` §learning). There is one endpoint per node,
-never one per edge. One reply per learn is the whole cost; later deliveries are `src`-empty.
+**Edges with no request leg.** A mount-routed subscription, whether a peer or the producer's own
+owner wrote it (a peer's reverse chain spells the way back to the *writer*, not to the third-party
+consumer), starts with no chain. Such an edge learns on its **first fire**: it sends that delivery
+with a non-empty `src` — its node's **one** learn endpoint, the edge identified in the tail — so the
+terminus answers a `REPLY` whose `src` carries the forward chain (§`0x06` §learning). There is one
+endpoint per node, never one per edge. One reply per learn is the whole cost; later deliveries are
+`src`-empty.
 
 *Implementation status:* since #2245 the reference implementation spells `0x15` as a `PATH` body
 and every forwarding hop of a subscribe grows it unconditionally, with its PAIR or else its NAME

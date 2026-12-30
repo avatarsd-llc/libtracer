@@ -408,7 +408,13 @@ FOOTPRINT_PINS = {
     # 20,975 -> 21,031 B (+56, #2951): a shut link delivers nothing more. The client's frame
     # advance and the server's hand_up each check the shut mark first and count a message framed
     # after the shut-down as dropped_rx (+32 B and +24 B). Code only; static RAM unchanged.
-    "WebSocket (server + client link)": 21031,
+    # 21,031 -> 21,035 B (+4, #3093): the WebSocket client always wires its base egress store
+    # to `memory.io_or_default()`, and its null-`io` branch is deleted, so the masked copy and
+    # the gather temporary share the link I/O source. Static RAM of the row unchanged.
+    # 21,035 -> 21,039 B (+4, #3359): the server's constructor sets the base's egress store to
+    # its memory.io (one store), so a send's gather draws from the link's own io. Measured by
+    # esp-idf run 52628024848. Static RAM unchanged.
+    "WebSocket (server + client link)": 21039,
 }
 
 

@@ -158,6 +158,33 @@ inline constexpr std::size_t kCredentialCap = LIBTRACER_NOISE_CREDENTIAL_CAP;
 static_assert(kCredentialCap <= kMaxCredentialBytes, "C is at most 512 (RFC-0038 §6.5)");
 
 /**
+ * @brief The deadlines of reference/23 §7: one immutable set that every link of a host shares
+ *        (the host's `timing()` seam), so no link keeps a copy. Each is in the units of the
+ *        `now` the application passes to @ref tr::net::noise_link_t::sweep; 0 is never due.
+ *
+ * Compile-time by default: a host that returns a `static constexpr` set lets the build fold
+ * every span into the code that reads it. A host that returns a member of its own sets it
+ * before it builds its first link and leaves it unchanged while any link lives.
+ */
+struct timing_t {
+    /** @brief Initiator: the first retry interval; it doubles on each retry up to
+     *         @ref retry_cap. */
+    std::uint64_t retry = 0;
+    /** @brief Initiator: the largest retry interval; one below @ref retry (0 included) keeps
+     *         every interval at @ref retry. */
+    std::uint64_t retry_cap = 0;
+    /** @brief Initiator: the attempt deadline, from the attempt's start (§7). */
+    std::uint64_t attempt = 0;
+    /** @brief Responder: how long a handshake waits for its third message and its pending
+     *         session for its confirmation, from the first message. */
+    std::uint64_t pending_expiry = 0;
+    /** @brief Initiator: the current session's age at which a rekey starts (§6, §7). */
+    std::uint64_t rekey_after = 0;
+    /** @brief Both: the current session's age at which it is discarded and the link goes down. */
+    std::uint64_t reject_after = 0;
+};
+
+/**
  * @brief The application's seams a Noise link calls (reference/23 §2, §4; RFC-0038 §6.6,
  *        §6.9, §7.6): a compile-time policy, so the link pays no indirect call for any of them.
  *
@@ -184,6 +211,8 @@ static_assert(kCredentialCap <= kMaxCredentialBytes, "C is at most 512 (RFC-0038
  *    then not taken.
  *  - `next_counter()` is the initiator counter: strictly increasing across every attempt an
  *    initiator makes under one PSK, rekeys included, the first at least 1 (reference/23 §4).
+ *  - `timing()` is the deadlines every link of this host runs on (@ref tr::net::noise::timing_t):
+ *    one set for the module, read where a deadline is armed, never copied into a link.
  *
  * A link calls them under its own lock; a host shared by several links serialises itself.
  */
@@ -195,6 +224,7 @@ concept link_host =
         { h.peer_key(addr, key) } -> std::same_as<bool>;
         { h.ephemeral(key) } -> std::same_as<bool>;
         { h.next_counter() } -> std::same_as<std::uint64_t>;
+        { std::as_const(h).timing() } -> std::convertible_to<const timing_t&>;
     };
 
 /**
@@ -305,6 +335,15 @@ inline constexpr std::array<std::string_view, std::size_t(counter_t::COUNT)> kCo
     "noise_identity_refused",
 };
 
+/**
+ * @brief The deadline SPEC keys #3412 removed: the deadlines are the host's
+ *        (@ref tr::net::noise::timing_t). @ref tr::net::noise_transport_factory refuses a SPEC
+ *        that carries one, under any value type, rather than build it on deadlines it did not
+ *        ask for.
+ */
+inline constexpr std::array<std::string_view, 6> kRemovedDeadlineKeys = {  // config-keys: refused
+    "retry", "retry_cap", "attempt", "pending_expiry", "rekey_after", "reject_after"};
+
 /** @brief The replay window's width `W`: one word (reference/23 §5 requires at least 64). */
 inline constexpr std::uint64_t kReplayWindow = 64;
 
@@ -363,7 +402,8 @@ struct session_t {
 
 /**
  * @brief A Noise link's kind-private config (the lean rule: none of it is in the shared
- *        connection settings). Deadlines are in the application's `now` units; 0 is never due.
+ *        connection settings), read while the link is built. The deadlines are not here: they
+ *        are the host's, one set for every link of it (@ref tr::net::noise::timing_t).
  */
 struct noise_config_t {
     /** @brief The PSK's key-store name, resolved through `Host::psk` while the link is built;
@@ -374,27 +414,13 @@ struct noise_config_t {
      *         datagram bound less 25. The link's datagram bound is `max_frame + 25`; over IPv4 a
      *         frame is at most 65482 bytes (reference/23 §3). */
     std::size_t max_frame = 0;
-    /** @brief Initiator: the first retry interval; it doubles on each retry up to
-     *         @ref retry_cap. */
-    std::uint64_t retry = 0;
-    /** @brief Initiator: the largest retry interval; 0 keeps every interval at @ref retry. */
-    std::uint64_t retry_cap = 0;
-    /** @brief Initiator: the attempt deadline, from the attempt's start (§7). */
-    std::uint64_t attempt = 0;
-    /** @brief Responder: how long a handshake waits for its third message and its pending
-     *         session for its confirmation, from the first message. */
-    std::uint64_t pending_expiry = 0;
-    /** @brief Initiator: the current session's age at which a rekey starts (§6, §7). */
-    std::uint64_t rekey_after = 0;
-    /** @brief Both: the current session's age at which it is discarded and the link goes down. */
-    std::uint64_t reject_after = 0;
     /** @brief `state`: the block at rest, drawn once at build, and each handshake slot.
      *         `io`: one seal block per send. */
     link_memory_t memory{};
 };
 
 /** @brief The test-only door @ref noise_link_t befriends: a nonce limit is unreachable by
- *         sending. Declared here, defined only by a test. */
+ *         sending, and a session's subject is fixed. Declared here, defined only by a test. */
 struct noise_link_test_door_t;
 
 /**
@@ -410,7 +436,9 @@ struct noise_link_test_door_t;
  * @note Thread-safety: the carrier's receive thread, senders, `sweep` and `revoke` may run
  *       concurrently. One lock guards the session state; a datagram is decrypted under it. A
  *       frame is delivered with the lock released, so a receiver may send (an echo, a reply)
- *       from inside its callback.
+ *       from inside its callback. The lock is the build's `tr::mutex_t`: on a single-executor
+ *       build (`%tr::kSingleExecutor`, `tr::inline_sync_t`) it is an empty type and the link
+ *       holds no byte of it.
  */
 template <noise::crypto_backend B, class Host, noise::datagram_carrier Carrier>
     requires noise::link_host<Host, B>
@@ -441,12 +469,6 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     noise_link_t(conn_role_t role, Host& host, const noise_config_t& config, A&&... carrier_args)
         : role_(role),
           host_(host),
-          retry_(config.retry),
-          retry_cap_(std::max(config.retry, config.retry_cap)),
-          attempt_(config.attempt),
-          pending_expiry_(config.pending_expiry),
-          rekey_after_(config.rekey_after),
-          reject_after_(config.reject_after),
           state_src_(&config.memory.state_or_default()),
           io_src_(&config.memory.io_or_default()) {
         if (!B::init() || !host_.node_key().installed()) return;
@@ -463,7 +485,6 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             release_state();
             return;
         }
-        current_ = &st_->current;
         if constexpr (noise::mark_store<Host>) {
             ref_ = config.psk_ref;
             if (role_ == conn_role_t::LISTEN) mark_ = host_.restore_mark(ref_);
@@ -573,7 +594,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     /** @brief The current session's remote static key, if the link has a session. */
     [[nodiscard]] std::optional<noise::key32_t> remote_static() const {
         const std::lock_guard lock(mu_);
-        if (st_ == nullptr || !current_->live) return std::nullopt;
+        if (st_ == nullptr || !st_->current.live) return std::nullopt;
         return st_->remote;
     }
 
@@ -649,14 +670,13 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             const bool first_sweep = !swept_;
             swept_ = true;
             if (first_sweep)
-                for (std::uint64_t* const t : {&retry_at_, &attempt_at_, &pending_at_})
-                    *t += *t != 0 ? now : 0;
+                for (std::uint64_t* const t : {&retry_at_, &ends_at_}) *t += *t != 0 ? now : 0;
             now_ = now;
             if (st_ != nullptr) run_deadlines();
             // A due rekey with a handshake in flight waits for that handshake's own deadlines.
-            const std::uint64_t rekey = rekey_startable() ? aged(rekey_after_) : 0;
+            const std::uint64_t rekey = rekey_startable() ? aged(host_.timing().rekey_after) : 0;
             for (const std::uint64_t t :
-                 {retry_at_, attempt_at_, pending_at_, rekey, aged(reject_after_)})
+                 {retry_at_, ends_at_, rekey, aged(host_.timing().reject_after)})
                 sw.due(t);
             edges = take_edges();
         }
@@ -743,9 +763,11 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      *         No PSK, no MAC key (the key store's @ref noise::psk_t), no static key pair (the
      *         node's), no handshake state and no second session (the handshake slot's). */
     struct state_t {
-        noise::session_t<B> current{}; /**< @brief The session frames travel on. */
-        noise::key32_t remote{};       /**< @brief Its remote static key. */
-        noise::subject_t subject{};    /**< @brief The verified subject, carried into it. */
+        /** @brief The session frames travel on. Its tail padding holds the start of
+         *         `remote`, so the block is 104 B on rv32 psa, not 112 (#3412). */
+        [[no_unique_address]] noise::session_t<B> current{};
+        noise::key32_t remote{};    /**< @brief Its remote static key. */
+        noise::subject_t subject{}; /**< @brief The verified subject, carried into it. */
     };
 
     /**
@@ -861,21 +883,15 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         {
             const std::lock_guard lock(mu_);
             if (st_ == nullptr) return false;
-            const bool session = current_->live && st_->remote == key;
+            const bool session = st_->current.live && st_->remote == key;
             const bool handshake =
                 hs_ != nullptr && (hs_->hs.remote_static() == key || hs_->remote == key);
             bound = session || handshake;
             // Only what is bound to the key ends: another key's handshake in flight, or another
             // key's live session, is untouched (identity is bound at promotion).
-            if (handshake) {
-                release_hs();
-                stage_ = stage_t::IDLE;
-                retry_at_ = attempt_at_ = pending_at_ = 0;
-            }
+            if (handshake) release_hs();
             if (session) {
-                current_->discard();
-                dated_ = false;
-                lost_ = true;
+                lose_current();
                 boundary_ = true;
                 noise::wipe(st_->remote);
                 st_->subject = noise::subject_t{};
@@ -951,12 +967,12 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             role_ == conn_role_t::DIAL ? noise::role_t::INITIATOR : noise::role_t::RESPONDER;
         hs_ = new (p) hs_block_t(pattern, r, host_.node_key(), psk_->key, rs, std::uint16_t(first),
                                  std::uint16_t(second), std::uint16_t(third));
-        next_ = &hs_->next;
         return hs_;
     }
 
     /** @brief Return the handshake slot, if one is drawn: its keys are wiped by its state's
-     *         destructors, its stored messages here. */
+     *         destructors, its stored messages here. The handshake ends with it: no stage and
+     *         no handshake deadline outlives the slot. */
     void release_hs() noexcept {
         if (hs_ == nullptr) return;
         const std::size_t bytes = hs_->bytes();
@@ -967,7 +983,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         hs_->~hs_block_t();
         state_src_->release(hs_, bytes, alignof(hs_block_t));
         hs_ = nullptr;
-        next_ = nullptr;
+        stage_ = stage_t::IDLE;
+        retry_at_ = ends_at_ = 0;
     }
 
     /**
@@ -993,8 +1010,6 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         if (hs_ != nullptr) {  // a responder's slot is drawn only while AWAIT_THIRD or PENDING
             bump(noise::counter_t::PENDING_SUPERSEDED);
             release_hs();
-            stage_ = stage_t::IDLE;
-            pending_at_ = 0;
         }
         const bool xx = pattern == noise::pattern_t::XXPSK3;
         const std::size_t own = xx ? host_.node_key().credential().size() : 0;
@@ -1016,8 +1031,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     /** @brief The flags byte of this responder's second message: the new phase, and `fresh`
      *         when it holds no session. */
     [[nodiscard]] std::uint8_t second_flags() const noexcept {
-        const bool held = current_->live;
-        return static_cast<std::uint8_t>((held ? (current_->phase ^ 1U) : 0U) |
+        const bool held = st_->current.live;
+        return static_cast<std::uint8_t>((held ? (st_->current.phase ^ 1U) : 0U) |
                                          (held ? 0U : noise::kFlagSecondFresh));
     }
 
@@ -1056,7 +1071,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             return bump(noise::counter_t::HANDSHAKE_FAILED);
         }
         stage_ = stage_t::AWAIT_THIRD;
-        pending_at_ = deadline(pending_expiry_);
+        ends_at_ = deadline(host_.timing().pending_expiry);
         send_datagram(hs_->source, hs_->second_buf().first(hs_->second));
     }
 
@@ -1090,8 +1105,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     /** @brief Split the finished handshake into the slot's session, armed in @p phase, keeping
      *  its keys there for promotion. False when the split fails. */
     bool split_into_next(std::uint8_t phase) {
-        if (!hs_->hs.split(next_->cipher)) return false;
-        next_->arm(phase);
+        if (!hs_->hs.split(hs_->next.cipher)) return false;
+        hs_->next.arm(phase);
         return true;
     }
 
@@ -1105,7 +1120,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             return bump(noise::counter_t::HANDSHAKE_FAILED);
         }
         const bool fresh = (flags & noise::kFlagFresh) != 0;
-        if (!accept_peer(payload.subspan(1), !fresh && current_->live)) return release_hs();
+        if (!accept_peer(payload.subspan(1), !fresh && st_->current.live)) return release_hs();
         const std::uint8_t out = second_flags();
         hs_->second = std::uint16_t(write_message(out, {}, hs_->second_buf(), true));
         if (hs_->second == 0 || !split_into_next(out & noise::kFlagPhase)) {
@@ -1114,7 +1129,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         }
         peer_fresh_ = fresh;
         stage_ = stage_t::PENDING;
-        pending_at_ = deadline(pending_expiry_);
+        ends_at_ = deadline(host_.timing().pending_expiry);
         send_datagram(hs_->source, hs_->second_buf().first(hs_->second));
     }
 
@@ -1132,18 +1147,14 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         if (!payload) return refuse(payload.error());
         const std::uint8_t flags =
             payload->empty() ? 0xFF : std::to_integer<std::uint8_t>((*payload)[0]);
-        if ((flags & ~noise::kFlagFresh) != 0 || !accept_peer(payload->subspan(1), false)) {
-            if ((flags & ~noise::kFlagFresh) != 0) bump(noise::counter_t::HANDSHAKE_FAILED);
+        if ((flags & ~noise::kFlagFresh) != 0) {
             release_hs();
-            stage_ = stage_t::IDLE;
-            pending_at_ = 0;
-            return;
+            return bump(noise::counter_t::HANDSHAKE_FAILED);
         }
+        if (!accept_peer(payload->subspan(1), false)) return release_hs();
         hs_->third_digest = digest;
         if (!split_into_next(hs_->phase)) {
             release_hs();
-            stage_ = stage_t::IDLE;
-            pending_at_ = 0;
             return bump(noise::counter_t::HANDSHAKE_FAILED);
         }
         peer_fresh_ = (flags & noise::kFlagFresh) != 0;
@@ -1184,17 +1195,17 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         }
         const auto phase = static_cast<std::uint8_t>(flags & noise::kFlagPhase);
         // The responder answered in the current session's phase: it no longer holds that one.
-        if (current_->live && current_->phase == phase) lose_current();
+        if (st_->current.live && st_->current.phase == phase) lose_current();
         if (!split_into_next(phase)) {
             bump(noise::counter_t::HANDSHAKE_FAILED);
             return abandon();
         }
         peer_fresh_ = (flags & noise::kFlagSecondFresh) != 0;
         stage_ = stage_t::UNACKED;
-        retry_step_ = retry_;
-        retry_at_ = deadline(retry_step_);
+        retries_ = 0;
+        retry_at_ = deadline(retry_step());
         if (xx) send_datagram(addr_, hs_->third_buf().first(hs_->third));
-        send_empty(*next_);  // the confirmation, at once (§6.6)
+        send_empty(hs_->next);  // the confirmation, at once (§6.6)
     }
 
     /**
@@ -1213,12 +1224,14 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         const auto pt = s->cipher.open(*h, datagram);
         if (!pt) return bump_none(noise::counter_t::DECRYPT_FAILED);
         s->accept(h->nonce);
-        if (s == next_ && (stage_ == stage_t::UNACKED || stage_ == stage_t::PENDING)) {
+        // The slot's session is live only once split, UNACKED or PENDING: its first message
+        // promotes it.
+        if (hs_ != nullptr && s == &hs_->next) {
             promote();
-            s = current_;
+            s = &st_->current;
         }
         // Only an authenticated message moves where the responder sends (§4 "Peer address").
-        const bool answers = role_ == conn_role_t::LISTEN && s == current_;
+        const bool answers = role_ == conn_role_t::LISTEN && s == &st_->current;
         if (answers) addr_ = carrier_->inbound_source();
         if (pt->empty()) {
             if (answers) send_empty(*s);  // the answer to an empty message
@@ -1238,8 +1251,9 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
 
     /** @brief The session a key phase names, if this side holds one (§6: never two). */
     [[nodiscard]] noise::session_t<B>* session_for(std::uint8_t phase) const noexcept {
-        if (current_->live && current_->phase == phase) return current_;
-        if (next_ != nullptr && next_->live && next_->phase == phase) return next_;
+        noise::session_t<B>& c = st_->current;
+        if (c.live && c.phase == phase) return &c;
+        if (hs_ != nullptr && hs_->next.live && hs_->next.phase == phase) return &hs_->next;
         return nullptr;
     }
 
@@ -1257,19 +1271,18 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      */
     void promote() {
         noise::session_t<B>& n = hs_->next;
-        current_->cipher.swap(n.cipher);
-        current_->send_nonce = n.send_nonce;
-        current_->highest = n.highest;
-        current_->seen = n.seen;
-        current_->any = n.any;
-        current_->phase = n.phase;
-        current_->live = true;
+        noise::session_t<B>& c = st_->current;
+        c.cipher.swap(n.cipher);
+        c.send_nonce = n.send_nonce;
+        c.highest = n.highest;
+        c.seen = n.seen;
+        c.any = n.any;
+        c.phase = n.phase;
+        c.live = true;
         if (role_ == conn_role_t::LISTEN) addr_ = hs_->source;
         st_->remote = hs_->remote;
         st_->subject = hs_->subject;
         release_hs();
-        stage_ = stage_t::IDLE;
-        retry_at_ = attempt_at_ = pending_at_ = 0;
         dated_ = false;
         lost_ = false;
         // A fresh peer ends the life a session before it began; the link's first session
@@ -1281,12 +1294,12 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     /** @brief Whether a rekey can start: an initiator's live session, no handshake in flight. */
     [[nodiscard]] bool rekey_startable() const noexcept {
         return role_ == conn_role_t::DIAL && st_ != nullptr && stage_ == stage_t::IDLE &&
-               current_->live;
+               st_->current.live;
     }
 
     /** @brief The current session is gone; its deadlines go with it (§10 `RECONNECTING`). */
     void lose_current() {
-        current_->discard();
+        st_->current.discard();
         dated_ = false;
         lost_ = true;
     }
@@ -1308,7 +1321,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
                  std::span<std::byte> out) {
         if (s.send_nonce >= noise::kNonceLimit) {
             drops_.count_dropped_tx();
-            if (&s == current_) {
+            if (&s == &st_->current) {
                 expire_current();
             } else {
                 bump(noise::counter_t::EXPIRED);
@@ -1330,8 +1343,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      *         never sends on pending. */
     [[nodiscard]] noise::session_t<B>* sending_session() const noexcept {
         if (st_ == nullptr) return nullptr;
-        if (stage_ == stage_t::UNACKED && next_ != nullptr) return next_;
-        return current_->live ? current_ : nullptr;
+        if (stage_ == stage_t::UNACKED) return &hs_->next;
+        return st_->current.live ? &st_->current : nullptr;
     }
 
     /**
@@ -1367,7 +1380,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     /** @brief DIAL with no session, no attempt in flight and not held refused: start one. */
     void demand() {
         if (role_ == conn_role_t::DIAL && st_ != nullptr && stage_ == stage_t::IDLE &&
-            !current_->live && !held_refused_)
+            !st_->current.live && !held_refused_)
             start_attempt();
     }
 
@@ -1380,7 +1393,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      * when the host holds the peer's key, else an XXpsk3 first contact.
      */
     void start_attempt() {
-        const bool rekey = current_->live;
+        const bool rekey = st_->current.live;
         noise::key32_t rs = st_->remote;
         const bool ik = rekey || host_.peer_key(carrier_->peer_address(), rs);
         const auto pattern = ik ? noise::pattern_t::IKPSK2 : noise::pattern_t::XXPSK3;
@@ -1403,37 +1416,43 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         hs_->first = std::uint16_t(first);
         stage_ = stage_t::AWAIT_SECOND;
         addr_ = carrier_->peer_address();
-        retry_step_ = retry_;
-        retry_at_ = deadline(retry_step_);
-        attempt_at_ = deadline(attempt_);
+        retries_ = 0;
+        retry_at_ = deadline(retry_step());
+        ends_at_ = deadline(host_.timing().attempt);
         send_datagram(addr_, hs_->first_buf());
     }
 
-    /** @brief The deadlines of the stage the handshake is in (§7's table). */
+    /**
+     * @brief The deadlines of the stage the handshake is in (§7's table). Both are armed only
+     *        while a handshake is in flight: the end (the attempt on DIAL, the pending expiry on
+     *        LISTEN) and, on DIAL, the retry, in AWAIT_SECOND or UNACKED.
+     */
     void run_deadlines() {
         run_session_deadlines();
-        if ((stage_ == stage_t::PENDING || stage_ == stage_t::AWAIT_THIRD) && due(pending_at_)) {
-            bump(noise::counter_t::PENDING_EXPIRED);
+        if (due(ends_at_)) {
+            if (role_ == conn_role_t::LISTEN) bump(noise::counter_t::PENDING_EXPIRED);
             return abandon();
         }
-        if (stage_ != stage_t::AWAIT_SECOND && stage_ != stage_t::UNACKED) return;
-        if (due(attempt_at_)) return abandon();
-        const bool retry = due(retry_at_);
-        if (retry) {
-            retry_step_ = std::min(retry_step_ * 2, retry_cap_);
-            retry_at_ = deadline(retry_step_);
-        }
-        if (stage_ == stage_t::AWAIT_SECOND && retry) {
+        if (!due(retry_at_)) return;
+        retries_ = static_cast<std::uint8_t>(std::min<unsigned>(retries_ + 1U, kMaxDoublings));
+        retry_at_ = deadline(retry_step());
+        if (stage_ == stage_t::AWAIT_SECOND) {
             bump(noise::counter_t::RETRANSMITS);
-            send_datagram(addr_, hs_->first_buf().first(hs_->first));
+            return send_datagram(addr_, hs_->first_buf().first(hs_->first));
         }
-        if (stage_ == stage_t::UNACKED && retry) {
-            if (hs_->third != 0) {
-                bump(noise::counter_t::RETRANSMITS);
-                send_datagram(addr_, hs_->third_buf().first(hs_->third));
-            }
-            send_empty(*next_);  // §4 step 7
+        if (hs_->third != 0) {
+            bump(noise::counter_t::RETRANSMITS);
+            send_datagram(addr_, hs_->third_buf().first(hs_->third));
         }
+        send_empty(hs_->next);  // §4 step 7
+    }
+
+    /** @brief The retry interval after `retries_` doublings: `retry · 2^n`, at most the
+     *         cap, the larger of `retry_cap` and `retry` (§7). */
+    [[nodiscard]] std::uint64_t retry_step() const noexcept {
+        const noise::timing_t& t = host_.timing();
+        const std::uint64_t cap = std::max(t.retry, t.retry_cap);
+        return t.retry > (cap >> retries_) ? cap : t.retry << retries_;
     }
 
     /**
@@ -1441,12 +1460,12 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      *        session, so an age is never measured against a `now` older than the session's.
      */
     void run_session_deadlines() {
-        if (current_->live && !dated_) {
+        if (st_->current.live && !dated_) {
             born_ = now_;
             dated_ = true;
         }
-        if (due(aged(reject_after_))) expire_current();
-        if (rekey_startable() && due(aged(rekey_after_))) start_attempt();
+        if (due(aged(host_.timing().reject_after))) expire_current();
+        if (rekey_startable() && due(aged(host_.timing().rekey_after))) start_attempt();
     }
 
     /**
@@ -1456,20 +1475,18 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      *        session is kept on either side to fall back to.
      */
     void abandon() {
-        if (stage_ == stage_t::UNACKED && current_->live) {
+        if (stage_ == stage_t::UNACKED && st_->current.live) {
             lose_current();
             boundary_ = true;
         }
         release_hs();
-        stage_ = stage_t::IDLE;
-        retry_at_ = attempt_at_ = pending_at_ = 0;
     }
 
     /** @brief The liveness byte (§10): a DIAL link is `UP` once its session is acknowledged. */
     [[nodiscard]] link_state_t state_locked() const noexcept {
         if (role_ == conn_role_t::LISTEN)
             return st_ != nullptr ? link_state_t::LISTENING : link_state_t::BIND_FAILED;
-        if (st_ != nullptr && current_->live) return link_state_t::UP;
+        if (st_ != nullptr && st_->current.live) return link_state_t::UP;
         if (stage_ == stage_t::IDLE) return link_state_t::DORMANT;
         return lost_ ? link_state_t::RECONNECTING : link_state_t::DIALING;
     }
@@ -1526,30 +1543,20 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         st_ = nullptr;
     }
 
-    friend struct noise_link_test_door_t;  // test-only: moves a send nonce to its limits
+    friend struct noise_link_test_door_t;  // test-only: a send nonce at its limits, a subject
 
-    conn_role_t role_;               /**< @brief DIAL initiates, LISTEN answers. */
-    Host& host_;                     /**< @brief The application's seams. */
-    std::uint64_t retry_;            /**< @brief The first retry interval. */
-    std::uint64_t retry_cap_;        /**< @brief The largest retry interval. */
-    std::uint64_t attempt_;          /**< @brief The attempt deadline's span. */
-    std::uint64_t pending_expiry_;   /**< @brief The responder handshake's span. */
-    std::uint64_t rekey_after_;      /**< @brief The session age that starts a rekey. */
-    std::uint64_t reject_after_;     /**< @brief The session age that discards it. */
-    mem::block_source_t* state_src_; /**< @brief `memory.state`: the slot blocks' store. */
-    mem::block_source_t* io_src_;    /**< @brief `memory.io`: the per-send seal block's store. */
-    std::size_t max_frame_ = 0;      /**< @brief The largest frame a send accepts. */
+    /** @brief The most doublings `retry_step()` counts: `retries_`'s six bits. */
+    static constexpr unsigned kMaxDoublings = 63;
 
-    mutable tr::mutex_t mu_;   /**< @brief Guards everything below. */
-    state_t* st_ = nullptr;    /**< @brief The block at rest; null when the link is inert. */
-    hs_block_t* hs_ = nullptr; /**< @brief The handshake slot; null when none is drawn. */
-    noise::session_t<B>* current_ = nullptr; /**< @brief The current session's slot. */
-    noise::session_t<B>* next_ = nullptr;    /**< @brief The slot's session, while drawn. */
-    const noise::psk_t* psk_ = nullptr;      /**< @brief The key store's PSK, borrowed. */
-    /** @brief The subject of the frame being delivered, captured with it: set for the receive
-     *         callback only, on its thread (@ref peer_subject). */
-    const noise::subject_t* delivering_ = nullptr;
-    stage_t stage_ = stage_t::IDLE; /**< @brief The handshake's stage. */
+    // The layout is the per-link RAM budget's (NARROW: 256 B per link at rest on rv32, #3412):
+    // the one-byte state first, so it shares a word with the role, then the 4-byte words, then
+    // the 8-byte ones. On rv32 psa the 4-byte run ends 8-aligned with the 84-byte blocking lock
+    // and leaves 4 bytes of padding before the 8-byte run on a single-executor build, whose lock
+    // is empty (`tr::inline_sync_t`). The deadlines' spans are the
+    // host's (noise::timing_t); the current session and the slot's are reached through `st_`
+    // and `hs_`, never by pointers of their own.
+    conn_role_t role_;              /**< @brief DIAL initiates, LISTEN answers. */
+    stage_t stage_ = stage_t::IDLE; /**< @brief The handshake's stage (under `mu_`). */
     bool peer_fresh_ : 1 = false;   /**< @brief The handshake's peer started with no session. */
     bool lost_ : 1 = false;         /**< @brief DIAL: a session was lost, none replaced it yet. */
     bool boundary_ : 1 = false;     /**< @brief A session boundary awaits its notifier. */
@@ -1560,24 +1567,41 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     bool held_refused_ : 1 =
         false;                /**< @brief DIAL: refused or revoked; no attempt until released. */
     bool listed_ : 1 = false; /**< @brief On the host's link list. */
-    std::uint64_t mark_ = 0;  /**< @brief Responder: the highest counter accepted (§4). */
+    /** @brief DIAL: the retries this handshake stage has run, which give the next interval
+     *         (`retry_step()`); saturates at `kMaxDoublings`. */
+    std::uint8_t retries_ : 6 = 0;
+    Host& host_;                     /**< @brief The application's seams. */
+    mem::block_source_t* state_src_; /**< @brief `memory.state`: the slot blocks' store. */
+    mem::block_source_t* io_src_;    /**< @brief `memory.io`: the per-send seal block's store. */
+    std::size_t max_frame_ = 0;      /**< @brief The largest frame a send accepts. */
+
+    /** @brief Guards the stage and the flags above and everything below. Empty, and no byte of
+     *         the link, on a single-executor build (`tr::inline_sync_t`, #2596). */
+    [[no_unique_address]] mutable tr::mutex_t mu_;
+    state_t* st_ = nullptr;    /**< @brief The block at rest; null when the link is inert. */
+    hs_block_t* hs_ = nullptr; /**< @brief The handshake slot; null when none is drawn. */
+    const noise::psk_t* psk_ = nullptr; /**< @brief The key store's PSK, borrowed. */
+    /** @brief The subject of the frame being delivered, captured with it: set for the receive
+     *         callback only, on its thread (@ref peer_subject). */
+    const noise::subject_t* delivering_ = nullptr;
     /** @brief The PSK's key-store name, kept only for a mark store's seams. */
     [[no_unique_address]] std::conditional_t<noise::mark_store<Host>, std::string_view, no_ref_t>
         ref_{};
-    std::uint64_t addr_ = 0; /**< @brief Where this link's traffic goes: the configured peer on
-                                  DIAL, the authenticated source on LISTEN. */
-    std::uint64_t now_ = 0;  /**< @brief The last `now` @ref sweep was given. */
-    std::uint64_t retry_step_ = 0; /**< @brief The current retry interval. */
-    std::uint64_t retry_at_ = 0;   /**< @brief The retry deadline; 0 none. */
-    std::uint64_t attempt_at_ = 0; /**< @brief The attempt deadline; 0 none. */
-    std::uint64_t pending_at_ = 0; /**< @brief The responder handshake's expiry; 0 none. */
-    std::uint64_t born_ = 0;       /**< @brief The `now` the current session is aged from. */
     /** @brief The counters, indexed by @ref tr::net::noise::counter_t. Plain words under `mu_`
      *         (cpp/core/STYLE.md §Introspection, counting doctrine rule 5). */
     std::array<std::size_t, std::size_t(noise::counter_t::COUNT)> counts_{};
     /** @brief This link's own drops (#2482), added to the carrier's by @ref drop_stats. It
      *         sheds nothing inbound for backpressure, so it has no `dropped_rx` word. */
     drop_tally_t<drop_classes_t{.dropped_rx = false}> drops_;
+    std::uint64_t mark_ = 0;     /**< @brief Responder: the highest counter accepted (§4). */
+    std::uint64_t addr_ = 0;     /**< @brief Where this link's traffic goes: the configured peer on
+                                      DIAL, the authenticated source on LISTEN. */
+    std::uint64_t now_ = 0;      /**< @brief The last `now` @ref sweep was given. */
+    std::uint64_t retry_at_ = 0; /**< @brief DIAL: the retry deadline; 0 none. */
+    /** @brief The handshake's end, by role: the attempt deadline on DIAL, the pending expiry on
+     *         LISTEN; 0 none, and 0 whenever no handshake is in flight. */
+    std::uint64_t ends_at_ = 0;
+    std::uint64_t born_ = 0; /**< @brief The `now` the current session is aged from. */
 
     /** @brief The carrier, built last and destroyed first, so its receive thread is joined
      *         before anything it calls into goes. */
@@ -1600,14 +1624,16 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
  * | key | type | @ref tr::net::noise_config_t field |
  * | --- | --- | --- |
  * | `psk` | NAME, required | `psk_ref`: the key-store name the host resolves; never the key |
- * | `retry`, `retry_cap`, `attempt` | u32 | the initiator's deadlines |
- * | `pending_expiry` | u32 | the responder's pending session |
- * | `rekey_after`, `reject_after` | u32 | the session deadlines |
  *
- * The deadlines are in the units of the `now` the application passes to the node's
- * `transport_vertex_t::sweep` (milliseconds on a node with self-heal links); an absent one is
- * 0, never due. The universal `max_frame` is the largest Tracer frame, so the carrier admits
- * `max_frame + 25` bytes (reference/23 §3); 0 leaves the carrier's own cap.
+ * The deadlines are not SPEC keys. A SPEC that still carries one of the removed deadline keys
+ * (`retry`, `retry_cap`, `attempt`, `pending_expiry`, `rekey_after`, `reject_after`), under any
+ * value type, is refused with `SCHEMA_NOT_FOUND` (the key is not in this kind's schema), as a
+ * retired `quic` or `webtransport` key is: building it on deadlines it did not ask for would
+ * hide the change. The deadlines are the host's one set
+ * (@ref tr::net::noise::timing_t), shared by every link built here, in the units of the `now`
+ * the application passes to the node's `transport_vertex_t::sweep` (milliseconds on a node
+ * with self-heal links). The universal `max_frame` is the largest Tracer frame, so the carrier
+ * admits `max_frame + 25` bytes (reference/23 §3); 0 leaves the carrier's own cap.
  *
  * DIAL needs `addr` and a nonzero `port`, LISTEN the `port` key, and both `psk`: a missing one
  * answers `TYPE_MISMATCH`. The static key, the peer key for an IKpsk2 link-up, the verifier and
@@ -1651,17 +1677,14 @@ template <class Carrier, noise::crypto_backend B = noise::default_crypto_t, clas
         const bool dial = s.role == conn_role_t::DIAL;
         if (!psk || (dial ? s.addr.empty() || s.port == 0 : !s.port_set))
             return std::unexpected(graph::status_t::TYPE_MISMATCH);
+        // The deadline keys removed by #3412 are refused, never skipped (the host's
+        // timing() holds the deadlines now).
+        if (std::ranges::any_of(noise::kRemovedDeadlineKeys,
+                                [&reader](std::string_view key) { return reader.has(key); }))
+            return std::unexpected(graph::status_t::SCHEMA_NOT_FOUND);
         Config config = *base;
         if (s.max_frame != 0) config.max_frame = s.max_frame + noise::kTransportOverhead;
-        const noise_config_t nc{.psk_ref = *psk,
-                                .max_frame = s.max_frame,
-                                .retry = reader.u32("retry").value_or(0),
-                                .retry_cap = reader.u32("retry_cap").value_or(0),
-                                .attempt = reader.u32("attempt").value_or(0),
-                                .pending_expiry = reader.u32("pending_expiry").value_or(0),
-                                .rekey_after = reader.u32("rekey_after").value_or(0),
-                                .reject_after = reader.u32("reject_after").value_or(0),
-                                .memory = base->memory};
+        const noise_config_t nc{.psk_ref = *psk, .max_frame = s.max_frame, .memory = base->memory};
         mem::poly_ptr_t<link_t> link =
             mem::make_poly<link_t>(src, s.role, *host, nc, dial ? std::uint16_t{0} : s.port, s.addr,
                                    dial ? s.port : std::uint16_t{0}, config);

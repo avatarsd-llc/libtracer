@@ -1074,9 +1074,8 @@ void test_routed_subscription_holds_the_link() {
     (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", /*backoff_ms=*/1));
     (void)node.register_vertex(path_t("/sensor"), tr::graph::role_t::STORED_VALUE);
 
-    check(router.subscribe_toward(path_t("/sensor"), path_t("/net/fake-client/a/display/val"))
-              .has_value(),
-          "subscribe_toward binds an edge through the dormant mount");
+    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/display/val")).has_value(),
+          "the owner's subscribe binds an edge through the dormant mount");
     check(script.await_attempts(1), "establishing the subscription kicked a dial");
     script.script(true);
     check(await_state(node, "/net/fake-client/a", link_state_t::UP), "the link comes UP");
@@ -1119,12 +1118,12 @@ void test_each_routed_subscription_is_one_hold() {
     (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", /*backoff_ms=*/1));
     (void)node.register_vertex(path_t("/sensor"), tr::graph::role_t::STORED_VALUE);
 
-    check(router.subscribe_toward(path_t("/sensor"), path_t("/net/fake-client/a/x")).has_value(),
+    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/x")).has_value(),
           "first routed subscription");
     check(script.await_attempts(1), "the first subscription kicked the dial");
     script.script(true);
     check(await_state(node, "/net/fake-client/a", link_state_t::UP), "the link comes UP");
-    check(router.subscribe_toward(path_t("/sensor"), path_t("/net/fake-client/a/y")).has_value(),
+    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/y")).has_value(),
           "second routed subscription over the same link");
 
     check(clear_slot(node, "/sensor", 0), "the first subscription is torn down");
@@ -1136,9 +1135,9 @@ void test_each_routed_subscription_is_one_hold() {
 
     // Bring it back under two holds, then remove the connection out from under them: the
     // departure eviction gives both holds back to a connection that is already gone.
-    check(router.subscribe_toward(path_t("/sensor"), path_t("/net/fake-client/a/x")).has_value(),
+    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/x")).has_value(),
           "re-subscribe wakes the dormant link");
-    check(router.subscribe_toward(path_t("/sensor"), path_t("/net/fake-client/a/y")).has_value(),
+    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/y")).has_value(),
           "and a second hold");
     check(script.await_attempts(2), "the re-subscription dialed");
     script.script(true);
@@ -1176,9 +1175,9 @@ void test_retiring_the_producer_releases_its_holds() {
     const auto sensor = node.find(path_t::parse("/sensor")->key());
     check(sensor.has_value(), "the producer registers");
 
-    check(router.subscribe_toward(path_t("/sensor"), path_t("/net/fake-client/a/x")).has_value(),
+    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/x")).has_value(),
           "first routed subscription");
-    check(router.subscribe_toward(path_t("/sensor"), path_t("/net/fake-client/a/y")).has_value(),
+    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/y")).has_value(),
           "second routed subscription");
     check(script.await_attempts(1), "the subscriptions kicked the dial");
     script.script(true);
@@ -1373,9 +1372,8 @@ void test_subscription_is_delivered_after_a_heal() {
     int conn = far.accept_within(10000);
     check(conn >= 0, "the far end accepts the first connection");
     check(await_state(node, "/net/tcp-client/a", link_state_t::UP), "the link comes UP");
-    check(
-        router.subscribe_toward(path_t("/sensor"), path_t("/net/tcp-client/a/display")).has_value(),
-        "a subscription is bound over the UP link");
+    check(node.subscribe(path_t("/sensor"), path_t("/net/tcp-client/a/display")).has_value(),
+          "a subscription is bound over the UP link");
 
     // The loss: the far end closes its connection; the listener stays up for the redial.
     if (conn >= 0) ::close(conn);
@@ -1585,8 +1583,7 @@ void test_departure_keeps_the_links_own_edges() {
     const auto sensor = node.find(path_t::parse("/sensor")->key());
     const auto sink = node.find(path_t::parse("/sink")->key());
 
-    check(router.subscribe_toward(path_t("/sensor"), path_t("/net/fake-client/a/display/val"))
-              .has_value(),
+    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/display/val")).has_value(),
           "an edge is bound on the link itself");
     check(script.await_attempts(1), "the binding kicked a dial");
     script.script(true);
@@ -1594,6 +1591,7 @@ void test_departure_keeps_the_links_own_edges() {
     const int charge_before = ledger.charge;
     script.built[0]->inject(b_subscribe("sink", "ui"));
     check(sink && node.has_subscribers(*sink), "the far side subscribes over connection 1");
+    const int releases_before = ledger.releases;
 
     script.built[0]->die();
     check(script.await_attempts(2), "the loss re-dialled");
@@ -1605,6 +1603,8 @@ void test_departure_keeps_the_links_own_edges() {
           "and the link's departure index still names its vertex");
     if constexpr (tr::graph::kSessionAdmission) {
         check(ledger.ends == 0, "a connection's departure does not end the link's session");
+        check(ledger.releases - releases_before == 1,
+              "the departure releases exactly the one edge connection 1 made");
         check(ledger.charge == charge_before,
               "only connection 1's charge went back; the link's own edge stays charged");
     }

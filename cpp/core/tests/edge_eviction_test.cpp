@@ -717,8 +717,9 @@ void test_field_write_admitted_edge_is_indexed_under_its_caller() {
 
     // Seed slot 0 over a DIFFERENT link, so /p is indexed for 'seed' and NOT for 'cli'.
     // A `[N]` replace requires the slot to exist, and this is the door that creates one.
+    // Its target names no mount: one naming the mount `seed` exactly would be refused (#3447).
     seed_link.inject(b_fwd(fwd_op_t::WRITE, b_path({"p"}), b_path({"seed"}),
-                           b_field_subscribers_append(), b_subscriber("seed")));
+                           b_field_subscribers_append(), b_subscriber("seedling")));
     seed_link.drain();
     check(g.link_edge_candidates("seed") == 1, "/p is a candidate for the SEEDING link");
     check(g.link_edge_candidates("cli") == 0, "and is NOT yet a candidate for 'cli'");
@@ -970,6 +971,34 @@ void test_mount_down_leaves_bus_peers() {
 
     check(router.link_down("bus", n7) == 1, "a peer's own departure still takes its edge");
     check(held[n7] == 0 && held[n8] == 1, "and gives back its hold alone");
+}
+
+/**
+ * @brief #3512: on a bus that keeps the default `bus_link_t::peer_route` (CAN does), the
+ *        owner's subscription toward a peer's vertex is refused with `INVALID_PATH`.
+ *
+ * Such a bus answers no session for a peer, so the edge's pair would name no peer: each
+ * delivery would leave by the bus's undirected send, reaching every node, and the peer's
+ * departure would not match the edge. The TCP and WebSocket servers, which answer a session,
+ * take the same subscribe (`peer_push_tenancy_test`). `peer_link` resolves the peer here, so
+ * the refusal is the missing session's and not an unknown name's.
+ */
+void test_default_route_bus_peer_hop_is_refused() {
+    std::printf("a peer hop on a default-peer_route bus is refused (#3512):\n");
+    graph_t g;
+    fwd_router_t router(g);
+    fake_bus_t bus;
+    (void)router.attach_link("bus", bus);
+    bus.peer_arrive("n5");
+    bus.peer_arrive("n9");
+    check(bus.peer_link("n5") != nullptr, "the bus resolves n5 to an endpoint");
+    const vertex_handle_t v = g.register_vertex(path_t("/v"), role_t::STORED_VALUE);
+    const auto bound = g.subscribe(path_t("/v"), path_t("/bus/n5/x"));
+    check(!bound && bound.error() == status_t::INVALID_PATH,
+          "the owner's subscribe toward /bus/n5/x answers INVALID_PATH");
+    (void)g.write(v, make_value(b_value_u8(0x5a)));
+    check(bus.peer("n5").count() == 0 && bus.peer("n9").count() == 0,
+          "and a write to /v reaches no peer");
 }
 
 /**
@@ -1269,10 +1298,11 @@ void test_local_unsubscribe() {
     std::size_t again = 0;
     auto on_again = [&](const tr::graph::value_t&) { ++again; };
     const auto sub2 = g.subscribe(path_t("/a"), on_again);
-    // The handle is opaque, so the reuse is observed the only way a caller can observe it:
-    // the fresh handle compares EQUAL to the retired one — same producer, same slot index.
-    check(sub2.has_value() && sub.has_value() && *sub2 == *sub,
-          "re-subscribe reuses the freed slot (index stability §D.2)");
+    // The reuse is observed through the entries: the same slot index under a new generation,
+    // so the fresh handle names a different entry than the retired one (#3429).
+    check(sub2.has_value() && sub.has_value() && sub2->entry().slot == sub->entry().slot &&
+              sub2->entry().generation != sub->entry().generation && !(*sub2 == *sub),
+          "re-subscribe reuses the freed slot (index stability §D.2) under a new generation");
     check(g.write(a, make_value({0x05})).has_value(), "write /a after re-subscribe");
     check(again == 1 && local == 0, "the new subscriber delivers; the old one stays silent");
 }
@@ -1834,6 +1864,7 @@ int main() {
     test_departure_notifier_seam();
     test_public_peer_door();
     test_mount_down_leaves_bus_peers();
+    test_default_route_bus_peer_hop_is_refused();
     test_refused_route_reclaims_the_edge();
     test_reverse_mint_closes_the_disclosure();
     test_chain_delivery_carries_the_edges_token();

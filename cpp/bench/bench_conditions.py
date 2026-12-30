@@ -548,10 +548,21 @@ def _gh(name: str, text: str) -> None:
             fh.write(text)
 
 
+# The exit code of a bench whose TSC failed verification (`kClockRefusedExit`,
+# bench_common.hpp). A refusal at the exit re-check comes after the rows were printed.
+EXIT_CLOCK_REFUSED = 4
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     cpus = parse_cpu_list(args.cpu) if args.cpu else cpus_from_env()
     m = measure(args.argv, cpus=cpus, attempts=args.attempts,
                 log=lambda s: print(s, file=sys.stderr), score_pressure=not args.multi)
+    if m.returncode == EXIT_CLOCK_REFUSED:
+        # Its timer was refused, so none of its rows are figures: keep no transcript, so a
+        # `|| true` caller records nothing rather than rows under a verified-timer stamp.
+        print("bench_conditions: the bench refused its timer (BENCH_CLOCK_REFUSED); "
+              "its transcript is dropped", file=sys.stderr)
+        m = dataclasses.replace(m, stdout="")
     if args.out:
         pathlib.Path(args.out).write_text(m.stdout)
     if not args.out or args.tee:

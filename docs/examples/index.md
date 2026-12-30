@@ -32,6 +32,7 @@ runs, with its expected output on the page, and each adds one thing to the one b
 | [Wire codec round-trip](wire-roundtrip.md) | L2/L3 codec | `encode` / `tlv_node_t::over`, the CRC trailer, and zero-copy borrowed payloads |
 | [Wire codec deep-dive & throughput](wire-codec.md) | L2/L3 codec | frame anatomy + encode/decode/round-trip throughput |
 | [Rope scatter-gather](rope-scatter.md) | L1 views | compose a multi-link `rope_t`; `to_iovec` (zero copy) vs `flatten` (one copy) |
+| [Two nodes, one value](two-nodes-one-value.md) | L4 + transport | the task page: mount a remote node, bind a sink to its source (`originate` append, `graph_t::subscribe`), remote write and read |
 | [Two nodes over a wire — FWD delivery](two-node-fwd.md) | L4 + transport | `fwd_router_t` source-routing across a channel; cross-wire latency |
 | [Composition axes](tree-of-ropes.md) | L1 + L4 + transport | why a node is a tree of ropes and not a rope of ropes; rope over two backends; mount = identity, not memory |
 | [Register a vertex, and address it](graph-register.md) | L4 graph | `path_t` parses once; the vertex map is keyed on PATH bytes; `PATH_IN_USE`; placeholders |
@@ -103,7 +104,7 @@ runs, with its expected output on the page, and each adds one thing to the one b
 | [Reading a node's `:stats`](rust-fwd-read-stats.md) | Rust binding | one READ, one seam, one SETTINGS block; counters looked up by NAME |
 | [A VALUE frame and its CRC trailer](ts-value-crc.md) | TypeScript binding | the core package alone; the same bytes as the Rust example |
 | [Write a remote vertex, then read it](ts-write-read.md) | TypeScript binding | `LibtracerClient` over an injected transport; last writer wins |
-| [Subscribe to a remote producer](ts-subscribe.md) | TypeScript binding | `subscribe(path, handler)`; deliveries in write order; `unsubscribe()` is local |
+| [Subscribe to a remote producer](ts-subscribe.md) | TypeScript binding | `subscribe(path, handler)`; deliveries in write order; `unsubscribe()` clears the producer's entry |
 | [A remote failure is a typed error](ts-remote-error.md) | TypeScript binding | `FWD{REPLY, kind=ERROR}` surfaces as `FwdError` with the wire code |
 | [Dial a WebSocket link](ts-ws-dial.md) | TypeScript binding, `ws` | `TransportWs` dials a loopback listener; one frame per BINARY message |
 | [The component, and nothing else](esp-idf-minimal.md) | ESP-IDF component | `REQUIRES libtracer`, a `graph_t` with no argument, every byte from the static arena |

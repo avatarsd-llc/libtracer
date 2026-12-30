@@ -207,6 +207,23 @@ void test_unknown_pairs_are_still_tolerated() {
           "the walk does not descend into a nested SETTINGS value");
 }
 
+/** @brief A u64 key reads only an 8-byte VALUE, and a u32 one only a 4-byte VALUE: the
+ *         widths do not alias, so a reader that accepts both asks for each. */
+void test_u64_width() {
+    std::printf("u64 reads an 8-byte VALUE and nothing narrower:\n");
+    std::vector<std::byte> ch;
+    name_child(ch, "rekey_after");
+    value_child<std::uint64_t>(ch, 5'000'000'000ULL);  // above what a u32 holds
+    name_child(ch, "retry");
+    value_child<std::uint32_t>(ch, 20);
+    const auto blob = settings(ch);
+    const config_reader_t cfg(blob->node());
+    check(cfg.u64("rekey_after") == std::optional<std::uint64_t>{5'000'000'000ULL},
+          "a u64 VALUE above 2^32 reads whole");
+    check(!cfg.u32("rekey_after").has_value() && !cfg.u64("retry").has_value(),
+          "an 8-byte VALUE is no u32, and a 4-byte VALUE is no u64");
+}
+
 /** @brief The universal transport keys (`transport_vertex::parse_config`) round-trip. */
 void test_universal_keys_unchanged() {
     std::printf("the universal transport keys parse as before:\n");
@@ -547,6 +564,7 @@ int main() {
     test_known_key_value_cannot_hijack();
     test_cert_key_pair_cannot_be_hijacked();
     test_unknown_pairs_are_still_tolerated();
+    test_u64_width();
     test_universal_keys_unchanged();
     test_kind_private_keys_unchanged();
     test_repeat_and_illformed_semantics_unchanged();

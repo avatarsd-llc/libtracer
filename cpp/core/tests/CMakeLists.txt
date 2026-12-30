@@ -475,6 +475,15 @@ if(LIBTRACER_NET_PLANE)
 endif()
 
 if(LIBTRACER_NET_PLANE)
+    # #3486 — a router's unset planes take its graph's net plane: over an injected root,
+    # `fwd_router_t r(g)` draws every router allocation from that root.
+    add_executable(router_planes_default_test router_planes_default_test.cpp)
+    target_link_libraries(router_planes_default_test PRIVATE libtracer)
+    libtracer_test_warnings(router_planes_default_test)
+    add_test(NAME router_planes_default COMMAND router_planes_default_test)
+endif()
+
+if(LIBTRACER_NET_PLANE)
     # `make_connection` under the same REFUSING allocator (#930): a connection whose link cannot
     # be wired into the router is rolled back rather than published as a live-looking dead
     # connection. Its own binary for the same whole-program reason as mount_add_oom_test.
@@ -709,12 +718,13 @@ add_test(NAME tlv_children COMMAND tlv_children_test)
 set_tests_properties(tlv_children PROPERTIES LABELS core)
 
 if(LIBTRACER_NET_PLANE)
-    # #739 — subscribe_toward: a local producer bound toward a mount-path target through
-    # the shared strip-K descent (no caller-side link/route hand-split).
-    add_executable(subscribe_toward_test subscribe_toward_test.cpp)
-    target_link_libraries(subscribe_toward_test PRIVATE libtracer)
-    libtracer_test_warnings(subscribe_toward_test)
-    add_test(NAME subscribe_toward COMMAND subscribe_toward_test)
+    # #3447 — one door for subscriber edges: a target under a mount binds the mount through the
+    # shared strip-K descent whichever door names it (#739), every door reads back alike, and
+    # every door reports to the observer with its subject and generation (#3459).
+    add_executable(subscriber_door_test subscriber_door_test.cpp)
+    target_link_libraries(subscriber_door_test PRIVATE libtracer)
+    libtracer_test_warnings(subscriber_door_test)
+    add_test(NAME subscriber_door COMMAND subscriber_door_test)
 endif()
 
 if(LIBTRACER_NET_PLANE)
@@ -1168,6 +1178,26 @@ if(LIBTRACER_NET_PLANE)
         libtracer_test_warnings(share_hint_default_${_root}_test)
         add_test(NAME share_hint_default_${_root} COMMAND share_hint_default_${_root}_test)
     endforeach()
+endif()
+
+if(LIBTRACER_NET_PLANE)
+    # #3093: the link I/O pool behind tr::mem::io_source(), over one copy of the core on a
+    # static arena with kLinkIoBytes set (tests/link_io_pool).
+    add_library(libtracer_link_io_pool STATIC
+        ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LOOPBACK} ${LIBTRACER_SOURCES_STATIC_THREAD}
+        ${LIBTRACER_SOURCES_CORE_NET_PLANE} ${LIBTRACER_SOURCES_LINKS_COMMON})
+    target_include_directories(libtracer_link_io_pool BEFORE PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/link_io_pool)
+    target_include_directories(libtracer_link_io_pool PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/../include ${LIBTRACER_LINKS_INCLUDE_DIRS}
+        ${LIBTRACER_PLATFORM_INCLUDE_DIRS})
+    target_link_libraries(libtracer_link_io_pool PUBLIC Threads::Threads)
+    target_compile_features(libtracer_link_io_pool PUBLIC cxx_std_23)
+
+    add_executable(link_io_pool_test link_io_pool_test.cpp)
+    target_link_libraries(link_io_pool_test PRIVATE libtracer_link_io_pool)
+    libtracer_test_warnings(link_io_pool_test)
+    add_test(NAME link_io_pool COMMAND link_io_pool_test)
 endif()
 
 if(LIBTRACER_NET_PLANE)
@@ -1997,17 +2027,6 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(retained_subscription_seam_test PRIVATE libtracer)
     libtracer_test_warnings(retained_subscription_seam_test)
     add_test(NAME retained_subscription_seam COMMAND retained_subscription_seam_test)
-endif()
-
-# #1582 — the router's peer-reachable `view::over_bytes` ownership copies (the host-local
-# subscribe door's route + SUBSCRIBER TLVs) draw from the injected `flat` seam; a refusal is a
-# counted drop / BACKPRESSURE, never a heap fallback. The COMPACT payload copies went with
-# COMPACT (#1951).
-if(LIBTRACER_NET_PLANE)
-    add_executable(router_flat_seam_test router_flat_seam_test.cpp)
-    target_link_libraries(router_flat_seam_test PRIVATE libtracer)
-    libtracer_test_warnings(router_flat_seam_test)
-    add_test(NAME router_flat_seam COMMAND router_flat_seam_test)
 endif()
 
 # #1618 — no slot policy may livelock a high-priority reader against a low-priority writer on

@@ -44,15 +44,16 @@ tr::mem::critical_pool_t rx_pool{std::span<std::byte>(g_slab, kRxRegion), 1536};
 //
 // The FAILABLE seams: everything a PEER can provoke — the terminus decode arena and
 // the router's receive path — draws from one, and reports exhaustion by value
-// instead of throwing (ADR-0065). Leaving them defaulted draws from the default root.
+// instead of throwing (ADR-0065). Leaving them unset draws from the graph's source.
 //
 // `blocks` is the per-child RX source (see the warning below: give each receive
 // thread its own).
 //
-// The BYTE-BUFFER seams fwd_router_t's `flat` and `egress` stay on heap_backend()
-// here; the warning below says why a BARE pool_t is never the alternative (both are
-// reached from several threads). They may take a critical_pool_t of their own,
-// sized from what this node actually stores.
+// The BYTE-BUFFER seams fwd_router_t's `flat` and `egress` are left unset, so they
+// take the graph's backend over `graph_src` (#3486); the warning below says why a
+// BARE pool_t is never what that source may be (both are reached from several
+// threads). They may take a critical_pool_t of their own, sized from what this node
+// actually stores.
 //
 // `link_blocks` is ONE source shared by the whole router (it feeds the NAME->link
 // demux chunks) and therefore takes a locking policy — it is touched only when a
@@ -61,9 +62,7 @@ static tr::mem::size_class_t link_classes[12];
 static tr::mem::pool_source_t<tr::mem::sync_mutex_t> link_blocks{link_region, link_classes};
 //
 // ... graph_t graph{graph_src};  // one tr::mem::block_source_t, or default-constructed
-// ... fwd_router_t router{graph, {.link_src = &link_blocks, .rx = &blocks,
-// ...                             .flat = &tr::mem::heap_backend(),
-// ...                             .egress = &tr::mem::heap_backend()}};
+// ... fwd_router_t router{graph, {.link_src = &link_blocks, .rx = &blocks}};
 ```
 
 `cpp/platform/esp-idf/examples/full_node` is this recipe as running code: two slab
@@ -86,7 +85,9 @@ source a remote SUBSCRIBE's one life-of-the-subscription block draws from
 Each is its own injection because each one's live set is governed by a different
 quantity — threads inside the router, replies in flight, flattens in flight, and
 the subscription population respectively — and a slab is sized against that
-quantity, so a shared seam silently re-scopes it.
+quantity, so a shared seam silently re-scopes it. A plane left unset takes the graph's
+source (`graph_t::net_source()`, and `graph_t::net_backend()` for the two byte backends,
+#3486), so a node whose one root is sized for all of them names none.
 `link_src` was a `std::pmr::memory_resource` until #603 defect 1 — it could not
 stay one, because a peer's frame reached it (the since-retired `ADVERTISE`) and
 pmr reports exhaustion by throwing. The full set of

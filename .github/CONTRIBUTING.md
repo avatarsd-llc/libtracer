@@ -37,7 +37,7 @@ We use DCO rather than a CLA to keep the contribution barrier low. The maintaine
 
 Cutting a release (version bump, tag, registry publishes) follows [RELEASING.md](RELEASING.md).
 
-How CI is run (self-hosted runners only, no CI on fork PRs, a quick set on every
+How CI is run (GitHub-hosted by default with perf gated on the bench host, no CI on fork PRs, a quick set on every
 PR push and on `main`, the full matrix on batch PRs, nightly and on tags, docs-only PRs skipping the C++ workflows) is set out in
 [`docs/agents/pr-review.md` § How CI runs](../docs/agents/pr-review.md#how-ci-runs-the-standing-rules).
 

@@ -194,7 +194,7 @@ void test_accessors() {
           "materialized bytes are the links concatenated in order");
 
     // subrope narrows across links, sharing (never copying) the covered segments.
-    const rope_t sub = multi.subrope(1, 2);
+    const rope_t sub = multi.subrope(1, 2).value();
     check(sub.total_length() == 2 && std::to_integer<int>(sub.links().front().bytes()[0]) == 0xB1,
           "subrope covers the requested window across links");
 }

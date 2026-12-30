@@ -1172,6 +1172,69 @@ void test_ws_server_iov_uses_injected_egress_source() {
     ::close(cfd);
 }
 
+/** @brief Room for a server's frames, rings and several wide gathers, never reused (a bump). */
+using server_io_t = bounded_egress_t<65536>;
+
+/**
+ * @brief #3359: a stream server built DIRECTLY draws its send's gather temporary from the
+ *        `memory.io` it was given, with no `set_egress_source` call: the base is wired in the
+ *        server's constructor, as its frames and rings are.
+ *
+ * Two assertions, as in @ref check_gather_moves_to_injected_store but in the other order,
+ * because the constructor's wiring is what is under test and a setter would replace it: the
+ * base's store IS @p io, and re-pointing the base at the process heap afterwards adds exactly
+ * one heap allocation per wide send, the gather block that @p io served before.
+ */
+template <class Server, class Send>
+void check_ctor_wires_gather(Server& server, server_io_t& io, Send&& send_wide) {
+    check(&server.egress_source() == &io.store, "the base's egress store is memory.io");
+    const std::size_t before = io.store.used();
+    const std::size_t direct = count_allocs(send_wide);
+    check(io.store.used() > before, "and a wide send drew from it");
+    server.set_egress_source(tr::mem::heap_source());  // raw heap (#1777), the control
+    const std::size_t on_heap = count_allocs(send_wide);
+    check(direct + 1 == on_heap, "the gather block was memory.io's, not the process heap's");
+}
+
+/** @brief #3359, the TCP server built directly. */
+void test_tcp_server_ctor_wires_egress_to_io() {
+    std::printf("tcp server built directly — its gather draws from memory.io (#3359):\n");
+    sink_t at_peer;
+    auto peer_rx = [&](std::span<const std::byte> f) { at_peer.push(f); };
+    server_io_t io;
+    tr::net::tcp_server_transport_t server(0, {.memory = {.io = &io.store}});
+    check(server.ok(), "tcp server bound");
+    tr::net::tcp_transport_t peer("127.0.0.1", server.local_port());
+    check(peer.ok(), "peer connected");
+    peer.set_receiver(peer_rx);
+    peer.start_receiving();
+    check(wait_for_peers(server, 1, 2s), "the server registered the peer as open");
+    const std::vector<std::byte> storage(kWideSpans, std::byte{0x76});
+    const auto iov = wide_gather(storage, kWideSpans);
+    check_ctor_wires_gather(server, io,
+                            [&] { server.send(std::span<const std::span<const std::byte>>(iov)); });
+    check(at_peer.wait_for(2, 2s), "both wide frames arrived");
+}
+
+/** @brief #3359, the WS server built directly. */
+void test_ws_server_ctor_wires_egress_to_io() {
+    std::printf("ws server built directly — its gather draws from memory.io (#3359):\n");
+    server_io_t io;
+    tr::net::ws_server_transport_t server(0, {.memory = {.io = &io.store}});
+    check(server.ok(), "ws server bound");
+    const int cfd = tcp_connect(server.local_port());
+    check(cfd >= 0 && raw_handshake(cfd), "raw client handshaken");
+    check(wait_for_peers(server, 1, 2s), "the server registered the peer as open");
+    check(settle(cfd, [&](std::span<const std::byte> b) { server.send(b); }),
+          "the peer's egress is idle");
+    const std::vector<std::byte> storage(kWideSpans, std::byte{0x77});
+    const auto iov = wide_gather(storage, kWideSpans);
+    check_ctor_wires_gather(server, io,
+                            [&] { server.send(std::span<const std::span<const std::byte>>(iov)); });
+    check(whole_wide_frames(cfd, 2), "both wide frames arrived whole");
+    ::close(cfd);
+}
+
 /**
  * @brief #873: the WS CLIENT's masked-frame buffer draws from the store handed to its
  *        CONSTRUCTOR — the one egress buffer `set_egress_source` provably cannot reach.
@@ -2225,6 +2288,8 @@ int main() {
     test_tcp_server_iov_uses_injected_egress_source();
     test_udp_send_iov_uses_injected_egress_source();
     test_ws_server_iov_uses_injected_egress_source();
+    test_tcp_server_ctor_wires_egress_to_io();
+    test_ws_server_ctor_wires_egress_to_io();
     test_ws_client_frame_uses_injected_egress_source();
     test_can_advertise_header_is_allocation_free();
     test_can_over_long_path_refused();

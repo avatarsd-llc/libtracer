@@ -71,7 +71,7 @@ int example_main() {
     if (!router_a.attach_link("b", a_to_b) || !router_b.attach_link("a", b_to_a)) return 1;
 
     // 7. Node B is now /b in node A's address space. Deliver every write of A's vertex to B.
-    if (!router_a.subscribe_toward(path_t("/sensor/temp"), path_t("/b/mirror/temp"))) return 1;
+    if (!node_a.subscribe(path_t("/sensor/temp"), path_t("/b/mirror/temp"))) return 1;
     const auto v22 = tr::view::over_bytes(value_of(22), node_a.value_backend());
     if (!v22 || !node_a.write(temp, *v22)) return 1;
 
