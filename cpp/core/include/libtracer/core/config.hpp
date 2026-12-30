@@ -615,8 +615,9 @@ struct default_config_t {
      * starve another (#3505): a draw whose class has no free block is refused even while other
      * classes have some. A draw wider than the largest class is always refused. A refused draw
      * drops the frame, counted in the link's `dropped_tx` and in the pool's `stats().refused`
-     * and `largest_refused`. A WebSocket client copies each whole frame into one block to mask
-     * it, so its sends wider than the largest class drop.
+     * and `largest_refused`. A WebSocket client's send is never one draw past the largest
+     * class (`tr::mem::kLinkIoBlockBytes`): a published value is masked through one block, and
+     * a frame of borrowed bytes takes as many blocks as it needs, all or none.
      *
      * Not read where @ref kSlabPool is `true` or @ref kArenaBytes is 0. A multiple of 64 that
      * leaves the arena at least its smallest size class. The ESP-IDF component binds

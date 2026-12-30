@@ -531,9 +531,15 @@ menu "libtracer"
             class that holds it, and is refused when that class has none
             free. A draw wider than the largest class is always refused. A
             refused draw drops that frame, counted in the link's dropped_tx
-            and in io_source().stats().refused. A WebSocket client copies
-            each whole frame into one block to mask it, so its sends wider
-            than the largest class drop.
+            and in io_source().stats().refused.
+
+            A WebSocket client masks a published value through one block of
+            the largest class, whatever the value's length. A frame of
+            borrowed bytes (a forwarded request, a reply) is copied into as
+            many blocks as it needs, and is dropped whole when the pool
+            cannot give them all: 4096 has two of its largest class. A TCP
+            link's or a WebSocket server's frame of borrowed bytes that has
+            to wait still needs one block as wide as the frame.
 
             To choose the counts, bind config_t::kLinkIoCounts in a config
             fragment.

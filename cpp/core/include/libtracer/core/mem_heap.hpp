@@ -556,6 +556,19 @@ inline constexpr std::array<std::size_t, kLinkIoClasses.size()> kLinkIoCounts =
         : graph::config_t::kLinkIoCounts;
 
 /**
+ * @brief The widest block a link draws at once for a frame it can cut into blocks (#3505).
+ *
+ * With a link I/O pool, its largest class, so every block of such a frame is one the pool can
+ * serve. Without one, 4 KiB on an MCU build and 64 KiB on a host.
+ */
+inline constexpr std::size_t kLinkIoBlockBytes = [] {
+    std::size_t widest = kLinkIoBytes != 0 ? 0 : kSlabPool ? 65536 : kLinkIoClasses.back();
+    for (std::size_t i = 0; i < kLinkIoCounts.size(); ++i)
+        if (kLinkIoCounts[i] != 0) widest = kLinkIoClasses[i];
+    return widest;
+}();
+
+/**
  * @brief The default LINK I/O source (#3093): what a link's `link_memory_t::io` and its
  *        `transport_t::egress_source()` draw from when the application injects none.
  *
