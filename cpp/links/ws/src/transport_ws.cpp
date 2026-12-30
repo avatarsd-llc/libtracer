@@ -730,8 +730,11 @@ void ws_server_transport_t::on_closing(session_base_t& base, bool expired) {
     close_with(static_cast<session_t&>(base), expired ? kCloseAuthTimeout : kCloseRevoked, false);
 }
 
-bool ws_server_transport_t::bind_identity(session_t& s, std::string_view subject,
-                                          std::string_view name, bool admitted, bool serve) {
+[[gnu::always_inline]] inline bool ws_server_transport_t::bind_identity(session_t& s,
+                                                                        std::string_view subject,
+                                                                        std::string_view name,
+                                                                        bool admitted, bool serve) {
+    if constexpr (graph::kLastingNames == 0) return bind_subject(s.hs_buf, subject, admitted);
     // The name first: it may be a slice of the request, which binding the subject gives back. It
     // is the session's before it is served, so a subscription that waits for the name delivers
     // ahead of the session's first frame.
@@ -742,7 +745,9 @@ bool ws_server_transport_t::bind_identity(session_t& s, std::string_view subject
     return false;
 }
 
-bool ws_server_transport_t::open_named(session_t& s, std::span<const std::byte> first, bool serve) {
+[[gnu::always_inline]] inline bool ws_server_transport_t::open_named(
+    session_t& s, std::span<const std::byte> first, bool serve) {
+    if constexpr (graph::kLastingNames == 0) return open_session(s, first, serve);
     const peer_handle_t handle = s.handle;  // cleared by an open that a shut-down refuses
     const bool first_open = open_session(s, first, serve);
     // Such a session announces no departure, so its name is taken back here.
