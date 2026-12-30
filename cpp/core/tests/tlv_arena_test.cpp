@@ -66,15 +66,15 @@ std::vector<std::byte> read_file(const fs::path& p) {
  */
 std::uint32_t match_subtree(const tlv_t& t, const tlv_arena_t& a, std::uint32_t idx) {
     const arena_tlv_t& n = a[idx];
-    if (n.type != t.type || n.opt != t.opt) return 0;
+    if (n.type != t.type || n.opt() != t.opt) return 0;
 
     // `wire` = header + body, trailer excluded, and it aliases the input.
-    const std::size_t header = n.opt.ll ? 6u : 4u;
-    if (n.wire.size() != header + n.body.size()) return 0;
-    if (n.body.data() != n.wire.data() + header) return 0;
+    const std::size_t header = n.opt().ll ? 6u : 4u;
+    if (n.wire().size() != header + n.body().size()) return 0;
+    if (n.body().data() != n.wire().data() + header) return 0;
 
-    if (!n.opt.pl) {
-        if (!std::ranges::equal(n.body, t.payload)) return 0;
+    if (!n.opt().pl) {
+        if (!std::ranges::equal(n.body(), t.payload)) return 0;
         return n.end == idx + 1 ? n.end : 0;
     }
     std::uint32_t child = idx + 1;
@@ -207,9 +207,10 @@ int main() {
                     }
                     const arena_tlv_t& n = arena->root();
                     const std::size_t trailer = (ts ? (tf ? 4u : 8u) : 0u) + (cw ? 2u : 4u);
-                    all = all && n.wire.size() == bytes.size() - trailer &&
-                          n.wire.data() == bytes.data() && n.opt == v.opt &&
-                          std::ranges::equal(n.body, payload) && equivalent(bytes, "trailer shape");
+                    all = all && n.wire().size() == bytes.size() - trailer &&
+                          n.wire().data() == bytes.data() && n.opt() == v.opt &&
+                          std::ranges::equal(n.body(), payload) &&
+                          equivalent(bytes, "trailer shape");
                 }
             }
         }
@@ -259,12 +260,12 @@ int main() {
         auto& mr = fresh_heap_resource();
         const auto arena = decode_into(bytes, mr);
         const auto tree = tr::wire::tlv_node_t::over(bytes);
-        check(arena && arena->size() == 1 && !arena->root().opt.pl,
+        check(arena && arena->size() == 1 && !arena->root().opt().pl,
               "a packed PATH decodes as ONE opaque node (opt.PL = 0)");
         if (arena && tree) {
             const auto key = path_key(*tree);
             check(key.has_value(), "a packed PATH yields a key");
-            check(key && std::ranges::equal(arena->root().body, *key),
+            check(key && std::ranges::equal(arena->root().body(), *key),
                   "packed PATH body == path_key bytes — the span-alias, guaranteed");
         }
     }
@@ -314,9 +315,9 @@ int main() {
         const std::vector<std::byte> b5 = encode(fwd);
         auto& mr = fresh_heap_resource();
         const auto arena = decode_into(b5, mr);
-        check(
-            arena && arena->size() == 2 && (*arena)[1].type == type_t::PATH && !(*arena)[1].opt.pl,
-            "a packed PATH inside a FWD is one opaque child node");
+        check(arena && arena->size() == 2 && (*arena)[1].type == type_t::PATH &&
+                  !(*arena)[1].opt().pl,
+              "a packed PATH inside a FWD is one opaque child node");
     }
 
     // (2e) Depth is receiver-resource-bounded (RFC-0006): a frame far deeper

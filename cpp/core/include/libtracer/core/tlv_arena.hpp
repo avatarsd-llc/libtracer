@@ -39,16 +39,19 @@ namespace tr::wire {
  * from it (a stored WRITE value, the reply route bytes) is trailer-less at
  * rest by construction (ADR-0041 §4) — a copier must also clear the trailer
  * bits from the copied `opt` byte to keep the copy self-consistent.
+ *
+ * One pointer and three words (#3431): the header's address, the body length and the subtree
+ * extent, with the type, the raw `opt` byte and the header length packed into the last word. The
+ * two spans and the decoded `opt` are rebuilt on read, so a node is 16 B on ILP32 and 24 B on LP64
+ * (28 B and 48 B as two spans and a decoded `opt_t`), which is what lets the terminus keep its
+ * node table on the stack.
  */
 struct arena_tlv_t {
-    type_t type{}; /**< @brief The TLV type code. */
-    opt_t opt{};   /**< @brief The decoded `opt` bits (trailer bits still set as on the wire). */
+    /** @brief The node's first header byte, in the decoded input. */
+    const std::byte* at = nullptr;
 
-    /** @brief Header + body bytes, trailer excluded — the whole-TLV-copy span. */
-    std::span<const std::byte> wire{};
-
-    /** @brief The body: payload bytes (opaque) or the children region (`opt.pl`). */
-    std::span<const std::byte> body{};
+    /** @brief The body length (the `opt.LL` field is at most 32 bits wide). */
+    std::uint32_t length = 0;
 
     /**
      * @brief One past the last descendant's index (pre-order subtree encoding).
@@ -58,7 +61,25 @@ struct arena_tlv_t {
      * An opaque node's `end` is its own index + 1.
      */
     std::uint32_t end = 0;
+
+    type_t type{};             /**< @brief The TLV type code. */
+    std::uint8_t opt_bits = 0; /**< @brief The `opt` byte as on the wire (trailer bits set). */
+    std::uint8_t header = 0;   /**< @brief The header length: 4, or 6 with `opt.LL`. */
+
+    /** @brief The decoded `opt` bits (trailer bits still set as on the wire). */
+    [[nodiscard]] opt_t opt() const noexcept { return opt_t::decode(opt_bits); }
+
+    /** @brief Header + body bytes, trailer excluded — the whole-TLV-copy span. */
+    [[nodiscard]] std::span<const std::byte> wire() const noexcept {
+        return {at, std::size_t{header} + length};
+    }
+
+    /** @brief The body: payload bytes (opaque) or the children region (`opt.pl`). */
+    [[nodiscard]] std::span<const std::byte> body() const noexcept { return {at + header, length}; }
 };
+
+static_assert(sizeof(arena_tlv_t) == (sizeof(void*) == 4 ? 16 : 24),
+              "arena_tlv_t is one pointer and three words (#3431)");
 
 /*
  * The `canonical_path` flag is GONE (RFC-0018 §4). It asked "is every child header exactly

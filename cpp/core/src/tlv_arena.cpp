@@ -76,18 +76,19 @@ struct arena_sink {
             }
             *root_ts_ = t;
         }
-        // Written through the slot, not built as a temporary and copied: an `arena_tlv_t`
-        // is 48 bytes, and materializing one per node cost ~45 % of this decode (#588).
+        // Written through the slot, not built as a temporary and copied: materializing a
+        // 48-byte node per node cost ~45 % of this decode (#588); it is 24 B now (#3431).
         arena_tlv_t* n = nodes_.push_slot();
         if (n == nullptr) {
             exhausted_ = true;
             return;
         }
-        n->type = h.type;
-        n->opt.assign(h.opt);
-        n->wire = bytes.first(h.header + h.length);
-        n->body = bytes.subspan(h.header, h.length);
+        n->at = bytes.data();
+        n->length = static_cast<std::uint32_t>(h.length);
         n->end = static_cast<std::uint32_t>(nodes_.size());  // opaque default: own index + 1
+        n->type = h.type;
+        n->opt_bits = std::to_integer<std::uint8_t>(bytes[1]);  // the opt byte, validated
+        n->header = static_cast<std::uint8_t>(h.header);
     }
     void on_leaf(const grammar::header_t& h, const grammar::span_cursor_t& node) {
         push(h, node.buf);
