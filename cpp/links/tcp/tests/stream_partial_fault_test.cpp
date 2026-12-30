@@ -13,36 +13,35 @@
  * connection carries on. No timer, no clock read, no retry.
  *
  * The failures are forced through the `tr::detail::write_fault_inject_hook_t` seam on a real
- * `tcp_transport_t` dialled at a loopback peer, and the peer is the judge.
+ * `tcp_transport_t` dialled at a loopback peer, and the peer is the judge. The link is driven on
+ * the test's own thread (#3489), so a held record resumes only while the peer is being read.
  */
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <vector>
 
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/platform/posix_endpoint.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 namespace {
 
 using tr::testing::check;
+using tr::testing::pump;
 using namespace std::chrono_literals;
 
 std::atomic<int> g_pass{0};  /**< @brief Write attempts to let through before the fault. */
@@ -59,8 +58,8 @@ int fault_after_pass() noexcept {
 /**
  * @brief Arm the seam to fail the attempt after @p pass real ones.
  *
- * The hook itself is installed once, before any endpoint thread starts, and stays installed:
- * it is inert once it has fired, so no test writes it while a driving thread may read it.
+ * The hook itself is installed once, before any link exists, and stays installed: it is inert
+ * once it has fired.
  */
 void arm(int pass) {
     g_pass.store(pass);
@@ -69,25 +68,9 @@ void arm(int pass) {
 
 /** @brief The link-down notification, latched. */
 struct down_latch_t {
-    std::mutex m;
-    std::condition_variable cv;
     bool fired = false;
     static void notify(void* ctx, bool up) {
-        if (up) return;
-        auto* self = static_cast<down_latch_t*>(ctx);
-        {
-            const std::lock_guard lock(self->m);
-            self->fired = true;
-        }
-        self->cv.notify_all();
-    }
-    bool wait(std::chrono::milliseconds d) {
-        std::unique_lock lock(m);
-        return cv.wait_for(lock, d, [&] { return fired; });
-    }
-    bool now() {
-        const std::lock_guard lock(m);
-        return fired;
+        if (!up) static_cast<down_latch_t*>(ctx)->fired = true;
     }
 };
 
@@ -96,6 +79,7 @@ struct rig_t {
     int listener = -1;
     int peer = -1;
     down_latch_t latch;
+    tr::net::wait_module_t io; /**< @brief Drives @ref link, on the test's thread. */
     std::unique_ptr<tr::net::tcp_transport_t> link;
     bool up = false;
 
@@ -113,11 +97,11 @@ struct rig_t {
         socklen_t len = sizeof(local);
         (void)::getsockname(listener, reinterpret_cast<sockaddr*>(&local), &len);
         link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", ntohs(local.sin_port),
-                                                          tr::net::tcp_config_t{});
+                                                          tr::net::tcp_config_t{.wait = &io});
         link->set_link_state_notifier(&down_latch_t::notify, &latch);
         link->start_receiving();
         peer = ::accept(listener, nullptr, nullptr);
-        up = tr::testing::wait_until_up(*link);  // the connect completes on the wait (#2857)
+        up = pump(io, [&] { return link->link_up(); });  // the connect completes there (#2857)
     }
     ~rig_t() {
         link.reset();
@@ -127,14 +111,14 @@ struct rig_t {
     rig_t(const rig_t&) = delete;
     rig_t& operator=(const rig_t&) = delete;
 
-    /** @brief Everything the peer reads until EOF or @p quiet passes with nothing new. */
-    std::vector<std::byte> drain(std::chrono::milliseconds quiet, bool& eof) const {
+    /** @brief Everything the peer reads, the link driven while nothing is there, until EOF or
+     *         @p quiet passes with nothing new. */
+    std::vector<std::byte> drain(std::chrono::milliseconds quiet, bool& eof) {
         std::vector<std::byte> out;
         std::vector<std::byte> chunk(64 * 1024);
         eof = false;
         for (;;) {
-            pollfd p{.fd = peer, .events = POLLIN, .revents = 0};
-            if (::poll(&p, 1, static_cast<int>(quiet.count())) <= 0) return out;
+            if (!tr::testing::pump_readable(io, peer, quiet)) return out;
             const ssize_t n = ::recv(peer, chunk.data(), chunk.size(), 0);
             if (n <= 0) {
                 eof = true;
@@ -161,7 +145,10 @@ void test_a_fault_partway_fails_the_connection() {
     arm(1);  // the first attempt moves what the window takes; the next one is refused
     r.link->send(big);
     check(g_fired.load() == 1, "instrument live: the attempt after the first was refused");
-    check(r.latch.wait(4s) && !r.link->link_up(), "the link went down, as for a dead peer");
+    check(pump(
+              r.io, [&] { return r.latch.fired; }, 4s) &&
+              !r.link->link_up(),
+          "the link went down, as for a dead peer");
     const std::vector<std::byte> later(16, std::byte{0x77});
     r.link->send(later);
     bool eof = false;
@@ -180,16 +167,20 @@ void test_a_fault_resuming_a_held_record_fails_the_connection() {
     rig_t r;
     check(r.up && r.peer >= 0, "the tcp link connected and the peer accepted");
     const std::vector<std::byte> big(8u * 1024u * 1024u, std::byte{0x44});
-    // Attempt 1 moves what the loopback window takes of 8 MiB, and attempt 2 finds the socket
-    // full (EAGAIN), so the record is held part-sent; attempt 3 is the resume, and is refused.
-    arm(2);
+    // The send returns once the socket is full, however many attempts that took, with the rest of
+    // the 8 MiB held. Nothing drives the link until the drain below, so a fault armed here
+    // refuses the resume and nothing else.
     r.link->send(big);
-    check(g_fired.load() == 0 && r.link->link_up(), "the record is held part-sent, link up");
-    // The peer reads, the socket turns writable, and the driving thread resumes the record.
+    check(r.link->link_up() && !r.latch.fired, "the record is held part-sent, link up");
+    arm(0);
+    // The peer reads, the socket turns writable, and a pass resumes the record.
     bool eof = false;
     const auto got = r.drain(2s, eof);
     check(g_fired.load() == 1, "instrument live: the resume was refused");
-    check(r.latch.wait(4s) && !r.link->link_up(), "the link went down, as for a dead peer");
+    check(pump(
+              r.io, [&] { return r.latch.fired; }, 4s) &&
+              !r.link->link_up(),
+          "the link went down, as for a dead peer");
     std::printf("       the peer read %zu of the record's %zu bytes, then %s\n", got.size(),
                 big.size() + 4, eof ? "EOF" : "silence");
     check(!got.empty() && got.size() < big.size() + 4 && eof,
@@ -212,13 +203,12 @@ void test_a_fault_before_any_byte_costs_only_the_record() {
     bool eof = false;
     const auto got = r.drain(500ms, eof);
     check(got == record(next), "the next record arrived whole, and nothing of the refused one");
-    check(!eof && r.link->link_up() && !r.latch.now(), "on the same connection, still up");
+    check(!eof && r.link->link_up() && !r.latch.fired, "on the same connection, still up");
 }
 
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #3130: a stream write cut partway fails the connection ==\n");
     if constexpr (!tr::graph::config_t::kFaultInjection)
         return tr::testing::skipped("stream_partial_fault",
