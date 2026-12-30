@@ -219,7 +219,7 @@ other groups cannot claim for themselves:
 - `mem_*`, because L0 has no knob that can forbid one of them at all; and
 - `acl_*`, which does have a knob in reach and handles it differently from a skip.
   `acl_policy_profiles` covers a surface the target's `acl_policy_t` binding selects
-  ([ADR-0068](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cpp-config-header.md)),
+  ([ADR-0068](../adr/0068-build-configuration-is-plain-cpp-config-header.md)),
   and rather than following the binding and skipping the arm it does not have, it names **both**
   policies explicitly as template arguments — both adapters are always compiled — so both arms
   run in every build and the bound choice is only *printed*. Where an example's subject is a
