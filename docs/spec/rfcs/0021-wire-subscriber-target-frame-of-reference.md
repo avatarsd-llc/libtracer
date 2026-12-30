@@ -11,9 +11,9 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0021 |
 | **Title** | The frame of reference of a wire SUBSCRIBER's PATH target |
-| **Status** | **accepted** — maintainer ruling 2026-08-01: §3's fork is resolved in favour of **(b), the producer's frame**, and §E is answered **1 — `SUBSCRIBE` is sufficient authority**. Comment window waived for a sole maintainer (precedent: RFC-0020). **Implemented (#491)**: §4.B.1 (mount-routed target) and the mount-involving refusals of §4.B.3 are live at the wire door. **Amendment 1** (§4.B.2, 2026-08-15, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)) closes §7 open question 3 by **RESTRICT**: the wire door is **mount-routed-only**, §4.B.2's purely-local arm is **rejected**, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning **permanently** — which is what the implementation already does and what every existing sender sends. **Erratum** (2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016)): reference/05 now says `target_path` is optional on the routed append, as §4.D already did. **Amendment 2** (accepted 2026-12-30, [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)) withdraws Amendment 1: a `PATH` always names a place on the producer. It is not implemented yet. **Amendment 3** (accepted 2026-12-30, [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)) lets the record say whether it outlives the connection in its target path. It is not implemented yet. |
+| **Status** | **accepted** — maintainer ruling 2026-08-01: §3's fork is resolved in favour of **(b), the producer's frame**, and §E is answered **1 — `SUBSCRIBE` is sufficient authority**. Comment window waived for a sole maintainer (precedent: RFC-0020). **Implemented (#491)**: §4.B.1 (mount-routed target) and the mount-involving refusals of §4.B.3 are live at the wire door. **Amendment 1** (§4.B.2, 2026-08-15, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)) closes §7 open question 3 by **RESTRICT**: the wire door is **mount-routed-only**, §4.B.2's purely-local arm is **rejected**, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning **permanently** — which is what the implementation already does and what every existing sender sends. **Erratum** (2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016)): reference/05 now says `target_path` is optional on the routed append, as §4.D already did. **Amendment 2** (accepted 2026-12-30, [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)) withdraws Amendment 1: a `PATH` always names a place on the producer. **Implemented** by #3517 in the C++ reference implementation. **Amendment 3** (accepted 2026-12-30, [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)) lets the record say whether it outlives the connection in its target path. **Implemented** by #3460 in the C++ reference implementation. |
 | **Author** | filed from the #491 refutation, 2026-08-01 |
-| **Amends** | [RFC-0004](0004-remote-operation-addressing.md) §D (operation semantics), §E (delivery/fanout) |
+| **Amends** | [RFC-0004](0004-remote-operation-addressing.md) §D (operation semantics), §E (delivery/fanout). Amendments 2 and 3 also amend [RFC-0009](0009-vertex-removal-and-subscriber-eviction.md) §D.5, [RFC-0022](0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.A, [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.7 item 2, [RFC-0035](0035-subscribers-slot-surface-suspend-and-manage.md) §3, §6.2 and §9, and [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4 |
 | **Tracking** | [#491](https://github.com/avatarsd-llc/libtracer/issues/491) |
 | **Related** | [ADR-0026](../../adr/0026-consumer-initiated-subscription-client-write.md) (consumer-initiated subscription), [ADR-0061](../../adr/0061-per-transport-mount-routing-strip-k-l5-demux.md) (strip-K descent), [ADR-0073](../../adr/0073-naming-authority-the-application-mints-one-predicate-gates.md) §Consequences erratum, [#739](https://github.com/avatarsd-llc/libtracer/issues/739) (`subscribe_toward`, the host-local dual) |
 
@@ -193,10 +193,9 @@ implements §4.D already admits this record exactly as the corrected text says.
 ## Amendment 2 (2026-12-30, accepted) — one rule for every subscription write: the `PATH` is a place on the producer ([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517))
 
 **Status:** **accepted** by the maintainer on 2026-12-30. The comment window is waived by default
-while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **Not
-implemented yet:** the reference implementation still behaves as Amendment 1 describes until
-[#3517](https://github.com/avatarsd-llc/libtracer/issues/3517) lands, and the annex text changes
-with it.
+while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)).
+**Implemented** by [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517) in the C++
+reference implementation, together with Amendment 3, and the annex text changed with it.
 
 **Instrument: amendment.** A conforming peer can observe every change here. No TLV, type code, op,
 right or error code is added.
@@ -339,9 +338,10 @@ would end when it left. That is the relay §6 alternative 3 rejects.
 ## Amendment 3 (2026-12-30, accepted) — the record says how long it lives ([#3460](https://github.com/avatarsd-llc/libtracer/issues/3460))
 
 **Status:** **accepted** by the maintainer on 2026-12-30. The comment window is waived by default
-while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **Not
-implemented yet:** it is implemented together with Amendment 2
-([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)), and the annex text changes with it.
+while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)).
+**Implemented** by [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460) in the C++
+reference implementation, together with Amendment 2
+([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)), and the annex text changed with it.
 
 **Instrument: amendment.** A conforming peer can observe every change here. It assigns one reserved
 `delivery_policy` bit. No TLV, type code, op, right or error code is added.

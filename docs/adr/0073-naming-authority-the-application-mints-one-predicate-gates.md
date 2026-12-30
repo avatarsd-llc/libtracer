@@ -64,6 +64,12 @@ The amendment's only gain — node-assigned naming — now exists where it is co
   > What survives: the *creation* half (step 1 — a remote creator write under a creator-chosen name) works end to end, and offline computability of the target **string** is real. What fails is the inference that an identical write yields an identical *binding* — the binding is derived from the **arrival session**, which differs for a third party. ADR-0026 is not contradicted; the conclusion drawn from it here was.
   >
   > **A companion RFC IS needed** (RFC-0004 §D territory): a ruled behaviour for a wire SUBSCRIBER whose target routes through a mount — presumably resolving it through the ADR-0061 descent and storing the mount link, so the edge outlives the writer. Tracked on #491, which is back in `needs-triage`. `reference/13` §Boundaries already flagged this gap; its open-question wording was the accurate one.
+  >
+  > **Note (2026-12-30):** that RFC is
+  > [RFC-0021](../spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md). With its
+  > Amendments 2 and 3 the recipe works as the bullet says: the target is read in the producer's
+  > frame whoever writes it, and the record's `permanent` bit keeps the edge when the delivery
+  > link drops.
 - The #409 walk's `routable: false` special case for bus links becomes removable once §2 and §3 land.
 - One predicate to maintain; a future minting boundary (e.g. #603's label tables, if labels ever surface as names) adopts it rather than re-deriving the rule.
 
