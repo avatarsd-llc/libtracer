@@ -1159,7 +1159,8 @@ class InstructionGate(unittest.TestCase):
         batch and sample loops count; the store sweep prints its own."""
         src = (pg.HERE / "bench_common.hpp").read_text()
         self.assertEqual(src.count("emit_pmu(system, mode, size_bytes, fanout, endpoints,"), 2)
-        self.assertEqual(src.count('"window")'), 2)  # time_batches and time_staged_batches
+        # time_batches, time_staged_batches, and a counted build's count_batch (soft_count.py)
+        self.assertEqual(src.count('"window")'), 3)
         self.assertIn('"sample")', src)
         self.assertIn("bench::emit_pmu(", (pg.HERE / "bench_store_sweep.cpp").read_text())
 

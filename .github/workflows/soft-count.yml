@@ -1,0 +1,137 @@
+# Instructions per operation counted in software, on a GitHub-hosted runner (soft_count.py).
+#
+# THE FALLBACK FOR A MISSING BENCH HOST, AND ADVISORY. `perf.yml`'s gate decides on the hardware
+# instruction counter, which only the self-hosted bench host has. While that host is down,
+# nothing compares the speed of two commits. This job counts the same single-threaded gated
+# rows under callgrind, both arms in one job, and prints a table. It is not a required check,
+# a higher count never fails it, and it writes to no bench-host series and no baseline. It is
+# red only when a row could not be counted.
+#
+# HISTORY. A push to main also records its raw counts as one point of a store of its own,
+# `dev/bench-count` on gh-pages, never mixed into `dev/bench` or `dev/bench-local`: a software
+# count and a bench-host number are not comparable. The point is the instruction count; the
+# time in its tooltip is an estimate computed from it (soft_count.py says how). A PR and a
+# batch build the same point and keep it as an artifact only.
+#
+# What still needs the bench host: time, cycles, cache and contention effects, and the
+# multi-threaded rows (soft_count.py says why).
+#
+# Hosted only. A fork PR runs nothing, as in core-ci.yml.
+name: soft-count
+
+on:
+  # Every batch before it lands, against the main it would land on.
+  # Every push to main, for its point of the history.
+  push:
+    branches: [main, "batch/**"]
+    paths:
+      - 'cpp/core/**'
+      - 'cpp/links/**'
+      - 'cpp/platform/**'
+      - 'cpp/bench/**'
+  # A PR that changes the instrument itself, so it is exercised before it is relied on.
+  pull_request:
+    paths:
+      - 'cpp/bench/soft_count.py'
+      - 'cpp/bench/test_soft_count.py'
+      - '.github/workflows/soft-count.yml'
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Commit or tag to compare with (empty = the merge base with main)
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  # Per commit on main, so that no push loses its point to the next one.
+  group: soft-count-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref_name == 'main' && github.sha || github.ref_name }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  count:
+    name: soft-count (hosted, advisory)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      FLAGS: -falign-functions=64 -DBENCH_SOFT_COUNT
+      TARGETS: bench_libtracer bench_chain_delivery bench_forward_demux bench_store_sweep
+    steps:
+      # The whole commit graph for the merge base, file contents only when git reads them.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: tree:0
+      - name: Comparison-rule tests
+        run: python3 cpp/bench/test_soft_count.py
+      - name: Install valgrind
+        run: |
+          sudo apt-get install -y -qq valgrind || { sudo apt-get update -qq && sudo apt-get install -y -qq valgrind; }
+          valgrind --version
+      - name: Check out the baseline
+        env:
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          base="$(git rev-parse --verify "${BASELINE:-$(git merge-base origin/main HEAD)}^{commit}")"
+          # On main itself the merge base is HEAD: compare with its parent.
+          [ "$base" != "$(git rev-parse HEAD)" ] || base="$(git rev-parse HEAD^)"
+          git worktree add --detach ../base "$base"
+          echo "baseline: $(git log -1 --format='%h %s' "$base")" | tee -a "$GITHUB_STEP_SUMMARY"
+          # One instrument for both arms, as perf.yml's gate does: the candidate's. A baseline
+          # older than #3559 prints no count for its store rows, and those read NOT COUNTED.
+          cp cpp/bench/bench_common.hpp ../base/cpp/bench/
+      - name: Build both arms
+        run: |
+          for d in . ../base; do
+            cmake -S "$d/cpp/bench" -B "$d/build-count" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$FLAGS"
+            # shellcheck disable=SC2086
+            cmake --build "$d/build-count" --target $TARGETS --parallel "$(nproc)"
+          done
+      - name: Count instructions per operation (advisory)
+        run: |
+          set -o pipefail
+          python3 cpp/bench/soft_count.py --baseline-build ../base/build-count \
+            --candidate-build build-count --json "$RUNNER_TEMP/soft-count.json" \
+            --history "$RUNNER_TEMP/soft-count-history.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soft-count-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/soft-count.json
+            ${{ runner.temp }}/soft-count-history.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  # The only job that may write, and it builds and runs nothing: it takes the point the job
+  # above made and appends it. Only a push to main reaches it.
+  history:
+    name: soft-count history
+    needs: count
+    if: github.repository == 'avatarsd-llc/libtracer' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # benchmark-action pushes the point to the gh-pages branch
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: soft-count-${{ github.run_id }}
+          path: soft-count
+      # About 25 KB a point, so GitHub's 100 MB file limit is some 4,000 points away; bound it
+      # with store_prune.py, as the other two stores are, before then.
+      - name: Record the raw counts
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          name: libtracer instructions per operation (counted in software, smaller is better)
+          tool: customSmallerIsBetter
+          output-file-path: soft-count/soft-count-history.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: dev/bench-count
+          comment-on-alert: false
+          fail-on-alert: false
