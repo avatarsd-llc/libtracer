@@ -2,7 +2,7 @@
 
 The L0/L1 substrate is a **binding layer**, and the far end of the spectrum is the
 *transparent byte router*
-([ADR-0012](../adr/0012-modular-memory-binding-transparent-router.md),
+([ADR-0012](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0012-modular-memory-binding-transparent-router.md),
 [CONTEXT.md](../../CONTEXT.md) §Memory-binding spectrum): point a segment at an MMIO register,
 a program variable, or a const ROM table, and libtracer routes those bytes — no copy, no
 snapshot, no CRC imposed. `tr::view::borrow` allocates only the small `segment_t` control

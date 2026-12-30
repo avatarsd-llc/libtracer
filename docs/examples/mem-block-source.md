@@ -17,7 +17,7 @@ node gets for free, and a source of one's own, which is how a deployment states 
   is undefined-behaviour-deletable — and inspecting `riscv32-esp-elf-g++ 15.2.0` with the
   deployment flags shows the branch surviving at `-O0`…`-O3` and **gone at `-Os`/`-Oz`**, which
   is the level an ESP-IDF node ships at
-  ([ADR-0065](../adr/0065-failable-allocation-gets-its-own-seam-block-source.md)).
+  ([ADR-0065](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md)).
   A seam whose failure signal disappears at exactly the optimization level the target uses is
   not a seam.
 - **Nothrow is a compile-time property, asserted as one.** Both halves are `noexcept`, and the

@@ -523,7 +523,7 @@
  "docs/reference/13-network-formation.md": {
   "avoid-phrase": 1,
   "line-length": 11,
-  "own-site-link": 26
+  "own-site-link": 15
  },
  "docs/reference/14-can-transport.md": {
   "avoid-phrase": 2,
@@ -539,7 +539,7 @@
  "docs/reference/18-composition-over-the-network.md": {
   "avoid-phrase": 6,
   "line-length": 3,
-  "own-site-link": 33,
+  "own-site-link": 20,
   "restatement": 1
  },
  "docs/reference/19-transports-are-vertices.md": {

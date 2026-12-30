@@ -5,7 +5,7 @@ An ACE may carry an absolute deadline: `expires_ns`, nanoseconds on the applicat
 its caller passed in, on every single check. At the graph's door that `now` is the application's:
 the subject-lookup hook writes it beside the subject token, and libtracer reads no clock
 ([RFC-0037](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0037-ace-expiry-takes-the-applications-now.md))
-([ADR-0050](../adr/0050-acl-pure-policy-cached-effective-ace-merge.md)).
+([ADR-0050](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0050-acl-pure-policy-cached-effective-ace-merge.md)).
 
 The example runs against the **pure** surface first, because `effective_acl_t` takes `now` as a
 parameter — so it can step the clock without sleeping — and then confirms the identical rule at

@@ -51,8 +51,8 @@ program CI builds and runs.
 ```{note}
 When the spec and any other document disagree, the spec wins. The reference suite
 is descriptive. RFCs are published here as the history of each rule, never as the
-standard, and the ADRs as the rationale behind the reference implementation; the
-[ADR and RFC index](docs/adr-rfc-index.md) lists both.
+standard; the design rationale (ADRs) lives in the
+[repository](https://github.com/avatarsd-llc/libtracer).
 ```
 
 ::::{grid} 1 1 2 2

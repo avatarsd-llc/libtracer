@@ -54,10 +54,9 @@ Three tiers, read in this order:
    — architecture decisions and their errata: the rationale behind the reference
    implementation and the protocol shape.
 
-The RFCs are published on this site as change proposals and history, and the ADRs as
-the rationale behind the reference implementation; neither is the standard. The
-[ADR and RFC index](../adr-rfc-index.md) lists every RFC and ADR with its status and
-supersession links.
+The RFCs are published on this site as change proposals and history, not as the
+standard; the [ADR and RFC index](../adr-rfc-index.md) lists every RFC and ADR with
+its status and supersession links. ADRs stay in the repository.
 
 ## Versioning
 

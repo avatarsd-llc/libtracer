@@ -4,8 +4,8 @@ The MCU default root is one `.bss` array of `config_t::kArenaBytes`, which the c
 from `CONFIG_LIBTRACER_ARENA_BYTES`. Its size is a compile-time number, so the linker map shows
 exactly what libtracer holds, and it never grows: a node that outgrows it is **told so**, by value
 at run time and by a sizing message at init
-([ADR-0083](../adr/0083-one-allocation-seam.md),
-[ADR-0056](../adr/0056-vertex-handle-infallible-register.md)).
+([ADR-0083](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0083-one-allocation-seam.md),
+[ADR-0056](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0056-vertex-handle-infallible-register.md)).
 
 ## What to notice
 

@@ -4,11 +4,11 @@
 > **Audience**: anyone choosing which modules a node compiles in, and for which target.
 > **See also**: [10-module-catalog.md](10-module-catalog.md) for the menu each rung draws on.
 
-The module catalog ([10-module-catalog.md](10-module-catalog.md)) is a menu. This page assembles it into concrete deployments, simplest first. Each rung names its module tree, its conformance [profile](00-overview.md#conformance-profiles), and its framing mode ([ADR-0022](../adr/0022-transport-framing-modes-elided-full-tlv-advertise.md)).
+The module catalog ([10-module-catalog.md](10-module-catalog.md)) is a menu. This page assembles it into concrete deployments, simplest first. Each rung names its module tree, its conformance [profile](00-overview.md#conformance-profiles), and its framing mode ([ADR-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0022-transport-framing-modes-elided-full-tlv-advertise.md)).
 
 A rung is a deployment *shape*, not a stage of work. The rungs are ordered by how many optional modules they light up, and each is a valid endpoint: nothing on rung 1 needs rung 2 to be useful.
 
-The invariant across all of them: a vertex is the *same* model at every scale. A 9-byte control input and a gigabyte camera tensor are the same graph with different optional fields and different backends ([ADR-0021](../adr/0021-colon-field-plane-is-the-vertex-ioctl.md)).
+The invariant across all of them: a vertex is the *same* model at every scale. A 9-byte control input and a gigabyte camera tensor are the same graph with different optional fields and different backends ([ADR-0021](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0021-colon-field-plane-is-the-vertex-ioctl.md)).
 
 ---
 
@@ -50,7 +50,7 @@ Rung 0  +  forwarder (P2)
 ```
 
 - **Zero added overhead.** The CAN and WS frames are byte-unchanged in both directions, and the value bytes are *borrowed* rather than copied into the graph. Fan-out to N subscribers is therefore N refcount bumps, not N serialize-and-copy passes — the forwarder adds addressing, not bytes.
-- **The forwarder stays uniform.** It joins CAN ↔ WS ↔ in-process without holding per-link state; the framing difference lives entirely in the two transport adapters, so the router sees one addressing scheme regardless of which bus a frame arrived on ([ADR-0022](../adr/0022-transport-framing-modes-elided-full-tlv-advertise.md)).
+- **The forwarder stays uniform.** It joins CAN ↔ WS ↔ in-process without holding per-link state; the framing difference lives entirely in the two transport adapters, so the router sees one addressing scheme regardless of which bus a frame arrived on ([ADR-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0022-transport-framing-modes-elided-full-tlv-advertise.md)).
 - **Delivery policy is structural, never value-based.** Whether a subtree sweep selects a vertex is decided by that vertex's `delivery_mode`, which never inspects the value bytes ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md)).
 
 The transport adapter, not the forwarder, synthesizes the TLV header on ingress and drops it on egress. The adapter is the stateless translation point between an elided leaf and a full-TLV backbone, so the forwarder is uniform across both modes and never maps a native identity to a path.
@@ -70,7 +70,7 @@ Frames are advertised rope groups; each NAL unit or slice is a lean id-matched f
 
 ## Rung 4 — ROS 2 node (P3)
 
-A ROS 2 node speaks libtracer transparently through the **`rmw_tracer`** RMW plugin ([ADR-0023](../adr/0023-ros2-binding-via-rmw-tracer.md)). Like `rtsp`, `rmw_tracer` is a binding rather than a catalogued module.
+A ROS 2 node speaks libtracer transparently through the **`rmw_tracer`** RMW plugin ([ADR-0023](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0023-ros2-binding-via-rmw-tracer.md)). Like `rtsp`, `rmw_tracer` is a binding rather than a catalogued module.
 
 ```
 Rung 2/3  +  cpp/platform/linux/ros2/rmw_tracer  (RMW_IMPLEMENTATION=rmw_tracer)
@@ -97,8 +97,8 @@ A high-rate sensor on a field bus feeding tensor cores on a host.
    tensor cores  (the GPU reads the device link of a host+GPU heterogeneous rope)
 ```
 
-- **The path is CPU-mediated** ([ADR-0016](../adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md) branch A): the host frames and CRCs, because a CAN controller cannot GPUDirect. Lowest latency comes from **batching, pinned staging and async streams**, not from per-sample zero-copy. A sample is a slice, a batch is the advertised rope group ([ADR-0022](../adr/0022-transport-framing-modes-elided-full-tlv-advertise.md)), and the tensor is a `mem_cuda` segment ([ADR-0024](../adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)).
-- **True one-sided GPUDirect** — zero host copy — belongs to a different topology: `transport_rdma` + `mem_cuda` ([ADR-0016](../adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md) branch B), for a sensor reached over RDMA rather than over CAN.
+- **The path is CPU-mediated** ([ADR-0016](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md) branch A): the host frames and CRCs, because a CAN controller cannot GPUDirect. Lowest latency comes from **batching, pinned staging and async streams**, not from per-sample zero-copy. A sample is a slice, a batch is the advertised rope group ([ADR-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0022-transport-framing-modes-elided-full-tlv-advertise.md)), and the tensor is a `mem_cuda` segment ([ADR-0024](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)).
+- **True one-sided GPUDirect** — zero host copy — belongs to a different topology: `transport_rdma` + `mem_cuda` ([ADR-0016](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md) branch B), for a sensor reached over RDMA rather than over CAN.
 
 ---
 

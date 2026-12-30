@@ -5,7 +5,7 @@
 > every protocol-level flow, from a local read to a multi-hop remote write and its rejection.
 > **See also**: [05-protocol-tlvs.md](05-protocol-tlvs.md) for the byte-precise TLV each flow
 > carries; [ADR-0006 — read/write/await API, no
-> connect](../adr/0006-read-write-await-api-no-connect.md)
+> connect](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0006-read-write-await-api-no-connect.md)
 > for the API-surface rationale.
 
 ---
@@ -88,9 +88,9 @@ One write propagates exactly **one hop plus upward bubbling**: the written verte
 
 ## Delivery is terminal
 
-A delivery landing on a target vertex T performs exactly the **target-local** effects of a write — the store per T's role (overwrite for a stored value, append for a stream), T's write-ACL gate, the `await` readiness wake, and T's own local reaction. It **MUST NOT** re-dispatch to T's `:subscribers[]`, and it does not bubble from T ([RFC-0007 — delivery terminates at the target](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0007-delivery-terminates-at-target.md), accepted; implementation record [ADR-0051](../adr/0051-delivery-terminates-at-target-no-dispatch-limits.md)).
+A delivery landing on a target vertex T performs exactly the **target-local** effects of a write — the store per T's role (overwrite for a stored value, append for a stream), T's write-ACL gate, the `await` readiness wake, and T's own local reaction. It **MUST NOT** re-dispatch to T's `:subscribers[]`, and it does not bubble from T ([RFC-0007 — delivery terminates at the target](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0007-delivery-terminates-at-target.md), accepted; implementation record [ADR-0051](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0051-delivery-terminates-at-target-no-dispatch-limits.md)).
 
-Whether, when and with what value T's own subscribers are notified is exclusively the decision of the logic **behind** T: a controller reads its input ports and writes its output ports on its own execution; a handler re-emits when it chooses; a plain stored-value vertex simply holds the value ([ADR-0017 — in-band vertex creation, controller orchestration](../adr/0017-in-band-vertex-creation-controller-orchestration.md)).
+Whether, when and with what value T's own subscribers are notified is exclusively the decision of the logic **behind** T: a controller reads its input ports and writes its output ports on its own execution; a handler re-emits when it chooses; a plain stored-value vertex simply holds the value ([ADR-0017 — in-band vertex creation, controller orchestration](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0017-in-band-vertex-creation-controller-orchestration.md)).
 
 This is why the two-hop wiring the formation model uses reads as a pipeline rather than as an amplifier:
 
@@ -155,7 +155,7 @@ whose vertex never changes is released when the link goes down or the node tears
 replies name no request op, do not pipeline a `read` behind an `await` on the same vertex over
 one link: their two RESULTs cannot be told apart. Later requests on the same link are not held behind it, so their replies may arrive
 first, as the reply-ordering invariant below already allows
-([ADR-0084](../adr/0084-remote-await-completes-from-a-receiver-side-waiter.md)).
+([ADR-0084](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0084-remote-await-completes-from-a-receiver-side-waiter.md)).
 
 `await` is logically equivalent to `subscribe + receive-one + unsubscribe`. An implementation MAY make it cheaper than the literal sequence, for instance by not creating a persistent SUBSCRIBER record.
 
@@ -289,13 +289,13 @@ its `SUBSCRIBER` record (§Subscribe via field-write).
 
 ## Multi-hop FWD forwarding
 
-A remote operation rides an **`FWD`** frame that carries its own route ([RFC-0004 — remote operation addressing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md), implemented per [ADR-0035](../adr/0035-implementing-rfc-0004-remote-operation-addressing.md)): `dst` holds the remaining hops and shrinks by a whole `net/<module>/<name>[/<peer>]` mount run per hop (RFC-0014 S2a), not one NAME; `src` accumulates the same run as the way back. A remote endpoint is addressed by path-suffix through a transport vertex ([ADR-0027 — transport and connections are vertices](../adr/0027-transport-and-connections-are-vertices.md)) — see [13-network-formation.md](13-network-formation.md) and [CONTEXT.md §Path-as-route](../../CONTEXT.md). Each node plays one of two roles per frame, decided by whether the **leading** `dst` segments
+A remote operation rides an **`FWD`** frame that carries its own route ([RFC-0004 — remote operation addressing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md), implemented per [ADR-0035](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0035-implementing-rfc-0004-remote-operation-addressing.md)): `dst` holds the remaining hops and shrinks by a whole `net/<module>/<name>[/<peer>]` mount run per hop (RFC-0014 S2a), not one NAME; `src` accumulates the same run as the way back. A remote endpoint is addressed by path-suffix through a transport vertex ([ADR-0027 — transport and connections are vertices](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0027-transport-and-connections-are-vertices.md)) — see [13-network-formation.md](13-network-formation.md) and [CONTEXT.md §Path-as-route](../../CONTEXT.md). Each node plays one of two roles per frame, decided by whether the **leading** `dst` segments
 match one of its mount runs (longest first) — not by the first segment alone:
 
 - **Forward hop** — the leading `dst` segments match one of this node's transport mount runs. The hop reads roughly three TLV headers **by offset**, with no decoded tree; a **single-link (contiguous)** frame gathers into a stack array of layout-derived size and allocates nothing on the hop (CI-gated at zero allocations for that arm; the gate covers the hop's own work against a stub link, not the shipping transport's `iovec` table, which spills to the heap above 16 spans), while a **multi-link rope** frame draws its scatter-gather table from the injected receive source, because the sub-span count is the sender's choice and is known only at run time. It strips that whole leading mount run from `dst`, prepends the inbound link's own mount run to `src`, and scatter-gather-sends the result: stack-built replacement heads plus untouched views over the original frame bytes.
 - **Terminus** — the leading `dst` segments name a local, non-transport vertex. The frame is arena-decoded into a flat pre-order array of span nodes over the frame bytes, drawn from an injected **nothrow** block source (see [09 §where the wire decode draws from](09-memory-substrate.md)); the operation is applied to the local graph, and the `FWD{REPLY}` head is direct-emitted into one exactly-sized segment.
 
-Exhaustion of the terminus decode budget is a **reject**, never an allocation failure and never an abort: the decode answers `tr::tlv::nesting_too_deep`, RFC-0006's "exceeds this receiver's decode resources" ([ADR-0065 — failable allocation gets its own seam](../adr/0065-failable-allocation-gets-its-own-seam-block-source.md)). Nesting depth has no protocol constant; it is whatever the receiver's injected decode resources permit ([RFC-0006 — resource-bounded nesting depth](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0006-resource-bounded-nesting-depth.md)).
+Exhaustion of the terminus decode budget is a **reject**, never an allocation failure and never an abort: the decode answers `tr::tlv::nesting_too_deep`, RFC-0006's "exceeds this receiver's decode resources" ([ADR-0065 — failable allocation gets its own seam](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md)). Nesting depth has no protocol constant; it is whatever the receiver's injected decode resources permit ([RFC-0006 — resource-bounded nesting depth](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0006-resource-bounded-nesting-depth.md)).
 
 ```{mermaid}
 sequenceDiagram
@@ -525,7 +525,7 @@ sequenceDiagram
     Note over App,Mem: For build-time literals,<br/>this entire phase is skipped —<br/>the PATH TLV is in .rodata.
 ```
 
-A build-time literal skips the fallible runtime parse: the path constructor parses a string literal **once** at construction ([ADR-0054 — parse-once path constructor](../adr/0054-path-t-parse-once-constructor.md)), so a literal path pays no per-call parsing, while a runtime string uses the fallible parse entry point. Registering that path once yields the hot-path vertex handle.
+A build-time literal skips the fallible runtime parse: the path constructor parses a string literal **once** at construction ([ADR-0054 — parse-once path constructor](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0054-path-t-parse-once-constructor.md)), so a literal path pays no per-call parsing, while a runtime string uses the fallible parse entry point. Registering that path once yields the hot-path vertex handle.
 
 ### Hot-path write through a path handle
 

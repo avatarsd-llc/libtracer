@@ -111,7 +111,7 @@ which extend the kind catalog through `register_transport_type` rather than bein
 generated [capability matrix](../capability-matrix.md); this page does not restate it.
 
 **The net plane is explicit-source-routed `FWD` only**
-([ADR-0040 — the net plane is explicit-source-routed only](../adr/0040-net-plane-is-explicit-source-routed-only.md)):
+([ADR-0040 — the net plane is explicit-source-routed only](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0040-net-plane-is-explicit-source-routed-only.md)):
 a remote endpoint is addressed by its full path through transport-vertices
 (`/net/<module>/<name>/<peer path>`), each hop stripping the `dst` segment run that named
 its own link. There is no flooding and no `(origin, ts)` dedup — parallel links to one

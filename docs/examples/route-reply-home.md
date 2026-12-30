@@ -21,7 +21,7 @@ and a policy for what happens when it overflows.
   is how an answer carries its provenance without a separate field.
 - **The reply is handed over rope-native.** `on_reply` receives a `rope_t`; the router performs
   no decode and no flatten
-  ([ADR-0055](../adr/0055-rope-native-reply-and-control-egress-sinks.md)).
+  ([ADR-0055](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0055-rope-native-reply-and-control-egress-sinks.md)).
   A sink that wants contiguous bytes calls `materialize()` once and keeps the view alive while
   it reads — a single-link reply, the common case, costs no copy at all.
 - **The route terminates by running out.** At the origin, `app` names no child, so the reply is

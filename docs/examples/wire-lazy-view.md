@@ -6,7 +6,7 @@ fall *anywhere* — including in the middle of a TLV header — and the decoder 
 CAN reassembly group and a fragmented WebSocket message both arrive exactly like this.
 
 `tlv_view_t::over`
-([ADR-0053](../adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md))
+([ADR-0053](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md))
 adopts the rope as one lazy TLV: it parses the root header with the CRC walk **deferred** and
 requires the declared total to match the rope's length. Nothing that is not accessed is ever
 decoded.

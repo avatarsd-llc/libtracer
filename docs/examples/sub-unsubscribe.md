@@ -6,7 +6,7 @@ shell for a later `subscribe` to reuse. Retirement takes effect at once. What th
 one-argument form structurally cannot say is *when* the subscriber's `{fn, ctx}` pair
 stopped being reachable — so the two-argument form takes a release hook and the library
 signals the caller
-([ADR-0080](../adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md)).
+([ADR-0080](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md)).
 
 ## What to notice
 

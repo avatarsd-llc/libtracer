@@ -4,8 +4,8 @@ A fresh `graph_t` has no subject resolver, and a fresh vertex has no `:acl`. Bot
 states, and they are **independent**: installing a resolver does not close a bare vertex, and
 writing an `:acl` does not close a graph that cannot name its callers. Only the two together
 enforce anything
-([ADR-0018](../adr/0018-access-control-authorization-pluggable-subject-token.md),
-[ADR-0020](../adr/0020-acl-nfsv4-style-aces-with-inheritance.md)).
+([ADR-0018](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0018-access-control-authorization-pluggable-subject-token.md),
+[ADR-0020](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0020-acl-nfsv4-style-aces-with-inheritance.md)).
 
 ## What to notice
 

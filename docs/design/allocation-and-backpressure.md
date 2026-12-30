@@ -21,7 +21,7 @@ implementation using it — it is the contract of the type, and no wrapper can a
 to a function whose only failure signal is an exception. So a target that compiles without
 exceptions needs a **second, structurally different seam** for the failable allocations, one whose
 failure is a `nullptr` return. That seam is `tr::mem::block_source_t`
-([ADR-0065 — failable allocation gets its own seam](../adr/0065-failable-allocation-gets-its-own-seam-block-source.md)).
+([ADR-0065 — failable allocation gets its own seam](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md)).
 
 The rejected alternative was routing failable allocation through the existing `mr_` seam with a
 non-throwing `memory_resource` subclass. It fails for a reason that has nothing to do with taste:
@@ -125,7 +125,7 @@ contract: `egress` (`fwd_router.hpp`, documented on the constructor), the `mem_b
 terminus **reply head** and its RFC-0024 mint draw from. It is kept separate from `flat` because a
 reply head is egress construction sized against *route* bytes, not the *payload* bytes a flatten
 seam is sized against — folding it into `flat` would silently re-scope a slab already sized for
-flattens ([ADR-0074](../adr/0074-terminus-reply-egress-is-its-own-injected-backend.md);
+flattens ([ADR-0074](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0074-terminus-reply-egress-is-its-own-injected-backend.md);
 see [What `flat` covers](#what-flat-covers-and-the-two-things-beside-it-that-it-does-not) below).
 
 **A bounded node must inject all of them.** Injecting the graph's root alone leaves every
@@ -177,9 +177,9 @@ reason each is out is different — so they are named here rather than left to b
 | --- | --- | --- |
 | `own_wire`'s SINGLE-link ownership copy (rope tier) | `cpp/core/src/op_resolve_view.cpp:view_node::own_wire` | **Closed by #793**, then **moved by RFC-0028 slice 5** into the value's own inline block on the graph's source (the `own_wire` path is now only the fallback for a non-host link). Same ADR-0041 §2 obligation and peer-drivability as the multi-link flatten beside it. |
 | `own_wire`'s ownership copy (SPAN tier) | `cpp/core/src/op_resolve_walk.hpp:view_t own_wire(mem::mem_backend_t& flat)` | **Closed by #801**, then **moved by RFC-0028 slice 5** like the rope tier's: the copy is the value's own inline block on the graph's source, so this tier no longer allocates from `flat` at all. Which tier runs is decided by the delivering transport, so both tiers drawing from one seam keeps a stored value's provenance independent of the link it arrived over — the MCU terminus's ordinary case (a synchronous CAN/UART child delivers a contiguous span). |
-| The terminus **arena** | `cpp/core/src/fwd_router.cpp:const auto arena = wire::decode_into(frame, rx_for(inbound_ctx))` — `wire::decode_into(frame, rx_for(inbound_ctx))` | **Already bounded, by a different seam.** It draws from the router's injected `rx` (`block_source_t`), which is the seam [ADR-0065](../adr/0065-failable-allocation-gets-its-own-seam-block-source.md) created *specifically* so exhaustion returns `nullptr` instead of throwing. Routing it through `flat` would move it from a nothrow seam to a segment seam and buy nothing: a node injecting `rx` already bounds it. "Not covered by `flat`" was never the same claim as "not covered". |
+| The terminus **arena** | `cpp/core/src/fwd_router.cpp:const auto arena = wire::decode_into(frame, rx_for(inbound_ctx))` — `wire::decode_into(frame, rx_for(inbound_ctx))` | **Already bounded, by a different seam.** It draws from the router's injected `rx` (`block_source_t`), which is the seam [ADR-0065](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md) created *specifically* so exhaustion returns `nullptr` instead of throwing. Routing it through `flat` would move it from a nothrow seam to a segment seam and buy nothing: a node injecting `rx` already bounds it. "Not covered by `flat`" was never the same claim as "not covered". |
 | The reply **head segment** (and its RFC-0024 mint) | `cpp/core/src/fwd_reply.cpp:segment_ptr_t seg = view::segment_alloc(egress, head_len + head_ts)` — `view::segment_alloc(egress, head_len + head_ts)` inside `assemble_reply` | **Closed by #795, by its OWN injection.** Not folded into `flat` — see below. |
-| The composed-root folded READ's per-node **POINT headers** | `cpp/core/src/graph.cpp:graph_t::read_subtree_folded` — `append_folded_node(out, hdr_backend, n.body_len, n.named, n.lkv.get())` in `read_subtree_folded`'s pass-3 emit, over the shared seam draw at `cpp/core/src/graph.cpp:view::segment_ptr_t hseg = view::segment_alloc(` | **Closed by #831, on the EXISTING value seam.** No new injection: these are *payload* framing (each header's length field wraps that node's stored TLV and the name record below it), so they belong to `value_backend_`'s byte class, not to `egress`, which is sized against route bytes. The count is peer-influenced — a peer picks the composed root and thus how many nodes fold — and the segments escape in the reply rope, which is exactly the cross-thread self-routed reclaim [ADR-0060](../adr/0060-lkv-copy-store-injected-value-backend.md) §2 already requires of this backend. Refusal degrades by value (`BACKPRESSURE`), unchanged. |
+| The composed-root folded READ's per-node **POINT headers** | `cpp/core/src/graph.cpp:graph_t::read_subtree_folded` — `append_folded_node(out, hdr_backend, n.body_len, n.named, n.lkv.get())` in `read_subtree_folded`'s pass-3 emit, over the shared seam draw at `cpp/core/src/graph.cpp:view::segment_ptr_t hseg = view::segment_alloc(` | **Closed by #831, on the EXISTING value seam.** No new injection: these are *payload* framing (each header's length field wraps that node's stored TLV and the name record below it), so they belong to `value_backend_`'s byte class, not to `egress`, which is sized against route bytes. The count is peer-influenced — a peer picks the composed root and thus how many nodes fold — and the segments escape in the reply rope, which is exactly the cross-thread self-routed reclaim [ADR-0060](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-lkv-copy-store-injected-value-backend.md) §2 already requires of this backend. Refusal degrades by value (`BACKPRESSURE`), unchanged. |
 | The `":children"` folded READ's per-member + outer **POINT headers** | `cpp/core/src/graph.cpp:graph_t::read_children_folded` — `append_folded_node(members, hdr_backend, body, &c, nullptr)` and `append_folded_node(out, hdr_backend, members_len, nullptr, nullptr)` in `read_children_folded` | **Closed by #831, same seam, same commit.** The *same defect class* on the other folded read, and the one the wire actually reaches first: a `":children"` field READ routes to `read_children_folded` (`cpp/core/src/graph_fields.cpp:field_surface_t::read_children`), not to `read_subtree_folded`. Both folded reads — and, since #1796, the FOLD sweep — now frame through **one** file-local member emitter, `append_folded_node` (`cpp/core/src/graph.cpp:view::segment_ptr_t hseg = view::segment_alloc(`), so the `ll` auto-widen boundary and the seam they draw from cannot drift apart again. It framed one header per registered child via `view::over_bytes` (plus the outer listing header) — each a global-heap `segment` escaping in the reply rope — at a count a peer likewise chooses, by picking whose listing to read. Named here explicitly so the composed-root fix is not read as closing a set of one. Since [RFC-0018](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0018-packed-path-segments.md) packed the key record, the member's `NAME` framing is emitted rather than borrowed and rides the SAME owned segment as the `POINT` header. Since #2665 the child's segment TEXT is copied into that segment too, rather than borrowed as a second segment whose control block came from the process value pool: a named member is ONE draw from `value_backend_` and one link. |
 
 The reply head is reachable from the bounded-node resolve path — every terminus reply allocates
@@ -214,7 +214,7 @@ already sized, so a node that budgeted a small pool for flattens could begin ref
 used to send. So the terminus egress gets its own `mem_backend_t`, defaulting to the global heap
 so an un-injected node is byte-unchanged; a bounded node points it at its slab and this last
 terminus allocation joins the bound. The seam decision is
-[ADR-0074](../adr/0074-terminus-reply-egress-is-its-own-injected-backend.md).
+[ADR-0074](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0074-terminus-reply-egress-is-its-own-injected-backend.md).
 The honest statement is now: **`flat` covers every rope flatten and every rope-tier ownership copy
 on the forward and terminus paths; the reply head and its mint draw from the injected `egress`
 backend, answer exhaustion by value, and — with `egress` pointed at the node's slab — are bounded
@@ -442,7 +442,7 @@ report what to size the class span against.
 
 An 8 KiB `bump_source_t` wired as a router's `rx`, **decoding a 53-byte FWD**, decoded **6 frames
 and rejected the next 194**
-([ADR-0067 §1](../adr/0067-bounded-recycling-source-and-per-owner-topology.md);
+([ADR-0067 §1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md);
 corroborated at
 `cpp/core/include/libtracer/core/mem_source.hpp:decoded 6 frames and rejected the next 194` and
 [`../reference/09-memory-substrate.md:280`](../reference/09-memory-substrate.md)).
@@ -475,7 +475,7 @@ Two consequences that a reader sizing a seam has to carry:
   one contended word with the same word. It removes the spin and keeps every thread hammering one
   cacheline, which is what costs the 15×. The shape that fixes it is per-thread free lists or
   magazines — which is what the heap does
-  ([ADR-0060 erratum 1](../adr/0060-lkv-copy-store-injected-value-backend.md)).
+  ([ADR-0060 erratum 1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-lkv-copy-store-injected-value-backend.md)).
 - **The single-threaded case is unaffected**, and the bounded-target rationale stands: on a
   single-core target with an interrupt-disable critical section there is no concurrent RMW to storm,
   and a deterministic ceiling is the point rather than throughput.
@@ -509,12 +509,12 @@ synchronization:
 
 Sizing, for a deployment bounding this seam: a 4-link rope's forward hop settles at **128 B** of
 slab per child in **one** size class, independent of T
-([ADR-0067 §3](../adr/0067-bounded-recycling-source-and-per-owner-topology.md)).
+([ADR-0067 §3](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md)).
 
 ## Related decisions
 
-- [ADR-0041 — the terminus reads a flat arena tree, not `tlv_t`](../adr/0041-terminus-arena-decode-span-contract.md)
-- [ADR-0060 — the LKV copy-store draws its owned segment from an injected `value_backend_`](../adr/0060-lkv-copy-store-injected-value-backend.md)
-- [ADR-0065 — failable allocation gets its own seam, `tr::mem::block_source_t`](../adr/0065-failable-allocation-gets-its-own-seam-block-source.md)
-- [ADR-0067 — a bounded seam recycles through segregated size classes and scales by ownership](../adr/0067-bounded-recycling-source-and-per-owner-topology.md)
+- [ADR-0041 — the terminus reads a flat arena tree, not `tlv_t`](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0041-terminus-arena-decode-span-contract.md)
+- [ADR-0060 — the LKV copy-store draws its owned segment from an injected `value_backend_`](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-lkv-copy-store-injected-value-backend.md)
+- [ADR-0065 — failable allocation gets its own seam, `tr::mem::block_source_t`](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md)
+- [ADR-0067 — a bounded seam recycles through segregated size classes and scales by ownership](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md)
 - [RFC-0006 — resource-bounded nesting depth](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0006-resource-bounded-nesting-depth.md)

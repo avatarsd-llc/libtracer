@@ -21,7 +21,7 @@ bytes, frees nothing), and **`mem_pool`** (a bounded fixed-slab,
 
 The protocol treats application *data* as opaque, and `mem_backend_t` extends that
 to the *memory plane*: libtracer is a **transparent byte router**
-([ADR-0012 — memory binding is a modular spectrum](../adr/0012-modular-memory-binding-transparent-router.md)).
+([ADR-0012 — memory binding is a modular spectrum](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0012-modular-memory-binding-transparent-router.md)).
 A backend declares its own per-architecture contract (alignment, cache
 hooks, ISR-safety) and owns reclamation; the layers above see only `segment_t`s. The
 interface deliberately makes allocation *optional* (`alloc` may return `nullptr`)
@@ -58,7 +58,7 @@ component rather than in `cpp/core/`). The pool is opt-in; no seam defaults to i
 
 Each concrete backend also carries four compile-time traits the module set reads
 without a virtual call — `needs_cache_ops`, `is_isr_safe`, `is_nonblocking`, `owns_bytes`
-([ADR-0047 — build-time closed module sets](../adr/0047-build-time-closed-module-sets-compile-time-seams.md) §2).
+([ADR-0047 — build-time closed module sets](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md) §2).
 `owns_bytes` is the one a caller must respect: `mem_borrowed` sets it `false`, so a
 segment it produced must not be stored durably.
 
@@ -66,7 +66,7 @@ The seam lives at L0 (`tr::mem`); the segments it produces are owned at L1
 (`tr::view`). A backend constructs and reclaims `tr::view::segment_t` — the one
 sanctioned L0↔L1 boundary type, and the only `tr::view` symbol the L0 interface is
 permitted to name
-([ADR-0016 — substrate, zero-copy, layer namespaces](../adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md) §2).
+([ADR-0016 — substrate, zero-copy, layer namespaces](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md) §2).
 `alloc` returns a **raw** `segment_t*` with a refcount of 1; the caller adopts it
 with `tr::view::segment_ptr_t::adopt`
 (`cpp/core/include/libtracer/core/segment.hpp:segment_ptr_t::adopt`).
@@ -95,7 +95,7 @@ The DMA/allocation enums the seam uses:
 ### The failable-block seam — `block_source_t`
 
 The second L0 seam, and a distinct one
-([ADR-0065 — failable allocation gets its own seam](../adr/0065-failable-allocation-gets-its-own-seam-block-source.md),
+([ADR-0065 — failable allocation gets its own seam](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md),
 [reference/09](../reference/09-memory-substrate.md)). `mem_backend_t` above vends
 refcounted `segment`s for payload bytes; this one vends **raw single-owner blocks**
 and reports exhaustion **by value**, because `std::pmr::memory_resource` structurally
@@ -195,7 +195,7 @@ converted to, and destroys the object as the class `make_poly` built.
 ```{doxygenfunction} tr::mem::make_poly
 ```
 
-The core container set ([ADR-0083](../adr/0083-one-allocation-seam.md) Decision 2,
+The core container set ([ADR-0083](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0083-one-allocation-seam.md) Decision 2,
 [#1776](https://github.com/avatarsd-llc/libtracer/issues/1776)): `block_array_t` above is the
 vector, and the name/string store and the sorted map below complete it. All three draw every
 byte from a `block_source_t`, report a refused growth by value, and leave the container (and
@@ -440,7 +440,7 @@ Core keeps the *interface*; the vendor backend is the linux platform's
 A `DEVICE`-space backend registers the pair `{backend, transfer hook}` and `tr::mem::transfer`
 routes that backend's segments to it — the L0 mirror of
 `tr::net::transport_vertex_t::register_transport_type`
-([ADR-0024 Amendment 1](../adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)).
+([ADR-0024 Amendment 1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)).
 The key is the **backend object**, not the space tag, so a second vendor (ROCm, an NPU, dmabuf)
 plugs in without adding a name — or an enumerator — to core. A backend nobody registered gets a
 clean `false`, exactly as every unrecognized device segment did before the registry existed.

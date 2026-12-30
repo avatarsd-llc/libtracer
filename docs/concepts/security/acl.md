@@ -162,7 +162,7 @@ a gate.
 ## History
 
 :::{dropdown} How the ACL got here
-- [ADR-0020](../../adr/0020-acl-nfsv4-style-aces-with-inheritance.md)
+- [ADR-0020](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0020-acl-nfsv4-style-aces-with-inheritance.md)
   chose NFSv4-style entries with inheritance.
 - [RFC-0026](../../spec/rfcs/0026-ace-access-mask-canonical-u32.md) fixed `access_mask` at `u32`.
 - [RFC-0036](../../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) cut the

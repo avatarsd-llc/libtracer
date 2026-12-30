@@ -5,7 +5,7 @@ cloned value to `target`. What arrives there is an ordinary write — stored, ga
 target's own `:acl`, waking `await`, indistinguishable from a direct write — and it
 **stops there**
 ([RFC-0007 — delivery terminates at target](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0007-delivery-terminates-at-target.md),
-[ADR-0051](../adr/0051-delivery-terminates-at-target-no-dispatch-limits.md)).
+[ADR-0051](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0051-delivery-terminates-at-target-no-dispatch-limits.md)).
 This example wires `/a → /b`, puts an observer on `/b`'s own subscribers, writes `/a`, and
 shows the observer never fires.
 

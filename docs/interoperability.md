@@ -206,4 +206,4 @@ The model above, made executable:
 > [RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md)
 > (owner app fields and `:schema`), [reference 13](reference/13-network-formation.md)
 > (how an orchestrator forms a graph across nodes), and the design rationale in the
-> repository's [ADRs](adr-rfc-index.md).
+> repository's [ADRs](https://github.com/avatarsd-llc/libtracer/tree/main/docs/adr/).

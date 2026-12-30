@@ -31,7 +31,7 @@ frame in, one frame out ([10-module-catalog.md](../reference/10-module-catalog.m
 is the *concurrency*: each socket transport owns a receive thread and calls the sink
 from it, matching how a real socket's receive loop feeds the router. The seam's
 shape is declared implementation-defined ([ADR-0013 — v1 scope
-boundaries](../adr/0013-v1-scope-boundaries.md));
+boundaries](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0013-v1-scope-boundaries.md));
 two conforming nodes share the wire format, not this class.
 
 Routing above the seam — which link a frame leaves by, how a return route is grown,
@@ -49,9 +49,9 @@ The sink comes in two forms and a transport declares which one it honors.
 
 A transport that can hand up *owning* frames implements the rope-receiver seam
 ([ADR-0042 — refcounted receiver seam,
-view delivery](../adr/0042-refcounted-receiver-seam-view-delivery.md),
+view delivery](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0042-refcounted-receiver-seam-view-delivery.md),
 generalized to ropes by [ADR-0053 — lazy rope-backed decode, view partial-path
-routing](../adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md)):
+routing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md)):
 it overrides `delivers_ropes()`
 (`cpp/core/include/libtracer/core/transport.hpp:transport_t::delivers_ropes`) and
 delivers each inbound frame as a `rope_t` of refcounted links over segments drawn
@@ -82,7 +82,7 @@ A point-to-point link carries one peer, so the child NAME the router registers i
 under fully addresses the far side. A **bus** link reaches many peers over one wire
 and exposes them through the optional `bus_link_t` facet
 (`cpp/core/include/libtracer/core/transport.hpp:bus_link_t`, [ADR-0044 — stateless transport peer
-enumeration](../adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)):
+enumeration](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)):
 `enumerate_peers` synthesizes the currently-audible names from the wire's own live
 traffic, `peer_link` resolves one name to a directed sending endpoint, and
 `set_peer_receiver` / `set_peer_rope_receiver` replace the flat sink with one that
@@ -147,7 +147,7 @@ have to carry it. `tr::graph::default_config_t::kBusLinks`
 is the knob, and its default is **`false`** — the lean choice
 ([#1670](https://github.com/avatarsd-llc/libtracer/issues/1670)). A node that needs the tier —
 a `peer_named` listener, CAN, the ESP-IDF WS server — opts in with an
-[ADR-0068](../adr/0068-build-configuration-is-plain-cpp-config-header.md)
+[ADR-0068](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cpp-config-header.md)
 override fragment, not a `-D` (ESP-IDF: `CONFIG_LIBTRACER_BUS_LINKS=y`; PlatformIO:
 `custom_libtracer_bus_links = yes`):
 
@@ -208,14 +208,14 @@ under kind `webtransport`.
 - `quic_transport_t` — TLS 1.3, connection migration, one bidirectional stream
   carrying the same length-prefix framing as TCP. The hosted, secure link; the MCU
   class keeps UDP and CAN ([ADR-0043 — QUIC/WebTransport optional module,
-  msquic](../adr/0043-quic-webtransport-optional-module-msquic.md)
+  msquic](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0043-quic-webtransport-optional-module-msquic.md)
   Phase A).
 - `webtransport_transport_t` — WebTransport over HTTP/3, the browser-reachable form
   of QUIC: a module-private minimal H3/QPACK handshake layer (`cpp/platform/linux/webtransport/src/wt_h3.hpp`,
   never installed) in front of one WebTransport bidirectional stream carrying the
   same framing (ADR-0043 Phase B). The browser side is the TypeScript
   `transport-webtransport` package ([ADR-0031 — direct browser-to-robot binding and
-  WebTransport](../adr/0031-direct-browser-to-robot-binding-and-webtransport.md)).
+  WebTransport](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0031-direct-browser-to-robot-binding-and-webtransport.md)).
 
 One msquic dependency serves both, because QUIC is the substrate WebTransport
 requires.
@@ -285,7 +285,7 @@ inbound frame. The hop costs **0 heap allocations / 0 bytes**, measured by repla
 the global `operator new`/`delete` with a counting wrapper around exactly one hop
 (`bench_forward_heap`, single-threaded, `ZEROHEAP_MAX=0` enforced in `perf.yml`;
 [ADR-0038 — net-plane performance
-model](../adr/0038-net-plane-performance-model-two-plane-forwarding-and-buffer-lifetime.md)).
+model](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0038-net-plane-performance-model-two-plane-forwarding-and-buffer-lifetime.md)).
 
 ```{mermaid}
 flowchart LR
@@ -350,7 +350,7 @@ flowchart LR
   as well ([#1101](https://github.com/avatarsd-llc/libtracer/issues/1101),
   [#2249](https://github.com/avatarsd-llc/libtracer/issues/2249)) — it owns no receive
   thread to withhold, so per
-  [ADR-0081](../adr/0081-pre-sink-ingress-native-window-hold-or-named-drop-never-parked.md)
+  [ADR-0081](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0081-pre-sink-ingress-native-window-hold-or-named-drop-never-parked.md)
   §2 the hold is msquic's **per-stream receive window**: the frame channel's RECEIVE
   events consume zero bytes and `start_receiving()` re-enables them, while the H3/QPACK
   state machine keeps consuming its own streams throughout. Nothing is buffered
@@ -362,7 +362,7 @@ flowchart LR
   peer flow-control window to hold bytes in, and its RX callback cannot be withheld
   without starving the liveness bookkeeping it drives (`last_heard`, the
   pending/reassembly sweeps). Any bystander traffic already on the wire lands in the
-  window, so the answer is [ADR-0081](../adr/0081-pre-sink-ingress-native-window-hold-or-named-drop-never-parked.md)
+  window, so the answer is [ADR-0081](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0081-pre-sink-ingress-native-window-hold-or-named-drop-never-parked.md)
   §4's other arm — drop, and tick `can_transport_t::dropped_presink()`
   ([#1103](https://github.com/avatarsd-llc/libtracer/issues/1103)).
 - **The callable sugar binds by address.** `set_receiver(F& sink)` and
@@ -381,7 +381,7 @@ flowchart LR
   fed by `transport_vertex_t`'s, as that `io`; left null, it is `mem::io_source()`
   (#3093). Both the entry count and the
   byte count are the *sending peer's* choice, so sizing that store is what bounds a
-  node's egress allocation — [ADR-0079](../adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)'s
+  node's egress allocation — [ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)'s
   "bounded node is a property the deployer injects". Exhaustion is unchanged: the frame
   is dropped and counted, never truncated. A store whose concurrency contract is
   single-threaded belongs to a link only one thread sends on.

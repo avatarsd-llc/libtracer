@@ -116,7 +116,7 @@ the arena is not normative.
 ## History
 
 :::{dropdown} How the arena got here
-- [ADR-0083](../../adr/0083-one-allocation-seam.md)
+- [ADR-0083](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0083-one-allocation-seam.md)
   (2026-10-03) made the static arena the MCU default root, replacing the platform heap there,
   and later added the heap-rooted opt-out with `kArenaBytes = 0`.
 :::

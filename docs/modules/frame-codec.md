@@ -631,7 +631,7 @@ connection.
 See the [reference data-format](../reference/01-data-format.md) for the normative
 rules and [wire-format-bits](wire-format-bits.md) for worked byte dumps.
 
-[adr-0004]: ../adr/0004-crc-in-optional-trailer.md
-[adr-0041]: ../adr/0041-terminus-arena-decode-span-contract.md
-[adr-0048]: ../adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md
+[adr-0004]: https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0004-crc-in-optional-trailer.md
+[adr-0041]: https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0041-terminus-arena-decode-span-contract.md
+[adr-0048]: https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md
 [rfc-0006]: https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0006-resource-bounded-nesting-depth.md

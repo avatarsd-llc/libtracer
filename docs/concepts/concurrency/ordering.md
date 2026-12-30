@@ -118,9 +118,9 @@ the subscriber's deliveries in assign order, would.
 ## History
 
 :::{dropdown} How the ordering rules got here
-- [ADR-0064](../../adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md)
+- [ADR-0064](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md)
   made the last-known-value publish waiterless and the slot lock-free.
-- [ADR-0064 Amendment 1](../../adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md#amendment-1-2026-11-08-2655-the-write-sequence-is-deleted)
+- [ADR-0064 Amendment 1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md#amendment-1-2026-11-08-2655-the-write-sequence-is-deleted)
   (2026-11-08) made a write wake `await` by unlinking its waiter, with no per-vertex counter.
 :::
 

@@ -14,7 +14,7 @@ lookup the dispatcher runs.
   that name one vertex must canonicalize to byte-identical PATH payload bytes.
 - **Two registration doors, one fallible.** `register_vertex` takes a known-good literal and
   hard-aborts on a collision, because a collision on a compile-site literal is a source bug
-  ([ADR-0056](../adr/0056-vertex-handle-infallible-register.md)).
+  ([ADR-0056](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0056-vertex-handle-infallible-register.md)).
   `try_register_vertex` is the runtime-path form and reports `PATH_IN_USE` instead.
 - **Registering `/sensor/temp` does not register `/sensor`.** The intermediate is an
   unregistered *structural placeholder* — the addressing scaffolding created it on the way to

@@ -141,11 +141,11 @@ How a session on any other link authenticates is not normative.
 ## History
 
 :::{dropdown} How subjects and identity got here
-- [ADR-0018](../../adr/0018-access-control-authorization-pluggable-subject-token.md)
+- [ADR-0018](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0018-access-control-authorization-pluggable-subject-token.md)
   made the subject a pluggable token behind one seam.
 - [RFC-0011](../../spec/rfcs/0011-node-identity-facet.md) added the `:identity` record, readable
   before any grant.
-- [ADR-0086](../../adr/0086-identity-is-app-level-key-plus-opaque-credential-anchored-names-are-a-policy.md)
+- [ADR-0086](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0086-identity-is-app-level-key-plus-opaque-credential-anchored-names-are-a-policy.md)
   (2026-10-07) kept trust on first use as the default and made identity the application's.
 - [RFC-0038](../../spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) (2026-12-25)
   put the Noise link on the node's key, with a verifier policy the application supplies.

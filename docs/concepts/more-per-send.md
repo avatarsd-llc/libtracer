@@ -211,17 +211,17 @@ are not normative.
   classes. Amendment 2 moved every queue to the receiving vertex, Amendment 3 made a batch the
   flush's wire form with FOLD, Amendment 4 (2026-08-23) made batching user-orchestrated, and
   Amendment 5 (2026-10-18) added the packed block.
-- [ADR-0085](../adr/0085-ingress-drain-budget-waits-for-the-idle-task-not-a-clock.md)
+- [ADR-0085](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0085-ingress-drain-budget-waits-for-the-idle-task-not-a-clock.md)
   (2026-10-03) drained many frames per wake on the ESP-IDF WebSocket link. It is superseded: the
   link and its drain setting are deleted, and the bounded read pass replaced it.
-- [ADR-0087](../adr/0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md)
+- [ADR-0087](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md)
   (2026-10-14) made egress one shared frame per send and one ring per (peer, vertex), with the
   control lane, the elected writer and one doorbell per burst. #2144 (one shared-frame egress
   module) built it and replaced the deleted httpd_ws link's per-path slot.
 - The maintainer ruling of 2026-10-22 on #2252 (non-blocking writer) made the writer never wait.
   Resending the current value after a drop is still to come under the same issue.
 - [RFC-0029](../spec/rfcs/0029-one-path-primitive.md) made the PAIR chain the learned route.
-- [ADR-0089](../adr/0089-scatter-gather-is-the-one-required-transport-send.md)
+- [ADR-0089](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0089-scatter-gather-is-the-one-required-transport-send.md)
   (2026-11-08) made the gathered send the one required transport send.
 - #3154 (pause reads on reply backpressure), #3197 (AWAIT answers in the control lane) and
   #3210 (TCP server reply bound) bounded the read pass and sized the control lane (v0.24.1).

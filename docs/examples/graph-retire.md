@@ -11,11 +11,11 @@ notification).
 
 - **The object is not freed, and the old handle acts on nothing.** The vertex map is pinned and
   insert-only
-  ([ADR-0057](../adr/0057-graph-composite-vertex-tree.md)),
+  ([ADR-0057](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0057-graph-composite-vertex-tree.md)),
   so a later registration at the path reuses the vertex. A `vertex_handle_t` carries the
   registration it was minted for, so after the retirement a read or write through it answers
   `NOT_FOUND` and never reaches the new owner
-  ([ADR-0056 amendment](../adr/0056-vertex-handle-infallible-register.md),
+  ([ADR-0056 amendment](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0056-vertex-handle-infallible-register.md),
   #3428). The example writes through the old handle after the revive to show it.
 - **Retirement takes the subtree.** `/zone/air/humidity` goes with `/zone/air`.
 - **It is idempotent and silent.** Retiring an already-retired vertex succeeds and does

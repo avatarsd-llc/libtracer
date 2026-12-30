@@ -7,7 +7,7 @@ This is the one example whose subject is **policy-dependent**. It demonstrates a
 the default `reclaim_qsbr_t` supports and that `reclaim_strict_t` forbids, so it runs its
 body under the default binding and **skips** under `reclaim_strict_t`, printing
 `skipped: this build forbids unsubscribing from inside a delivery` and passing. The policy is
-a build-time type rather than a CMake option ([ADR-0068](../adr/0068-build-configuration-is-plain-cpp-config-header.md)),
+a build-time type rather than a CMake option ([ADR-0068](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cpp-config-header.md)),
 so the target is always built and always linked — it follows the binding with `if constexpr`,
 exactly as `cpp/core/tests/reclaim_test.cpp` does for its own re-entrant cases. Every other
 example on this site applies to both policies.
@@ -19,7 +19,7 @@ the callback is still walking a snapshot that names that pair. The default `recl
 policy retires the pair and runs its release hook once **every dispatching thread has passed
 a quiescent state**. On this single-threaded example that is this thread's own outermost
 dispatch exit, before the `write()` that started the delivery hands control back
-([ADR-0080](../adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md),
+([ADR-0080](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md),
 Amendment 1).
 
 ## What to notice

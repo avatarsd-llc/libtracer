@@ -15,7 +15,7 @@ has to make rather than a detail it can ignore.
   zeroed decomposes the gap as **1,088 B of external fragmentation against only 184 B of
   header**: splitting a remainder under geometric growth rarely produces the size of the next
   request
-  ([ADR-0067](../adr/0067-bounded-recycling-source-and-per-owner-topology.md)).
+  ([ADR-0067](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md)).
   Note what that says about the usual argument for a header-free pool — here the header is worth
   0.7 % of the difference, so it is *not* the reason to choose this shape.
 - **Alignment is part of the key, not folded away.** It has to be: a block carved on an 8-byte

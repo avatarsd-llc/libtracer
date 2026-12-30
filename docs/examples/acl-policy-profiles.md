@@ -2,9 +2,9 @@
 
 The wire layout is the full NFSv4-style model; the required-modules MCU profile enforces a
 **subset** of it
-([ADR-0020](../adr/0020-acl-nfsv4-style-aces-with-inheritance.md)).
+([ADR-0020](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0020-acl-nfsv4-style-aces-with-inheritance.md)).
 ACE evaluation is therefore a pure per-target policy
-([ADR-0050](../adr/0050-acl-pure-policy-cached-effective-ace-merge.md))
+([ADR-0050](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0050-acl-pure-policy-cached-effective-ace-merge.md))
 with two adapters, both always compiled:
 
 | policy | rule | `kAcceptsDeny` |
@@ -30,7 +30,7 @@ with two adapters, both always compiled:
   rather than left to the target's binding, so this example is not a run-time skip: the ALLOW-only
   and the full policy are both exercised whatever the target selected. The bound choice —
   `acl_policy_t`, plain C++ in `config.hpp` and rebindable by a `config_override.hpp` fragment
-  ([ADR-0068](../adr/0068-build-configuration-is-plain-cpp-config-header.md))
+  ([ADR-0068](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cpp-config-header.md))
   — is only **printed**, on the last line.
 - **Nothing here is conditional** — the target builds and runs under every CI leg, and it touches
   no graph at all: the policies are pure functions over ACE lists.

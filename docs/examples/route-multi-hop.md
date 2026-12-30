@@ -4,7 +4,7 @@ A chain is the one-hop rule applied again. A holds a child called `b`, B holds a
 `c`, C holds the vertex; a client writes `/b/c/sensor/temp`. There is no route discovery, no
 flooding, no forwarding information base and no per-flow entry anywhere — each node applies the
 same test, and the route consumes itself as it travels
-([ADR-0040](../adr/0040-net-plane-is-explicit-source-routed-only.md)).
+([ADR-0040](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0040-net-plane-is-explicit-source-routed-only.md)).
 
 The check that matters is the negative one. After the write has crossed B, B's routing plane
 holds exactly what it held before: the same receiver-context count, and no per-flow store

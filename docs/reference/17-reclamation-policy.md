@@ -8,7 +8,7 @@ Descriptive, and about the **reference implementation's host API**, not the wire
 changes a byte on the wire or constrains a conforming implementation; it documents the grace-point
 model libtracer uses to answer one question its C++ API cannot dodge. The decision and its rationale
 are
-[ADR-0080](../adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md).
+[ADR-0080](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md).
 
 ---
 
@@ -33,13 +33,13 @@ Three shapes of answer exist in the literature, and each costs something on a pa
 | a hazard-pointer scan | the shape that collapsed throughput ×16.6 at 24 threads |
 | a prose contract ("quiesce your publishers first") | nothing at runtime — and it pushes the whole problem onto the application, unenforceably |
 
-The first three pay on the dispatch path for what a grace period pays on the reclaim path, which is why libtracer takes a grace period. One shape that looks cheaper is not offered: a grace point stated over **one thread** ("this thread's dispatch stack unwound"). The context's lifetime has to outlast every snapshot that names it, on every thread, and on one CPU as on many, so the grace point is stated over every dispatching thread ([ADR-0080 Amendment 1](../adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md#amendment-1-2026-10-12-one-grace-mechanism) §1). `reclaim_local`, a per-thread policy, is withdrawn in favour of `reclaim_qsbr`.
+The first three pay on the dispatch path for what a grace period pays on the reclaim path, which is why libtracer takes a grace period. One shape that looks cheaper is not offered: a grace point stated over **one thread** ("this thread's dispatch stack unwound"). The context's lifetime has to outlast every snapshot that names it, on every thread, and on one CPU as on many, so the grace point is stated over every dispatching thread ([ADR-0080 Amendment 1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md#amendment-1-2026-10-12-one-grace-mechanism) §1). `reclaim_local`, a per-thread policy, is withdrawn in favour of `reclaim_qsbr`.
 
 In the reference implementation each tenant has its own answer: the value seam is freed by the explicit collector `graph_t::collect()`, the `mount_tlv` rebind is immutable by construction (the replaced bytes are a pure function of the slot key, so nothing is ever replaced), and the last-known-value slot keeps its own private hazard policy (`lkv_slot.hpp`), whose per-thread retired list each thread drains at its own quiescent point. The one shared mechanism is the grace period below, which frees the subscriber `{fn, ctx}` pair. No generalized hazard domain exists.
 
 ## The model: a grace point, closed at build time
 
-A **grace point** is the moment at which a retired `{fn, ctx}` pair is provably named by no live snapshot, and is therefore safe to free. Each policy is a different grace point, selected the same way every other per-target knob is — a `using` in the build's configuration ([ADR-0068](../adr/0068-build-configuration-is-plain-cpp-config-header.md)), never a runtime flag:
+A **grace point** is the moment at which a retired `{fn, ctx}` pair is provably named by no live snapshot, and is therefore safe to free. Each policy is a different grace point, selected the same way every other per-target knob is — a `using` in the build's configuration ([ADR-0068](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cxx.md)), never a runtime flag:
 
 ```cpp
 // libtracer/config_override.hpp
@@ -66,7 +66,7 @@ The tag set is closed at these two. A build that still names `reclaim_local_t` i
 | opt-in | axis | target | precondition | otherwise |
 | --- | --- | --- | --- | --- |
 | `reclaim_strict_t` | `reclaim_policy_t`: when a retired subscription's `{fn, ctx}` pair is freed | NARROW | bare metal with no preemption and no second core | `reclaim_qsbr_t`, the default on every target |
-| `hazard_slot_t` | `lkv_slot_t`: how a vertex stores and reads its last-known value ([ADR-0069](../adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md)) | WIDE | a many-core host with many readers of one hot vertex | `single_writer_slot_t`; a single core gains almost nothing from the hazard slot and publishes slower |
+| `hazard_slot_t` | `lkv_slot_t`: how a vertex stores and reads its last-known value ([ADR-0069](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md)) | WIDE | a many-core host with many readers of one hot vertex | `single_writer_slot_t`; a single core gains almost nothing from the hazard slot and publishes slower |
 
 QSBR stays the default everywhere, a single-core RTOS included, because preemption alone reproduces the use-after-free that the grace period exists to prevent. On a unicore build it costs about 22 instructions per publish and no fence.
 
@@ -117,7 +117,7 @@ Nothing is tracked, nothing is stored, `unsubscribe()` always releases inline. U
 
 ## What it costs — measured
 
-The study behind the amendment measured the choice on three targets ([ADR-0080 Amendment 1](../adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md#amendment-1-2026-10-12-one-grace-mechanism) §9.1). With the single trivially destructible per-thread record of #2124, `reclaim_qsbr` against the withdrawn default:
+The study behind the amendment measured the choice on three targets ([ADR-0080 Amendment 1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md#amendment-1-2026-10-12-one-grace-mechanism) §9.1). With the single trivially destructible per-thread record of #2124, `reclaim_qsbr` against the withdrawn default:
 
 | row | `reclaim_local` (withdrawn) | `reclaim_qsbr` (default) | `reclaim_strict` |
 | --- | --- | --- | --- |

@@ -22,8 +22,8 @@ only ever ratchets down. So the whole graph plane draws from storage the applica
 owns and sized, and reports exhaustion by value.
 
 The one-slab recipe
-([ADR-0039 — pmr memory model](../adr/0039-pmr-memory-model-host-aligned-allocation.md),
-[ADR-0042 — refcounted receiver seam](../adr/0042-refcounted-receiver-seam-view-delivery.md)):
+([ADR-0039 — pmr memory model](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0039-pmr-memory-model-host-aligned-allocation.md),
+[ADR-0042 — refcounted receiver seam](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0042-refcounted-receiver-seam-view-delivery.md)):
 
 ```cpp
 /** @brief One static slab feeds the RX pool and the link source — nothing grows at runtime. */
@@ -99,7 +99,7 @@ semantics of the third seam are in
 :::{warning}
 **Do not point `value_backend` or `flat` at a bare `tr::mem::pool_t`.** Both are
 `mem_backend_t` seams, and an injected `mem_backend_t` MUST be thread-safe
-([ADR-0060 — LKV copy store](../adr/0060-lkv-copy-store-injected-value-backend.md)
+([ADR-0060 — LKV copy store](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-lkv-copy-store-injected-value-backend.md)
 §2): a `segment` self-routes its reclaim on whichever thread drops the last reference,
 which is not in general the thread that allocated it. `flat` adds a second reason —
 three of the router's four flatten sites run on a transport child's **receive** thread
@@ -111,9 +111,9 @@ stored value aliases onto an outbound frame.
 The synchronised pool this target needs **is built**:
 `synchronized_pool_t<Sync>` (`cpp/core/include/libtracer/core/mem_pool.hpp:synchronized_pool_t`) keeps `pool_t`'s
 bounded slab and makes the critical section a compile-time policy, chosen as an
-[ADR-0047 — build-time closed module sets](../adr/0047-build-time-closed-module-sets-compile-time-seams.md)
+[ADR-0047 — build-time closed module sets](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md)
 §2 module-set trait, because the target knows its concurrency model at build time
-([ADR-0068](../adr/0068-build-configuration-is-plain-cpp-config-header.md)).
+([ADR-0068](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cpp-config-header.md)).
 `tr::mem::synchronized_pool_t<>` over the HOST guard is the multi-core host pairing — wrong
 here, where a lower-priority task holding the lock cannot run while a higher-priority task
 waits on it. **`tr::mem::critical_pool_t`** (`libtracer/platform/critical_pool.hpp`, shipped by the
@@ -155,7 +155,7 @@ Do **not** reach for `tr::mem::bump_source_t` as `blocks`. It is scope-lifetime 
 a bump block is never reclaimed, so a long-lived bump seam fills monotonically and
 then refuses every frame. An 8 KiB bump source wired as a router's `rx`, decoding a
 53-byte FWD, served **six frames and rejected the next 194**
-([ADR-0067 — bounded recycling source](../adr/0067-bounded-recycling-source-and-per-owner-topology.md)
+([ADR-0067 — bounded recycling source](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md)
 §1; the same figure is carried on the type at
 `cpp/core/include/libtracer/core/mem_source.hpp:bump_source_t`). A frames-served count without the
 payload size is not a measurement — 194 rejected 53-byte frames is a different fact
@@ -181,7 +181,7 @@ threads.** A shared free-list pool measured at roughly **a fifteenth of its own
 single-thread rate** on a 12-core host while the platform heap scaled, and a
 lock-free `[index | ABA-tag]` CAS does not fix it — it replaces one contended word
 with the same word
-([ADR-0060 — LKV copy store](../adr/0060-lkv-copy-store-injected-value-backend.md)
+([ADR-0060 — LKV copy store](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-lkv-copy-store-injected-value-backend.md)
 erratum 1). Confirmed at the router's own RX draw by `bench_rx_source_topology`
 (median of three 300 ms runs, 12-core / 24-thread host): the shared pool falls to a
 **sixty-seventh** of its single-thread rate, 244 ns → 16,428 ns per thread, while a

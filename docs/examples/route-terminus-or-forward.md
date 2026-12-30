@@ -6,7 +6,7 @@ segment one of my registered children?** Yes ⇒ forward it. No ⇒ *I am the te
 the whole remaining `dst` as a local address and apply the op
 ([RFC-0004](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md)
 §D,
-[ADR-0035](../adr/0035-implementing-rfc-0004-remote-operation-addressing.md)).
+[ADR-0035](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0035-implementing-rfc-0004-remote-operation-addressing.md)).
 
 The consequence worth internalising: the **same bytes** are a forward at one node and a terminus
 at the next, decided entirely by each node's own child table. `/sensor/temp` is a route while a

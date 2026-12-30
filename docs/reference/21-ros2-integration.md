@@ -25,7 +25,7 @@ concrete middleware. libtracer's binding is pinned at the `rmw` seam:
 [`cpp/platform/linux/ros2/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/linux/ros2)
 selected with `RMW_IMPLEMENTATION=rmw_tracer`, so an existing ROS 2 node runs over a
 libtracer graph with no node code changes
-([ADR-0023](../adr/0023-ros2-binding-via-rmw-tracer.md)).
+([ADR-0023](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0023-ros2-binding-via-rmw-tracer.md)).
 
 That choice reverses an earlier recommendation, and the reversal is on record. The research
 note
@@ -34,7 +34,7 @@ compared the two integration models Zenoh also offers — an `rclcpp`-level topi
 (`zenoh-plugin-ros2dds`-shaped) and a **native rmw** (`rmw_zenoh`-shaped) — and recommended
 "bridge first, native rmw maybe never". Its own superseding admonition records that
 ADR-0023 and
-[ADR-0025](../adr/0025-rmw-tracer-end-to-end-zero-copy-rcl-over-rdma.md)
+[ADR-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0025-rmw-tracer-end-to-end-zero-copy-rcl-over-rdma.md)
 overrode that recommendation, and that two of the note's premises (an egress-batching
 prerequisite, and a small-message throughput deficit) no longer hold. The note remains the
 architecture background and the record of the interface as first proposed; it is **not** the
@@ -51,7 +51,7 @@ The roadmap position is explicit rather than implied. The tracker that carries t
 browser-to-robot binding via rmw_tracer + WebTransport (ADR-0031)"*, labelled
 `ready-for-human` — was grilled on 2026-08-06 and confirmed as an end-of-queue roadmap item
 with no design call due. Its WebTransport half has since landed
-([ADR-0043](../adr/0043-quic-webtransport-optional-module-msquic.md)
+([ADR-0043](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0043-quic-webtransport-optional-module-msquic.md)
 Phase B); the `rmw_tracer` half is what remains under it.
 
 ---
@@ -84,7 +84,7 @@ the data path needs `rosidl`. `:schema` records the type *name* for tools, not f
 This is what makes the binding a binding rather than a protocol change: two libtracer nodes,
 one running through `rmw_tracer` and one native, interoperate over the wire because the
 ROS-ness is confined to the opaque payload and a type string
-([ADR-0023](../adr/0023-ros2-binding-via-rmw-tracer.md)).
+([ADR-0023](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0023-ros2-binding-via-rmw-tracer.md)).
 
 **A `view_t` is a loaned message.** The `rmw` layer is thin — it forwards publish and take
 to the middleware, so the middleware decides the copies — and the one place `rmw` can force
@@ -106,8 +106,8 @@ libtracer addresses a remote vertex by its **full path from the caller's own roo
 through transport vertices** — the path-suffix below a transport vertex *is* the address on
 its peer, and there is no separate global name
 ([CONTEXT.md](../../CONTEXT.md) §Path-as-route;
-[ADR-0027](../adr/0027-transport-and-connections-are-vertices.md),
-[ADR-0061](../adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)).
+[ADR-0027](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0027-transport-and-connections-are-vertices.md),
+[ADR-0061](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)).
 The glossary states the negative directly: *"the path is location-independent"* is on its
 _Avoid_ list.
 
@@ -128,9 +128,9 @@ has no matching step: a SUBSCRIBER edge lives on the **source** vertex's `:subsc
 and carries the delivery target, the write is issued by the consumer acting as a client, and
 **the source's `:acl` gates it**
 ([CONTEXT.md](../../CONTEXT.md) §SUBSCRIBER direction;
-[ADR-0026](../adr/0026-consumer-initiated-subscription-client-write.md);
+[ADR-0026](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0026-consumer-initiated-subscription-client-write.md);
 the ACE model is
-[ADR-0020](../adr/0020-acl-nfsv4-style-aces-with-inheritance.md)).
+[ADR-0020](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0020-acl-nfsv4-style-aces-with-inheritance.md)).
 
 So `rmw_create_subscription` becomes an addressed, authorized, **refusable** operation
 against a named producer. Two consequences the adapter must answer, neither of which DDS
@@ -195,7 +195,7 @@ direction). That is the ordinary formation path, and nothing below narrows it.
 What has no DDS analogue is the remote arm: a remote fieldless `FWD{WRITE}` to an unresolved
 `dst` **answers `not_found` and creates nothing** (RFC-0005 §D amendment 1). Creating a
 vertex on another node is an explicit, ACL-gated write to that node's **creator endpoint**
-([ADR-0059](../adr/0059-creator-endpoint-creation-and-removal-are-writes-to-a-vertex.md),
+([ADR-0059](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0059-creator-endpoint-creation-and-removal-are-writes-to-a-vertex.md),
 [RFC-0014](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md)).
 In DDS, a publisher's mere existence is enough to bring a topic into being on the fabric;
 here, creation authority is local-or-governed-channel, and the asymmetry is the ruling rather
@@ -226,9 +226,9 @@ same events, and the adapter must not assume they do.
 
 ROS 2 over DDS assumes Simple Discovery: participants find each other and learn every topic
 without being told where to look. libtracer's net plane is **explicit-source-routed only**
-([ADR-0040](../adr/0040-net-plane-is-explicit-source-routed-only.md)),
+([ADR-0040](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0040-net-plane-is-explicit-source-routed-only.md)),
 peer enumeration is stateless
-([ADR-0044](../adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)),
+([ADR-0044](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)),
 and discovery proper is an optional module rather than a wire behaviour
 ([10-module-catalog.md](10-module-catalog.md)).
 
@@ -298,7 +298,7 @@ libtracer rulings rather than preferences:
   field in the subscription's cold half or it is nothing; spending the reserved bits on a
   duration contradicts the rule that a bit-width on a magnitude is a synthetic limit.
 - **Cross-producer ordering is undefined by design**
-  ([ADR-0019](../adr/0019-per-producer-monotonic-origin-timestamp.md)).
+  ([ADR-0019](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0019-per-producer-monotonic-origin-timestamp.md)).
   A per-subscription deadline measured against the *receiving* node's clock needs no shared
   time base; anything sold as TSN-class determinism does, and adopting one is an ADR-level
   reversal, not an RFC detail. The two asks are separable and must stay separated.
@@ -373,7 +373,7 @@ surfaced.
 
 **ROS 2 over CAN or UART with header elision** — NARROW, and the sharpest of the three.
 Framing is a transport-adapter concern
-([ADR-0022](../adr/0022-transport-framing-modes-elided-full-tlv-advertise.md),
+([ADR-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0022-transport-framing-modes-elided-full-tlv-advertise.md),
 described in [14-can-transport.md](14-can-transport.md)), so `rmw_tracer` inherits it without
 knowing which bus it is on. This is the rung-4 composition of
 [12-deployment-profiles.md](12-deployment-profiles.md), and the reach it claims — a ROS node
@@ -381,7 +381,7 @@ on a 16 KB MCU — is the one differentiator that does not depend on an unbuilt 
 
 **ROS messages into GPU memory** — WIDE. `mem_cuda` backs a `VALUE` payload inside a
 heterogeneous host+device rope
-([ADR-0024](../adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md));
+([ADR-0024](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md));
 the module is catalogued at v1, opt-in ([10-module-catalog.md](10-module-catalog.md)).
 
 **"rcl over RDMA"** — WIDE, and **the one place a reader should discount the ADR against the
@@ -395,7 +395,7 @@ about the shape of a path, not a description of a built one; the ADR itself list
 modules as what the decision *needs*. Do not quote its latency framing as a measured result.
 
 The downstream use case these compose into — a browser binding directly to a ROS 2 robot — is
-[ADR-0031](../adr/0031-direct-browser-to-robot-binding-and-webtransport.md),
+[ADR-0031](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0031-direct-browser-to-robot-binding-and-webtransport.md),
 which is candid that implementation is roadmap and that `rmw_tracer` is parked. Its
 browser-facing half is landed and its `rmw_tracer` half is not, which is what keeps
 [#92](https://github.com/avatarsd-llc/libtracer/issues/92) open.
@@ -432,9 +432,9 @@ browser-facing half is landed and its `rmw_tracer` half is not, which is what ke
   / depart sequence a ROS node's subscriptions would ride.
 - [`cpp/platform/linux/ros2/README.md`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/platform/linux/ros2/README.md)
   — the implementation checklist of record.
-- [ADR-0023](../adr/0023-ros2-binding-via-rmw-tracer.md),
-  [ADR-0025](../adr/0025-rmw-tracer-end-to-end-zero-copy-rcl-over-rdma.md),
-  [ADR-0031](../adr/0031-direct-browser-to-robot-binding-and-webtransport.md)
+- [ADR-0023](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0023-ros2-binding-via-rmw-tracer.md),
+  [ADR-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0025-rmw-tracer-end-to-end-zero-copy-rcl-over-rdma.md),
+  [ADR-0031](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0031-direct-browser-to-robot-binding-and-webtransport.md)
   — the decisions, with their errata.
 - [`docs/research/ros2-adapter.md`](https://github.com/avatarsd-llc/libtracer/blob/main/docs/research/ros2-adapter.md)
   — the superseded research note, kept as the dated record of the bridge-first analysis.

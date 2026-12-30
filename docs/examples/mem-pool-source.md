@@ -4,7 +4,7 @@
 never recycles. A seam that outlives one unit of work — a graph's control source, a receiver's
 decode arena — needs both, and until `tr::mem::pool_source_t` existed such a seam could not be
 bounded at all
-([ADR-0067](../adr/0067-bounded-recycling-source-and-per-owner-topology.md)).
+([ADR-0067](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md)).
 
 It is segregated free lists over a slab the caller owns, with **no per-block header** — the
 seam's [sized `release`](mem-block-source.md) makes one unnecessary.
@@ -30,7 +30,7 @@ seam's [sized `release`](mem-block-source.md) makes one unnecessary.
   (8.3 M → 1.36 M ops/s, p50 60 ns → 3587 ns) *while the platform heap scales*, so the problem is
   the shared cacheline and not the flavour of the guard — a lock-free CAS on the list head
   replaces one contended word with the same word
-  ([ADR-0060 erratum 1](../adr/0060-lkv-copy-store-injected-value-backend.md)).
+  ([ADR-0060 erratum 1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-lkv-copy-store-injected-value-backend.md)).
   A `Sync` policy belongs only at *wiring* frequency, never per frame.
 - **Nothing here is conditional** — the target builds and runs under every CI leg, and it uses
   no threads.

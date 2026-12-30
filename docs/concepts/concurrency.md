@@ -109,9 +109,9 @@ scaling regimes.
 ## History
 
 :::{dropdown} How the concurrency model got here
-- [ADR-0075](../adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)
+- [ADR-0075](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)
   made a write snapshot its edges under a pin and dispatch outside every lock.
-- [ADR-0080](../adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md)
+- [ADR-0080](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md)
   made reclamation a build-time policy; Amendment 1, 2026-10-12, made QSBR the one grace
   mechanism and the default.
 :::
