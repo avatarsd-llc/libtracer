@@ -14,6 +14,8 @@
  *                        delivers the current value, then a fresh producer WRITE fans
  *                        out a live delivery — both via fwd_router's sink, no fake
  *   - readField :subscribers[] -> a POINT wrapper of the registered SUBSCRIBER
+ *   - unsubscribe     -> the guarded clear leaves the producer no edge; a stale one
+ *                        (the slot reused under a new generation) clears nothing
  *   - await (timeout) -> a typed FwdError(TIMEOUT) when the deadline elapses
  *
  * GUARDED on LIBTRACER_FWD_NODE_SERVER pointing at the built `fwd_node_server`
@@ -29,7 +31,14 @@ import { existsSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import { TransportWs } from '@avatarsd-llc/libtracer-ws';
 import { TYPE } from '@avatarsd-llc/libtracer';
-import { LibtracerClient, FwdError, encodeValue, decodeFwd, DELIVERY_DURABILITY_REQUEST } from '../dist/index.js';
+import {
+  LibtracerClient,
+  FwdError,
+  encodeValue,
+  decodeFwd,
+  entryLevel,
+  DELIVERY_DURABILITY_REQUEST,
+} from '../dist/index.js';
 
 const SERVER = process.env.LIBTRACER_FWD_NODE_SERVER;
 const skip = !SERVER || !existsSync(SERVER);
@@ -168,14 +177,32 @@ test(
       assert.ok(sameBytes(deliveries[0], le32(PUSHED_SAMPLE)), 'durability_request latch on subscribe');
       assert.ok(sameBytes(deliveries[1], le32(SECOND_SAMPLE)), 'live write-driven fan-out delivery');
       assert.ok(entry.generation !== 0, 'the producer answers the entry it installed');
-      unsubscribe();
 
       // 4) readField :subscribers[] — a POINT wrapper holding the registered SUBSCRIBER.
+      const edges = async () => (await client.readField('/sensor/temp', ':subscribers[]')).children.length;
       const subs = await client.readField('/sensor/temp', ':subscribers[]');
       assert.equal(subs.type, TYPE.POINT, ':subscribers[] read returns a POINT wrapper');
-      assert.ok(subs.children.length >= 1, 'the registered subscriber is present');
+      assert.equal(subs.children.length, 1, 'the registered subscriber is present');
 
-      // 5) await (timeout) — no concurrent writer, so the deadline elapses and the
+      // 5) unsubscribe — the guarded clear (#3515): the producer holds no edge afterwards.
+      await unsubscribe();
+      assert.equal(await edges(), 0, 'after unsubscribe the producer holds no edge');
+      await assert.rejects(
+        client.readField('/sensor/temp', [entryLevel(entry)]),
+        (err) => err instanceof FwdError && err.codeName === 'NOT_FOUND',
+      );
+
+      // 6) a stale unsubscribe clears nothing: a new subscription (in the freed slot, when the
+      //    producer reuses it) has a new generation, and the old handle's clear answers
+      //    NOT_FOUND and leaves it installed.
+      const again = await client.subscribe('/sensor/temp', () => {});
+      assert.notEqual(again.entry.generation, entry.generation, 'a new entry, a new generation');
+      await assert.rejects(unsubscribe(), (err) => err instanceof FwdError && err.codeName === 'NOT_FOUND');
+      assert.equal(await edges(), 1, 'the stale clear left the new edge installed');
+      await again.unsubscribe();
+      assert.equal(await edges(), 0);
+
+      // 7) await (timeout) — no concurrent writer, so the deadline elapses and the
       //    responder replies kind=ERROR(TIMEOUT), surfaced as a typed FwdError.
       await assert.rejects(
         client.await_('/sensor/temp', 200_000_000n), // 200 ms
