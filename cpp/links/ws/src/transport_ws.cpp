@@ -847,13 +847,13 @@ struct ws_client_transport_t::rx_t {
 };
 
 bool ws_client_config_t::request_ok() const noexcept {
-    const auto text = [](std::string_view v) {
-        return v.size() <= kMaxRequestChars &&
-               std::ranges::all_of(v, [](char c) { return c > ' ' && c < '\x7F'; });
+    const auto text = [](std::string_view v, bool name) {
+        return v.size() <= kMaxRequestChars && std::ranges::all_of(v, [name](char c) {
+                   return c > ' ' && c < '\x7F' && c != '#' &&
+                          !(name && (c == '/' || c == '?' || c == '@'));
+               });
     };
-    return text(server_name) && server_name.find_first_of("/?#@") == std::string_view::npos &&
-           text(path) && (path.empty() || path.front() == '/') &&
-           path.find('#') == std::string_view::npos;
+    return text(server_name, true) && text(path, false) && (path.empty() || path.front() == '/');
 }
 
 ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_t port,
