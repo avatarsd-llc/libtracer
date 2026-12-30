@@ -37,6 +37,7 @@
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/platform/posix_endpoint.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -217,6 +218,7 @@ void test_a_fault_before_any_byte_costs_only_the_record() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #3130: a stream write cut partway fails the connection ==\n");
     if constexpr (!tr::graph::config_t::kFaultInjection)
         return tr::testing::skipped("stream_partial_fault",
