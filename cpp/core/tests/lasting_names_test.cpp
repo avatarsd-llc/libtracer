@@ -155,6 +155,10 @@ void test_table_threads() {
     std::atomic<std::uint64_t> seen{0};
     const std::string a(32, 'a');
     const std::string b(32, 'b');
+    // The first word of `b`, which nobody is ever given: a name half written must not match it.
+    const std::string half(4, 'b');
+    const peer_handle_t still = session(2, 1);
+    check(names.give(still, "still") == name_verdict_t::TAKEN, "  one that never changes");
     check(names.give(session(0, 1), a) == name_verdict_t::TAKEN, "  one name");
     const peer_handle_t id = names.keep(session(0, 1), {});
     names.settle();
@@ -168,7 +172,9 @@ void test_table_threads() {
             }
             const peer_handle_t s = names.session_of(id);
             if (s.valid() && s != session(0, 1) && s != session(1, 1)) torn.fetch_add(1);
-            (void)names.holder(b);
+            if (names.holder(b) == still || names.holder(half).valid()) torn.fetch_add(1);
+            if (names.holder("still") != still || names.name_of(still, buf) != "still")
+                torn.fetch_add(1);
             (void)names.entry_of(id);
         }
     };
@@ -184,7 +190,7 @@ void test_table_threads() {
     stop.store(true);
     one.join();
     two.join();
-    check(torn.load() == 0, "  every name read was one that had been given");
+    check(torn.load() == 0, "  every name and session read belonged together");
 }
 
 // --- wire builders -----------------------------------------------------------------------------

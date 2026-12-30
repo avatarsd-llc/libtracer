@@ -106,27 +106,19 @@ class peer_names_t {
     /** @brief The entry @p p stands for: the one of the name that session @p p has, or the one an
      *         id leads to through a rename. Not valid and not an id when there is none. */
     [[nodiscard]] peer_handle_t entry_of(peer_handle_t p) const noexcept {
-        const entry_t* const e = is_id(p) ? follow(p) : holding(p);
-        return e == nullptr ? peer_handle_t{} : id(*e);
+        const found_t f = is_id(p) ? follow(p) : holding(p);
+        return f.e == nullptr ? peer_handle_t{} : handle(f.id);
     }
 
     /** @brief The session @p p delivers to: @p p itself, or for an entry's id the session that has
      *         the name now (not valid while the name is paused). */
     [[nodiscard]] peer_handle_t session_of(peer_handle_t p) const noexcept {
-        if (!is_id(p)) return p;
-        const entry_t* const e = follow(p);
-        if (e == nullptr) return {};
-        const std::uint32_t id = e->id.load(std::memory_order_acquire);
-        const std::uint64_t s = e->session.load(std::memory_order_acquire);
-        // Reuse moves the id before it stores the next session, so an unmoved id pins `s`.
-        return e->id.load(std::memory_order_acquire) == id ? peer_handle_t::from_bits(s)
-                                                           : peer_handle_t{};
+        return is_id(p) ? session_in(follow(p)) : p;
     }
 
     /** @brief The live session whose lasting name is @p name; not valid when none has it. */
     [[nodiscard]] peer_handle_t holder(std::string_view name) const noexcept {
-        const entry_t* const e = named(name);
-        return e == nullptr ? peer_handle_t{} : session_of(id(*e));
+        return session_in(named(name));
     }
 
     /**
@@ -135,15 +127,13 @@ class peer_names_t {
      * @param out At least @ref kLastingNameChars characters.
      */
     [[nodiscard]] std::string_view name_of(peer_handle_t p, std::span<char> out) const noexcept {
-        const entry_t* const e = is_id(p) ? follow(p) : holding(p);
-        if (e == nullptr) return {};
-        const std::uint32_t id = e->id.load(std::memory_order_acquire);
+        const found_t f = is_id(p) ? follow(p) : holding(p);
+        if (f.e == nullptr) return {};
         text_t text;
         for (std::size_t i = 0; i < text.size(); ++i)
-            text[i] = e->text[i].load(std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_acquire);
+            text[i] = f.e->text[i].load(std::memory_order_acquire);
         // An entry reused under this read is another name, and @p p's is gone with it.
-        if (e->id.load(std::memory_order_relaxed) != id) return {};
+        if (!f.current()) return {};
         std::memcpy(out.data(), text.data(), sizeof(text));
         return {out.data(), length(text)};
     }
@@ -159,8 +149,8 @@ class peer_names_t {
                                       joining_fn_t joining = always) noexcept {
         if (!valid_lasting_name(name)) return name_verdict_t::ILLEGAL;
         const std::lock_guard lock(m_);
-        entry_t* const old = holding(s);
-        entry_t* e = named(name);
+        entry_t* const old = holding(s).e;
+        entry_t* e = named(name).e;
         if (e != nullptr) {
             const auto now = peer_handle_t::from_bits(e->session.load(std::memory_order_relaxed));
             // A holder in the slot @p s took over has left, its departure not yet told here.
@@ -192,7 +182,7 @@ class peer_names_t {
     void depart(peer_handle_t s) noexcept {
         if (table_.load(std::memory_order_acquire) == nullptr) return;
         const std::lock_guard lock(m_);
-        entry_t* const e = holding(s);
+        entry_t* const e = holding(s).e;
         if (e == nullptr) return;
         e->session.store(0, std::memory_order_release);
         if (!e->kept) drop(*e);
@@ -208,7 +198,7 @@ class peer_names_t {
      */
     [[nodiscard]] peer_handle_t keep(peer_handle_t s, std::string_view name) noexcept {
         const std::lock_guard lock(m_);
-        entry_t* e = s.valid() ? holding(s) : named(name);
+        entry_t* e = (s.valid() ? holding(s) : named(name)).e;
         if (e == nullptr && !s.valid() && valid_lasting_name(name)) e = make(name);
         if (e == nullptr) return {};
         e->kept = true;
@@ -234,7 +224,9 @@ class peer_names_t {
     struct entry_t {
         /** @brief Who has the name, 0: paused. In the table, where one pass finds a session. */
         std::atomic<std::uint64_t>& session;
-        /** @brief Tenancy above, place + 1 below; an id is current while it equals this. */
+        /** @brief Tenancy above, place + 1 below; an id is current while it equals this. It moves
+         *         when the entry is dropped and again when its next name is whole, so the id in
+         *         between is never handed out and never has a session. */
         std::atomic<std::uint32_t> id{0};
         /** @brief The entry a rename moved this one's subscriptions to; 0: none. */
         std::atomic<std::uint32_t> alias{0};
@@ -246,9 +238,28 @@ class peer_names_t {
         std::array<std::atomic<entry_t*>, kEntries> at{};
     };
 
+    /** @brief An entry and the id it was found by. What a reader takes from the entry holds only
+     *         if the id is still @ref current afterwards; an id loaded later may be the next
+     *         name's. */
+    struct found_t {
+        entry_t* e = nullptr;
+        std::uint32_t id = 0;
+        [[nodiscard]] bool current() const noexcept {
+            return e != nullptr && e->id.load(std::memory_order_acquire) == id;
+        }
+    };
+
+    [[nodiscard]] static peer_handle_t handle(std::uint32_t id) noexcept {
+        return peer_handle_t{wire::pair_t{.index = id, .generation = 0}};
+    }
     [[nodiscard]] static peer_handle_t id(const entry_t& e) noexcept {
-        return peer_handle_t{
-            wire::pair_t{.index = e.id.load(std::memory_order_acquire), .generation = 0}};
+        return handle(e.id.load(std::memory_order_acquire));
+    }
+    /** @brief The session that has the name of @p f now. */
+    [[nodiscard]] static peer_handle_t session_in(found_t f) noexcept {
+        if (f.e == nullptr) return {};
+        const std::uint64_t s = f.e->session.load(std::memory_order_acquire);
+        return f.current() ? peer_handle_t::from_bits(s) : peer_handle_t{};
     }
     static bool always_join(peer_handle_t, peer_handle_t) noexcept { return true; }
     static constexpr auto always = &always_join;
@@ -278,41 +289,46 @@ class peer_names_t {
         return nullptr;
     }
     /** @brief The entry of the name session @p s has. */
-    [[nodiscard]] entry_t* holding(peer_handle_t s) const noexcept {
+    [[nodiscard]] found_t holding(peer_handle_t s) const noexcept {
         table_t* const t = table_.load(std::memory_order_acquire);
-        if (t == nullptr || !s.valid()) return nullptr;
+        if (t == nullptr || !s.valid()) return {};
         const auto at = std::ranges::find(
             t->session, s.bits(), [](const auto& w) { return w.load(std::memory_order_acquire); });
+        if (at == t->session.end()) return {};
         // A place whose word is set has its entry.
-        return at == t->session.end()
-                   ? nullptr
-                   : t->at[static_cast<std::size_t>(at - t->session.begin())].load(
-                         std::memory_order_acquire);
+        entry_t* const e = t->at[static_cast<std::size_t>(at - t->session.begin())].load(
+            std::memory_order_acquire);
+        const std::uint32_t id = e->id.load(std::memory_order_acquire);
+        // The session still there after the id was read: the id is the one of its name.
+        return at->load(std::memory_order_acquire) == s.bits() ? found_t{e, id} : found_t{};
     }
     /** @brief The entry of @p name; a renamed one's old text names nothing. */
-    [[nodiscard]] entry_t* named(std::string_view name) const noexcept {
-        if (name.empty() || name.size() > kLastingNameChars) return nullptr;
-        return each([want = packed(name)](const entry_t& e) {
-            return e.alias.load(std::memory_order_acquire) == 0 &&
-                   std::ranges::equal(want, e.text, {}, {}, [](const auto& w) {
-                       return w.load(std::memory_order_relaxed);
+    [[nodiscard]] found_t named(std::string_view name) const noexcept {
+        if (name.empty() || name.size() > kLastingNameChars) return {};
+        std::uint32_t id = 0;
+        entry_t* const e = each([&id, want = packed(name)](const entry_t& a) {
+            id = a.id.load(std::memory_order_acquire);
+            return a.alias.load(std::memory_order_acquire) == 0 &&
+                   std::ranges::equal(want, a.text, {}, {}, [](const auto& w) {
+                       return w.load(std::memory_order_acquire);
                    });
         });
+        return {e, id};
     }
-    /** @brief The entry id @p p leads to, through its alias; null once its entry was reused. */
-    [[nodiscard]] entry_t* follow(peer_handle_t p) const noexcept {
-        const entry_t* const e = place(p.index);
-        if (e == nullptr) return nullptr;
-        const std::uint32_t alias = e->alias.load(std::memory_order_acquire);
+    /** @brief The entry id @p p leads to, through its alias; none once its entry was reused. */
+    [[nodiscard]] found_t follow(peer_handle_t p) const noexcept {
+        const found_t f = place(p.index);
+        if (f.e == nullptr) return {};
+        const std::uint32_t alias = f.e->alias.load(std::memory_order_acquire);
         return place(alias != 0 ? alias : p.index);
     }
     /** @brief The entry whose current id is @p id. */
-    [[nodiscard]] entry_t* place(std::uint32_t id) const noexcept {
+    [[nodiscard]] found_t place(std::uint32_t id) const noexcept {
         table_t* const t = table_.load(std::memory_order_acquire);
         const std::size_t i = (id & kPlaceMask) - std::size_t{1};
-        entry_t* const e =
-            t != nullptr && i < kEntries ? t->at[i].load(std::memory_order_acquire) : nullptr;
-        return e != nullptr && e->id.load(std::memory_order_acquire) == id ? e : nullptr;
+        const found_t f{
+            t != nullptr && i < kEntries ? t->at[i].load(std::memory_order_acquire) : nullptr, id};
+        return f.current() ? f : found_t{};
     }
     /** @brief Empty @p e and move its id, so whatever still names it names nothing. */
     static void drop(entry_t& e) noexcept {
@@ -340,6 +356,7 @@ class peer_names_t {
         const text_t text = packed(name);
         for (std::size_t i = 0; i < text.size(); ++i)
             e->text[i].store(text[i], std::memory_order_release);
+        e->id.fetch_add(kTenancyStep, std::memory_order_acq_rel);  // the name is whole
         return e;
     }
     /** @brief One more entry, in the next free place; null when full or refused. */
