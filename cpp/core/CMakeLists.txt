@@ -139,7 +139,7 @@ option(LIBTRACER_SELF_HEAL_LINKS
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/libtracer_sources.cmake)
 
 # The platform (#3253): LIBTRACER_PLATFORM picks cpp/platform/<platform>/platform.cmake, which
-# composes the seams core and the links build on (sync, thread_id, socket, wait, and optionally
+# composes the seams core and the links build on (sync, thread_id, random, socket, wait, and optionally
 # bus and crypto) from cpp/platform/blocks/. A module that needs a seam the platform lacks fails
 # here, at configure time, naming the seam.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../platform/platform.cmake)

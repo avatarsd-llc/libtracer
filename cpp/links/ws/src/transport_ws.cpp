@@ -5,8 +5,6 @@
 
 #include "libtracer/ws/transport_ws.hpp"
 
-#include <sys/random.h>
-
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -24,16 +22,12 @@
 #include "libtracer/core/iov_table.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/rope.hpp"
+#include "libtracer/platform/random.hpp"
 #include "libtracer/platform/socket.hpp"
 #include "libtracer/ws/ws.hpp"
 #include "libtracer/ws/ws_assembler.hpp"
 #include "libtracer/ws/ws_framing.hpp"
 #include "socket_send.hpp"
-
-// ESP-IDF's getrandom never blocks and defines no flag for it; the C library's needs one.
-#ifndef GRND_NONBLOCK
-#define GRND_NONBLOCK 0
-#endif
 
 namespace tr::net {
 
@@ -62,7 +56,8 @@ static_assert(kFramesPerRead + static_cast<int>(graph::config_t::kMaxAwaitsPerLi
  * turn, as before. The driving thread has flushed any held frame on that turn already, so with
  * room in the peer's window the reply goes out whole at once; behind a frame the window still
  * holds, it is dropped with the connection rather than held for a peer that is not reading.
- * Neither core end sends a CLOSE of its own, so no CLOSE is ever answered twice.
+ * A CLOSE an end sends of its own ends its connection too, so an answer to one is not waited
+ * for.
  */
 std::span<const std::byte> ws_close_echo(std::span<const std::byte> payload) noexcept {
     return payload.size() >= 2 ? payload.first(2) : std::span<const std::byte>{};
@@ -129,6 +124,17 @@ struct text_buf_t {
         return as_bytes(std::string_view(text.data(), len));
     }
 };
+
+/** @brief The `101` reply around the 28-character accept value: its text before and after. */
+constexpr std::string_view kUpgradeHead =
+    "HTTP/1.1 101 Switching Protocols\r\n"
+    "Upgrade: websocket\r\n"
+    "Connection: Upgrade\r\n"
+    "Sec-WebSocket-Accept: ";
+constexpr std::string_view kUpgradeTail = "\r\n\r\n";
+
+/** @brief The `101` reply's buffer, sized from exactly its pieces, so it cannot come up short. */
+using upgrade_reply_t = text_buf_t<kUpgradeHead.size() + ws::kAcceptKeyChars + kUpgradeTail.size()>;
 
 /** @brief The most one handshake read asks for: a browser's Upgrade request fits, and the
  *         request buffer grows by no more than this past what has arrived. */
@@ -257,17 +263,25 @@ struct ws_server_transport_t::framing_t {
      *         what stops a declared 64-bit length from naming the receiver's memory, so it
      *         must be the live answer, not a snapshot. */
     [[nodiscard]] std::size_t cap() const {
-        const std::size_t live =
-            length_prefix_framer_t::effective_cap(*link.backend_, link.max_frame_);
-        // A pending session carries only its credential (#2152).
-        return s.pending.load(std::memory_order_relaxed) ? std::min(live, kWsPendingMaxMessage)
-                                                         : live;
+        return length_prefix_framer_t::effective_cap(*link.backend_, limit());
     }
-    /** @brief Count a frame that broke the rules; a pending session's in its own counter. */
-    void malformed() const {
-        link.drops_.count_malformed_rx();
-        link.oversize_.fetch_add(s.pending.load(std::memory_order_relaxed) ? 1U : 0U,
-                                 std::memory_order_relaxed);
+    /** @brief The most this session may announce, whatever the backend can hold: `max_frame`,
+     *         and a pending session, which carries only its credential, less (#2152). */
+    [[nodiscard]] std::size_t limit() const {
+        return s.pending.load(std::memory_order_relaxed)
+                   ? std::min<std::size_t>(link.max_frame_, kWsPendingMaxMessage)
+                   : link.max_frame_;
+    }
+    /** @brief Count a frame that broke the rules (#872, #1060). */
+    void malformed() const { link.drops_.count_malformed_rx(); }
+    /** @brief Count a frame or message of @p bytes over @ref cap (#3534): malformed past
+     *         @ref limit, else one the backend cannot hold, which is backpressure (#932). */
+    void oversize(std::size_t bytes) const {
+        link.oversize_.fetch_add(1, std::memory_order_relaxed);
+        if (bytes > limit())
+            malformed();
+        else
+            dropped();
     }
     /** @brief Count a body the source refused, the link's and the session's. */
     void dropped() const {
@@ -284,7 +298,8 @@ struct ws_server_transport_t::framing_t {
     }
     /** @brief Answer a PING with a PONG carrying its payload. */
     void pong(std::span<const std::byte> payload) const { reply(ws::opcode_t::PONG, payload); }
-    /** @brief Answer a CLOSE with a CLOSE (RFC 6455 §5.5.1, #3126): see @ref ws_close_echo. */
+    /** @brief Send a CLOSE with the status code @p payload starts with: the answer to a CLOSE
+     *         (RFC 6455 §5.5.1, #3126), or this end's own (#3534). See @ref ws_close_echo. */
     void closing(std::span<const std::byte> payload) const {
         reply(ws::opcode_t::CLOSE, ws_close_echo(payload));
     }
@@ -574,17 +589,10 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
         http_.fn(http_.ctx, fd, std::span<const std::byte>(s.hs_buf.data(), s.hs_buf.size()));
         return read_end_t::CLOSED;
     }
-    // Built on the stack: the reply is fixed text plus the 28-character accept value, and
-    // the buffer is sized from exactly those pieces, so it cannot come up short. Built before
-    // the subject is bound, which gives back the request the key is read from.
-    static constexpr std::string_view kHead =
-        "HTTP/1.1 101 Switching Protocols\r\n"
-        "Upgrade: websocket\r\n"
-        "Connection: Upgrade\r\n"
-        "Sec-WebSocket-Accept: ";
-    static constexpr std::string_view kTail = "\r\n\r\n";
-    text_buf_t<kHead.size() + ws::kAcceptKeyChars + kTail.size()> resp;
-    resp << kHead << ws::accept_key(key) << kTail;
+    // Built on the stack, before the subject is bound, which gives back the request the key is
+    // read from.
+    upgrade_reply_t resp;
+    resp << kUpgradeHead << ws::accept_key(key) << kUpgradeTail;
     const std::span<const std::byte> bytes = resp.bytes();
     // The admission hook sees the request before any reply; unset, every handshake is admitted.
     // The request leaves the slot's buffer before the session opens: an open session's buffer
@@ -635,12 +643,27 @@ bool ws_server_transport_t::answered_busy(session_t& s, int fd) {
         static_cast<std::size_t>(std::count_if(slots_.begin(), slots_.end(), older)) < max_sockets_)
         return false;
     busy_n_.fetch_add(1, std::memory_order_relaxed);
+    // With kWsBusyUpgrade a request that is an upgrade is answered 101, for a CLOSE a browser
+    // can read (#3414). Built before the read below reuses the request's bytes.
+    [[maybe_unused]] upgrade_reply_t resp;
+    bool upgraded = false;
+    if constexpr (kWsBusyUpgrade) {
+        const std::string_view key =
+            ws::header_value(as_text(s.hs_buf), "sec-websocket-key").value_or("");
+        upgraded = !key.empty();
+        if (upgraded) resp << kUpgradeHead << ws::accept_key(key) << kUpgradeTail;
+    }
     // What else it sent is read off first, within the handshake budget, so the shut-down that
     // follows the response is orderly: lwIP resets a connection shut with unread bytes, and
     // the reset can cost the client the response.
     for (std::size_t left = max_handshake_, got = 1; left > 0 && got > 0; left -= got)
         got = static_cast<std::size_t>(std::max<ssize_t>(
             ::recv(fd, s.hs_buf.data(), std::min(left, s.hs_buf.size()), MSG_DONTWAIT), 0));
+    if (upgraded) {
+        (void)open_session(s, resp.bytes(), false);
+        close_with(s, ws::kCloseTryAgainLater);
+        return true;
+    }
     // With no response the session never opens: its egress stays closed and the shut-down is
     // at once.
     if (busy_len_ != 0) (void)open_session(s, std::span<const std::byte>(busy_, busy_len_), false);
@@ -813,13 +836,12 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     // no more trusted with our pre-auth memory than a peer that dialled us.
     max_handshake_ = ws_server_transport_t::handshake_cap(config.max_handshake);
     // Seed the per-frame masking-key stream with something that varies between
-    // connections: one OS entropy read per dial, mixed with this address (#2305). Not
+    // connections: one read of the platform's RNG per dial, mixed with this address (#2305). Not
     // crypto-strong — RFC 6455 masking exists for proxy/cache safety, not to defend against
-    // a peer. A failed read (ENOSYS, or EAGAIN early in boot) leaves the address-only mix;
+    // a peer. A failed read (no entropy yet, early in boot) leaves the address-only mix;
     // there is no clock fallback, because the library reads no clock.
     std::uint64_t seed = 0;
-    if (::getrandom(&seed, sizeof(seed), GRND_NONBLOCK) != static_cast<ssize_t>(sizeof(seed)))
-        seed = 0;
+    if (!tr::random_fill(std::as_writable_bytes(std::span(&seed, 1)))) seed = 0;
     seed ^= reinterpret_cast<std::uintptr_t>(this);
     mask_state_.store(static_cast<std::uint32_t>(seed ^ (seed >> 32)), std::memory_order_relaxed);
 
@@ -984,6 +1006,14 @@ struct ws_client_transport_t::framing_t {
     }
     /** @brief Count a frame that broke the rules (#872, #1060). */
     void malformed() const { link.drops_.count_malformed_rx(); }
+    /** @brief Count a frame or message of @p bytes over @ref cap (#3534): malformed past
+     *         `max_frame`, else one the backend cannot hold, which is backpressure (#932). */
+    void oversize(std::size_t bytes) const {
+        if (bytes > link.max_frame_)
+            malformed();
+        else
+            dropped();
+    }
     /** @brief Count a body the source refused (receiver pays). */
     void dropped() const { link.drops_.count_dropped_rx(); }
 
@@ -1006,7 +1036,8 @@ struct ws_client_transport_t::framing_t {
     }
     /** @brief Answer a PING with a PONG carrying its payload. */
     void pong(std::span<const std::byte> payload) const { reply(ws::opcode_t::PONG, payload); }
-    /** @brief Answer a CLOSE with a CLOSE (RFC 6455 §5.5.1, #3126): see @ref ws_close_echo. */
+    /** @brief Send a CLOSE with the status code @p payload starts with: the answer to a CLOSE
+     *         (RFC 6455 §5.5.1, #3126), or this end's own (#3534). See @ref ws_close_echo. */
     void closing(std::span<const std::byte> payload) const {
         reply(ws::opcode_t::CLOSE, ws_close_echo(payload));
     }

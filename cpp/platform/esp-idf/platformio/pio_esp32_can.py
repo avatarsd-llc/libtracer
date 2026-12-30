@@ -285,6 +285,11 @@ DefaultEnvironment().PrependUnique(CPPPATH=_seam_dirs)  # noqa: F821
 # socket_send.hpp, the posix-sockets block's private socket write the links and both socket
 # writes include: the library's path only.
 env.Append(CPPPATH=[os.path.join(_blocks, "posix-sockets", "src")])  # noqa: F821
+# espressif32: the esp-idf platform's public header, the chip's generator as the random seam
+# (libtracer/platform/random.hpp), for the library and the consumer.
+if _espressif32:
+    env.PrependUnique(CPPPATH=[os.path.join(_esp_idf, "include")])  # noqa: F821
+    DefaultEnvironment().PrependUnique(CPPPATH=[os.path.join(_esp_idf, "include")])  # noqa: F821
 if not _shared.get("LIBTRACER_PIO_BLOCKS_ADDED"):
     _shared["LIBTRACER_PIO_BLOCKS_ADDED"] = True
     if _espressif32:

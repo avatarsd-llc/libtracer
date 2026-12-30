@@ -1,21 +1,26 @@
 /**
  * @file
- * @brief #2305 — the WS client's masking-key stream is seeded from the OS entropy source once
- *        per dial, never from a clock.
+ * @brief #2305 — the WS client's masking-key stream is seeded from the platform's `random`
+ *        seam once per dial, never from a clock.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * RFC 6455 §5.3 masking only needs keys that vary between connections. The seed used to be a
- * `steady_clock` read mixed with the link's address; it is now one `getrandom` read mixed with
- * the address. A raw loopback listener answers the client's Upgrade with a valid 101 and reads
- * the masking key of the first frame the client sends. Two links dialled one after the other,
+ * `steady_clock` read mixed with the link's address; it is now one `tr::random_fill` read (#3442)
+ * mixed with the address. A raw loopback listener answers the client's Upgrade with a valid 101 and
+ * reads the masking key of the first frame the client sends. Two links dialled one after the other,
  * from the same stack frame, usually reuse one address, so the address mix alone cannot tell
  * them apart: different first keys show the entropy read is in the seed.
+ *
+ * The other cases inject what the seam answers, by wrapping the call it makes on this platform:
+ * a fixed seed and a client at a fixed address give one key every time, another seed another
+ * key, and a read that fails still dials, on the address alone.
  */
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -24,6 +29,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -37,6 +44,26 @@
 namespace {
 
 using tr::testing::check;
+
+/** @brief What the wrapped `getrandom` below does with a read. */
+enum class rng_t : std::uint8_t { REAL, FIXED, FAIL };
+rng_t rng = rng_t::REAL;
+std::uint64_t rng_seed = 0; /**< @brief What a FIXED read answers. */
+int rng_reads = 0;          /**< @brief The reads since a case last cleared it. */
+
+}  // namespace
+
+extern "C" ssize_t __real_getrandom(void* buf, std::size_t len, unsigned flags);
+extern "C" ssize_t __wrap_getrandom(void* buf, std::size_t len, unsigned flags) {
+    ++rng_reads;
+    if (rng == rng_t::FAIL) return -1;
+    if (rng == rng_t::REAL) return __real_getrandom(buf, len, flags);
+    if (len != sizeof(rng_seed)) return -1;
+    std::memcpy(buf, &rng_seed, len);
+    return static_cast<ssize_t>(len);
+}
+
+namespace {
 
 /** @brief What one dial showed the raw listener. */
 struct seen_t {
@@ -89,22 +116,26 @@ void serve_one(int lfd, seen_t& out) {
     ::close(cfd);
 }
 
+/** @brief The one place every dial builds its client, so their addresses are equal. */
+std::optional<tr::net::ws_client_transport_t> client_slot;
+
 /** @brief Dial the listener on @p port once and send one frame; the client dies on return. */
 void dial_once(int lfd, std::uint16_t port, seen_t& out) {
     std::thread server([lfd, &out] { serve_one(lfd, out); });
     {
-        tr::net::ws_client_transport_t client("127.0.0.1", port);
+        tr::net::ws_client_transport_t& client = client_slot.emplace("127.0.0.1", port);
         out.self = reinterpret_cast<std::uintptr_t>(&client);
         if (client.ok() && client.start_receiving() && tr::testing::wait_until_up(client)) {
             const std::byte one[1] = {std::byte{0x01}};
             client.send(std::span<const std::byte>(one));
         }
         server.join();
+        client_slot.reset();
     }
 }
 
-void test_two_dials_get_different_mask_streams() {
-    std::printf("ws client — two dials get different masking keys:\n");
+/** @brief A loopback listener on an ephemeral port; @p port gets it. */
+int listen_raw(std::uint16_t& port) {
     const int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
     check(lfd >= 0, "raw listener created");
     const int on = 1;
@@ -117,23 +148,56 @@ void test_two_dials_get_different_mask_streams() {
     sockaddr_in bound{};
     socklen_t blen = sizeof(bound);
     ::getsockname(lfd, reinterpret_cast<sockaddr*>(&bound), &blen);
-    const std::uint16_t port = ntohs(bound.sin_port);
+    port = ntohs(bound.sin_port);
+    return lfd;
+}
 
+void test_two_dials_get_different_mask_streams(int lfd, std::uint16_t port) {
+    std::printf("ws client — two dials get different masking keys:\n");
+    rng = rng_t::REAL;
     seen_t a;
     seen_t b;
     dial_once(lfd, port, a);
     dial_once(lfd, port, b);
-    ::close(lfd);
-
-    std::printf("        client addresses %s\n", a.self == b.self ? "equal" : "differ");
+    check(a.self == b.self, "both clients had one address, so only the read tells them apart");
     check(a.ok && b.ok, "both dials completed the handshake and sent a masked frame");
     check(a.key != b.key, "the two links' first masking keys differ");
+}
+
+/** @brief The seed is what the seam answers, read once per dial (#3442). */
+void test_the_seed_is_the_seams(int lfd, std::uint16_t port) {
+    std::printf("ws client — an injected seed decides the masking key:\n");
+    seen_t a;
+    seen_t again;
+    seen_t other;
+    seen_t zero;
+    seen_t failed;
+    rng = rng_t::FIXED;
+    rng_seed = 0x5A5A;
+    rng_reads = 0;
+    dial_once(lfd, port, a);
+    check(a.ok && rng_reads == 1, "a dial reads the seam once");
+    dial_once(lfd, port, again);
+    check(again.ok && again.key == a.key, "the same seed gives the same key");
+    rng_seed = 0xA5A5;
+    dial_once(lfd, port, other);
+    check(other.ok && other.key != a.key, "another seed gives another key");
+    rng_seed = 0;
+    dial_once(lfd, port, zero);
+    rng = rng_t::FAIL;
+    dial_once(lfd, port, failed);
+    check(failed.ok && failed.key == zero.key,
+          "a read that fails still dials, on the address alone");
 }
 
 }  // namespace
 
 int main() {
     if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
-    test_two_dials_get_different_mask_streams();
+    std::uint16_t port = 0;
+    const int lfd = listen_raw(port);
+    test_two_dials_get_different_mask_streams(lfd, port);
+    test_the_seed_is_the_seams(lfd, port);
+    ::close(lfd);
     return tr::testing::summary("ws_mask_seed");
 }

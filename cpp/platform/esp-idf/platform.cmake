@@ -4,8 +4,8 @@
 # The esp-idf platform (#3256): lwIP sockets waited on through lwIP's own socket callbacks,
 # FreeRTOS for execution, TWAI for the bus and PSA Crypto for Noise on a chip; on the IDF `linux`
 # target, which is a Linux host, the linux platform's execution, epoll and SocketCAN. Composed
-# from cpp/platform/blocks/ plus this folder's own chip sources (the pin of the chip facts, and
-# the twai module); see cpp/platform/platform.cmake for the seam contract.
+# from cpp/platform/blocks/ plus this folder's own random header and chip sources (the pin of
+# the chip facts, and the twai module); see cpp/platform/platform.cmake for the seam contract.
 #
 # ESP-IDF builds it, through the component cpp/platform/esp-idf/libtracer/, whose CMakeLists.txt
 # selects this platform and compiles what it composes; Kconfig selects the links. Its source
@@ -27,19 +27,19 @@ endif()
 get_filename_component(_libtracer_platforms "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(_libtracer_blocks "${_libtracer_platforms}/blocks")
 
-set(LIBTRACER_PLATFORM_SEAMS sync thread_id socket wait bus crypto)
+set(LIBTRACER_PLATFORM_SEAMS sync thread_id random socket wait bus crypto)
 # The socket write the links share (socket_send.hpp), private to the targets that compile them.
 set(LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS "${_libtracer_blocks}/posix-sockets/src")
 set(LIBTRACER_PLATFORM_ENDPOINT_SOURCES ${LIBTRACER_SOURCES_POSIX_ENDPOINT})
 set(LIBTRACER_PLATFORM_CRYPTO_DIR_psa "${_libtracer_blocks}/psa-crypto/include")
 if(IDF_TARGET STREQUAL "linux")
     # A Linux host: the std block's sync and POSIX thread, the linux platform's thread_id
-    # (std::thread::id; a FreeRTOS task there is a host thread), the C library's sockets waited
+    # (std::thread::id; a FreeRTOS task there is a host thread) and random (getrandom), the C library's sockets waited
     # on with epoll, and SocketCAN.
     set(LIBTRACER_PLATFORM_INCLUDE_DIRS
         "${_libtracer_blocks}/std/include"            # sync
         "${_libtracer_blocks}/inline/include"         # tr::inline_sync_t, for a fragment to bind
-        "${_libtracer_platforms}/linux/include"       # thread_id
+        "${_libtracer_platforms}/linux/include"       # thread_id, random
         "${_libtracer_blocks}/posix-sockets/include"  # socket, wait
     )
     set(LIBTRACER_PLATFORM_THREAD_SOURCES ${LIBTRACER_SOURCES_STATIC_THREAD})
@@ -51,11 +51,13 @@ else()
     # A chip: the FreeRTOS block's sync, thread_id and static task, lwIP's
     # sockets (the BSD calls, as the posix-sockets block names them) waited on through lwIP's
     # socket callbacks (#2148) and written without the flag lwIP refuses (#3127), TWAI for the
-    # bus, and the interrupt-masked guard and pool the generated fragment binds.
+    # bus, the hardware generator for random, and the interrupt-masked guard and pool the
+    # generated fragment binds.
     set(LIBTRACER_PLATFORM_INCLUDE_DIRS
         "${_libtracer_blocks}/freertos/include"       # sync, thread_id, the critical guard and pool
         "${_libtracer_blocks}/inline/include"         # tr::inline_sync_t (#2596)
         "${_libtracer_blocks}/posix-sockets/include"  # socket, wait
+        "${CMAKE_CURRENT_LIST_DIR}/include"           # random
         "${CMAKE_CURRENT_LIST_DIR}/twai/include"      # bus: twai_link_t
     )
     set(LIBTRACER_PLATFORM_THREAD_SOURCES ${LIBTRACER_SOURCES_STATIC_THREAD_FREERTOS})

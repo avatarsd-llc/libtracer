@@ -11,7 +11,8 @@
  * header and body boundary lands at every offset of a read. Each cut must hand up the same
  * messages: an unfragmented BINARY whole, a fragmented one reassembled across a PING (which
  * gets its PONG), a TEXT ignored. Then the closing answers: a CLOSE is handed to the end and
- * closes the stream, an over-cap header closes it counted, and the shared upgrade check
+ * closes the stream, an over-cap header or fragment sum closes it with 1009 and a protocol
+ * breach with 1002, each in its own count (#3534), and the shared upgrade check
  * (`ws::upgrade_accepted`) accepts the RFC 6455 §1.3 answer and nothing else.
  */
 
@@ -51,11 +52,13 @@ struct end_t {
     std::vector<std::vector<std::byte>> got;    /**< @brief Messages handed up. */
     std::vector<std::vector<std::byte>> pongs;  /**< @brief PING payloads answered. */
     std::vector<std::vector<std::byte>> closes; /**< @brief CLOSE payloads answered. */
+    std::vector<std::size_t> over;              /**< @brief Over-cap sizes counted. */
     int malformed_count = 0;                    /**< @brief Rule breaches counted. */
     int dropped_count = 0;                      /**< @brief Refusals counted. */
 
     [[nodiscard]] std::size_t cap() const { return cap_bytes; }
     void malformed() { ++malformed_count; }
+    void oversize(std::size_t n) { over.push_back(n); }
     void dropped() { ++dropped_count; }
     void pong(std::span<const std::byte> b) { pongs.emplace_back(b.begin(), b.end()); }
     void closing(std::span<const std::byte> b) { closes.emplace_back(b.begin(), b.end()); }
@@ -104,6 +107,11 @@ bool frame_all(end_t& end, const std::vector<std::byte>& wire, std::size_t step)
 
 }  // namespace
 
+/** @brief The one CLOSE payload of 1009 (message too big). */
+const std::vector<std::vector<std::byte>> kTooBig{{std::byte{0x03}, std::byte{0xF1}}};
+/** @brief The one CLOSE payload of 1002 (protocol error). */
+const std::vector<std::vector<std::byte>> kBroke{{std::byte{0x03}, std::byte{0xEA}}};
+
 int main() {
     std::printf("ws_framing_t over frame_ingress_t::feed (#2484):\n");
     const std::vector<std::byte> whole = pattern(300, 1);
@@ -148,7 +156,41 @@ int main() {
         std::vector<std::byte> over;
         put(over, op_t::BINARY, true, pattern(65, 5));
         check(!frame_all(end, over, 4), "a header announcing more than the cap closes the stream");
-        check(end.malformed_count == 1 && end.got.empty(), "counted, nothing handed up");
+        check(
+            end.over == std::vector<std::size_t>{65} && end.malformed_count == 0 && end.got.empty(),
+            "counted as over the cap with its length, nothing handed up");
+        check(end.closes == kTooBig, "and answered with 1009");
+    }
+    {
+        constexpr std::size_t kCost = tr::net::ws_assembler_t::kFragmentCost;
+        end_t end(10 + 2 * kCost);
+        std::vector<std::byte> sum;
+        put(sum, op_t::BINARY, false, pattern(10, 5));
+        put(sum, op_t::CONT, true, pattern(1, 5));
+        check(!frame_all(end, sum, 4), "fragments summing past the cap close the stream");
+        check(end.over == std::vector<std::size_t>{11 + 2 * kCost} && end.malformed_count == 0 &&
+                  end.got.empty() && end.closes == kTooBig,
+              "with the count and the 1009 one over-cap frame gets");
+    }
+    {
+        // Each breach alone, and an oversized control frame that is over the cap too: the
+        // protocol rule answers first.
+        const struct {
+            const char* what;
+            op_t op;
+            bool fin;
+            std::size_t len;
+        } breaches[] = {{"a reserved opcode closes the stream", static_cast<op_t>(0x3), true, 1},
+                        {"a fragmented PING does", op_t::PING, false, 1},
+                        {"a PING over 125 bytes does", op_t::PING, true, 126}};
+        for (const auto& b : breaches) {
+            end_t end(64);
+            std::vector<std::byte> bad;
+            put(bad, b.op, b.fin, pattern(b.len, 6));
+            check(!frame_all(end, bad, 3), b.what);
+            check(end.malformed_count == 1 && end.over.empty() && end.closes == kBroke,
+                  "  counted as malformed alone, and answered with 1002");
+        }
     }
     {
         using tr::net::ws::upgrade_accepted;
