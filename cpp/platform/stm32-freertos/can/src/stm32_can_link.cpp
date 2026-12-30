@@ -9,10 +9,11 @@
 
 #include "libtracer/stm32_can/stm32_can_link.hpp"
 
+#include <cstring>
 #include <mutex>
+#include <type_traits>
 #include <utility>
 
-#include "freertos/task.h"
 #include "libtracer/core/reclaim.hpp"
 #include "libtracer/platform/wait.hpp"
 
@@ -21,6 +22,13 @@ namespace tr::net {
 namespace {
 /** @brief The frame length no received frame has: the destructor's word to the dispatch task. */
 constexpr std::uint8_t kStop = 0xFF;
+
+static_assert(std::is_trivially_copyable_v<can_frame_data_t>, "the queues hold raw records");
+
+/** @brief The one block both queues' records are drawn as. */
+constexpr std::size_t queue_bytes(std::uint32_t rx, std::uint32_t tx) noexcept {
+    return (std::size_t{rx} + tx) * sizeof(can_frame_data_t);
+}
 }  // namespace
 
 stm32_can_link_t::stm32_can_link_t(hal_can::handle_t& controller,
@@ -28,40 +36,35 @@ stm32_can_link_t::stm32_can_link_t(hal_can::handle_t& controller,
     : hal_(&controller),
       src_(&config.memory.state_or_default()),
       stack_src_(&config.memory.stack_or_default()),
-      rx_bytes_(std::size_t{config.rx_queue_depth} * sizeof(can_frame_data_t)),
-      tx_room_(xSemaphoreCreateBinaryStatic(&tx_room_buf_)),
-      // Up to the next tick: a window below one tick would not wait at all.
-      tx_window_(static_cast<TickType_t>(
-          (std::uint64_t{config.tx_timeout_ms} * configTICK_RATE_HZ + 999U) / 1000U)),
+      rx_depth_(config.rx_queue_depth),
+      tx_depth_(config.tx_queue_depth),
       stack_size_(config.stack_size) {
     if constexpr (!graph::reclaim_policy_t::kDefersToDispatchExit) return;
-    rx_storage_ = src_->try_alloc(rx_bytes_, alignof(can_frame_data_t));
-    if (rx_storage_ == nullptr) return;
-    rx_queue_ = xQueueCreateStatic(config.rx_queue_depth, sizeof(can_frame_data_t),
-                                   static_cast<std::uint8_t*>(rx_storage_), &rx_queue_buf_);
+    frames_ = static_cast<can_frame_data_t*>(
+        src_->try_alloc(queue_bytes(rx_depth_, tx_depth_), alignof(can_frame_data_t)));
+    if (frames_ == nullptr) return;
+    rx_queue_ = xQueueCreateStatic(rx_depth_, sizeof(can_frame_data_t),
+                                   reinterpret_cast<std::uint8_t*>(frames_), &rx_queue_buf_);
     ok_ = rx_queue_ != nullptr && hal_can::start(*hal_);
 }
 
 stm32_can_link_t::~stm32_can_link_t() {
     {
-        // Every writer past this lock sees the close; the ones before it are in writers_.
-        const std::lock_guard lock(write_m_);
+        // Past this section no writer and no tx_isr calls the HAL. Stopping waits on the
+        // controller by the HAL's tick, so it is outside.
+        const std::lock_guard lock(tx_guard_);
         closing_.store(true, std::memory_order_relaxed);
-        if (ok_) hal_can::stop(*hal_);
     }
-    while (writers_.load(std::memory_order_acquire) != 0) {
-        (void)xSemaphoreGive(tx_room_);
-        vTaskDelay(1);
-    }
+    if (ok_) hal_can::stop(*hal_);
     if (thread_.joinable()) {
         can_frame_data_t last;
         last.len = kStop;
         (void)xQueueSend(rx_queue_, &last, portMAX_DELAY);
         thread_.join();
     }
-    vSemaphoreDelete(tx_room_);
     if (rx_queue_ != nullptr) vQueueDelete(rx_queue_);
-    if (rx_storage_ != nullptr) src_->release(rx_storage_, rx_bytes_, alignof(can_frame_data_t));
+    if (frames_ != nullptr)
+        src_->release(frames_, queue_bytes(rx_depth_, tx_depth_), alignof(can_frame_data_t));
 }
 
 void stm32_can_link_t::on_receive(rx_fn_t rx) { rx_ = std::move(rx); }
@@ -80,29 +83,33 @@ void stm32_can_link_t::run() {
         if (rx_ && !closing_.load(std::memory_order_relaxed)) rx_(frame);
 }
 
-bool stm32_can_link_t::submit(const can_frame_data_t& frame, bool& full) noexcept {
-    const std::lock_guard lock(write_m_);
-    full = false;
-    if (closing_.load(std::memory_order_relaxed)) return false;
-    if (!hal_can::has_room(*hal_)) {
-        full = true;
-        return false;
-    }
-    const bool sent = hal_can::send(*hal_, frame);
-    // One give may stand for several completed transmits: pass the room on to the next writer.
-    if (hal_can::has_room(*hal_)) (void)xSemaphoreGive(tx_room_);
-    return sent;
-}
-
 void stm32_can_link_t::write_raw(const can_frame_data_t& frame) {
     if (!ok_ || (frame.fd && !hal_can::kFd) || !can_tx_admissible(frame)) return;
-    writers_.fetch_add(1, std::memory_order_relaxed);
-    bool full = false;
-    bool sent = submit(frame, full);
-    while (!sent && full && xSemaphoreTake(tx_room_, tx_window_) == pdTRUE)
-        sent = submit(frame, full);
-    if (!sent) tx_dropped_.fetch_add(1, std::memory_order_relaxed);
-    writers_.fetch_sub(1, std::memory_order_release);
+    // Interrupts are masked for one hand-over to the HAL or one copy, and for what an earlier
+    // completion left queued.
+    const std::lock_guard lock(tx_guard_);
+    drain();
+    const bool closing = closing_.load(std::memory_order_relaxed);
+    if (!closing && tx_count_ == 0 && hal_can::send(*hal_, frame)) return;
+    if (closing || tx_count_ == tx_depth_) {
+        tx_dropped_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    std::memcpy(&frames_[rx_depth_ + (tx_head_ + tx_count_) % tx_depth_], &frame, sizeof frame);
+    ++tx_count_;
+}
+
+void stm32_can_link_t::drain() noexcept {
+    while (tx_count_ != 0 && !closing_.load(std::memory_order_relaxed) &&
+           hal_can::send(*hal_, frames_[rx_depth_ + tx_head_])) {
+        tx_head_ = (tx_head_ + 1) % tx_depth_;
+        --tx_count_;
+    }
+}
+
+void stm32_can_link_t::tx_isr() noexcept {
+    const std::lock_guard lock(tx_guard_);
+    drain();
 }
 
 void stm32_can_link_t::rx_isr() noexcept {
@@ -112,12 +119,6 @@ void stm32_can_link_t::rx_isr() noexcept {
     while (hal_can::receive(*hal_, frame, admit))
         if (admit && xQueueSendFromISR(rx_queue_, &frame, &woken) != pdTRUE)
             rx_dropped_.fetch_add(1, std::memory_order_relaxed);
-    portYIELD_FROM_ISR(woken);
-}
-
-void stm32_can_link_t::tx_isr() noexcept {
-    BaseType_t woken = pdFALSE;
-    (void)xSemaphoreGiveFromISR(tx_room_, &woken);
     portYIELD_FROM_ISR(woken);
 }
 

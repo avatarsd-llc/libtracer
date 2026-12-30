@@ -80,11 +80,12 @@ PlatformIO package (`platformio/`), both staged and published from its folder.
 
 The stm32-freertos platform (`cpp/platform/stm32-freertos/platform.cmake`, #3262) composes the same
 `freertos`, `posix-sockets`, `lwip-sockets` and `psa-crypto` blocks on the plain kernel. Its own
-pieces are the headers that give that kernel and lwIP the names the blocks use, per-task
-`thread_local` storage and 64-bit atomics, which the bare `arm-none-eabi` toolchain leaves to the
-platform, and the CAN module, `tr::net::stm32_can_link_t`, for `bus` on an FDCAN or a bxCAN
-controller. CI compiles and links it for two chips and runs neither image: it has not run on a
-board. `cpp/platform/stm32-freertos/README.md` lists what an application's project provides, and
+pieces are the headers that give that kernel and lwIP the names the blocks use, a `random` header
+over the project's `_getentropy`, per-task `thread_local` storage and 64-bit atomics, which the
+bare `arm-none-eabi` toolchain leaves to the platform, and the CAN module,
+`tr::net::stm32_can_link_t`, for `bus` on an FDCAN or a bxCAN controller. CI compiles and links it
+for two chips and runs neither image: it has not run on a board.
+`cpp/platform/stm32-freertos/README.md` lists what an application's project provides, and
 [a node over TCP and CAN](../examples/stm32-freertos-node.md) is one.
 
 ## Selecting a platform

@@ -63,8 +63,6 @@ void stop(handle_t& h) noexcept {
     (void)HAL_FDCAN_Stop(&h);
 }
 
-bool has_room(handle_t& h) noexcept { return HAL_FDCAN_GetTxFifoFreeLevel(&h) != 0; }
-
 bool send(handle_t& h, const can_frame_data_t& frame) noexcept {
     // The smallest DLC that holds the frame: exact for every length the framing layer emits.
     std::size_t i = 0;

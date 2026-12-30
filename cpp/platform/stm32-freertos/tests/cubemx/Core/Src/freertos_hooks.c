@@ -5,13 +5,15 @@
 /**
  * @file
  * @brief What the kernel, the HAL and newlib ask the project for: the idle task's memory, one time
- *        base for all three, the kernel's tick, and a C heap that tasks can share.
+ *        base for all three, the kernel's tick, a C heap that tasks can share, and the chip's
+ * random number generator.
  */
 
 #include <FreeRTOS.h>
 #include <errno.h>
 #include <malloc.h>
 #include <stddef.h>
+#include <string.h>
 #include <sys/time.h>
 #include <task.h>
 
@@ -54,6 +56,31 @@ void __malloc_lock(struct _reent* reent) {
 void __malloc_unlock(struct _reent* reent) {
     (void)reent;
     (void)xTaskResumeAll();
+}
+
+/** @brief newlib's entropy, which libtracer's `random` seam reads: the RNG peripheral. CubeMX's
+ *         clock setup, which this project has none of, gives it its 48 MHz. */
+int _getentropy(void* out, size_t size) {
+    static RNG_HandleTypeDef hrng;
+    char* to = out;
+    if (hrng.Instance == NULL) {
+        __HAL_RCC_RNG_CLK_ENABLE();
+        hrng.Instance = RNG;
+        if (HAL_RNG_Init(&hrng) != HAL_OK) hrng.Instance = NULL;
+    }
+    while (size != 0) {
+        uint32_t word;
+        const size_t part = size < sizeof(word) ? size : sizeof(word);
+        /* The HAL refuses a second caller while one is inside, and so does this. */
+        if (hrng.Instance == NULL || HAL_RNG_GenerateRandomNumber(&hrng, &word) != HAL_OK) {
+            errno = EIO;
+            return -1;
+        }
+        memcpy(to, &word, part);
+        to += part;
+        size -= part;
+    }
+    return 0;
 }
 
 void vApplicationGetIdleTaskMemory(StaticTask_t** tcb, StackType_t** stack, StackType_t* depth) {

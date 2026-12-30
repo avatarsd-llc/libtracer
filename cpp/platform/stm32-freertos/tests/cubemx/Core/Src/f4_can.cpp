@@ -16,6 +16,7 @@ tr::net::hal_can::handle_t* can_init() {
     hcan1.Init.TimeSeg1 = CAN_BS1_11TQ;
     hcan1.Init.TimeSeg2 = CAN_BS2_2TQ;
     hcan1.Init.AutoRetransmission = ENABLE;
+    hcan1.Init.TransmitFifoPriority = ENABLE;  // a message's frames leave in the order written
     if (HAL_CAN_Init(&hcan1) != HAL_OK) return nullptr;
     // One all-pass filter to FIFO 0: bxCAN receives nothing without a filter.
     CAN_FilterTypeDef filter{};

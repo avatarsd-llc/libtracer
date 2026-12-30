@@ -75,7 +75,7 @@ set(_hal "${hal_SOURCE_DIR}/Src/stm32${_family}xx_hal")
 add_library(stm32cubemx_sources OBJECT
     "${cmsis_device_SOURCE_DIR}/Source/Templates/gcc/${_startup}"
     "${cmsis_device_SOURCE_DIR}/Source/Templates/system_stm32${_family}xx.c"
-    "${_hal}.c" "${_hal}_cortex.c" "${_hal}_rcc.c" "${_hal}_rcc_ex.c" "${_hal}_${_can_driver}.c"
+    "${_hal}.c" "${_hal}_cortex.c" "${_hal}_rcc.c" "${_hal}_rcc_ex.c" "${_hal}_${_can_driver}.c" "${_hal}_rng.c"
     "${freertos_SOURCE_DIR}/tasks.c" "${freertos_SOURCE_DIR}/queue.c" "${freertos_SOURCE_DIR}/list.c"
     "${freertos_SOURCE_DIR}/timers.c"
     "${freertos_SOURCE_DIR}/portable/GCC/${_port}/port.c"

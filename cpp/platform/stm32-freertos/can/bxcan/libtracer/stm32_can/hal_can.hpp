@@ -28,9 +28,7 @@ inline constexpr bool kFd = false;
 [[nodiscard]] bool start_rx(handle_t& h) noexcept;
 /** @brief Stop both interrupts and the controller; a pending frame is abandoned. */
 void stop(handle_t& h) noexcept;
-/** @brief Whether the controller can take a frame now. */
-[[nodiscard]] bool has_room(handle_t& h) noexcept;
-/** @brief Copy @p frame into the controller; false when it did not take it. */
+/** @brief Copy @p frame into the controller; false when it has no free transmit buffer. */
 [[nodiscard]] bool send(handle_t& h, const can_frame_data_t& frame) noexcept;
 /**
  * @brief Take the oldest frame of RX FIFO 0.
