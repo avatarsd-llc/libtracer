@@ -98,3 +98,7 @@ lvalue-callable sugar on the setters (call sites keep writing lambdas; the slot 
 them by address, zero erasure). The rest of the 2026-07-05 analysis stands: this is
 not a speed argument, and `std::function` remains appropriate elsewhere (the router's
 `on_reply`/`on_inbound` hooks, wiring-frequency callbacks).
+
+**Note (2026-12-30, #3413):** the slot's mutex is gone. One generation word guards the four
+words, a delivery reads them without a lock, and one that lands inside an install sleeps on that
+word. On an RTOS the mutex was an 84 B semaphore on every link; the {fn, ctx} shape above stands.

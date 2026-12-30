@@ -403,7 +403,9 @@ they are the reason a new binding is small.
   guarded storage for a receiver pair, the per-frame snapshot, and the
   owning-rope-versus-borrowed-span tier select. Its callbacks are plain
   `{function pointer, context}` pairs, so taking a snapshot on the receive path
-  is a trivial copy under an uncontended lock rather than a heap allocation. Its
+  is a trivial copy rather than a heap allocation. One generation word guards the
+  pairs, so a delivery takes no lock and the slot is five words on every link at rest;
+  a delivery that lands inside an install sleeps until it is done and loses no frame. Its
   `Tag...` pack is how a bus link prepends the sending peer's HANDLE to both sinks.
 - **`posix_endpoint_t`** is the receive-thread scaffold every POSIX socket
   transport shares: the stop flag, the thread lifecycle, and the bounded

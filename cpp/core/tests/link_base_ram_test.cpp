@@ -40,7 +40,6 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
-#include <mutex>
 #include <span>
 #include <string_view>
 #include <thread>
@@ -138,17 +137,17 @@ void run_arm(const char* name) {
  *        first peer grows the table to eight 8 B entries instead of eight 40 B ones, 256 B
  *        off, and the session is 24 B smaller.
  *
- * The session's `peer_endpoint_t` is a `transport_t`, whose receiver slot holds a
- * `std::mutex`: 40 B on x86_64 glibc, 48 B on aarch64 glibc. So the pin is 368 B plus that
- * mutex, exact on each target: 408 B on x86_64, 416 B on aarch64. Every other byte is
- * pointers, sizes and block counts, the same on any 64-bit target.
+ * The session's `peer_endpoint_t` is a `transport_t`, whose receiver slot is guarded by one
+ * generation word (8 B with its padding) where it held a `std::mutex` (40 B on x86_64 glibc,
+ * 48 B on aarch64 glibc, #3413). Every byte is pointers, sizes and block counts, the same on
+ * any 64-bit target.
  *
  * The READ budget (#2774) adds 8 B when a build turns it on, and nothing when it is off (every
  * leg that binds its own fragment pins the off number): the session's 4-byte tally, which finds
  * no padding in the slot and so takes 8. The link reaches it through a virtual, so no link
  * object, the session's facade included, carries a byte for it.
  */
-constexpr std::size_t kWsPeerBytes64 = 368 + sizeof(std::mutex) + (tr::net::kReadBudgetOn ? 8 : 0);
+constexpr std::size_t kWsPeerBytes64 = 376 + (tr::net::kReadBudgetOn ? 8 : 0);
 
 /** @brief A receive backend over the platform heap that adds to @p src's live balance. */
 class counting_rx_t final : public tr::mem::mem_backend_t {
