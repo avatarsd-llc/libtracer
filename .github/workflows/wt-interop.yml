@@ -106,6 +106,29 @@ jobs:
               echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
             } >> "$GITHUB_ENV"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -212,6 +235,12 @@ jobs:
             echo "for which precondition was missing (server binary, or puppeteer)."
             exit 1
           fi
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).

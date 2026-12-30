@@ -40,7 +40,8 @@
 # there is no preinstalled tool set. Every migrated job therefore runs inside the CI
 # base image `ghcr.io/avatarsd-llc/libtracer-ci` — `ubuntu:24.04` plus the jobs' tool set,
 # baked once (.github/ci-image/Dockerfile, published by ci-image.yml) instead of
-# apt-installed per job. Steps run as root (no `sudo` anywhere). The container applies on
+# apt-installed per job. Steps run as root (no `sudo` in a container job; a host step
+# may use sudo only on a GitHub-hosted VM, docs/agents/pr-review.md). The container applies on
 # BOTH routes, so the hosted fallback compiles in exactly the same environment — hermetic
 # parity, not a second configuration. The image tag is the Dockerfile's content hash, and
 # tools/check_ci_image_tag.py (run by `ci-paths`) fails the build if a reference drifts.
@@ -109,8 +110,12 @@
 # join runners-ci.slice (that needs privilege the runner user does not hold); it runs in
 # its runner's unit under runners.slice, and counts itself into the adaptive BUILD_JOBS.
 # It keeps its own compiler cache under the runner user's home, because the shared
-# /ccache holds root-owned entries from the containers. No core-ci job runs on a
-# GitHub-hosted runner: the arm64 leg was dropped by owner ruling (#2348).
+# /ccache holds root-owned entries from the containers. With CI_SELF_HOSTED=false (owner
+# decision 2026-12-29: the public repository's hosted minutes are free) the same jobs run
+# on the ubuntu-24.04 VM itself. There `setarch -R` works as it does on the host (no
+# seccomp in the way; it also sidesteps the image kernel's 32 mmap_rnd_bits that make
+# gcc-13's TSan abort), the VM's own g++-13, cmake and python3 build, and ccache is
+# apt-installed when missing. The vcan legs run in `fallback` mode there.
 # The host legs set LIBTRACER_VCAN_NS=required (#2523): ctest runs transport_can_vcan on a
 # private vcan0 in its own user + network namespace, and a host that can no longer make one
 # fails the leg, named, instead of passing on the shared vcan0 or as a skip.
@@ -136,6 +141,17 @@
 # user under a rootless one (#2765). Every writer is a container's root, so that is
 # harmless, and they live OUTSIDE the workspace the cleanup step chowns.
 # perf-local.yml / perf.yml / bench builds are untouched: they do not set the launcher.
+#
+# HOSTED ROUTE (2026-12-29). A GitHub-hosted VM has no /ccache. Each compiling job there
+# runs "Compiler cache on a hosted runner", which sets the same CCACHE_* settings with
+# CCACHE_DIR under $RUNNER_TEMP, and restores it from the Actions cache under the key
+# `ccache-<workflow>-<job>-<matrix index>-<run>`, falling back to the newest entry of that
+# leg. "Save the compiler cache (hosted)" writes it back only from main (the nightly and
+# main pushes): a pull request's cache entries are visible to that pull request alone, and
+# ~25 legs saved per batch would push main's entries out of the repository's 10 GB cache
+# quota, which GitHub evicts least-recently-used. 400M per leg keeps the whole set near that
+# quota. ccache keys on content, so a matrix index that names another leg after a matrix
+# change costs misses, never a wrong object.
 #
 # Each job logs its own hit rate (`CCACHE_STATSLOG`, printed by the "Compiler cache
 # statistics" step) — the cache's global counters are shared by every runner at once.
@@ -192,7 +208,8 @@
 # the binding limit — the heaviest TUs peak at ~0.55 GB RSS (graph.cpp, measured
 # RelWithDebInfo), so even 5 jobs x 4 compilers would stay near 11 GB, under the 24 GB
 # slice. Hosted runs keep
-# `nproc`.
+# `nproc` (4 on the ubuntu-24.04 image), and CTEST_PARALLEL_LEVEL (below) is a fixed 4
+# on both routes, so neither counts local containers there.
 #
 # ── TIMEOUT CEILINGS (the tree-wide policy; the fuller explanation lives here) ──────
 # Every job in this repo carries a `timeout-minutes`, and this file is where the policy
@@ -715,6 +732,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # NOT tidiness. checkout's POST step calls `removeAuth()` unconditionally,
@@ -762,6 +802,12 @@ jobs:
           cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="$preset"
           cmake --build cpp/core/build --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build --output-on-failure
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -823,7 +869,9 @@ jobs:
     # One leg at a time (#2975): each leg's tree is several GB on the shared runner
     # workspace; legs only wait, nothing is cancelled.
     strategy:
-      max-parallel: 1
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 1 }}
       matrix:
         # WIDE = acl_full=ON + hazard_slot_t (presets/wide); NARROW = root=heap + reclaim=strict
         # (presets/narrow); nightly adds acl-full, hazard-slot and heap-root (the heap-rooted MCU
@@ -877,6 +925,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # NOT tidiness. checkout's POST step calls `removeAuth()` unconditionally,
@@ -930,6 +1001,12 @@ jobs:
           ctest --test-dir cpp/core/build --output-on-failure ${{ matrix.ctest_args }}
           # The binding this whole suite ran under, printed (the full run hides passing output).
           ctest --test-dir cpp/core/build -R '^config_binding$' -V
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1007,6 +1084,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1082,6 +1182,12 @@ jobs:
         run: |
           cmake --build cpp/core/build-core-alone --target libtracer_can_tests --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build-core-alone -L '^can$' --output-on-failure
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1171,6 +1277,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1219,6 +1348,12 @@ jobs:
         run: |
           ctest --test-dir cpp/core/build-bus-closed --output-on-failure \
             -R '^(edge_eviction|send_stall|session_anchor|tcp|ws_transport)$'
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1293,6 +1428,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1349,6 +1507,12 @@ jobs:
             exit 1
           fi
           echo "ok: no self_heal_link_t code in libtracer.a"
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1425,6 +1589,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1483,6 +1670,12 @@ jobs:
             exit 1
           fi
           echo "ok: no self_heal_link_t code in libtracer.a"
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1563,6 +1756,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1602,6 +1818,12 @@ jobs:
             -DCMAKE_C_COMPILER=gcc-15 -DCMAKE_CXX_COMPILER=g++-15
           cmake --build cpp/core/build-gcc15 --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build-gcc15 --output-on-failure
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1676,6 +1898,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1772,6 +2017,12 @@ jobs:
             -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/noise-prefix"
           cmake --build "${RUNNER_TEMP}/noise-consumer" --parallel "$BUILD_JOBS" --target udp_noise_app
           "${RUNNER_TEMP}/noise-consumer/udp_noise_app"
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1844,6 +2095,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1877,6 +2151,12 @@ jobs:
           n=$(ctest --test-dir cpp/core/build-lwip-raw -R "$tests" -N | sed -n 's/^Total Tests: //p')
           [ "$n" = 3 ] || { echo "::error::expected the 3 lwip-raw suites to match, found ${n:-none}; update the -R list"; exit 1; }
           ctest --test-dir cpp/core/build-lwip-raw -R "$tests" --output-on-failure --no-tests=error
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1920,7 +2200,9 @@ jobs:
     # A leg runs as shards that each build only the targets their tests run (header,
     # SHARDED SANITIZER LEGS), so two shards at once hold about one leg's tree.
     strategy:
-      max-parallel: 2
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 2 }}
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.sanitizer_legs) }}
     name: sanitizers (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }} shard ${{ matrix.shard }}/${{ matrix.shards }}
@@ -1976,6 +2258,29 @@ jobs:
           else jobs="$(nproc)"; fi
           echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
           echo "BUILD_JOBS=$jobs"
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - name: Host toolchain (asserted, not assumed)
         # A host job builds with what the host carries (core-ci.yml's header, HOST JOBS);
         # a missing tool fails here, named, instead of halfway through the build.
@@ -2044,6 +2349,12 @@ jobs:
           path: ${{ runner.temp }}/shard/plan.json
           retention-days: 1
           if-no-files-found: error
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only (the stats log is per job). Absent on the hosted route.
         if: always() && env.CCACHE_DIR != ''
@@ -2085,7 +2396,9 @@ jobs:
     # workspace; legs only wait, nothing is cancelled.
     strategy:
       # Two shards at once hold about one leg's tree (header, SHARDED SANITIZER LEGS).
-      max-parallel: 2
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 2 }}
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.sanitizer_legs) }}
     name: tsan (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }} shard ${{ matrix.shard }}/${{ matrix.shards }}
@@ -2141,6 +2454,29 @@ jobs:
           else jobs="$(nproc)"; fi
           echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
           echo "BUILD_JOBS=$jobs"
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - name: Host toolchain (asserted, not assumed)
         # A host job builds with what the host carries (core-ci.yml's header, HOST JOBS);
         # a missing tool fails here, named, instead of halfway through the build.
@@ -2212,6 +2548,12 @@ jobs:
           path: ${{ runner.temp }}/shard/plan.json
           retention-days: 1
           if-no-files-found: error
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only (the stats log is per job). Absent on the hosted route.
         if: always() && env.CCACHE_DIR != ''
@@ -2277,6 +2619,29 @@ jobs:
           else jobs="$(nproc)"; fi
           echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
           echo "BUILD_JOBS=$jobs"
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - name: Host toolchain (asserted, not assumed)
         run: |
           g++ --version | head -1
@@ -2337,6 +2702,12 @@ jobs:
           cmake --build cpp/core/build-focused --parallel "$BUILD_JOBS" ${targets[@]:+--target "${targets[@]}"}
           setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-focused --output-on-failure \
             --no-tests=error -R "$TEST_REGEX" --repeat "until-fail:$REPEAT"
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         if: always() && env.CCACHE_DIR != ''
         run: ccache --show-log-stats -v || true
@@ -2362,7 +2733,9 @@ jobs:
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     strategy:
       # Its shards, two at once (header, SHARDED SANITIZER LEGS).
-      max-parallel: 2
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 2 }}
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.membarrier_shards) }}
     name: tsan (fence=membarrier) shard ${{ matrix.shard }}/${{ matrix.shards }}
@@ -2423,6 +2796,29 @@ jobs:
           else jobs="$(nproc)"; fi
           echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
           echo "BUILD_JOBS=$jobs"
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - name: Host toolchain (asserted, not assumed)
         # A host job builds with what the host carries (core-ci.yml's header, HOST JOBS);
         # a missing tool fails here, named, instead of halfway through the build.
@@ -2530,6 +2926,12 @@ jobs:
           path: ${{ runner.temp }}/shard/plan.json
           retention-days: 1
           if-no-files-found: error
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only (the stats log is per job). Absent on the hosted route.
         if: always() && env.CCACHE_DIR != ''
@@ -2600,6 +3002,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -2699,6 +3124,12 @@ jobs:
             cat "${RUNNER_TEMP}/mismatch.log"
             echo "ERROR: the build failed, but not on the configuration stamp" >&2; exit 1; }
           echo "ok: the mismatch failed at link time, on the configuration stamp"
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -2773,6 +3204,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -2782,6 +3236,12 @@ jobs:
         run: |
           cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
           cmake --build cpp/bench/build --parallel "$BUILD_JOBS"
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -2862,6 +3322,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -2884,6 +3367,12 @@ jobs:
       # truncates the name — which it did, on the first cut.
       - name: "Allocation escape gate (guard) — #848"
         run: ./cpp/bench/build-census/bench_failable_census guard
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
