@@ -119,13 +119,18 @@ int injected_write_errno() {
 }
 
 /** @brief One nonblocking write attempt through the #948 injection seam, with the socket
- *         layer's flags (`socket_send.hpp`, #3127). */
-ssize_t send_gather(int fd, const msghdr& msg) {
+ *         layer's flags (`socket_send.hpp`, #3127); with @p pin , the owner of the bytes when
+ *         the build sends by reference (#3353), the pinned write. */
+template <class... Pin>
+ssize_t send_gather(int fd, const msghdr& msg, const Pin&... pin) {
     if (const int fake = injected_write_errno(); fake != 0) {
         errno = fake;
         return -1;
     }
-    return detail::socket_send(fd, msg);
+    if constexpr (sizeof...(Pin) == 0)
+        return detail::socket_send(fd, msg);
+    else
+        return detail::socket_send_pinned(fd, msg, pin...);
 }
 
 }  // namespace
@@ -170,8 +175,9 @@ bool posix_endpoint_t::start(std::size_t stack_size, mem::block_source_t& src) {
         wait_.store(node_, std::memory_order_seq_cst);  // before attach reads the mark
         return true;
     }
-    // A build without link threads (the lwIP adapter's, #2148, or one bound to reclaim_strict_t,
-    // #3383) refuses here: a link waits on the node's module or not at all.
+    // A build without link threads (kLinkThreads: the lwIP adapter's, #2148, a single
+    // executor's, #2596, or one bound to reclaim_strict_t, #3383) runs none: a link waits on the
+    // node's module or not at all.
     if constexpr (!kLinkThreads) return false;
     // The fallback adapter: a private module, drawn from the stack plane with the thread's
     // stack, and one thread of the link's own to drive it.
@@ -268,7 +274,17 @@ write_result_t stream_endpoint_t::write_all(int fd, std::span<const std::byte> b
     return write_all_iov(fd, std::span<const ::iovec>(&v, bytes.empty() ? 0 : 1));
 }
 
-write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec> vec) {
+namespace {
+/**
+ * @brief @ref stream_endpoint_t::write_all_iov ; with @p pin , the owner of @p vec 's bytes
+ *        when the build sends by reference (#3353), every call of the record is the pinned
+ *        write. A default build has only the instance without one, inlined into
+ *        @ref stream_endpoint_t::write_all_iov as the loop was before, so it adds no call and no
+ *        stack frame.
+ */
+template <class... Pin>
+[[gnu::always_inline]] inline write_result_t write_iov(int fd, std::span<const ::iovec> vec,
+                                                       const Pin&... pin) {
     if (fd < 0) return {write_outcome_t::GONE, 0};
     std::size_t moved = 0;  // bytes of this record on the socket
     std::size_t i = 0;      // the first entry not yet fully written
@@ -292,7 +308,7 @@ write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec>
         }
         // Nonblocking (#2252): a full socket refuses the call at once, so no caller waits on
         // a peer that stopped reading.
-        const ssize_t n = send_gather(fd, msg);
+        const ssize_t n = send_gather(fd, msg, pin...);
         if (n <= 0) {
             const write_fault_t fault = classify_write_fault(n);
             if (fault == write_fault_t::STALLED) return {write_outcome_t::STALLED, moved};
@@ -313,6 +329,11 @@ write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec>
         }
     }
     return {write_outcome_t::COMPLETE, moved};
+}
+}  // namespace
+
+write_result_t stream_endpoint_t::write_all_iov(int fd, std::span<const ::iovec> vec) {
+    return write_iov(fd, vec);
 }
 
 namespace {
@@ -377,7 +398,22 @@ egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, st
     // Refused before a byte moved: a shed frame, never a desync (off == 0), or a condemned
     // peer when the frame was already part-written.
     if (vec == nullptr) return {0, false, true};
-    return write_gather(fd, std::span<const ::iovec>(vec, f.spans_from(off, vec)));
+    const std::span<const ::iovec> rec(vec, f.spans_from(off, vec));
+    if constexpr (detail::kSendByRefMin != SIZE_MAX) {
+        // A whole wire frame at the threshold (frame_of) goes by reference, pinned by the frame
+        // (#3353): the socket layer holds it until the peer acknowledges it.
+        if (f.value() == nullptr && f.size() >= detail::kSendByRefMin) {
+            const detail::send_pin_t pin{
+                .owner = const_cast<egress_frame_t*>(&f),
+                .retain = [](void* o) noexcept { static_cast<egress_frame_t*>(o)->retain(); },
+                .release =
+                    [](void* o) noexcept {
+                        egress_frame_t::release(static_cast<egress_frame_t*>(o));
+                    }};
+            return step_of(write_iov(fd, rec, pin));
+        }
+    }
+    return write_gather(fd, rec);
 }
 
 std::size_t stream_endpoint_t::retained_parts(std::span<std::span<const std::byte>> parts,
@@ -392,6 +428,12 @@ std::size_t stream_endpoint_t::retained_parts(std::span<std::span<const std::byt
 
 egress_frame_t* stream_endpoint_t::frame_of(std::span<const ::iovec> rec,
                                             const graph::value_t* value) const {
+    if constexpr (detail::kSendByRefMin != SIZE_MAX) {
+        // By reference (#3353): the whole wire frame, header and payload, is built once here,
+        // one contiguous span every session's socket layer holds until its peer acknowledges
+        // it, so no session copies a header or the payload (maintainer ruling of 2026-12-25).
+        if (value != nullptr && value->total_length() >= detail::kSendByRefMin) value = nullptr;
+    }
     // The value's links end the gather, one entry per non-empty link: the frame copies what
     // comes before them and keeps the value itself.
     std::size_t tail = 0;
@@ -439,7 +481,8 @@ std::uint64_t stream_endpoint_t::sweep_one(std::uint64_t now, std::uint64_t dead
     if (!egress_.condemn_held(
             peer_, [this] { condemn_fd(conn_fd_.load(std::memory_order_acquire)); },
             (!rx && rx_owed) || dialing,
-            [&] { return epoch_.word().load(std::memory_order_acquire) == epoch; }))
+            [&] { return epoch_.word().load(std::memory_order_acquire) == epoch; },
+            [this] { arm_write(src_); }))
         return now + (now - deadline) + 1;
     live_since_ = now;
     frozen_closed_.fetch_add(1, std::memory_order_relaxed);
@@ -492,15 +535,23 @@ void stream_endpoint_t::flush_one(int fd) {
     disarm_flushed(src_, peer_);
 }
 
-void stream_endpoint_t::disarm_flushed(wait_source_t& s, const egress_peer_t& peer) {
-    // Interest follows the egress while it is busy, armed here too: a session's first frame
-    // is flushed before any writability event, and one the socket cut short would otherwise
-    // wait for the next send (#2781). A writer role held on another thread counts, as does a
-    // frame in a lane: a sender that finds the role held leaves its frame to the holder, and a
-    // holder that writes nothing (`egress_t::with_role`) leaves it to this flush (#3270). Then
-    // look again: a holder whose claim and arm landed after the first look is seen here.
-    waiter().want_write(s, peer.busy());
-    if (peer.busy()) waiter().want_write(s, true);
+void stream_endpoint_t::disarm_flushed(wait_source_t& s, egress_peer_t& peer) {
+    // Interest follows what waits, armed here too: a session's first frame is flushed before
+    // any writability event, and one the socket cut short would otherwise wait for the next
+    // send (#2781). A frame in a lane counts: a holder that writes nothing
+    // (`egress_t::with_role`) leaves it to this flush (#3270). A writer role held on another
+    // thread does not: this level-triggered wait would fire on it every pass while the holder
+    // keeps it, and on one core this thread would never let that holder run (#3396). The
+    // request is left to the holder instead, which asks again once it lets the role go.
+    // The handoff (egress_t::waiter_arms): disarm FIRST, then ask, both seq_cst. Either the
+    // ask finds the role free and arms what the holder left, or it marks the held role and
+    // the holder's release, after this disarm, finds the mark and arms again. A request that
+    // stands while something waits and nobody holds the role is kept, with no disarm.
+    if (!egress_t::waiter_arms(peer)) {
+        waiter().want_write(s, false);
+        if (!egress_t::waiter_arms(peer)) return;
+    }
+    waiter().want_write(s, true);
 }
 
 bool stream_endpoint_t::start_dial(int fd, const ::sockaddr* to, ::socklen_t len) {
@@ -871,7 +922,10 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
     const auto fd = [&s] { return s.fd.load(std::memory_order_relaxed); };
     // The arm runs inside the session's writer role, so its fd cannot be closed under it.
     const egress_result_t r = egress_.send(
-        s.egress, lane, frame, [&] { return note_moved(s.tx_moved, write_gather(fd(), rec)); },
+        s.egress, lane, frame,
+        [&](function_ref_t<egress_frame_t*()> built) {
+            return note_moved(s.tx_moved, write_gather(fd(), rec, built));
+        },
         [&](const egress_frame_t& f, std::size_t off) {
             return note_moved(s.tx_moved, write_frame(fd(), f, off));
         },

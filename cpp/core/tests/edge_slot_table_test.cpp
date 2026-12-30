@@ -23,6 +23,7 @@
  *      included, and none for an edge already cleared whose dead entry was still published.
  */
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -119,7 +120,7 @@ int stored_byte(graph_t& g, const char* p) {
 
 /** @brief How many entries the vertex behind @p h has PUBLISHED for the fan-out to walk. */
 std::size_t published(vertex_handle_t h) {
-    return std::bit_cast<tr::graph::vertex_t*>(h)->published_edges();
+    return std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(h)[0]->published_edges();
 }
 
 /** @brief (1) The census: no slot table, and the hot entry is unchanged (#2737). */
@@ -129,10 +130,10 @@ void test_census() {
     constexpr std::size_t block = sizeof(tr::graph::edge_block_t);
     std::printf("  pub_edge_t %zu B, edge_block_t %zu B\n", entry, block);
     if constexpr (sizeof(void*) == 8) {
-        check(entry == 56, "a published entry stays 56 B on LP64");
+        check(entry == 56, "a published entry stays 56 B on LP64 (generation in the key's word)");
         check(block == 32, "the edge block is 32 B on LP64 (it carried a slot table)");
     } else {
-        check(entry == 32, "a published entry stays 32 B on ILP32");
+        check(entry == 32, "a published entry stays 32 B on ILP32 (generation in the key's word)");
         check(block == 20, "the edge block is 20 B on ILP32 (it carried a slot table)");
     }
 }
@@ -259,8 +260,9 @@ void test_retire_gives_each_hold_back_once() {
           "... its entry lingers, its hold is back");
 
     // Slot 1 suspended: still an edge, still holding its link.
-    tr::graph::vertex_t& raw = *std::bit_cast<tr::graph::vertex_t*>(v);
-    check(raw.set_edge_suspended(1, true) == tr::graph::vertex_t::edge_suspend_t::CHANGED,
+    tr::graph::vertex_t& raw = *std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(v)[0];
+    check(raw.set_edge_suspended(1, raw.edge_generation(1), true) ==
+              tr::graph::vertex_t::edge_suspend_t::CHANGED,
           "slot 1 is suspended");
 
     check(g.retire(v).has_value(), "the vertex retires");

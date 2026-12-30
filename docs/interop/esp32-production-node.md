@@ -44,15 +44,16 @@ tr::mem::critical_pool_t rx_pool{std::span<std::byte>(g_slab, kRxRegion), 1536};
 //
 // The FAILABLE seams: everything a PEER can provoke — the terminus decode arena and
 // the router's receive path — draws from one, and reports exhaustion by value
-// instead of throwing (ADR-0065). Leaving them defaulted draws from the default root.
+// instead of throwing (ADR-0065). Leaving them unset draws from the graph's source.
 //
 // `blocks` is the per-child RX source (see the warning below: give each receive
 // thread its own).
 //
-// The BYTE-BUFFER seams fwd_router_t's `flat` and `egress` stay on heap_backend()
-// here; the warning below says why a BARE pool_t is never the alternative (both are
-// reached from several threads). They may take a critical_pool_t of their own,
-// sized from what this node actually stores.
+// The BYTE-BUFFER seams fwd_router_t's `flat` and `egress` are left unset, so they
+// take the graph's backend over `graph_src` (#3486); the warning below says why a
+// BARE pool_t is never what that source may be (both are reached from several
+// threads). They may take a critical_pool_t of their own, sized from what this node
+// actually stores.
 //
 // `link_blocks` is ONE source shared by the whole router (it feeds the NAME->link
 // demux chunks) and therefore takes a locking policy — it is touched only when a
@@ -61,9 +62,7 @@ static tr::mem::size_class_t link_classes[12];
 static tr::mem::pool_source_t<tr::mem::sync_mutex_t> link_blocks{link_region, link_classes};
 //
 // ... graph_t graph{graph_src};  // one tr::mem::block_source_t, or default-constructed
-// ... fwd_router_t router{graph, {.link_src = &link_blocks, .rx = &blocks,
-// ...                             .flat = &tr::mem::heap_backend(),
-// ...                             .egress = &tr::mem::heap_backend()}};
+// ... fwd_router_t router{graph, {.link_src = &link_blocks, .rx = &blocks}};
 ```
 
 `cpp/platform/esp-idf/examples/full_node` is this recipe as running code: two slab
@@ -86,7 +85,9 @@ source a remote SUBSCRIBE's one life-of-the-subscription block draws from
 Each is its own injection because each one's live set is governed by a different
 quantity — threads inside the router, replies in flight, flattens in flight, and
 the subscription population respectively — and a slab is sized against that
-quantity, so a shared seam silently re-scopes it.
+quantity, so a shared seam silently re-scopes it. A plane left unset takes the graph's
+source (`graph_t::net_source()`, and `graph_t::net_backend()` for the two byte backends,
+#3486), so a node whose one root is sized for all of them names none.
 `link_src` was a `std::pmr::memory_resource` until #603 defect 1 — it could not
 stay one, because a peer's frame reached it (the since-retired `ADVERTISE`) and
 pmr reports exhaustion by throwing. The full set of
@@ -353,6 +354,18 @@ without the project-side symbol, the line is inert.
   is reported, and later sends are dropped and counted. The socket itself lingers until lwIP's
   own connect retries (`TCP_SYNMAXRTX`) run out, and is closed then, with no second report.
   Budget that socket against `CONFIG_LWIP_MAX_SOCKETS` while it lingers.
+- **Give a UDP link a receive mailbox that holds a whole burst**:
+  `CONFIG_LWIP_UDP_RECVMBOX_SIZE=16` in `sdkconfig.defaults`. ESP-IDF's default mailbox holds
+  6 datagrams, and lwIP drops a datagram that arrives while it is full, so a burst of 8 lost 2.
+  At 16, the board run of 2026-12-26 on the image built in CI run 51844443874
+  (8b-client-burst-lan-mbox16) passed 160 of 160 bursts of 8 on a C6 UDP link, with no stall and
+  1.05 to 1.15 wakes per burst. Its TCP and WebSocket arms, which the setting does not affect,
+  were the controls and passed 160 of 160 too. Each slot is a pointer, so 16 slots take 64 B per
+  UDP socket, 40 B more than the default (computed from the slot size, not measured).
+  `full_node`, `concepts/one_link`, `concepts/noise_link` and `delivery_bench` set it.
+  #3308 (open) plans a receive path that lends the pbuf to dispatch. If it lands as a raw-API
+  `udp_recv` callback, that path has no mailbox to size; a netconn path keeps this one. Until
+  then every UDP link reads through a socket and needs this setting.
 
 ## 6. Observability vertices
 

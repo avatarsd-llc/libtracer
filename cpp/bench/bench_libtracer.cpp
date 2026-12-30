@@ -778,6 +778,10 @@ void run_inproc_mt(std::size_t T) {
     }
     while (ready2.load(std::memory_order_acquire) < T) { /* wait */
     }
+    // The samples are taken on the workers, so the instructions and cycles are counted over
+    // the whole released phase, every worker included, per write (scope `threads`, #3559).
+    // The span starts at the release: a worker's spin while it waits for it is not counted.
+    const bench::pmu_span_t span;
     go2.store(true, std::memory_order_release);
     for (auto& th : lthreads) th.join();
 
@@ -785,8 +789,10 @@ void run_inproc_mt(std::size_t T) {
     lat.reserve(T * LATN);
     for (auto& w : ws)
         for (std::uint64_t ns : w->lat) lat.add(ns);
+    Latency::Summary sum = lat.summarize();
+    sum.pmu = span.per_op(T * LATN);
 
-    emit("libtracer", mode.c_str(), S, 1, T, pub_s, deliv_s, mb_s, lat.summarize());
+    emit("libtracer", mode.c_str(), S, 1, T, pub_s, deliv_s, mb_s, sum);
 }
 
 // ep-type (endpoint-dispatch-class) axis (#96 / ADR-0032). On ONE fixed workload
@@ -979,8 +985,9 @@ void install_acl(graph_t& g, const char* path, std::uint32_t mask) {
     (void)g.write(*path_t::parse(path), owned_view(tr::graph::encode_acl(aces)));
 }
 
-/** @brief Build the depth-4 gated tree: /acl(/hub(/dev(/leaf0..N-1))) + INHERIT ACEs. */
-std::vector<vertex_handle_t> build_tree(graph_t& g, std::size_t leaves) {
+/** @brief Build the depth-4 gated tree: /acl(/hub(/dev(/leaf0..N-1))) + INHERIT ACEs, each
+ *         leaf seeded with an @p S-byte value. */
+std::vector<vertex_handle_t> build_tree(graph_t& g, std::size_t leaves, std::size_t S) {
     using tr::graph::acl_right_t;
     (void)g.register_vertex(*path_t::parse("/acl"), role_t::STORED_VALUE);
     (void)g.register_vertex(*path_t::parse("/acl/hub"), role_t::STORED_VALUE);
@@ -996,19 +1003,19 @@ std::vector<vertex_handle_t> build_tree(graph_t& g, std::size_t leaves) {
                 static_cast<std::uint32_t>(acl_right_t::READ) |
                     static_cast<std::uint32_t>(acl_right_t::WRITE));
     install_acl(g, "/acl/hub:acl", static_cast<std::uint32_t>(acl_right_t::READ));
-    const std::vector<std::byte> tlv = value_tlv(64);
+    const std::vector<std::byte> tlv = value_tlv(S);
     for (vertex_handle_t v : out) (void)g.write(v, owned_view(tlv), "peer");  // seed via the gate
     return out;
 }
 
 }  // namespace acl_bench
 
-/** @brief The single-threaded row: the uncontended per-op gate cost (mode acl-inherit-d4). */
-void run_acl_gated() {
-    constexpr std::size_t S = 64;
+/** @brief The single-threaded row: the uncontended per-op gate cost (mode acl-inherit-d4), on
+ *         an @p S-byte value; 64 B is the gated reference row. */
+void run_acl_gated(std::size_t S = 64) {
     graph_t g;
     acl_bench::install_resolver(g);
-    const vertex_handle_t leaf = acl_bench::build_tree(g, 1)[0];
+    const vertex_handle_t leaf = acl_bench::build_tree(g, 1, S)[0];
 
     volatile std::size_t sink = 0;
     const auto get = [&]() { sink += g.read(leaf, "peer").has_value() ? 1u : 0u; };
@@ -1035,13 +1042,12 @@ void run_acl_gated() {
 
 /**
  * @brief The contended row (mode acl-inherit-d4-mtT): T reader threads, one leaf each, all gated
- *        through the SAME ancestor chain — the shared-composite hot case.
+ *        through the SAME ancestor chain — the shared-composite hot case — on @p S-byte values.
  */
-void run_acl_gated_mt(std::size_t T) {
-    constexpr std::size_t S = 64;
+void run_acl_gated_mt(std::size_t T, std::size_t S = 64) {
     graph_t g;
     acl_bench::install_resolver(g);
-    const std::vector<vertex_handle_t> leaves = acl_bench::build_tree(g, T);
+    const std::vector<vertex_handle_t> leaves = acl_bench::build_tree(g, T, S);
 
     constexpr std::size_t MSGS = 1'000'000;  // per-thread fixed work (throughput phase)
     constexpr std::size_t LATN = 100'000;    // per-thread samples (latency phase)
@@ -1075,6 +1081,9 @@ void run_acl_gated_mt(std::size_t T) {
     }
     while (ready.load(std::memory_order_acquire) < T) { /* wait for warmup */
     }
+    // Every timed get of every worker is counted from the release on (scope `threads`, #3559);
+    // the warm-up and the spin before the release are not.
+    const bench::pmu_span_t span;
     const auto t0 = now_ns();
     go.store(true, std::memory_order_release);
     for (std::thread& th : threads) th.join();
@@ -1086,8 +1095,62 @@ void run_acl_gated_mt(std::size_t T) {
     lat.reserve(T * LATN);
     for (const std::vector<std::uint64_t>& per : lats)
         for (std::uint64_t ns : per) lat.add(ns);
+    Latency::Summary sum = lat.summarize();
+    sum.pmu = span.per_op(T * (MSGS + LATN));
     const std::string mode = "acl-inherit-d4-mt" + std::to_string(T);
     emit("libtracer", mode.c_str(), S, 1, T, ops_s, ops_s, ops_s * static_cast<double>(S) / 1e6,
+         sum);
+}
+
+/**
+ * @brief The fan-in row (mode acl-fanin-d4): an owner's write to `/fanin/src` delivers over a
+ *        GATED edge, one made under the caller `peer`, into the local target
+ *        `/acl/hub/dev/leaf0`, which bears its own `:acl`. Every delivery pays the target's
+ *        WRITE gate with that caller (`dispatch_edge_target` → `acl_judge`), on @p S-byte values.
+ */
+void run_acl_fanin(std::size_t S) {
+    using tr::graph::acl_right_t;
+    graph_t g;
+    acl_bench::install_resolver(g);
+    const vertex_handle_t leaf = acl_bench::build_tree(g, 1, S)[0];
+    acl_bench::install_acl(g, "/acl/hub/dev/leaf0:acl",
+                           static_cast<std::uint32_t>(acl_right_t::WRITE));
+    (void)g.register_vertex(*path_t::parse("/fanin"), role_t::STORED_VALUE);
+    const vertex_handle_t src =
+        g.register_vertex(*path_t::parse("/fanin/src"), role_t::STORED_VALUE);
+    std::vector<std::byte> segs;
+    for (const char* seg : {"acl", "hub", "dev", "leaf0"})
+        (void)tr::wire::emit_path_segment(segs, seg);
+    std::vector<std::byte> path_tlv;
+    tr::wire::emit_tlv(path_tlv, tr::wire::type_t::PATH, tr::wire::opt_t{}, segs);
+    std::vector<std::byte> sub;
+    tr::wire::emit_tlv(sub, tr::wire::type_t::SUBSCRIBER, tr::wire::opt_t{.pl = true}, path_tlv);
+    if (!g.write(src, path_t::parse("/fanin/src:subscribers[]")->field(), owned_view(sub),
+                 "peer")) {
+        std::printf("WARN acl-fanin-d4 the gated edge was refused: no row\n");
+        return;
+    }
+    const std::vector<std::byte> tlv = value_tlv(S);
+    volatile std::size_t sink = 0;
+    const auto put = [&]() { sink += g.write(src, owned_view(tlv)).has_value() ? 1u : 0u; };
+
+    constexpr std::size_t MSGS = 1'000'000;
+    constexpr std::size_t LATN = 200'000;
+    for (std::size_t i = 0; i < 1000; ++i) put();  // warmup
+    const auto t0 = now_ns();
+    for (std::size_t i = 0; i < MSGS; ++i) put();
+    const double ops_s = MSGS / ((now_ns() - t0) / 1e9);
+    Latency lat;
+    lat.reserve(LATN);
+    for (std::size_t i = 0; i < LATN; ++i) {
+        const auto a = now_ns();
+        put();
+        lat.add(now_ns() - a);
+    }
+    (void)sink;
+    // Non-vacuity: the deliveries landed, so every timed write paid the target's gate.
+    if (!g.read(leaf).has_value()) std::printf("WARN acl-fanin-d4 the target holds no value\n");
+    emit("libtracer", "acl-fanin-d4", S, 1, 1, ops_s, ops_s, ops_s * static_cast<double>(S) / 1e6,
          lat.summarize());
 }
 
@@ -1787,10 +1850,13 @@ void run_path_parse() {
 
 namespace {
 
-/** @brief `acl`: the ACL-gate rows alone (A/B runs) — uncontended, then contended at 4. */
+/** @brief `acl`: the ACL-gate rows alone (A/B runs) — uncontended, contended at 4, and the
+ *         gated fan-in edge, each at 64 B and at 1, 4 and 16 KiB. */
 void run_mode_acl() {
-    run_acl_gated();
-    run_acl_gated_mt(4);
+    constexpr std::size_t kAclSizes[] = {64, 1024, 4096, 16384};
+    for (std::size_t S : kAclSizes) run_acl_gated(S);
+    for (std::size_t S : kAclSizes) run_acl_gated_mt(4, S);
+    for (std::size_t S : kAclSizes) run_acl_fanin(S);
 }
 
 /** @brief `deliver`: the deliver-only (`propagate`) fan sweep alone (A/B runs). */
@@ -2170,7 +2236,8 @@ int run_default_sweep(const char* argv0, const family_set_t* only = nullptr) {
         if (rc != 0) {
             std::fprintf(stderr, "error: family '%.*s' failed (status %d)\n",
                          static_cast<int>(f->name.size()), f->name.data(), rc);
-            return 1;
+            // A refused timer keeps its own code, so the gate names the refusal.
+            return rc == bench::kClockRefusedExit ? rc : 1;
         }
     }
     return 0;

@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
-#include <chrono>
 #include <cstring>
 #include <new>
 #include <optional>
@@ -163,8 +162,9 @@ struct mount_hit_t {
      * are the same object. The bus-peer arm deliberately leaves it null: there `link_name` is
      * the PEER segment and the slot's name is the mount above it, so a caller keying a
      * per-slot cache on `link_name` would write a peer's answer into the mount's word. Nothing
-     * here is worth that footgun — the one consumer (#1437's mount-token hint) has no bus arm
-     * to serve anyway, because a bus peer is `unroutable` at the subscriber door.
+     * here is worth that footgun — the one consumer (#1437's mount-token hint) keeps the bus
+     * arm out: a bus peer's split is filed under the peer's own name (#3512), not the mount's,
+     * so it carries no hint and the index finds it by name.
      */
     const child_registry_t::child_t* entry = nullptr;
     /**
@@ -243,7 +243,7 @@ struct mount_hit_t {
  * Segment-SOURCE-agnostic rather than segment-LIST-based, so the two planes share ONE descent
  * without either paying for the other's shape: the forward path feeds it a lazy walker over
  * the frame's `dst` (no array, nothing materialized in advance), and the control plane
- * (@ref fwd_router_t::on_advertise, @ref fwd_router_t::subscribe_toward) feeds it the NAME
+ * (@ref fwd_router_t::on_advertise, @ref fwd_router_t::split_subscriber_target) feeds it the NAME
  * children it already holds. Those two used to resolve by different rules — the control plane
  * still resolved a single BARE segment (#516) — which silently absorbed every advertise
  * addressed to a `/net/<module>/<name>` mount at the first intermediate node.
@@ -1002,12 +1002,18 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
     const bool gone_already = link.set_link_state_notifier(gone, &ctx);
     // A flat link that carries several sessions reports each one's departure (#2910): the
     // deferred AWAITs filed under that session's handle are released at once. Its edges stay:
-    // they are the link's, and leave with the link's down above.
+    // they are the link's, and leave with the link's down above. A link whose connections
+    // follow one another under one identity reports a connection's departure the same way,
+    // with that connection's epoch: the edges and AWAITs made in it go, and the link's own stay.
     link.set_session_down_notifier(
         [](void* c, peer_handle_t handle, std::string_view, std::uint32_t) {
             // An invalid handle names no session: releasing by it would take every session's.
             if (!handle.valid()) return;
             auto* const cc = static_cast<child_rx_ctx_t*>(c);
+            if (handle.index == link_epoch_t::kIndex) {
+                (void)cc->self->link_gone(cc->name, {.conn = cc->entry->conn_slot, .peer = handle});
+                return;
+            }
             const frame_scope_t scope;
             const std::lock_guard lock(cc->self->awaits_.m);
             (void)cc->self->cancel_awaits_locked(cc->name, handle, false);
@@ -1716,9 +1722,9 @@ std::string_view fwd_router_t::link_name_of(graph::link_pair_t link,
     // Off the delivery path (#1941): the session seam's RELEASE and the link-hold count ask,
     // once per edge. A flat link's name is its slot's; a peer's is its session name on the bus.
     // Bracketed (#2087): an application thread reaches here (a retire, an API unsubscribe,
-    // `subscribe_toward`) with no frame open, and the bus facet is read off the link itself,
-    // which a concurrent removal may park and `collect()` free. The answer outlives the
-    // bracket safely: a slot's name is the registry's, a peer's is formatted into `scratch`.
+    // an owner's subscribe through a mount) with no frame open, and the bus facet is read off the
+    // link itself, which a concurrent removal may park and `collect()` free. The answer outlives
+    // the bracket safely: a slot's name is the registry's, a peer's is formatted into `scratch`.
     const frame_scope_t scope;
     const child_registry_t::child_t* const door = registry_.by_conn_slot(link.conn);
     return door != nullptr ? resolve_peer_name(*door, link.peer, scratch) : std::string_view{};
@@ -2012,7 +2018,7 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
                     // control-plane precedent). Through the injected byte backend (#730), so
                     // a bounded node's memory bound covers this flatten too.
                     const std::expected<view_t, view::flatten_err_t> flat =
-                        frame.subrope(0, frame.total_length()).try_materialize(*flat_);
+                        frame.try_materialize(*flat_);
                     // Flatten REFUSED ⇒ drop the frame, counted (#1503 step 3). This arm is
                     // all-host-guarded above, so the refusal is the OOM — named by the error
                     // channel rather than inferred from an empty view a zero-byte success could
@@ -2040,7 +2046,7 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
                     // echoed src contiguous.
                     if (const std::optional<fwd_src_t> ref = peek_refused_route(cur, pre)) {
                         const std::expected<view_t, view::flatten_err_t> flat =
-                            frame.subrope(0, frame.total_length()).try_materialize(*flat_);
+                            frame.try_materialize(*flat_);
                         if (flat)
                             (void)graph_.evict_route_edges(
                                 inbound_name, inbound_pair(inbound_ctx, inbound_name, peer),
@@ -2097,7 +2103,7 @@ void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const 
             if (const auto sink = reply_target(cur, pre); sink.fn != nullptr) {
                 if (frame_view != nullptr) {
                     sink.fn(sink.ctx, view::rope_t(*frame_view));
-                } else if (view_t owned = view::over_bytes(frame).value_or(view_t{});
+                } else if (view_t owned = view::over_bytes(frame, *flat_).value_or(view_t{});
                            !owned.empty()) {
                     sink.fn(sink.ctx, view::rope_t(std::move(owned)));
                 }
@@ -2535,81 +2541,48 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
         return s ? *s : std::string_view{};
     };
 
-    // Bracketed as `link_name_of` is: `subscribe_toward` gets here with no frame open, and the
-    // descent and the epoch below read the link itself.
+    // Bracketed as `link_name_of` is: the owner's own subscribe gets here with no frame open,
+    // and the descent and the epoch below read the link itself.
     const frame_scope_t scope;
     const mount_hit_t hit = resolve_mount_by(registry_, key_at, key_retain);
     // NO mount at all is the one outcome that is not an error: the target names something
-    // this node terminates, which each caller answers for itself (RFC-0021 §4.B.2 / §7 q3 at
-    // the wire door, `INVALID_PATH` at `subscribe_toward`, which exists only to bind a
-    // mount-path target).
-    if (hit.link == nullptr && !hit.rejected) return {};
-    // A bus link's own NAME as the next hop (`rejected`, ADR-0073 §3 / RFC-0020), a bus PEER
-    // first hop (no directed registry entry to store — see `subscribe_toward`'s header doc,
-    // #741), and a target naming the mount EXACTLY (nothing below it to deliver to) are all
-    // the same answer: a mount was named, and no directed delivery can be bound through it.
-    if (hit.link == nullptr || !hit.peer.empty() || walk.end_of(hit.strip_k) >= key.size())
+    // this node terminates, which each door answers for itself (RFC-0021 §4.B.2 / §7 q3: the
+    // wire door keeps its arrival session, a field write binds a local edge). A mount named
+    // EXACTLY is a mount: the descent leaves it in `exact`, with no egress.
+    if (hit.link == nullptr && !hit.rejected && hit.exact == nullptr) return {};
+    // A bus link's own NAME as the next hop (`rejected`, ADR-0073 §3 / RFC-0020), and a target
+    // naming a mount or a bus peer EXACTLY (nothing below it to deliver to), are the same
+    // answer: a mount was named, and no directed delivery can be bound through it (RFC-0021
+    // §4.B.3, never degraded, §F). Bound locally, the exact mount would be the connection vertex
+    // itself, whose value is the link's published liveness state. A bus peer whose link answers
+    // no session for it (the default `bus_link_t::peer_route`, as on CAN) is the same answer
+    // too: the pair would name no peer, so every delivery would leave by the link's broadcast
+    // and the peer's departure would not match the edge. Only a link that delivers to a peer by
+    // the pair it stores (the TCP and WebSocket servers) takes a peer-hop edge.
+    if (hit.link == nullptr || (!hit.peer.empty() && !hit.session.valid()) ||
+        walk.end_of(hit.strip_k) >= key.size())
         return graph::wire_target_split_t{.unroutable = true};
     // The residual packed records are reused verbatim: the key suffix IS the route payload.
-    // The link's epoch is read on the SUBSCRIBING thread, outside the mount's own delivery: it
-    // names the epoch now, whether or not anybody is connected.
-    // Not asked again once the edge is in: a departure between this read and the append leaves
-    // an edge of the passed epoch, whose deliveries are shed, counted, until the link's next
-    // departure takes it. Withdrawing it would need a seam for the graph to ask the link here
-    // (the wire door appends inside `graph_t`), one more word per graph, and the graph's map and
-    // stripe locks taken a second time; an answer read before the append proves nothing.
+    // The edge's pair names who it delivers to (#1941): a bus PEER first hop names that peer's
+    // session, so `deliver_remote` reaches it alone and the session's departure evicts the edge
+    // (#3512: one connection used both ways, the accepting node subscribing toward the
+    // dialer). `peer_hop` tells the graph's door, which binds it only for the producer's owner. A
+    // flat link names its epoch, read on the SUBSCRIBING thread, outside the mount's own delivery:
+    // the epoch now, whether or not anybody is connected. At most one of the two is valid (a
+    // per-session endpoint has no epoch), as on the forward path. Not asked again once the edge is
+    // in: a departure between this read and the append leaves an edge of the passed epoch or
+    // session, whose deliveries are shed, counted, until the next departure takes it. Withdrawing
+    // it would need a seam for the graph to ask the link here (the wire door appends inside
+    // `graph_t`), one more word per graph, and the graph's map and stripe locks taken a second
+    // time; an answer read before the append proves nothing.
     return graph::wire_target_split_t{
         .link = hit.link_name,
         .residual = key.subspan(walk.end_of(hit.strip_k)),
         .token = mount_token(graph_, hit),
-        .pair = {.conn = hit.mount->conn_slot, .peer = hit.link->link_epoch()}};
-}
-
-graph::result_t<void> fwd_router_t::subscribe_toward(const graph::path_t& producer,
-                                                     const graph::path_t& target) {
-    const std::optional<graph::vertex_handle_t> v = graph_.find(producer.key());
-    if (!v) return std::unexpected(graph::status_t::NOT_FOUND);
-
-    // The SAME descent the wire door borrows through the RFC-0021 seam, so the host-local
-    // dual and its wire twin cannot disagree about what a mount-path target means.
-    const graph::wire_target_split_t split = split_subscriber_target(target.key());
-    // No mount, an exact-mount target, or a bus PEER first hop all fail the same way the
-    // string parser fails an unroutable spelling.
-    if (split.link.empty()) return std::unexpected(graph::status_t::INVALID_PATH);
-
-    // The return route is the residual below the mount, as ONE owned PATH TLV — the
-    // single copy every delivery then clones by refcount (ADR-0041 §2). Both owned copies
-    // below draw from the injected `flat` seam (#1582), the same store the wire door's
-    // un-injected default lands on; a refusal is BACKPRESSURE by value, never a heap fallback.
-    //
-    // Each TLV is written straight into its owned segment (#1779): no intermediate buffer,
-    // one copy of the residual. The header widens past 0xFFFF exactly as `emit_tlv` would.
-    const std::span<const std::byte> residual = split.residual;
-    const wire::opt_t route_opt{.ll = residual.size() > 0xFFFFu};
-    const std::size_t route_head = wire::header_bytes(route_opt);
-    view::segment_ptr_t route_seg = view::segment_alloc(*flat_, route_head + residual.size());
-    if (!route_seg) return std::unexpected(graph::status_t::BACKPRESSURE);
-    wire::store_header(route_seg->bytes, wire::type_t::PATH, route_opt, residual.size());
-    if (!residual.empty())
-        std::memcpy(route_seg->bytes.data() + route_head, residual.data(), residual.size());
-    const view::view_t route_view = view::view_t::over(std::move(route_seg));
-
-    // A minimal SUBSCRIBER composite — the same admission door as the wire append
-    // (subscribe_wire parses it once; deliveries ride the FWD{WRITE} form). An empty body:
-    // the header alone.
-    const wire::opt_t sub_opt{.pl = true};
-    view::segment_ptr_t sub_seg = view::segment_alloc(*flat_, wire::header_bytes(sub_opt));
-    if (!sub_seg) return std::unexpected(graph::status_t::BACKPRESSURE);
-    wire::store_header(sub_seg->bytes, wire::type_t::SUBSCRIBER, sub_opt, 0);
-    const view::view_t sub_view = view::view_t::over(std::move(sub_seg));
-
-    // The mount's own interned token rides along (#1437). This door builds no SUBSCRIBER PATH
-    // child, so the graph's mount arm never runs and never gets the chance to swap the token
-    // itself: the link handed over IS the mount, and the token beside it is the mount's, so
-    // the index insert is a subscript rather than the name door's scan of the live slots.
-    // Un-carried, this was the ONE caller paying that scan per subscribe in steady state.
-    return graph_.subscribe_wire(*v, sub_view, route_view, split.link, {}, {}, split.token,
-                                 split.pair);
+        .pair = {.conn = hit.mount->conn_slot,
+                 .peer =
+                     peer_handle_t::from_bits(hit.session.bits() | hit.link->link_epoch().bits())},
+        .peer_hop = !hit.peer.empty()};
 }
 
 void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const graph::value_t& val) {
@@ -2734,7 +2707,8 @@ struct fwd_router_t::pending_await_t {
     std::size_t src_len = 0;                  /**< @brief Reply `src` bytes. */
     bool sending = false;       /**< @brief A reply is being built outside the lock. */
     bool orphan = false;        /**< @brief Cancelled while firing: send nothing. */
-    bool reply_is_peer = false; /**< @brief `reply_to` is a session handle. */
+    bool reply_is_peer = false; /**< @brief `reply_to` is a session handle, or a
+                                            connection's epoch (`link_epoch_t`). */
 
     /** @brief A fresh, unarmed waiter block for @p v. */
     explicit pending_await_t(graph::vertex_handle_t v) noexcept : vertex(v) {}
@@ -2865,6 +2839,9 @@ graph::result_t<void> fwd_router_t::defer_await(const graph::deferred_await_t& r
         p->reply_to = req.inbound->peer;
     } else if (transport_t* const in = registry_.by_name(name)) {
         p->reply_to = peer_handle_t::from_bits(in->inbound_reply_to());
+        // A link with an epoch answers the delivering connection's: the waiter is filed under
+        // it, as under a session's handle, so that connection's departure releases it.
+        p->reply_is_peer = in->link_epoch().valid();
     }
     // No deadline is stored: the requester owns the timeout (RFC-0004 Amendment 3, ADR-0084),
     // and the resolver skips the `await_timeout` hint. A waiter whose vertex never changes ends on

@@ -30,14 +30,15 @@ set(EXTRA_COMPONENT_DIRS "path/to/libtracer/cpp/platform/esp-idf/libtracer")
 
 The component's `CMakeLists.txt` references the core, link and platform sources in `../../../`, so it must sit inside a checkout of the libtracer repo (it is the in-tree component, used in place, not a flattened copy). The bundled [`examples/`](examples/) wire it exactly this way.
 
-### Via the component manager (planned)
+### Via the component manager
 
-Once published to the [ESP Component Registry](https://components.espressif.com/), add to `idf_component.yml`:
+Every release tag publishes the component to the [ESP Component Registry](https://components.espressif.com/components/avatarsd-llc/libtracer), at the release's version, with core, the link modules and the platform vendored in. From a project:
 
-```yaml
-dependencies:
-  avatarsd-llc/libtracer: "^0.3.0"
+```bash
+idf.py add-dependency "avatarsd-llc/libtracer"
 ```
+
+That writes the dependency into the project's `idf_component.yml`.
 
 ## What the component packages
 
@@ -78,22 +79,35 @@ The transports compile against lwIP's BSD-socket layer **unmodified — no shim 
 
 Line references below are to ESP-IDF v6.0.3, the release line the `esp-idf` workflow's on-chip builds use (`espressif/idf:release-v6.0`), paths relative to the ESP-IDF root.
 
-**Where the copy is.** A retained push on `ws_server_transport_t` is written from the block the value was published in: the server gathers no payload, and hands the frame header and the value's own links to `sendmsg` as separate iovec parts ([ADR-0087](../../../docs/adr/0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md) §2). Each destination session gets its own write on its socket, and lwIP's BSD socket layer copies the bytes into that connection's send buffer. The cost is therefore one copy per destination session, bounded per connection by `TCP_SND_BUF` (`components/lwip/port/include/lwipopts.h:627`, from `CONFIG_LWIP_TCP_SND_BUF_DEFAULT`, default 5760 at `components/lwip/Kconfig:671-673`).
+**Where the copy is.** A retained push on `ws_server_transport_t` is written from the block the value was published in: the server gathers no payload, and hands the frame header and the value's own links to `sendmsg` as separate iovec parts ([ADR-0087](../../../docs/adr/0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md) §2). Each destination session gets its own write on its socket, and lwIP's BSD socket layer copies the bytes into that connection's send buffer. The cost is therefore one copy per destination session, bounded per connection by `TCP_SND_BUF` ([ESP-IDF's lwIP port options, components/lwip/port/include/lwipopts.h line 627](https://github.com/espressif/esp-idf/blob/v6.0.3/components/lwip/port/include/lwipopts.h#L627), from `CONFIG_LWIP_TCP_SND_BUF_DEFAULT`, default 5760 at `components/lwip/Kconfig:671-673`).
 
 **Why the socket layer copies.**
 
 - `lwip_send` and `lwip_sendmsg` build their write flags with `NETCONN_COPY` unconditionally (`components/lwip/lwip/src/api/sockets.c:1453` and `:1496`).
 - They accept no zero-copy flag: `lwip_sendmsg` rejects any flag outside `MSG_DONTWAIT | MSG_MORE` with `EOPNOTSUPP` (`sockets.c:1487`), and `lwip_send` only reads `MSG_MORE` and `MSG_DONTWAIT` (`sockets.c:1453-1455`).
-- ESP-IDF's lwIP port sets `LWIP_NETIF_TX_SINGLE_PBUF` to 1 (`components/lwip/port/include/lwipopts.h:765`), and with it `tcp_write` adds `TCP_WRITE_FLAG_COPY` to whatever flags it is given (`components/lwip/lwip/src/core/tcp_out.c:425-428`).
+- ESP-IDF's lwIP port sets `LWIP_NETIF_TX_SINGLE_PBUF` to 1 ([ESP-IDF's lwIP port options, components/lwip/port/include/lwipopts.h line 765](https://github.com/espressif/esp-idf/blob/v6.0.3/components/lwip/port/include/lwipopts.h#L765)), and with it `tcp_write` adds `TCP_WRITE_FLAG_COPY` to whatever flags it is given (`components/lwip/lwip/src/core/tcp_out.c:425-428`).
 - lwIP's TCP write call, `tcp_write`, takes a data pointer and a length (`tcp_out.c:392-393`); the netconn layer calls it with the flags it was handed (`components/lwip/lwip/src/api/api_msg.c:1795`).
 
 **What the copy gives.** The bytes a peer has not acknowledged live in that peer's own connection, which is the receiver-pays rule of [ADR-0087](../../../docs/adr/0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md). A by-reference send would keep the published block referenced until the peer acknowledges the bytes.
 
 **The decision for this server.** `ws_server_transport_t` uses only public lwIP socket calls. It does not depend on a modified lwIP or on lwIP's internal headers, and it offers no build option that does.
 
-**Where a by-reference send belongs.** In this server, which owns its connections, as a compile-time policy that is off by default (ADR-0087 section 4). A size threshold selects the frames sent by reference. A per-session bound limits the bytes a session keeps referenced. A build-time check confirms that the lwIP configuration in use sends without copying.
+**Sending by reference (#3353).** The lwIP socket layer cannot do it, so it lives in the raw-pcb `lwip-raw` platform block (`cpp/platform/blocks/lwip-raw/src/tcp_send.hpp`), as a compile-time policy that is off by default (maintainer ruling of 2026-12-25 on #3353):
 
-**A configuration knob that exists now.** `CONFIG_LWIP_TCP_OVERSIZE` is a choice of three options (`components/lwip/Kconfig:789-809`), which the port maps to `TCP_OVERSIZE`, the most bytes `tcp_write` may allocate ahead of time (`components/lwip/port/include/lwipopts.h:636-650`):
+- `LIBTRACER_SEND_BY_REF_MIN` selects the frames sent by reference. Such a frame is built once as one whole wire frame, the WebSocket header (or the TCP length prefix) and the payload, in the link's egress block. Server frames are unmasked, so every session's frame is the same bytes. Each session hands that one contiguous span to `tcp_write` without `TCP_WRITE_FLAG_COPY`: no session copies a header or the payload.
+- `tcp_sent` releases the block references in byte order as each peer acknowledges. The block lives until the last session's acknowledgement.
+- A frame larger than lwIP's free send buffer is written by reference in pieces as the window frees. A frame is never refused for its size: a session's byte bound is lwIP's own send buffer and queue length, and `ERR_MEM` is the backpressure.
+- `LIBTRACER_LWIP_PINS` (default 4) counts the frames one session holds pinned (ruling of 2026-12-25 on #3353). With every pin held, a new frame is skipped for that session alone and counted as dropped.
+- An application's graceful close keeps the pins until they are acknowledged or lwIP's error callback frees them, and counts the bytes pinned at the close. A failure teardown aborts the pcb and releases everything at once.
+- A build that sets the policy with `LWIP_NETIF_TX_SINGLE_PBUF=1` fails to compile.
+
+The policy is not wired into any platform yet: the block's wait side (#2149) does that.
+
+**What it saves on ESP-IDF Wi-Fi.** It saves the payload bytes each session holds until its peer acknowledges them: N sessions hold one block instead of N copies in lwIP. It does not save a copy per transmitted segment. `tcp_write` without the copy flag always builds a segment as a header pbuf chained to a `PBUF_ROM`/`PBUF_REF` data pbuf. wlanif's `low_level_output` (`components/esp_netif/lwip/netif/wlanif.c:91-105`) sends a single pbuf as it is, but it flattens a chain: it allocates a full-length `PBUF_RAM`, copies the chain into it, sends it and frees it. So each transmitted segment, retransmits included, still costs one transient full-size allocation and copy in the driver, per session. Under low heap that allocation can fail with `ERR_MEM`, and the segment is then dropped and retransmitted. A single-pbuf TCP send is not possible with stock lwIP, which offers no way to hand TCP a prebuilt pbuf, and no upstream change is planned.
+
+**ESP-IDF hard-codes the copy.** ESP-IDF v6.0's port defines `LWIP_NETIF_TX_SINGLE_PBUF` as 1 unconditionally ([components/lwip/port/include/lwipopts.h line 765](https://github.com/espressif/esp-idf/blob/v6.0.3/components/lwip/port/include/lwipopts.h#L765)), with no Kconfig option. A stock ESP-IDF build therefore refuses the policy. The `esp-idf` workflow's image build can patch that one line for a measurement image (`lwipopts_tx_single_pbuf_0`). Whether the policy ships on ESP-IDF depends on that measurement: peak RAM must fall, with no throughput loss at 64 B, 1 KiB, 4 KiB and 16 KiB, counting the driver's transient copy. Otherwise it stays a bare-metal (`NO_SYS`) raw-pcb option until an upstream switch exists.
+
+**A configuration knob that exists now.** `CONFIG_LWIP_TCP_OVERSIZE` is a choice of three options (`components/lwip/Kconfig:789-809`), which the port maps to `TCP_OVERSIZE`, the most bytes `tcp_write` may allocate ahead of time ([ESP-IDF's lwIP port options, components/lwip/port/include/lwipopts.h lines 636-650](https://github.com/espressif/esp-idf/blob/v6.0.3/components/lwip/port/include/lwipopts.h#L636-L650)):
 
 | Option | `TCP_OVERSIZE` |
 | --- | --- |
@@ -159,6 +173,9 @@ These lines are the component's recommended IDF configuration for any node that 
 # instead of a message round trip to the tcpip task.
 CONFIG_LWIP_TCPIP_CORE_LOCKING=y
 CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
+# A UDP receive mailbox that holds a whole burst: lwIP drops a datagram that arrives while
+# the default 6-slot mailbox is full, so a burst of 8 lost 2.
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
 ```
 
 **What the wait module needs (#2147, #2148).** On a chip every socket link waits on one `tr::net::wait_module_t` that a task of the application's drives (`run()`, or `run_once(timeout_ms)` between its own work); pass it as the `wait` of `transport_vertex_t` and of each link's config. A link given none is refused: no link runs a task of its own, so one more client link costs no task stack. The module's lwIP adapter chains a callback after lwIP's own on each attached socket, which marks the socket and gives one doorbell, a semaphore on the driving task's stack, per inbound burst; graph code runs on the driving task, never in lwIP's tcpip task. It holds no lwIP socket and needs no loopback interface. Its per-socket marks take 4 B and 1 bit per `CONFIG_LWIP_MAX_SOCKETS` slot. The C6 latency and RAM are measured in a later hardware batch.
@@ -175,7 +192,7 @@ The number of socket calls does not change; each one becomes an uncontended mute
 
 ### A trimmed mbedTLS for a Noise link
 
-`CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` uses five PSA mechanisms: X25519, ChaCha20-Poly1305, SHA-256, HKDF over HMAC-SHA-256, and PSA's random source. It never stores a key persistently. At ESP-IDF's defaults, mbedTLS's PSA core still links every other algorithm it dispatches to. An image that uses PSA only for the Noise link can turn those off. ESP-IDF 6.0 has no option for most of them, so the trim has three parts.
+`CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` uses six PSA mechanisms: X25519, ChaCha20-Poly1305, SHA-256, HKDF over HMAC-SHA-256, SHA-512 (once, to put the node's ed25519 key in X25519 form, RFC-0038 §6.2), and PSA's random source. It never stores a key persistently. At ESP-IDF's defaults, mbedTLS's PSA core still links every other algorithm it dispatches to. An image that uses PSA only for the Noise link can turn those off. ESP-IDF 6.0 has no option for most of them, so the trim has three parts.
 
 In the project's `CMakeLists.txt`, after `include(.../project.cmake)`, build only the components the app requires. Without this, `wpa_supplicant` is built and needs ECDSA and the PK writers:
 
@@ -255,7 +272,7 @@ In the header passed as `MBEDTLS_USER_CONFIG_FILE`, the one that sizes the key s
 #undef PSA_WANT_KEY_TYPE_DES
 ```
 
-Measured on `examples/concepts/noise_link` for an ESP32-C6 with ESP-IDF 6.0 (mbedTLS 4) at `-Os`:
+Measured on `examples/concepts/noise_link` for an ESP32-C6 with ESP-IDF 6.0 (mbedTLS 4) at `-Os`, when the example ran NNpsk0 (before RFC-0038); the XXpsk3 and IKpsk2 code adds to the library's share, not to mbedTLS's, and these rows are not yet re-measured:
 
 | image | flash code (`.text` + `.rodata`) | IRAM `.text` | `.data` | `.bss` |
 | --- | --- | --- | --- | --- |
@@ -275,7 +292,7 @@ The component exposes libtracer's build-time knobs through **Kconfig** (`idf.py 
 | `CONFIG_LIBTRACER_WS_SERVER` | bool | n | Compiles core's WebSocket server `ws_server_transport_t` on lwIP's sockets as the built-in `ws_listen` kind (#2152, WebSocket server on lwIP). Given the node's wait module it owns no task; a request that is not an upgrade goes to the application's raw-HTTP handler on the same port. No TLS: link security is Noise inside WebSocket (#2296). Independent of `CONFIG_LIBTRACER_WS_CLIENT`. |
 | `CONFIG_LIBTRACER_WS_CLIENT` | bool | y | Compiles core's WebSocket client `ws_client_transport_t` on lwIP's sockets as the built-in `ws_dial` kind (#2816, one WebSocket dialer). Given the node's wait module it owns no task. A ws DIAL does not re-dial by itself; enable `CONFIG_LIBTRACER_SELF_HEAL_LINKS` for automatic re-dial. |
 | `CONFIG_LIBTRACER_SELF_HEAL_LINKS` | bool | n | Compiles the RFC-0014 S5 liveness engine and binds `kSelfHealLinks = true`, so config-created udp/tcp/ws DIALs are minted `DORMANT` and self-heal (#1470, #1670). Off, they dial eagerly and the image saves ~4.3 KB of flash. |
-| `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` | bool | n | Makes the Noise link (RFC-0033, `transport_noise.hpp`) usable over ESP-IDF's mbedTLS through PSA: the component defines `LIBTRACER_NOISE_CRYPTO_PSA` for every includer and requires mbedtls, and the option selects `CONFIG_MBEDTLS_CHACHA20_C`, `CONFIG_MBEDTLS_CHACHAPOLY_C` and, on ESP-IDF 5.5, `CONFIG_MBEDTLS_POLY1305_C` and `CONFIG_MBEDTLS_HKDF_C`. ESP-IDF's port already sets `MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS`, so a frame costs no allocation. The app sizes mbedTLS's static PSA key slots itself through `MBEDTLS_USER_CONFIG_FILE`: at least 6 per Noise link plus the image's other PSA users, each 32 B for Noise (the option's help has the header; `examples/concepts/noise_link` uses it). Header-only, so off compiles none of it. On an ESP32-C6 a link costs a 640 B object, its UDP carrier's 208 B included, and a session-state block from its `memory.state` sized by role: 352 B on DIAL, 296 B on LISTEN. Two links' 12 slots cost 820 B of `.bss` ([measured](../../../docs/examples/esp-idf-noise-link.md)). [A trimmed mbedTLS](#a-trimmed-mbedtls-for-a-noise-link) saves about 59 KB of flash. A NARROW image that needs PSA for nothing else is better served by libsodium. |
+| `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` | bool | n | Makes the Noise link (RFC-0038, `transport_noise.hpp`) usable over ESP-IDF's mbedTLS through PSA: the component defines `LIBTRACER_NOISE_CRYPTO_PSA` for every includer and requires mbedtls, and the option selects `CONFIG_MBEDTLS_CHACHA20_C`, `CONFIG_MBEDTLS_CHACHAPOLY_C`, `CONFIG_MBEDTLS_SHA512_C` and, on ESP-IDF 5.5, `CONFIG_MBEDTLS_POLY1305_C` and `CONFIG_MBEDTLS_HKDF_C`. ESP-IDF's port already sets `MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS`, so a frame costs no allocation. The app sizes mbedTLS's static PSA key slots itself through `MBEDTLS_USER_CONFIG_FILE`: at least one per node static key, two per Noise link and two per handshake that may run at once, plus the image's other PSA users, each 32 B for Noise (the option's help has the header; `examples/concepts/noise_link` uses it). Header-only, so off compiles none of it. A link holds one block from its `memory.state` at rest and draws a handshake slot per handshake, returned when the session is promoted; `examples/delivery_bench` reports both per pattern and role on the chip ([the example page](../../../docs/examples/esp-idf-noise-link.md)). [A trimmed mbedTLS](#a-trimmed-mbedtls-for-a-noise-link) saves about 59 KB of flash. A NARROW image that needs PSA for nothing else is better served by libsodium. |
 | `CONFIG_LIBTRACER_CREATION_HOOKS` | bool | n | Binds `kCreationHooks = true`: a parent vertex can carry a creation hook (`graph_t::set_creation_hook`, RFC-0030 §7.2) that decides whether a data write to a missing child creates it (#2000). Off (the lean default, RFC-0030 §18 Q5), no vertex has a hook slot, `set_creation_hook` answers `SCHEMA_NOT_FOUND`, and such a write is refused with `not_found`. |
 | `CONFIG_LIBTRACER_SESSION_ADMISSION` | bool | n | Binds `kSessionAdmission = true`: the graph carries `graph_hooks_t::session_admission`, a hook offered every remote subscription before its edge is added, keyed by the session it arrived on, which may refuse it with `BACKPRESSURE`, and told again when that session departs (#1841). Off (the lean default), the graph has no slot for it and the subscribe and departure paths pay nothing. |
 | `CONFIG_LIBTRACER_READ_BUDGET` | int (0–254) | 0 | Binds `kReadBudget` (#2774): with a budget N, a READ this node terminates is answered `BACKPRESSURE` when it is beyond the session's N-th in the current run and at least two sessions have READ in that run; a session alone in a run, and every WRITE, subscribe, AWAIT, REPLY or forwarded frame, is never refused. The application closes a run with `fwd_router_t::close_read_run` on its own clock; the library reads none. 0 (the default) compiles the budget away: 0 bytes, no branch. |
@@ -338,7 +355,7 @@ Two rows used to sit above it. The CAN egress window table went in #1110, which 
 
 **Unsafe by default — but "by default" is the operative word, not "unavailable".** The distinction the previous wording erased:
 
-- **ACL enforcement ships and this component compiles it in.** `cpp/core/include/libtracer/core/security_acl.hpp` is real: `graph_t::acl_allows` gates the two rights, READ and WRITE (RFC-0036; `cpp/core/src/graph.cpp:graph_t::acl_judge` behind the inline presence test of `graph_t::acl_allows`, called at `cpp/core/src/graph.cpp:return acl_allows(v.get(), caller, right);`, `cpp/core/src/graph.cpp:else if (!acl_allows(parent, caller, acl_right_t::WRITE))`, `cpp/core/src/graph.cpp:graph_t::read(vertex_handle_t vh, std::string_view caller,` and the write paths), and the component builds against the MCU profile `allow_only_policy_t` — core's default binding (`cpp/core/include/libtracer/core/config.hpp:default_config_t::acl_policy_t`), which the component's override fragment inherits rather than restating — first-match-per-bit ALLOW, DENY rejected at parse time, no full-ACL Kconfig yet. See [docs/modules/security-acl.md](../../../docs/modules/security-acl.md).
+- **ACL enforcement ships and this component compiles it in.** `cpp/core/include/libtracer/core/security_acl.hpp` is real: `graph_t::acl_allows` gates the two rights, READ and WRITE (RFC-0036; `cpp/core/src/graph.cpp:graph_t::acl_judge` behind the inline presence test of `graph_t::acl_allows`, called at `cpp/core/src/graph.cpp:return vx != nullptr && acl_allows(vx, caller, right);`, `cpp/core/src/graph.cpp:else if (!acl_allows(parent, caller, acl_right_t::WRITE))`, `cpp/core/src/graph.cpp:graph_t::read(vertex_handle_t vh, std::string_view caller,` and the write paths), and the component builds against the MCU profile `allow_only_policy_t` — core's default binding (`cpp/core/include/libtracer/core/config.hpp:default_config_t::acl_policy_t`), which the component's override fragment inherits rather than restating — first-match-per-bit ALLOW, DENY rejected at parse time, no full-ACL Kconfig yet. See [docs/modules/security-acl.md](../../../docs/modules/security-acl.md).
 - **It is OFF until you turn it on.** `acl_allows` returns `true` immediately when no `subject_lookup` hook is installed (`cpp/core/include/libtracer/core/graph.hpp:if (!subject_lookup_.installed()) return true;`), returns `true` for the EMPTY caller context (a local API call — settled *before* the resolver is consulted, #905), and returns `true` when no ancestor up the chain bears an ACE — *open by default*, by design. A node is enforced only once the host installs `graph_hooks_t::subject_lookup` **and** writes `:acl` ACEs. What it does **not** do any more is treat an unresolvable caller as trusted: the resolver's `std::expected` error arm is a **deny**, so a resolver that cannot name a peer refuses it at every gate rather than trusting it as the owner. Nor may your resolver return `EVERYONE@`: that spelling is the wildcard subject and is reserved against the resolver's output (#908), so a resolver that hands it back names no principal and the caller is refused — a pass-through of caller-supplied identity cannot mint a peer that impersonates the wildcard.
 - **Link security does not exist here.** No TLS/DTLS/PSK module is compiled into this component: the udp/tcp/ws listeners the full-node profile opens are **plaintext and unauthenticated**, and QUIC (the one transport with TLS 1.3, ADR-0043) is a separate `libtracer_quic` target that this component does not build. Do not expose the listeners beyond a trusted LAN.
 

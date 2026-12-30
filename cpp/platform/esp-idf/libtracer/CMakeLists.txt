@@ -254,8 +254,9 @@ if(CONFIG_LIBTRACER_READ_BUDGET)
 else()
     set(LIBTRACER_READ_BUDGET 0)
 endif()
-# The park table's stripe count (#2454), the same two-pass fallback (core's default, 8).
-if(CONFIG_LIBTRACER_PARK_STRIPES)
+# The park table's stripe count (#2454), core's default (8) where the Kconfig pass has not run.
+# `DEFINED`, not truth: 0 is a valid count under LIBTRACER_INLINE_SYNC (#2596).
+if(DEFINED CONFIG_LIBTRACER_PARK_STRIPES)
     set(LIBTRACER_PARK_STRIPES ${CONFIG_LIBTRACER_PARK_STRIPES})
 else()
     set(LIBTRACER_PARK_STRIPES 8)
@@ -313,6 +314,13 @@ else()
 endif()
 math(EXPR LIBTRACER_THREAD_STACK_ARENA_BYTES
      "${LIBTRACER_THREAD_STACKS} * (${LIBTRACER_THREAD_STACK_BYTES} + 640)")
+# The link I/O pool (#3093): bytes carved off the front of the arena above, behind
+# tr::mem::io_source(). Off by default; the early pass binds the Kconfig default, 0.
+if(DEFINED CONFIG_LIBTRACER_LINK_IO_BYTES)
+    set(LIBTRACER_LINK_IO_BYTES ${CONFIG_LIBTRACER_LINK_IO_BYTES})
+else()
+    set(LIBTRACER_LINK_IO_BYTES 0)
+endif()
 # The build-wide copy-or-share hint (#2226). The early pass falls back to the Kconfig default,
 # DEFAULT (follow the block source), like the link modules below.
 if(CONFIG_LIBTRACER_DEFAULT_SHARE_HINT_COPY)
@@ -391,8 +399,12 @@ endif()
 # primitives hold their semaphore inline; check_no_heap.py refuses the pthread entry points by
 # name. The `linux` host target keeps core's std_sync_t, as it keeps the host guard. The header
 # includes only FreeRTOS and the standard library, so including it from the fragment is not a
-# cycle.
-if(IDF_TARGET STREQUAL "linux")
+# cycle. A single-executor build (CONFIG_LIBTRACER_INLINE_SYNC, #2596) binds the inline block's
+# tr::inline_sync_t on any target: no-op locks, which include only the standard library too.
+if(CONFIG_LIBTRACER_INLINE_SYNC)
+    set(LIBTRACER_SYNC_INCLUDE "#include \"libtracer/platform/inline_sync.hpp\"\n")
+    set(LIBTRACER_SYNC_BINDING "    using sync_t = ::tr::inline_sync_t;\n")
+elseif(IDF_TARGET STREQUAL "linux")
     set(LIBTRACER_SYNC_INCLUDE "")
     set(LIBTRACER_SYNC_BINDING "")
 else()
@@ -527,6 +539,7 @@ struct esp_config_t : default_config_t {
     static constexpr bool kCxxExceptions = ${LIBTRACER_CXX_EXCEPTIONS};
     static constexpr std::size_t kParkEntries = ${LIBTRACER_PARK_ENTRIES};
     static constexpr std::size_t kThreadStackArenaBytes = ${LIBTRACER_THREAD_STACK_ARENA_BYTES};
+    static constexpr std::size_t kLinkIoBytes = ${LIBTRACER_LINK_IO_BYTES};
     static constexpr share_hint_t kDefaultShareHint = share_hint_t::${LIBTRACER_DEFAULT_SHARE_HINT};
 ${LIBTRACER_SLOT_BINDING}${LIBTRACER_SYNC_BINDING}${LIBTRACER_FRAME_OBSERVER_BINDING}};
 
@@ -546,6 +559,20 @@ if(NOT LIBTRACER_CONFIG_OVERRIDE_PREV STREQUAL LIBTRACER_CONFIG_OVERRIDE_TEXT)
     file(WRITE "${LIBTRACER_CONFIG_OVERRIDE_PATH}" "${LIBTRACER_CONFIG_OVERRIDE_TEXT}")
 endif()
 
+# Ed25519 verify on the psa backend: the psa-crypto block's vendored Monocypher 4.0.2, since
+# mbedTLS has none (maintainer decision 2026-12-25, #1995). Kept for #1995's verify; nothing in
+# the Noise link calls it. The linker keeps only what an app calls.
+if(CONFIG_LIBTRACER_NOISE_CRYPTO_PSA)
+    list(APPEND LIBTRACER_SRCS
+        "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/vendor/monocypher/monocypher.c"
+        "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/vendor/monocypher/monocypher-ed25519.c")
+    # Vendored and unmodified: its warnings are upstream's, not an error of this build.
+    set_source_files_properties(
+        "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/vendor/monocypher/monocypher.c"
+        "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/vendor/monocypher/monocypher-ed25519.c"
+        PROPERTIES COMPILE_OPTIONS "-Wno-error")
+endif()
+
 idf_component_register(
     SRCS ${LIBTRACER_SRCS}
     INCLUDE_DIRS
@@ -560,6 +587,8 @@ idf_component_register(
         "${LIBTRACER_ROOT}/links/ws/include"
         "${LIBTRACER_ROOT}/links/can/include"
         "${LIBTRACER_ROOT}/links/noise/include"
+        # The CWT verifier policy module (#1995), header-only, over the Noise crypto backend.
+        "${LIBTRACER_ROOT}/policies/cwt/include"
         # The seams core and the links include (#3253), as the esp-idf platform composes them
         # (#3256): on a chip the FreeRTOS block's sync and thread_id, the posix-sockets block's
         # socket and wait, which lwIP answers, and the platform's own critical guard and pool
@@ -592,6 +621,8 @@ if(CONFIG_LIBTRACER_NOISE_CRYPTO_PSA)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC LIBTRACER_NOISE_CRYPTO_PSA=1)
     # The psa-crypto block answers the crypto seam, libtracer/platform/crypto.hpp (#3253).
     target_include_directories(${COMPONENT_LIB} PUBLIC "${LIBTRACER_PLATFORM_CRYPTO_DIR_psa}")
+    target_include_directories(${COMPONENT_LIB} SYSTEM PUBLIC
+        "${LIBTRACER_ROOT}/platform/blocks/psa-crypto/vendor/monocypher")
     idf_component_optional_requires(PUBLIC mbedtls)
 endif()
 

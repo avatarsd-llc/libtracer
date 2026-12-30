@@ -70,8 +70,9 @@ menu "libtracer"
             many bytes as one message, judged off the frame header before any
             receive buffer is drawn. Past it the frame is counted in
             rx_dropped_oversize and the session closes. The library's own largest
-            message before admission is the first Noise NNpsk0 handshake message
-            (58 bytes); 4096 leaves wide margin for an application credential.
+            message before admission is the first Noise IKpsk2 handshake message
+            (122 bytes plus a credential of at most 512, RFC-0038); 4096 leaves wide
+            margin for an application credential.
             Binds tr::graph::config_t::kWsPendingMaxMessage.
 
     config LIBTRACER_WS_SERVER_AUTH_WINDOW_MS
@@ -135,32 +136,43 @@ menu "libtracer"
         select MBEDTLS_POLY1305_C
         select MBEDTLS_CHACHAPOLY_C
         select MBEDTLS_HKDF_C
+        select MBEDTLS_SHA512_C
         help
-            Make the Noise link's crypto (RFC-0033, security_noise.hpp) usable in this
+            Make the Noise link's crypto (RFC-0038, security_noise.hpp) usable in this
             image, over ESP-IDF's own mbedTLS through the PSA API: this component then
             requires mbedtls and defines LIBTRACER_NOISE_CRYPTO_PSA, which aliases
             tr::net::noise::default_crypto_t to psa_crypto_t. It selects
             MBEDTLS_CHACHA20_C and MBEDTLS_CHACHAPOLY_C, which ESP-IDF leaves off by
-            default. On ESP-IDF 5.5 it also selects MBEDTLS_POLY1305_C, which
-            ChaCha20-Poly1305 depends on there, and MBEDTLS_HKDF_C, which Noise's key
-            derivation needs and 5.5 leaves off; 6.0 has neither option. ESP-IDF's port
+            default. It selects MBEDTLS_SHA512_C, which the node key's X25519 form
+            needs (RFC-0038 6.2; on by default). On ESP-IDF 5.5 it also selects
+            MBEDTLS_POLY1305_C, which ChaCha20-Poly1305 depends on there, and
+            MBEDTLS_HKDF_C, which Noise's key derivation needs and 5.5 leaves off; 6.0
+            has neither option. ESP-IDF's port
             already sets MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS, so a frame costs no
             allocation. Every chip build already has mbedtls; an app built for the linux
             target adds REQUIRES mbedtls to its own component.
 
             The app must also give mbedTLS static key slots, or the psa-crypto backend
-            refuses to build: without them every key import allocates, and a first
-            message imports its handshake key before its PSK tag is checked (RFC-0033
-            5.8). The slot table is shared by every PSA user in the image, so the app
-            sizes it, not this component:
-              - MBEDTLS_PSA_KEY_SLOT_COUNT: at least 6 per Noise link (two sessions of
-                two keys during a rekey, the handshake cipher and the ephemeral key),
-                plus the peak of the image's other PSA users (TLS, the supplicant).
+            refuses to build: without them every key import allocates, on every frame's
+            session keys and every handshake. The slot table is shared by every PSA
+            user in the image, so the app sizes it, not this component:
+              - MBEDTLS_PSA_KEY_SLOT_COUNT: at least 1 per node static key, 2 per
+                Noise link (its session's two keys), and 2 per handshake that may run
+                at once (its ephemeral key and its cipher during one message, then
+                the new session's two keys until promotion; the ephemeral key is
+                released after the last message), plus the peak of the image's other
+                PSA users (TLS, the supplicant). A rekey is a handshake here. A
+                handshake that finds no free slot, on either side, is refused and
+                counted (noise_handshake_failed); a link whose rekey is refused
+                keeps its current session, and the links already up keep working.
+                A finished handshake's session becomes current by exchanging keys,
+                with no new import, so promotion never needs a free slot.
               - MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE: at least the largest key any
                 of them imports. Noise's keys are all 32 B.
             Left unsized, mbedTLS sizes 32 slots for the largest key type enabled, which
             at ESP-IDF's defaults (an RSA-4096 key pair) is 76,616 B of .bss on an
-            ESP32-C6. Two Noise links need 12 slots of 32 B: 820 B of .bss on an
+            ESP32-C6. Two Noise links and one node key, both links' handshakes allowed
+            at once, need 1 + 4 + 4 = 9 slots of 32 B: about 612 B of .bss on an
             ESP32-C6 with ESP-IDF 6.0's mbedTLS 4, about 68 B a slot. Rough figures for
             a mixed image at 16 slots: about 2 KB with TLS that verifies only ECDSA
             P-256 or X25519 peers, about 5 KB with RSA-2048 server certificates, about
@@ -174,11 +186,12 @@ menu "libtracer"
             APPEND) in the project CMakeLists.txt. With IDF v6.0's mbedTLS 4 the two
             sizes must skip mbedTLS's own config-check unit, which refuses PSA values
             from that file (checked by an esp32c6 build, not yet run on silicon).
-            The 12 below is two Noise links and no other PSA user:
+            The 9 below is one node key, two Noise links, their two handshakes at
+            once, and no other PSA user:
                 #define MBEDTLS_PSA_STATIC_KEY_SLOTS
                 #undef MBEDTLS_PSA_KEY_STORE_DYNAMIC
                 #if !defined(MBEDTLS_CONFIG_CHECK_WASSET_MBEDTLS_PSA_KEY_SLOT_COUNT)
-                #define MBEDTLS_PSA_KEY_SLOT_COUNT 12
+                #define MBEDTLS_PSA_KEY_SLOT_COUNT 9
                 #define MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE 32
                 #endif
 
@@ -478,6 +491,37 @@ menu "libtracer"
 
             Binds tr::graph::config_t::kThreadStackArenaBytes.
 
+    config LIBTRACER_LINK_IO_BYTES
+        int "Link I/O pool: bytes carved off the arena (0 = off)"
+        depends on !LIBTRACER_DEFAULT_ROOT_HEAP
+        range 0 65536
+        default 0
+        help
+            Bytes at the front of the LIBTRACER_ARENA_BYTES arena set aside
+            as the link I/O pool behind tr::mem::io_source() (libtracer
+            #3093). io_source() is the default of every link's
+            link_memory_t::io and egress store: what a link draws while an
+            outbound frame is in flight (a waiting frame's head block, a
+            gather table's overflow, a WebSocket client's masked copy, a
+            Noise sealed copy). A multiple of 64.
+
+            OFF by default: at 0, io_source() is the arena's net sub-pool,
+            as before. Enabling it adds no .bss: the arena keeps its size
+            and the default root gets the rest.
+
+            What enabling it means today. The pool's classes are powers of
+            two from 64 B up to the largest that fits; a frame needs one
+            block, so the largest class (or what is still uncarved of the
+            region) is the per-frame ceiling, and a draw beyond it is
+            refused: that frame is dropped, counted in the link's dropped_tx
+            and in io_source().stats().refused. A block stays in the class
+            it was first carved for and never merges with others, so once
+            the region is carved a draw of another class is refused even
+            with every block free. A WebSocket client copies each whole
+            frame into one block to mask it, so its large sends drop.
+
+            Binds tr::graph::config_t::kLinkIoBytes.
+
     config LIBTRACER_VERTEX_LOCK_STRIPES
         int "Vertex lock-stripe count"
         range 1 256
@@ -509,9 +553,33 @@ menu "libtracer"
             libstdc++ makes std::mutex's constructor constexpr only where its
             gthreads port supports static init, which ESP-IDF's does not.)
 
+    config LIBTRACER_INLINE_SYNC
+        bool "Single executor: no-op locks (tr::inline_sync_t)"
+        default n
+        help
+            Bind tr::inline_sync_t as the blocking primitives (libtracer
+            #2596) instead of tr::static_sync_t. Every mutex, shared
+            mutex and condition variable libtracer holds becomes an empty
+            type whose operations compile away. A drain or contention wait
+            whose predicate is false stops the program (assert, then abort),
+            and graph_t::await answers TIMEOUT at once instead of waiting.
+
+            Only for a build where ONE task runs all libtracer work: that
+            task drives the wait module and delivery runs inline. Any second
+            task or ISR that calls into libtracer is a data race under this
+            policy. Socket links already run no thread of their own on a chip
+            (#2148); a TWAI link's receive task is a second context, so do not
+            enable this with a TWAI link.
+
+            Saves each stripe's FreeRTOS mutex (vertex lock stripes and the
+            park table), and lets LIBTRACER_PARK_STRIPES be 0. Binds
+            tr::graph::config_t::sync_t.
+
     config LIBTRACER_PARK_STRIPES
         int "Park-table stripe count"
+        range 0 64 if LIBTRACER_INLINE_SYNC
         range 1 64
+        default 0 if LIBTRACER_INLINE_SYNC
         default 4 if FREERTOS_UNICORE
         default 8
         help
@@ -523,7 +591,9 @@ menu "libtracer"
             stripes cost 400 B and 8 cost 800 B. Nothing comes from the heap.
             Two words that share a stripe cost a spurious wake and a re-check,
             never a lost wake, and only contended or teardown paths park, so
-            a small count is safe. Delivered as
+            a small count is safe. 0 (only with LIBTRACER_INLINE_SYNC, its
+            default there) compiles no table: on one executor nothing else
+            can move a parked word. Delivered as
             tr::graph::default_config_t::kParkStripes in the generated
             config fragment.
 

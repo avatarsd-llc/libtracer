@@ -141,6 +141,11 @@ class config_reader_t {
         return value_as<std::uint32_t>(key);
     }
 
+    /** @brief The u64 value of @p key (an 8-byte `VALUE` child), if present. */
+    [[nodiscard]] std::optional<std::uint64_t> u64(std::string_view key) const noexcept {
+        return value_as<std::uint64_t>(key);
+    }
+
     /** @brief The boolean value of @p key: a 1-byte `VALUE` child read as
      *         u8, nonzero = true. */
     [[nodiscard]] std::optional<bool> flag(std::string_view key) const noexcept {

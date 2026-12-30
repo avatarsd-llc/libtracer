@@ -326,7 +326,7 @@ class socketcan_link_t final : public can_link_t {
     [[nodiscard]] bool ok() const noexcept { return fd_ >= 0; }
 
    private:
-    /** @brief The receive thread's loop: @ref read_one until the destructor stops it. */
+    /** @brief The receive thread's loop: `read_one` until the destructor stops it. */
     void run();
     /** @brief The static_thread_t trampoline: `run()` on the @ref socketcan_link_t @p self. */
     static void thread_entry(void* self);
@@ -969,9 +969,15 @@ class can_transport_t final : public transport_t, public bus_link_t {
  *                 value — so the seam is reachable from production registration and
  *                 not only from a unit test. `nullptr` = the process net sub-pool (the static arena
  * on an MCU build, not the heap). Must outlive every transport built here.
+ * @param wait The node's wait module, handed to every link built here (@ref socketcan_link_t):
+ *                 the application's thread reads the bus. `nullptr` = each link reads on a
+ *                 thread of its own; on a build without link threads (`%tr::net::kLinkThreads`)
+ *                 the connection is refused `TRANSPORT_DOWN` instead. Must outlive every
+ *                 transport built here.
  * @return The factory functor for @ref transport_vertex_t::register_transport_type.
  */
 [[nodiscard]] transport_factory_t can_transport_factory(mem::block_source_t* reasm_src = nullptr,
-                                                        mem::mem_backend_t* rx_backend = nullptr);
+                                                        mem::mem_backend_t* rx_backend = nullptr,
+                                                        wait_module_t* wait = nullptr);
 
 }  // namespace tr::net

@@ -11,3 +11,6 @@ CONFIG_LIBTRACER_WS_CLIENT=n
 # options belong to the lwip component, so the app sets them; they are ignored on `linux`.
 CONFIG_LWIP_TCPIP_CORE_LOCKING=y
 CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
+# A burst of 8 datagrams overflowed ESP-IDF's default 6-slot UDP receive mailbox, and lwIP
+# drops a datagram that arrives while it is full. 16 holds a whole burst.
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=16

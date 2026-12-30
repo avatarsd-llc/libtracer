@@ -152,7 +152,7 @@ before assuming it still holds.
   file, `<package>/changelog.d/<issue>.<kind>.md`, holding the bullet text, and never
   an edit to `CHANGELOG.md` itself ([CONTRIBUTING](../../.github/CONTRIBUTING.md) item
   6). Its absence is a finding. `cpp/core/`, and each binding, keep their own. The
-  `changelog-fragment` job enforces it for public headers; a binding's API surface
+  changelog-fragment gate in `lint` enforces it for public headers; a binding's API surface
   is checked here.
 - **A change that contradicts an ADR must say so and argue it**, not slip past.
   If your own finding contradicts an ADR or a load-bearing reference doc,
@@ -207,7 +207,7 @@ available on this axis — more serious than anything in 2f or 2g.
    a PATH TLV at build time (`.rodata`) or node init, then reused. The hot-path
    API takes a **handle**, not a string — no `snprintf`, no parser walk, no
    allocation per write. **This is what makes a 16 KB Cortex-M0 a first-class
-   node and lets a publisher write from an ISR.** A string-taking overload on a
+   node.** (No call is interrupt-safe; a handler hands off to a task.) A string-taking overload on a
    hot path, or a parse inside `write`, is a hard finding.
 
 Also worth a direct check when the diff touches it, from the reference
@@ -246,6 +246,16 @@ name inside `tr::mem`.
   `cpp/core/STYLE.md`: ADR-0039's `bench_forward_heap == 0` steady-state hop and
   ADR-0067's rv32 text figure, both measured per PR — cite them rather than
   inventing a benchmark.
+- **An instruction pin or a re-bank is a claim the reviewer judges.** The perf gate decides
+  on instructions per operation, so `cpp/bench/instr_pins.json` and
+  `cpp/bench/instr_null.json` are the two files that move its thresholds.
+  - A **re-pin** accepts an intended cost: the PR body states why the row costs more, and the
+    reviewer judges that reason, not just its presence. Lint
+    (`tools/check_instr_pins.py`) only checks that a raised pin comes with a change to
+    measured code and carries a reason. A pin plus a trivial change to measured code, made
+    only to satisfy that check, is a review finding.
+  - A **re-bank** of `instr_null.json` names the gate run whose samples `bank-null` banked,
+    and the reviewer checks that run; the file is that command's output, unedited.
 - **The ≤16 KiB Cortex-M0 sentinel (ADR-0047 §5) is the gate that keeps
   aggressive templating honest.** A diff that adds a template above the ownership
   seam, or an abstraction with per-instantiation cost, owes the sentinel's number.
@@ -394,13 +404,14 @@ yourself**; CI already did.
 | What | Command | Needs hardware? |
 |---|---|---|
 | Build and test the core, as `build-test` does | `cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build cpp/core/build -j && ctest --test-dir cpp/core/build --output-on-failure` | no |
+| The lwIP blocks on lwIP's Unix port, as `build-test-lwip-unix` does | `cmake -S cpp/core -B cpp/core/build-lwip-unix -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLIBTRACER_LINUX_LWIP=ON -DCMAKE_CXX_FLAGS=-I$PWD/cpp/core/tests/presets/lwip-unix && cmake --build cpp/core/build-lwip-unix -j --target libtracer_seam_contract_tests libtracer_lwip_sockets_tests libtracer_lwip_unix_tests libtracer_lwip_raw_tests wait_module_test http_responder_test && ctest --test-dir cpp/core/build-lwip-unix --output-on-failure -R` with the suite list the job names; the configure fetches lwIP at the commit ESP-IDF v6.0.3 pins | no |
 | Conformance suite | `cmake --build cpp/core/build --target conformance_runner -j && python3 conformance/run-all.py` | no |
 | Differential fuzz against the corpus | `python3 conformance/diff_fuzz.py -n 2000` | no |
 | Rust bindings | `cargo test` in `rust/` | no |
 | Formatting | `clang-format-18 --dry-run --Werror` over the paths `core-ci.yml`'s format step lists — **version 18** (CI runs 18.1.3); another major version reformats untouched files | no |
 | Public-header docs gate | Doxygen with `cpp/core/Doxyfile` (`WARN_AS_ERROR=YES`) | no |
-| Doc citations (`doc-citations`) | `python3 tools/check_doc_citations.py` — fails on a symbol citation that is gone or ambiguous, and on any line-number citation in a living doc | no |
-| Changelog fragment (`changelog-fragment`) | `python3 tools/check_changelog_fragment.py` — fails when a public header changed (`cpp/core/include/**`, `cpp/links/*/include/**`, `cpp/platform/**/include/**`, the esp-idf platform's into the ESP component's) with no `changelog.d/<issue>.<kind>.md` in that package; `python3 tools/changelog_assemble.py --check` prints the assembled sections and refuses a misnamed fragment | no |
+| Doc citations (`lint`) | `python3 tools/check_doc_citations.py` — fails on a symbol citation that is gone or ambiguous, and on any line-number citation in a living doc | no |
+| Changelog fragment (`lint`) | `python3 tools/check_changelog_fragment.py` — fails when a public header changed (`cpp/core/include/**`, `cpp/links/*/include/**`, `cpp/platform/**/include/**`, the esp-idf platform's into the ESP component's) with no `changelog.d/<issue>.<kind>.md` in that package; `python3 tools/changelog_assemble.py --check` prints the assembled sections and refuses a misnamed fragment | no |
 | Symbol-size ratchet (`symbol-ratchet`) | `cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release && cmake --build cpp/bench/build --target bench_libtracer bench_chain_delivery -j && python3 cpp/bench/symbol_ratchet.py --build cpp/bench/build --pins cpp/bench/symbol_ratchet.json` — toolchain-bound, so a local number is not CI's | no |
 | Perf gate (`perf`, path-filtered to `cpp/core/`, `cpp/bench/`, `docs/methodology.md`) | `gate-pr` in `.github/workflows/perf.yml`: a same-runner interleaved A/B against `main` via `cpp/bench/perf_gate.py`; a contributor does not reproduce it locally | no |
 | QSBR model check (`genmc`, path-filtered to the reclaim headers, not required) | `GENMC=<path to genmc> tools/genmc_qsbr.sh` — GenMC v0.19.0, built as `.github/workflows/genmc.yml` does; a VIOLATION prints the trace | no |
@@ -430,25 +441,29 @@ and breaks a matrix cell is still broken; name the cell.
 These are maintainer rulings about the CI itself. A diff to `.github/workflows/`
 that breaks one of them is a finding; cite the rule.
 
-- **Self-hosted local runners only.** CI runs on the project's self-hosted
-  `ci-local` runners, never on GitHub-hosted ones; no GitHub-hosted build, test
-  or lint job remains (the arm64 leg was dropped). The hosted jobs left are not
-  CI: release and npm publishing and the docs deploy (they hold secrets), the
-  `reviewable` trigger, and perf's push-only ratchet/history and perf-local's
-  `density` check (kept off the bench host on purpose). Jobs that cannot run in a container (the
-  `setarch -R` sanitizer, TSan, QSBR and QUIC legs, `can-vcan-e2e`,
-  `mesh-testbed`) run on the ci-local host itself as the runner user. A new job
-  never runs hosted. `CI_SELF_HOSTED=false` is the operator's
-  switch for an outage, not a route a workflow is designed around.
+- **GitHub-hosted by default; perf gates on studio-bench** (maintainer decision
+  2026-12-29: the public repository's hosted minutes are free). With the repository
+  variable `CI_SELF_HOSTED=false`, every job on the trusted-run routing expression runs
+  on `ubuntu-24.04`, the CI image's container jobs and the host jobs (the `setarch -R`
+  sanitizer, TSan, QSBR and QUIC legs, `can-vcan-e2e`, `mesh-testbed`) alike, and a new
+  job is written so that it runs there. Unset, the same expression routes trusted runs
+  to the self-hosted `ci-local` runners, so both routes stay working. Pinned to
+  self-hosted, each with a comment saying why: the perf verdict jobs and series on
+  studio-bench (`bench-local`; a hosted perf leg beside them is recorded, never gated)
+  and the HIL device job. Hosted jobs that are not CI stay as they were: release and npm
+  publishing and the docs deploy (they hold secrets) and the `reviewable` trigger.
 - **Fork PRs never run CI.** Every job skips for a pull request from a fork.
   To test one, a maintainer reviews it, pushes its head to `ci/fork-<N>` and opens
   a pull request from that branch, where it runs as trusted code. A fork PR is never
   merged on its own checks.
-- **No `sudo` in any workflow.** Container jobs are root inside their container. A
-  host job that has to reclaim root-owned files does it through a throwaway
-  container, which reads its own `/proc/self/uid_map` to pick the owner: the
-  runner user's uid under a rootful daemon, its own root (which is the runner
-  user) under a rootless one (#2765). The fleet may mix both modes.
+- **`sudo` only on a GitHub-hosted VM, never on a self-hosted runner.** A hosted VM is
+  the job's own and is discarded, so a step guarded by
+  `runner.environment == 'github-hosted'` may use its sudo (load `vcan`, lower
+  `perf_event_paranoid`, apt-install ccache). On a self-hosted runner, container jobs
+  are root inside their container, and a host job that has to reclaim root-owned files
+  does it through a throwaway container, which reads its own `/proc/self/uid_map` to
+  pick the owner: the runner user's uid under a rootful daemon, its own root (which is
+  the runner user) under a rootless one (#2765). The fleet may mix both modes.
 - **Container jobs run in `runners-ci.slice`** (`--cgroup-parent`), so the slice's
   CPU and memory limits bound them. Under a rootless daemon that slice lives in the
   runner user's systemd manager; the `BUILD_JOBS` count reads both trees through the
@@ -459,7 +474,7 @@ that breaks one of them is a finding; cite the rule.
   are running in that slice, this one included, otherwise 2 (more than three happens
   only when other projects' containers share the slice).
 - **`cancel-in-progress` per PR ref.** A new push to a pull request cancels that
-  PR's older run. The smoke-set workflows (core-ci, no-binaries, doc-citations)
+  PR's older run. The smoke-set workflows (core-ci, lint)
   also share one cancelling group for all `main` pushes, so a newer merge supersedes
   an older smoke run. Nightly, tag and release runs are never cancelled, and the
   publishing jobs (the docs deploy, the CI image publish, the perf ratchet and
@@ -490,9 +505,10 @@ that breaks one of them is a finding; cite the rule.
 - **A PR push runs a quick set; the full matrix runs on batches.** A push to a
   pull request, like a push to `main`, runs only the quick set: core-ci's
   `build-test` default leg (the other legs are the `build-test-variants` job),
-  `ci-paths` and `format`, plus the lint and docs checks whose paths the diff
-  touches (`no-binaries`, `doc-citations`, docs, mermaid-lint, complexity,
-  version-consistency, capability-matrix, internet-draft, changelog-fragment). A pull request push
+  `build-test-lwip-unix` (the lwIP blocks on lwIP's Unix port), `ci-paths` and `format`,
+  plus `lint` (every no-build lint gate in one job on a GitHub-hosted runner, the
+  required check `check`, on every push) and the docs and internet-draft checks whose
+  paths the diff touches. A pull request push
   also runs `symbol-ratchet` (#2601), which builds only when the diff touches
   `cpp/core/` or `cpp/bench/` outside Markdown. Each of these runs the same script in the
   same mode as the landing: the docs build (Doxygen, then `sphinx-build -n -W
@@ -517,6 +533,11 @@ that breaks one of them is a finding; cite the rule.
   the diff misses runs nothing. A push, or any other label, still skips them, so
   a later push needs the label removed and added again for another run. The PR
   is queued only when those legs are green.
+- **Noise, crypto or key changes: the PSA leg must be green on the exact head.**
+  core-ci runs the build-test-noise psa leg on a PR whose diff touches its
+  `NOISE_PATHS` (the Noise link, the crypto backend blocks, the key headers, the
+  noise vectors, the verifier policies). Approve only once that leg passed on the
+  head under review.
 - **ctest runs 4 tests at a time on pushes and landings, serially nightly and on
   tags** (#2448). core-ci sets `CTEST_PARALLEL_LEVEL`; the sleep- and poll-based
   suites are `RUN_SERIAL` in `cpp/core/tests/CMakeLists.txt`, so they still run alone. A
@@ -525,8 +546,8 @@ that breaks one of them is a finding; cite the rule.
   `cpp/core/CMakeLists.txt`, so a hung test fails by name instead of stalling the run.
 - **Docs-only PRs skip the C++ workflows.** A PR of `docs/` and Markdown alone
   skips core-ci and the other C++ workflows. Required checks still report: a
-  skipped job, or a verdict job over skipped jobs, reads as success. doc-citations,
-  docs and mermaid-lint still run.
+  skipped job, or a verdict job over skipped jobs, reads as success. lint and docs
+  still run.
 - **A landing runs combined legs; the nightly adds every single setting.** On a
   `batch/*` landing, core-ci's non-default build-test settings run as two legs,
   WIDE (`acl_full=ON` with `hazard_slot_t`) and NARROW (`root=heap` with
@@ -536,13 +557,28 @@ that breaks one of them is a finding; cite the rule.
   manual dispatch run all of that plus each setting alone (the four single-setting
   legs, the plain hazard sanitizer legs, bus-closed, self-heal-closed, and esp32 and
   esp32c3). The `build-test` verdict requires a nightly-only job to be skipped on a
-  landing, so a landing that ran one, or a nightly that skipped one, is red.
+  landing, so a landing that ran one, or a nightly that skipped one, is red. A
+  core-ci dispatch picks its shape with `tier`: `nightly` (the default), `landing`
+  (what a `batch/*` PR runs) or `quick` (what a PR push runs).
+- **Sanitizer legs run as shards.** Every ASan+UBSan leg, TSan leg and the
+  membarrier TSan leg runs as 2 shards (`tools/ctest_shard.py`): each builds only
+  the targets its own tests run and runs `ctest -R` over its own test names. The
+  shards partition the suite: a test the planner cannot tie to an executable runs in
+  the last, catch-all shard, and a plan that loses or doubles a test, or disagrees
+  with `ctest -N`, fails the job. Across shards, `shard-partition` checks every
+  leg's uploaded plans (one suite and assignment digest, disjoint lists covering
+  the suite, each pass ran its planned count) and the `build-test` verdict needs
+  it. No test goes unrun. Two shards of a leg run at once at the leg's usual
+  `BUILD_JOBS`. Name the failing shard with its leg.
+  Examples that no test runs are compiled only by the build-test legs.
 - **Benches run only in quiet windows,** judged best-of-rounds, with an A/A row
   beside every A/B so the noise floor is on the page.
 
 **Before you push**, run what your diff can break:
 
-1. `clang-format-18 -i` on every C/C++ file you touched.
+1. `clang-format-18 -i` on every C/C++ file you touched, then `tools/precheck.sh`:
+   every lint gate CI runs that needs no build, against your diff, in about 20 s.
+   Run it again after a rebase: a gate that landed on main meanwhile fails there first.
 2. `python3 tools/check_doc_citations.py`; if a symbol you renamed or removed is cited, re-point the citation at what the sentence now describes.
 3. Build and `ctest` the core if you touched `cpp/core/`.
 4. The conformance suite if you touched the wire codec or `conformance/`.

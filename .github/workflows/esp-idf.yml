@@ -70,6 +70,8 @@ on:
       - "tools/tests/test_esp_stack_gate.py"
       - "tools/check_no_heap.py"
       - "cpp/core/tests/footprint/**"
+      - "cpp/core/examples/first.cpp" # the ladder app compiles these (#3419)
+      - "cpp/core/examples/ladder_*.cpp"
       - ".github/workflows/esp-idf.yml"
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
   # A plain dispatch runs the nightly set. Two dispatch paths run ONE job instead and skip
@@ -101,9 +103,17 @@ on:
         type: string
         default: 'esp32c6-image'
       batch:
-        description: 'Image build, batch form: JSON array of {source_sha, example, sdkconfig_extra, artifact_name}, at most 10, built in order on one runner'
+        description: 'Image build, batch form: JSON array of {source_sha, example, sdkconfig_extra, artifact_name[, lwipopts_tx_single_pbuf_0]}, at most 10, built in order on one runner'
         type: string
         default: ''
+      lwipopts_tx_single_pbuf_0:
+        description: 'Image build, measurement only (#3353): patch the IDF lwipopts.h to LWIP_NETIF_TX_SINGLE_PBUF 0 for this image (a batch entry sets "lwipopts_tx_single_pbuf_0": true instead)'
+        type: boolean
+        default: false
+      objdump_symbols:
+        description: 'Image build: ;-separated substrings of demangled function names to disassemble from each image ELF into debug/disasm.txt (empty: none)'
+        type: string
+        default: 'slot_server_t::send_one;egress_t::send<'
 
 # ── Footprint contract (full-node job): TRACKED, never GATED ─────────────────
 # The libtracer component's flash and static-RAM contribution is MEASURED and
@@ -316,7 +326,9 @@ jobs:
     strategy:
       fail-fast: false
       # One target at a time (#2975); targets only wait, nothing is cancelled.
-      max-parallel: 1
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 1 }}
       matrix:
         # A landing: esp32c6 + esp32s3; nightly, tag, dispatch: all four (header, #2451).
         target: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32c6", "esp32s3"]' || '["esp32c6", "esp32c3", "esp32", "esp32s3"]') }}
@@ -452,7 +464,9 @@ jobs:
     strategy:
       fail-fast: false
       # One target at a time (#2975); targets only wait, nothing is cancelled.
-      max-parallel: 1
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 1 }}
       matrix:
         # A landing: esp32c6 + esp32s3; nightly, tag, dispatch: all four (header, #2451).
         target: ${{ fromJSON(github.event_name == 'pull_request' && '["esp32c6", "esp32s3"]' || '["esp32c6", "esp32c3", "esp32", "esp32s3"]') }}
@@ -1145,7 +1159,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build cpp/platform/esp-idf/examples/ladder/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1177,7 +1191,7 @@ jobs:
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
 
-      - name: Build the six concepts examples for esp32c6
+      - name: Build the six concepts examples and the ladder programs for esp32c6
         # Every example is built even after one fails (what fail-fast: false gave the
         # matrix), and the step fails at the end naming each one that did.
         shell: bash
@@ -1188,6 +1202,13 @@ jobs:
           for example in minimal arena_sizing single_threaded one_link stats_subpools noise_link; do
             echo "::group::concepts/$example"
             ( cd "$example" && idf.py set-target esp32c6 && idf.py build && idf.py size ) || failed="$failed $example"
+            echo "::endgroup::"
+          done
+          # The ladder programs (#3419): one project, the program picked per build directory.
+          for step in first ladder_pubsub ladder_handler ladder_memory; do
+            echo "::group::ladder/$step"
+            idf=(idf.py -C ../ladder -B "../ladder/build/$step" -D "SDKCONFIG=../ladder/build/$step/sdkconfig" -D "LIBTRACER_LADDER_STEP=$step")
+            ( "${idf[@]}" set-target esp32c6 && "${idf[@]}" build && "${idf[@]}" size ) || failed="$failed ladder/$step"
             echo "::endgroup::"
           done
           if [ -n "$failed" ]; then
@@ -1231,7 +1252,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build cpp/platform/esp-idf/examples/ladder/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1273,7 +1294,7 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends g++-12 gcc-12
 
-      - name: Build and run the six concepts on the linux target
+      - name: Build and run the six concepts and the ladder programs on the linux target
         shell: bash
         working-directory: cpp/platform/esp-idf/examples/concepts
         env:
@@ -1287,6 +1308,15 @@ jobs:
               idf.py -D CMAKE_C_COMPILER=gcc-12 -D CMAKE_CXX_COMPILER=g++-12 \
                 --preview set-target linux build &&
               timeout 60 "./build/${example}.elf")
+            echo "::endgroup::"
+          done
+          # The ladder programs (#3419), built and run the same way.
+          for step in first ladder_pubsub ladder_handler ladder_memory; do
+            echo "::group::ladder/${step}"
+            idf=(idf.py -C ../ladder -B "../ladder/build/${step}" -D "SDKCONFIG=../ladder/build/${step}/sdkconfig" \
+              -D "LIBTRACER_LADDER_STEP=${step}" -D CMAKE_C_COMPILER=gcc-12 -D CMAKE_CXX_COMPILER=g++-12)
+            "${idf[@]}" --preview set-target linux build
+            timeout 60 "../ladder/build/${step}/ladder.elf"
             echo "::endgroup::"
           done
       - name: Remove this job's build directories from disk
@@ -1336,6 +1366,8 @@ jobs:
       SDKCONFIG_EXTRA: ${{ inputs.sdkconfig_extra }}
       ARTIFACT_NAME: ${{ inputs.artifact_name }}
       BATCH: ${{ inputs.batch }}
+      LWIPOPTS_TX_SINGLE_PBUF_0: ${{ inputs.lwipopts_tx_single_pbuf_0 }}
+      OBJDUMP_SYMBOLS: ${{ inputs.objdump_symbols }}
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
@@ -1375,12 +1407,13 @@ jobs:
           else:
               entries = [{"source_sha": os.environ["SOURCE_SHA"], "example": os.environ["EXAMPLE"],
                           "sdkconfig_extra": os.environ["SDKCONFIG_EXTRA"],
-                          "artifact_name": os.environ["ARTIFACT_NAME"]}]
+                          "artifact_name": os.environ["ARTIFACT_NAME"],
+                          "lwipopts_tx_single_pbuf_0": os.environ["LWIPOPTS_TX_SINGLE_PBUF_0"] == "true"}]
           if len(entries) > 10:
               sys.exit(f"::error::a batch holds at most 10 entries (one upload step each), got {len(entries)}")
           root = pathlib.Path(os.environ["RUNNER_TEMP"], "entries")
           names, bad = [], []
-          path_re = re.compile(r"^cpp/(platform/esp-idf/examples/[A-Za-z0-9_-]+|bench/esp_[A-Za-z0-9_-]+)$")
+          path_re = re.compile(r"^cpp/(platform/esp-idf/examples/(concepts/)?[A-Za-z0-9_-]+|bench/esp_[A-Za-z0-9_-]+)$")
           cred_re = re.compile(r'^\s*CONFIG_[A-Z0-9_]*WIFI_(SSID|PASSWORD)\s*=(.*)$', re.M)
           for i, e in enumerate(entries):
               if not isinstance(e, dict):
@@ -1389,8 +1422,13 @@ jobs:
               name = str(e.get("artifact_name", ""))
               extra = str(e.get("sdkconfig_extra", "") or "").replace("\\n", "\n")
               extra = "\n".join(l for l in extra.splitlines() if l.strip())
+              # #3353: a measurement image may build with lwIP's single-pbuf TX off; only an
+              # explicit JSON true asks for it.
+              tx0 = e.get("lwipopts_tx_single_pbuf_0", False)
+              if not isinstance(tx0, bool):
+                  bad.append(f"entry {i}: lwipopts_tx_single_pbuf_0 must be true or false, got {tx0!r}")
               if not path_re.match(ex):
-                  bad.append(f"entry {i}: example must be cpp/platform/esp-idf/examples/<name> or cpp/bench/esp_<name>, got '{ex}'")
+                  bad.append(f"entry {i}: example must be cpp/platform/esp-idf/examples/[concepts/]<name> or cpp/bench/esp_<name>, got '{ex}'")
               if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in names:
                   bad.append(f"entry {i}: artifact_name '{name}' is empty, repeated or holds characters outside [A-Za-z0-9._-]")
               if any(m.group(2).strip() not in ('', '""') for m in cred_re.finditer(extra)):
@@ -1409,8 +1447,10 @@ jobs:
               d = root / str(i); d.mkdir(parents=True, exist_ok=True)
               (d / "sha").write_text(full); (d / "example").write_text(ex)
               (d / "name").write_text(name); (d / "extra").write_text(extra + "\n" if extra else "")
+              (d / "tx0").write_text("true" if tx0 is True else "false")
               names.append(name)
-              print(f"entry {i}: {name} = {ex} @ {full or sha}" + (f"\n  {extra}" if extra else ""))
+              print(f"entry {i}: {name} = {ex} @ {full or sha}" + (" [lwipopts: LWIP_NETIF_TX_SINGLE_PBUF 0]" if tx0 is True else "")
+                    + (f"\n  {extra}" if extra else ""))
           if bad:
               print("\n".join(f"::error::{b}" for b in bad)); sys.exit(1)
           with open(os.environ["GITHUB_OUTPUT"], "a") as o:
@@ -1424,11 +1464,21 @@ jobs:
           . "${IDF_PATH}/export.sh"
           fail=0
           mkdir -p c6-trees
+          # #3353: the one line an entry with lwipopts_tx_single_pbuf_0 patches, for that
+          # entry's build only, and restored before the next.
+          lwipopts="$IDF_PATH/components/lwip/port/include/lwipopts.h"
+          cp "$lwipopts" "$RUNNER_TEMP/lwipopts.h.orig"
           for d in "$RUNNER_TEMP"/entries/*/; do
             i=$(basename "$d"); sha=$(cat "$d/sha"); ex=$(cat "$d/example"); name=$(cat "$d/name")
+            tx0=$(cat "$d/tx0")
             echo "::group::entry $i: $name ($ex @ $sha)"
             out="$RUNNER_TEMP/images/$i"; rm -rf "$out"; mkdir -p "$out"
             git worktree add --detach c6-trees/src "$sha"; rc=$?
+            if [ "$rc" = 0 ] && [ "$tx0" = true ]; then
+              sed -i 's/^#define LWIP_NETIF_TX_SINGLE_PBUF\([[:space:]]\+\)1$/#define LWIP_NETIF_TX_SINGLE_PBUF\10/' "$lwipopts"
+              grep -qE '^#define LWIP_NETIF_TX_SINGLE_PBUF[[:space:]]+0$' "$lwipopts" \
+                || { echo "::error::entry $i: lwipopts.h has no '#define LWIP_NETIF_TX_SINGLE_PBUF 1' line to patch"; rc=1; }
+            fi
             [ "$rc" != 0 ] || { (
               set -e
               cd "c6-trees/src/$ex"
@@ -1450,6 +1500,23 @@ jobs:
               cp build/*.elf build/*.map "$out/debug/" || echo "::warning::no ELF or map for $ex"
               idf.py -D SDKCONFIG_DEFAULTS="$defaults" size >"$out/debug/size.txt" 2>&1 ||
                 echo "::warning::idf.py size failed for $ex"
+              # The disassembly of each function whose demangled name holds one of the
+              # OBJDUMP_SYMBOLS substrings, by its address range in the symbol table, with the
+              # IDF image's own toolchain: what a stack-frame or flash delta is made of.
+              if [ -n "${OBJDUMP_SYMBOLS:-}" ]; then
+                elf=$(ls build/*.elf | head -n 1)
+                riscv32-esp-elf-nm -S -C --defined-only "$elf" >"$RUNNER_TEMP/syms.txt"
+                printf '%s\n' "$OBJDUMP_SYMBOLS" | tr ';' '\n' | while IFS= read -r want; do
+                  [ -n "$want" ] || continue
+                  { grep -F -- "$want" "$RUNNER_TEMP/syms.txt" || true; } |
+                    awk 'NF >= 4 && $3 ~ /^[tTwW]$/' | head -n 40 | while read -r addr size _ name; do
+                      printf '\n=== %s (%d B)\n' "$name" "$((16#$size))"
+                      riscv32-esp-elf-objdump -d -C --no-show-raw-insn \
+                        --start-address="0x$addr" --stop-address="$((16#$addr + 16#$size))" "$elf" |
+                        sed -n '/>:$/,$p'
+                    done
+                done >"$out/debug/disasm.txt"
+              fi
               (cd "$out" && find . -type f | sed 's|^\./||' | sort | xargs sha256sum >"$RUNNER_TEMP/SHA256SUMS") && mv "$RUNNER_TEMP/SHA256SUMS" "$out/"
               {
                 echo "source_sha=$sha"
@@ -1457,6 +1524,7 @@ jobs:
                 echo "target=esp32c6"
                 echo "idf_image=espressif/idf@sha256:2253a1fa731e9cceae599d81537ddf28da40d5e9ec64211e46741579c0412671"
                 echo "workflow_ref=$GITHUB_SHA"
+                echo "lwipopts_tx_single_pbuf_0=$tx0"
                 echo "sdkconfig_extra:"
                 sed 's/^/  /' "$RUNNER_TEMP/entries/$i/extra"
               } >"$out/SOURCE"
@@ -1466,6 +1534,7 @@ jobs:
             else echo "::error::entry $i ($name) failed"; rm -rf "$out"; fail=1; fi
             git worktree remove --force c6-trees/src 2>/dev/null || rm -rf c6-trees/src
             git worktree prune
+            cp "$RUNNER_TEMP/lwipopts.h.orig" "$lwipopts"
             echo "::endgroup::"
           done
           exit "$fail"

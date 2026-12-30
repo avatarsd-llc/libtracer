@@ -13,7 +13,7 @@
  * with a 16 KiB payload. Graph and router draw from one counting source, as a node built on
  * one default root does.
  *
- * Two cases:
+ * Three cases:
  *
  * - the bench's own shape: the source refuses every draw of 16 KiB or more, the size of the
  *   field's copy of the payload. The write is answered by one ERROR carrying
@@ -21,9 +21,14 @@
  *   RESULT once the source serves again;
  * - every refusal point: the source serves `n` draws and refuses every later one, for
  *   `n = 0, 1, 2, ...` until the write completes. At every `n` the requester gets exactly one
- *   frame, a RESULT when the write landed and the addressed BACKPRESSURE ERROR when it did not.
+ *   frame, a RESULT when the write landed and the addressed BACKPRESSURE ERROR when it did not;
+ * - a field read on a 64 KiB arena root of the MCU's shape: the read copies the stored bytes
+ *   once, into the value block it answers with, so a written and read 16 KiB field holds two
+ *   payload-sized blocks at most, and a refused value block is one BACKPRESSURE ERROR.
  */
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -35,6 +40,7 @@
 #include "fwd_frame_builder.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/error.hpp"
+#include "libtracer/core/mem_arena.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
@@ -69,12 +75,15 @@ constexpr std::string_view kTarget = "/dev/ctl";
 constexpr std::string_view kField = "/dev/ctl:settings.app.kp";
 
 /**
- * @brief A source that serves from the heap and counts, refusing once armed: every draw of at
- *        least @ref refuse_from bytes, or every draw after @ref serve more were served.
+ * @brief A source that serves from @p backing (the heap by default) and counts, refusing once
+ *        armed: every draw of at least @ref refuse_from bytes, or every draw after @ref serve
+ *        more were served. It also keeps the most payload-sized blocks (@ref kPayload or more)
+ *        held at once.
  */
 class counting_source_t final : public tr::mem::block_source_t {
    public:
-    counting_source_t() noexcept : tr::mem::block_source_t("test_counting") {}
+    explicit counting_source_t(tr::mem::block_source_t& backing = tr::mem::heap_source()) noexcept
+        : tr::mem::block_source_t("test_counting"), backing_(&backing) {}
 
     [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
         if (armed_ && (bytes >= refuse_from_ || serve_ == 0)) {
@@ -82,12 +91,17 @@ class counting_source_t final : public tr::mem::block_source_t {
             return nullptr;
         }
         if (armed_) --serve_;
+        void* const p = backing_->try_alloc(bytes, align);
+        if (p == nullptr) return nullptr;
         ++live;
-        return tr::mem::heap_source().try_alloc(bytes, align);
+        big_live += bytes >= kPayload ? 1 : 0;
+        big_peak = std::max(big_peak, big_live);
+        return p;
     }
     void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
         --live;
-        tr::mem::heap_source().release(p, bytes, align);
+        big_live -= bytes >= kPayload ? 1 : 0;
+        backing_->release(p, bytes, align);
     }
 
     /** @brief Refuse every draw of @p bytes or more; serve the rest. */
@@ -109,8 +123,11 @@ class counting_source_t final : public tr::mem::block_source_t {
 
     std::size_t refused = 0; /**< @brief Draws refused since the last arm. */
     long live = 0;           /**< @brief Blocks served and not returned. */
+    long big_live = 0;       /**< @brief Payload-sized blocks served and not returned. */
+    long big_peak = 0;       /**< @brief The most of those held at once. */
 
    private:
+    tr::mem::block_source_t* backing_;
     bool armed_ = false;
     std::size_t refuse_from_ = SIZE_MAX;
     std::size_t serve_ = SIZE_MAX;
@@ -153,14 +170,25 @@ struct node_t {
     bool ready = false;
 };
 
-/** @brief `FWD{ op=WRITE, dst=/dev/ctl, FIELD settings.app.kp, src=client/q1, VALUE }`. */
-std::vector<std::byte> field_write(std::size_t n, std::uint8_t fill) {
+/** @brief `FIELD{ settings.app.kp }`. */
+std::vector<std::byte> kp_selector() {
     std::vector<std::byte> names;
     tr::wire::emit_name(names, "settings");
     tr::wire::emit_name(names, "app");
     tr::wire::emit_name(names, "kp");
     std::vector<std::byte> selector;
     tr::wire::emit_tlv(selector, type_t::FIELD, opt_t{.pl = true}, names);
+    return selector;
+}
+
+/** @brief `FWD{ op=READ, dst=/dev/ctl, FIELD settings.app.kp, src=client/q1 }`. */
+std::vector<std::byte> field_read() {
+    return b_fwd(fwd_op_t::READ, b_path({"dev", "ctl"}), b_path({"client", "q1"}), kp_selector());
+}
+
+/** @brief `FWD{ op=WRITE, dst=/dev/ctl, FIELD settings.app.kp, src=client/q1, VALUE }`. */
+std::vector<std::byte> field_write(std::size_t n, std::uint8_t fill) {
+    const std::vector<std::byte> selector = kp_selector();
     const std::vector<std::byte> payload(n, std::byte{fill});
     std::vector<std::byte> value;
     tr::wire::emit_tlv(value, type_t::VALUE, opt_t{}, payload);
@@ -282,10 +310,57 @@ void test_every_refusal_point_is_one_frame() {
     check(no_leak, "every node gave back every block it drew");
 }
 
+/** @brief Rows of the build's class table a @ref kChipArena root keeps. */
+constexpr std::size_t kChipArena = 65536;
+constexpr std::size_t kChipClasses = static_cast<std::size_t>(
+    std::upper_bound(std::begin(tr::graph::config_t::kSizeClasses),
+                     std::end(tr::graph::config_t::kSizeClasses), kChipArena) -
+    std::begin(tr::graph::config_t::kSizeClasses));
+using chip_root_t = tr::mem::arena_root_t<tr::graph::guard_t, kChipClasses>;
+
+/**
+ * @brief A field read copies the stored bytes once, straight into the value block it answers
+ *        with (#3284): a 16 KiB field written and then read holds two payload-sized blocks at
+ *        most (the stored copy and the read's value block), not three, on a 64 KiB arena root
+ *        of the MCU's shape. A read whose value block is refused answers one BACKPRESSURE ERROR.
+ */
+void test_field_read_is_one_copy_on_a_chip_arena() {
+    std::printf("a 16 KiB field read on a 64 KiB arena root copies once and answers once:\n");
+    alignas(64) static std::byte region[kChipArena];
+    std::array<void*, chip_root_t::kHeads> heads{};
+    chip_root_t root(std::span<std::byte>(region),
+                     std::span<const std::size_t, kChipClasses>(
+                         std::data(tr::graph::config_t::kSizeClasses), kChipClasses),
+                     std::span<void*, chip_root_t::kHeads>(heads));
+    counting_source_t src(root);
+    node_t node(src);
+    check(node.ready, "setup: /dev/ctl declares kp");
+
+    node.link.arrive(field_write(kPayload, 0xAB));
+    check(node.link.frames.size() == 1 && is_result(read_reply(node.link.frames.back())),
+          "the 16 KiB field write is answered by one RESULT");
+    node.link.arrive(field_read());
+    check(node.link.frames.size() == 2 && is_result(read_reply(node.link.frames.back())) &&
+              node.link.frames.back().size() > kPayload,
+          "the 16 KiB field read is answered by one RESULT carrying the value");
+    std::printf("  payload-sized blocks held at once: %ld; arena carved %zu of %zu B\n",
+                src.big_peak, root.stats().in_use, root.stats().capacity);
+    check(src.big_peak == 2, "at most two payload-sized blocks at once: stored, and the read's");
+    check(root.stats().refused == 0, "the 64 KiB arena root refused nothing");
+
+    src.refuse_from(kPayload);
+    node.link.arrive(field_read());
+    src.disarm();
+    check(src.refused > 0, "instrument: the read's value block was asked for and refused");
+    check(node.link.frames.size() == 3 && is_backpressure(read_reply(node.link.frames.back())),
+          "a refused read is answered by one BACKPRESSURE ERROR");
+}
+
 }  // namespace
 
 int main() {
     test_refused_field_copy_is_one_error();
     test_every_refusal_point_is_one_frame();
+    test_field_read_is_one_copy_on_a_chip_arena();
     return tr::testing::summary("fwd_field_write_refusal");
 }

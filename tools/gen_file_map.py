@@ -66,6 +66,7 @@ PAGES = {
     "security-acl.md": ["security_acl.hpp", "acl_ace.hpp"],
     "security-noise.md": [
         "security_noise.hpp", "security_noise_crypto.hpp", "transport_noise.hpp",
+        "identity_key.hpp", "verifier.hpp", "ed25519.hpp",
         "blocks/openssl/crypto.hpp", "blocks/sodium/crypto.hpp", "blocks/psa-crypto/crypto.hpp",
     ],
     "fwd-router.md": [
@@ -84,7 +85,8 @@ PAGES = {
         "transport_factory.hpp",
     ],
     "platform.md": [
-        "blocks/std/sync.hpp", "linux/thread_id.hpp", "blocks/freertos/thread_id.hpp",
+        "blocks/std/sync.hpp", "blocks/inline/inline_sync.hpp",
+        "linux/thread_id.hpp", "blocks/freertos/thread_id.hpp",
         "blocks/freertos/sync.hpp", "esp-idf/critical_guard.hpp", "esp-idf/critical_pool.hpp",
         "esp-idf/twai/twai_link.hpp",
         "blocks/posix-sockets/socket.hpp", "blocks/posix-sockets/wait.hpp",

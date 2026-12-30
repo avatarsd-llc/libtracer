@@ -150,7 +150,7 @@ wake-count row on the C6 would measure it.
 **Normative source:** [v1 §1](../../spec/v1.md#1-scope) leaves the transport below the TLV to
 its binding, so none of this is normative; the frames are [v1 §3](../../spec/v1.md#3-wire-format).
 
-**Exercised by:** `ws_more_follows_test`, `lwip_send_flags_test`, `wait_lwip_doorbell_test`,
+**Exercised by:** `ws_more_follows_test`, `lwip_socket_write_test`, `wait_lwip_doorbell_test`,
 `wait_module_test`, `ws_reply_backpressure_test`, `tcp_reply_backpressure_test`.
 
 Next concept: [Across a hop](hops.md). Go deeper:

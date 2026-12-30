@@ -45,6 +45,7 @@ SOURCE_DIRS = {
     "_libtracer_links_can_src": ROOT / "cpp" / "links" / "can" / "src",
     "_libtracer_posix_sockets_src": ROOT / "cpp" / "platform" / "blocks" / "posix-sockets" / "src",
     "_libtracer_lwip_sockets_src": ROOT / "cpp" / "platform" / "blocks" / "lwip-sockets" / "src",
+    "_libtracer_lwip_raw_src": ROOT / "cpp" / "platform" / "blocks" / "lwip-raw" / "src",
     "_libtracer_epoll_src": ROOT / "cpp" / "platform" / "blocks" / "epoll" / "src",
     "_libtracer_socketcan_src": ROOT / "cpp" / "platform" / "blocks" / "socketcan" / "src",
     "_libtracer_std_src": ROOT / "cpp" / "platform" / "blocks" / "std" / "src",
@@ -65,8 +66,6 @@ PIO_SCRIPT = ROOT / "cpp" / "platform" / "esp-idf" / "platformio" / "pio_esp32_c
 
 # Groups core's own CMake deliberately never compiles.
 CORE_OPT_OUT = {
-    "SOCKET_SEND_LWIP",  # lwIP's socket write (#3127): a chip's, and core's CMake builds no chip
-    "WAIT_LWIP",  # the wait on lwIP's socket callbacks (#2148): a chip's; linux waits with epoll
     # The esp-idf platform's chip adapters (#3256): core's CMake builds no chip.
     "STATIC_THREAD_FREERTOS",  # the static FreeRTOS task
     "TWAI",  # the TWAI bus
@@ -75,7 +74,12 @@ CORE_OPT_OUT = {
 }
 
 # Groups the ESP-IDF component deliberately never compiles.
-ESP_IDF_OPT_OUT: set[str] = set()
+ESP_IDF_OPT_OUT: set[str] = {
+    # The lwip-raw block (#2149): built on the host's NO_SYS 1 port until the component runs it
+    # under lwIP's core lock (#3354).
+    "WAIT_LWIP_RAW",
+    "SOCKET_SEND_LWIP_RAW",
+}
 
 # Each PlatformIO deny-list and the source groups it must name exactly.
 PIO_DENY = {

@@ -488,6 +488,15 @@ if(LIBTRACER_NET_PLANE)
 endif()
 
 if(LIBTRACER_NET_PLANE)
+    # #3486 — a router's unset planes take its graph's net plane: over an injected root,
+    # `fwd_router_t r(g)` draws every router allocation from that root.
+    add_executable(router_planes_default_test router_planes_default_test.cpp)
+    target_link_libraries(router_planes_default_test PRIVATE libtracer)
+    libtracer_test_warnings(router_planes_default_test)
+    add_test(NAME router_planes_default COMMAND router_planes_default_test)
+endif()
+
+if(LIBTRACER_NET_PLANE)
     # `make_connection` under the same REFUSING allocator (#930): a connection whose link cannot
     # be wired into the router is rolled back rather than published as a live-looking dead
     # connection. Its own binary for the same whole-program reason as mount_add_oom_test.
@@ -722,12 +731,13 @@ add_test(NAME tlv_children COMMAND tlv_children_test)
 set_tests_properties(tlv_children PROPERTIES LABELS core)
 
 if(LIBTRACER_NET_PLANE)
-    # #739 — subscribe_toward: a local producer bound toward a mount-path target through
-    # the shared strip-K descent (no caller-side link/route hand-split).
-    add_executable(subscribe_toward_test subscribe_toward_test.cpp)
-    target_link_libraries(subscribe_toward_test PRIVATE libtracer)
-    libtracer_test_warnings(subscribe_toward_test)
-    add_test(NAME subscribe_toward COMMAND subscribe_toward_test)
+    # #3447 — one door for subscriber edges: a target under a mount binds the mount through the
+    # shared strip-K descent whichever door names it (#739), every door reads back alike, and
+    # every door reports to the observer with its subject and generation (#3459).
+    add_executable(subscriber_door_test subscriber_door_test.cpp)
+    target_link_libraries(subscriber_door_test PRIVATE libtracer)
+    libtracer_test_warnings(subscriber_door_test)
+    add_test(NAME subscriber_door COMMAND subscriber_door_test)
 endif()
 
 if(LIBTRACER_NET_PLANE)
@@ -1184,6 +1194,26 @@ if(LIBTRACER_NET_PLANE)
 endif()
 
 if(LIBTRACER_NET_PLANE)
+    # #3093: the link I/O pool behind tr::mem::io_source(), over one copy of the core on a
+    # static arena with kLinkIoBytes set (tests/link_io_pool).
+    add_library(libtracer_link_io_pool STATIC
+        ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LOOPBACK} ${LIBTRACER_SOURCES_STATIC_THREAD}
+        ${LIBTRACER_SOURCES_CORE_NET_PLANE} ${LIBTRACER_SOURCES_LINKS_COMMON})
+    target_include_directories(libtracer_link_io_pool BEFORE PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/link_io_pool)
+    target_include_directories(libtracer_link_io_pool PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/../include ${LIBTRACER_LINKS_INCLUDE_DIRS}
+        ${LIBTRACER_PLATFORM_INCLUDE_DIRS})
+    target_link_libraries(libtracer_link_io_pool PUBLIC Threads::Threads)
+    target_compile_features(libtracer_link_io_pool PUBLIC cxx_std_23)
+
+    add_executable(link_io_pool_test link_io_pool_test.cpp)
+    target_link_libraries(link_io_pool_test PRIVATE libtracer_link_io_pool)
+    libtracer_test_warnings(link_io_pool_test)
+    add_test(NAME link_io_pool COMMAND link_io_pool_test)
+endif()
+
+if(LIBTRACER_NET_PLANE)
     # ADR-0053 §7 (3c-ii) — differential oracle: the owning rope-tier resolver
     # (resolve(tlv_view_t)) must produce byte-identical replies to the span-tier
     # arena resolver for the same request under every rope fragmentation.
@@ -1361,7 +1391,7 @@ if(LIBTRACER_NET_PLANE)
         target_link_libraries(fwd_read_budget_test PRIVATE libtracer)
         libtracer_test_warnings(fwd_read_budget_test)
         add_test(NAME fwd_read_budget COMMAND fwd_read_budget_test)
-        libtracer_skips_own_thread_links(fwd_read_budget)
+        # 77 also covers its #3383 skip (own_thread_links.hpp), so it is set once, here.
         set_property(TEST fwd_read_budget PROPERTY SKIP_RETURN_CODE 77)
     endif()
 
@@ -1500,85 +1530,18 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS AND LIBTRACER_TRANSPORT_TCP
     add_test(NAME frame_unfold COMMAND frame_unfold_test
              ${CMAKE_CURRENT_SOURCE_DIR}/../../../docs/concepts/more-per-send/_frames.md
              ${CMAKE_CURRENT_SOURCE_DIR}/frame_unfold_test.cpp)
+    libtracer_skips_own_thread_links(frame_unfold)
 endif()
 
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP)
-    # #2147 — the wait module's conformance suite and the links on it, run against BOTH
-    # adapters (ADR-0071's two-implementations rule): the build's own, and the lwIP adapter in
-    # a library of its own (below).
+    # #2147 — the wait module's conformance suite and the links on it, against the build's
+    # adapter: epoll on linux, and lwIP's own callbacks where linux runs on lwIP's Unix port
+    # (LIBTRACER_LINUX_LWIP, #3258), whose build runs no link thread (kLinkThreads), as a chip
+    # does. Both must pass it (ADR-0071's two-implementations rule).
     add_executable(wait_module_test wait_module_test.cpp)
     target_link_libraries(wait_module_test PRIVATE libtracer)
     libtracer_test_warnings(wait_module_test)
     add_test(NAME wait_module COMMAND wait_module_test)
-    # The lwIP adapter links its sources through their own records, so it needs a library built
-    # with kListedWaitSources bound (#2147): the socket links over the required core, compiled
-    # with that adapter and a fragment that binds the knob, as the ESP-IDF component does. Its
-    # lwIP and FreeRTOS calls go to a host model (lwip_model/, #2148) until lwIP itself builds
-    # on the host (#3258); that build runs no link thread (kLinkThreads), as a chip does.
-    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/listed-wait/libtracer/config_override.hpp
-"/**
- * @file
- * @brief GENERATED test fixture: the defaults with the lwIP wait adapter's list link (#2147).
- */
-#pragma once
-
-#include <cstddef>
-
-namespace tr::graph {
-
-/** @brief The defaults, with every wait source linked into the lwIP adapter's list. */
-struct listed_wait_config_t : default_config_t {
-    static constexpr bool kListedWaitSources = true;
-    /** @brief A POSIX host receives a borrowed UDP datagram on the stack (#2142). */
-    static constexpr std::size_t kUdpStackScratchBytes = 16384;
-};
-
-using config_t = listed_wait_config_t;
-
-}  // namespace tr::graph
-")
-    add_library(libtracer_listed_wait STATIC ${LIBTRACER_SOURCES_CORE} ${LIBTRACER_SOURCES_LOOPBACK}
-        ${LIBTRACER_SOURCES_STATIC_THREAD} ${LIBTRACER_SOURCES_POSIX_ENDPOINT}
-        ${LIBTRACER_SOURCES_TRANSPORT_TCP} ${LIBTRACER_SOURCES_TRANSPORT_UDP}
-        ${LIBTRACER_SOURCES_WAIT_LWIP} ${LIBTRACER_SOURCES_SOCKET_SEND_POSIX}
-        lwip_model/lwip_model.cpp)
-    target_include_directories(libtracer_listed_wait BEFORE PUBLIC
-        ${CMAKE_CURRENT_BINARY_DIR}/listed-wait ${CMAKE_CURRENT_SOURCE_DIR}/lwip_model/include)
-    target_include_directories(libtracer_listed_wait PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../include
-        ${LIBTRACER_LINKS_INCLUDE_DIRS} ${LIBTRACER_PLATFORM_INCLUDE_DIRS}
-        ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
-    target_link_libraries(libtracer_listed_wait PUBLIC Threads::Threads)
-    target_compile_features(libtracer_listed_wait PUBLIC cxx_std_23)
-    add_executable(wait_module_lwip_test wait_module_test.cpp)
-    target_link_libraries(wait_module_lwip_test PRIVATE libtracer_listed_wait)
-    libtracer_test_warnings(wait_module_lwip_test)
-    add_test(NAME wait_module_lwip COMMAND wait_module_lwip_test)
-    # The lwIP adapter's one refusal at attach: a socket past lwIP's socket array is closed,
-    # nobody is evicted.
-    add_executable(wait_lwip_refusal_test wait_lwip_refusal_test.cpp)
-    target_link_libraries(wait_lwip_refusal_test PRIVATE libtracer_listed_wait)
-    libtracer_test_warnings(wait_lwip_refusal_test)
-    add_test(NAME wait_lwip_refusal COMMAND wait_lwip_refusal_test)
-    set_tests_properties(wait_lwip_refusal PROPERTIES SKIP_RETURN_CODE 77)
-    # The lwIP adapter's doorbell: one give per inbound burst, and none for a change made on
-    # its driving thread (#2148, #2152).
-    add_executable(wait_lwip_doorbell_test wait_lwip_doorbell_test.cpp)
-    target_link_libraries(wait_lwip_doorbell_test PRIVATE libtracer_listed_wait)
-    libtracer_test_warnings(wait_lwip_doorbell_test)
-    add_test(NAME wait_lwip_doorbell COMMAND wait_lwip_doorbell_test)
-    if(LIBTRACER_TRANSPORT_WS)
-        # #3235: the HTTP responder's suite again on the lwIP adapter, the chip's wait.
-        target_sources(libtracer_listed_wait PRIVATE ${LIBTRACER_SOURCES_TRANSPORT_WS}
-                                                     ${LIBTRACER_SOURCES_TRANSPORT_HTTP})
-        add_executable(http_responder_lwip_test
-                       ${CMAKE_CURRENT_SOURCE_DIR}/../../links/ws/tests/http_responder_test.cpp)
-        target_link_libraries(http_responder_lwip_test PRIVATE libtracer_listed_wait)
-        target_include_directories(http_responder_lwip_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-        target_link_options(http_responder_lwip_test PRIVATE "-Wl,--wrap=sendmsg")
-        libtracer_test_warnings(http_responder_lwip_test)
-        add_test(NAME http_responder_lwip COMMAND http_responder_lwip_test)
-        set_tests_properties(http_responder_lwip PROPERTIES TIMEOUT 120)
-    endif()
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
@@ -1587,9 +1550,8 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     # FWD end-to-end, and a config-created `kind=tcp` connection).
     add_executable(tcp_test tcp_test.cpp)
     target_link_libraries(tcp_test PRIVATE libtracer)
-    # recvmsg and sendmsg wrapped to apply lwIP's rules: no empty or null recvmsg entry, and a
-    # sendmsg entry with no base fails the call (lwip_send_rule.hpp, #3235).
-    target_link_options(tcp_test PRIVATE "-Wl,--wrap=recvmsg" "-Wl,--wrap=sendmsg")
+    # recvmsg wrapped to apply lwIP's rule: no empty or null recvmsg entry.
+    target_link_options(tcp_test PRIVATE "-Wl,--wrap=recvmsg")
     libtracer_test_warnings(tcp_test)
     add_test(NAME tcp COMMAND tcp_test)
     libtracer_skips_own_thread_links(tcp)
@@ -1605,22 +1567,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     add_test(NAME retained_send COMMAND retained_send_test)
     libtracer_skips_own_thread_links(retained_send)
     set_tests_properties(retained_send PROPERTIES TIMEOUT 240)
-endif()
-
-if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP)
-    # #3127 — the socket write a chip compiles (socket_send_lwip.cpp), linked AHEAD of the
-    # libtracer archive so the archive's C-library write is never pulled in, under lwIP's
-    # sendmsg flag rule (-Wl,--wrap=sendmsg): the real tcp and udp transports' gathered frames
-    # must reach a loopback peer whole.
-    add_executable(lwip_send_flags_test lwip_send_flags_test.cpp
-        ${LIBTRACER_SOURCES_SOCKET_SEND_LWIP})
-    target_include_directories(lwip_send_flags_test PRIVATE ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
-    target_link_libraries(lwip_send_flags_test PRIVATE libtracer)
-    target_link_options(lwip_send_flags_test PRIVATE "-Wl,--wrap=sendmsg")
-    libtracer_test_warnings(lwip_send_flags_test)
-    add_test(NAME lwip_send_flags COMMAND lwip_send_flags_test)
-    libtracer_skips_own_thread_links(lwip_send_flags)
-    set_tests_properties(lwip_send_flags PROPERTIES TIMEOUT 60)
 endif()
 
 if(LIBTRACER_TRANSPORT_TCP)
@@ -1698,6 +1644,16 @@ if(LIBTRACER_TRANSPORT_WS)
     libtracer_test_warnings(ws_reply_backpressure_test)
     add_test(NAME ws_reply_backpressure COMMAND ws_reply_backpressure_test)
     libtracer_skips_own_thread_links(ws_reply_backpressure)
+    # #3396: a writer role held on another thread; the driver sleeps, and nothing is stranded.
+    # It runs again on lwIP's Unix port (LIBTRACER_LINUX_LWIP), client and server on lwIP.
+    add_executable(ws_held_role_test ws_held_role_test.cpp)
+    target_link_libraries(ws_held_role_test PRIVATE libtracer)
+    libtracer_test_warnings(ws_held_role_test)
+    add_test(NAME ws_held_role COMMAND ws_held_role_test)
+    set_tests_properties(ws_held_role PROPERTIES SKIP_RETURN_CODE 77)
+    if(LIBTRACER_LINUX_LWIP)
+        libtracer_lwip_unix_executable(ws_held_role_test)
+    endif()
     add_executable(ws_session_auth_test ws_session_auth_test.cpp)
     target_link_libraries(ws_session_auth_test PRIVATE libtracer)
     # recvmsg and shutdown wrapped to apply lwIP's rules: no empty or null iovec entry, and a
@@ -1745,6 +1701,28 @@ add_test(NAME park COMMAND park_test)
 set_tests_properties(park PROPERTIES LABELS core)
 set_tests_properties(park PROPERTIES TIMEOUT 120)
 
+# #2596 — tr::inline_sync_t, the single-executor sync policy, by name in every leg: empty locks
+# the standard templates take, and a wait that would block stops (observed in a forked child,
+# POSIX-only). The sync=inline leg, which binds it with kParkStripes = 0, adds the bound path.
+if(UNIX)
+    add_executable(inline_sync_test inline_sync_test.cpp)
+    target_link_libraries(inline_sync_test PRIVATE libtracer_core)
+    libtracer_test_warnings(inline_sync_test)
+    add_test(NAME inline_sync COMMAND inline_sync_test)
+    set_tests_properties(inline_sync PROPERTIES LABELS core)
+endif()
+
+# #2596 — on a single-executor build an await answers at once: graph_t::await and the
+# synchronous AWAIT arm of op_resolver_t (no await-defer sink) answer TIMEOUT on an unchanged
+# vertex instead of waiting. Skipped (77) under any other sync policy.
+if(LIBTRACER_NET_PLANE)
+    add_executable(inline_await_test inline_await_test.cpp)
+    target_link_libraries(inline_await_test PRIVATE libtracer_core)
+    libtracer_test_warnings(inline_await_test)
+    add_test(NAME inline_await COMMAND inline_await_test)
+    set_tests_properties(inline_await PROPERTIES LABELS core SKIP_RETURN_CODE 77)
+endif()
+
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     # #2145 / #2310 — a dialer send takes no mutex: none to an idle peer, and none when the
     # record waits (the lane lock is a bit of the peer's own role byte). Counted by interposing pthread_mutex_lock; skips (77) under
@@ -1753,7 +1731,7 @@ if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(egress_lock_count_test PRIVATE libtracer ${CMAKE_DL_LIBS})
     libtracer_test_warnings(egress_lock_count_test)
     add_test(NAME egress_lock_count COMMAND egress_lock_count_test)
-    libtracer_skips_own_thread_links(egress_lock_count)
+    # 77 also covers its #3383 skip (own_thread_links.hpp), so it is set once, here.
     set_tests_properties(egress_lock_count PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 endif()
 
@@ -2087,17 +2065,6 @@ if(LIBTRACER_NET_PLANE)
     add_test(NAME retained_subscription_seam COMMAND retained_subscription_seam_test)
 endif()
 
-# #1582 — the router's peer-reachable `view::over_bytes` ownership copies (the host-local
-# subscribe door's route + SUBSCRIBER TLVs) draw from the injected `flat` seam; a refusal is a
-# counted drop / BACKPRESSURE, never a heap fallback. The COMPACT payload copies went with
-# COMPACT (#1951).
-if(LIBTRACER_NET_PLANE)
-    add_executable(router_flat_seam_test router_flat_seam_test.cpp)
-    target_link_libraries(router_flat_seam_test PRIVATE libtracer)
-    libtracer_test_warnings(router_flat_seam_test)
-    add_test(NAME router_flat_seam COMMAND router_flat_seam_test)
-endif()
-
 # #1618 — no slot policy may livelock a high-priority reader against a low-priority writer on
 # one CPU: two SCHED_FIFO threads pinned together, the RTOS hazard reproduced on the host. Needs
 # CAP_SYS_NICE and two CPUs; without them it exits 77 and ctest reports it SKIPPED, never passed.
@@ -2204,8 +2171,8 @@ set_tests_properties(reclaim_local_refused PROPERTIES
                      PASS_REGULAR_EXPRESSION "reclaim_local_t is withdrawn \\(#2127")
 
 # #1713 — a STREAM write is ONE stripe-lock section and zero heap allocations in the common
-# case. `--wrap=pthread_mutex_lock` is the lock counter (a link wrap, as `--wrap=sendmsg` is in
-# http_responder_lwip); the test counts only the watched stripe's acquisitions.
+# case. `--wrap=pthread_mutex_lock` is the lock counter (a link wrap, as `--wrap=recvmsg` is in
+# tcp_test); the test counts only the watched stripe's acquisitions.
 add_executable(stream_admit_one_lock_test stream_admit_one_lock_test.cpp)
 target_link_libraries(stream_admit_one_lock_test PRIVATE libtracer)
 target_link_options(stream_admit_one_lock_test PRIVATE "-Wl,--wrap=pthread_mutex_lock")
@@ -2328,6 +2295,7 @@ function(libtracer_test_dir_properties)
         transport_vertex
         write_ctx
         ws_reply_backpressure
+        ws_held_role
         ws_transport)
     foreach(_libtracer_bus_test IN LISTS LIBTRACER_BUS_TESTS)
         if(TEST ${_libtracer_bus_test})
@@ -2390,6 +2358,56 @@ function(libtracer_test_dir_properties)
         endif()
     endforeach()
 
+    # #2596: the `threads` label, derived rather than listed. A test whose executable starts a
+    # thread of its own (std::thread, std::jthread, std::async, tr::static_thread_t, a loopback
+    # channel's thread, pthread_create), in a source or in any test header its sources reach
+    # through quoted includes, transitively, is labelled, so the sync=inline leg of core-ci
+    # deselects it with `-LE threads`: under a policy whose locks are no-ops, a second thread is
+    # a data race, not a test. Found by name, `<test>_test` or `<test>_runner`, as the noise
+    # suites below are. It is a text scan: a thread started some other way is missed, and the
+    # leg catches such a test only if it reaches a wait that stops (a race with no wait can pass).
+    set(_lt_thread_re "std::(thread|jthread|async)([^:_a-z]|$)|static_thread_t|loopback_|pthread_create")
+    get_property(_lt_tests DIRECTORY PROPERTY TESTS)
+    foreach(_test IN LISTS _lt_tests)
+        foreach(_target IN ITEMS ${_test}_test ${_test}_runner)
+            if(NOT TARGET ${_target})
+                continue()
+            endif()
+            get_target_property(_srcs ${_target} SOURCES)
+            get_target_property(_dir ${_target} SOURCE_DIR)
+            set(_todo "")
+            foreach(_src IN LISTS _srcs)
+                if(NOT IS_ABSOLUTE "${_src}")
+                    set(_src "${_dir}/${_src}")
+                endif()
+                list(APPEND _todo "${_src}")
+            endforeach()
+            set(_seen "")
+            while(_todo)
+                list(POP_FRONT _todo _file)
+                if(_file IN_LIST _seen OR NOT EXISTS "${_file}")
+                    continue()
+                endif()
+                list(APPEND _seen "${_file}")
+                file(STRINGS "${_file}" _hits REGEX "${_lt_thread_re}" LIMIT_COUNT 1)
+                if(_hits)
+                    set_property(TEST ${_test} APPEND PROPERTY LABELS threads)
+                    break()
+                endif()
+                file(STRINGS "${_file}" _incs REGEX "^#include \"[^\"]+\"")
+                get_filename_component(_here "${_file}" DIRECTORY)
+                foreach(_inc IN LISTS _incs)
+                    string(REGEX REPLACE "^#include \"([^\"]+)\".*" "\\1" _inc "${_inc}")
+                    foreach(_base IN ITEMS "${_here}" "${_dir}" "${PROJECT_SOURCE_DIR}/tests")
+                        if(EXISTS "${_base}/${_inc}")
+                            list(APPEND _todo "${_base}/${_inc}")
+                        endif()
+                    endforeach()
+                endforeach()
+            endwhile()
+        endforeach()
+    endforeach()
+
     # #2990: every test can find the conformance vectors (test_vectors.hpp). APPEND, so a
     # test's own ENVIRONMENT (an LSAN_OPTIONS of its own) is kept.
     get_property(_lt_tests DIRECTORY PROPERTY TESTS)
@@ -2438,7 +2456,7 @@ libtracer_test_dir_properties()
 
 # libtracer_link_module_tests(<module>): finish a link module's test folder (#3254),
 # cpp/links/<module>/tests, after its last test. Every executable there takes this folder's
-# shared test helpers (test_support.hpp, lwip_send_rule.hpp, ...) and joins the aggregate
+# shared test helpers (test_support.hpp, stream_pair.hpp, ...) and joins the aggregate
 # `libtracer_<module>_tests`, every test carries the ctest label <module>, and the folder gets the
 # by-name properties above and the default TIMEOUT. So `cmake --build <dir> --target
 # libtracer_<module>_tests` builds the module, what it links and its tests alone, and

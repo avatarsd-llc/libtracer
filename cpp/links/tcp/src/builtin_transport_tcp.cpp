@@ -26,9 +26,8 @@ void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
     // completes on the wait (#2857), started on the engine's first dial rather than at creation
     // time (see the S5 note below); LISTEN = tcp_server_transport_t(port), the multi-peer listener
     // (the ws factory's shape: a single-client deployment behaves exactly as the one-peer listener
-    // always did). Length-prefix framing is internal to the transport. `keepalive` is ignored
-    // (TCP's own keepalive is the #66 lifecycle). `rx_backend` is the ADR-0042 §2
-    // receive-segment seam.
+    // always did). Length-prefix framing is internal to the transport. `rx_backend` is the
+    // ADR-0042 §2 receive-segment seam.
     //
     // The two LISTEN-side tcp-private keys mirror ws's verbatim (ADR-0043 §5
     // kind-private config keys):
@@ -74,8 +73,8 @@ void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
                     return graph::result_t<transport_ptr_t>(
                         std::unexpected(graph::status_t::TYPE_MISMATCH));
             const auto max_peers = static_cast<std::size_t>(cfg.u32("max_peers").value_or(0));
-            auto link = dial_or_listen(
-                s,
+            return dial_or_listen(
+                s, wait,
                 [&] {
                     // DEFERRED recv thread (#1045, the `ws` factory's shape): the connection is
                     // dialled here, but `transport_vertex_t::make_connection` only wires the
@@ -100,8 +99,6 @@ void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
                                             .peer_named = peer_named,
                                             .wait = wait});
                 });
-            // The ADR-0079 egress store, wired before the link is handed to the router (#873).
-            return with_egress_source(std::move(link), egress);
         },
         kBuiltinPointToPointTraits);
 }

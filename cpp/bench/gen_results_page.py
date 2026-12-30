@@ -282,8 +282,8 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "libtracer's composition-throughput arm: a publisher process ships a K-link rope as one "
         "`sendmsg(iovec)` and a subscriber process counts the values it observes arriving, swept "
         "over K. The rate is the receiver's own count over the receiver's own clock, and the run "
-        "is refused outright if it observed no values or any malformed record. Its numbers reach "
-        "no chart here: the comparison's publication is a separate, reviewed step.",
+        "is refused outright if it observed no values or any malformed record. Its rows feed the "
+        "composed-throughput chart in the Zenoh comparison, beside the Zenoh arm's.",
         "values/s and messages/s observed · values per message · ns one-way per K-value group"),
     instrument_t(
         "bench_zenoh_compose.cpp", "net", (),
@@ -526,6 +526,12 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "when the sweep's ends overlap.",
         "frames/s + ns p50 / p99, per peer count"),
     instrument_t(
+        "bench_stream_egress.cpp", "net", (),
+        "One WebSocket session fed back to back at 64 B, 1 KiB, 4 KiB and 16 KiB, by one "
+        "publisher (solo: the uncontended write and role release every send pays) or by two "
+        "racing for the session's writer role (pair: the write-interest handoff of #3396).",
+        "deliveries/s · send-call ns p50 / p99 / mean, per size"),
+    instrument_t(
         "bench_tcp_baseline.cpp", "net", (),
         "The same fan-in topology with timestamped payloads, on a fresh server per sweep point, "
         "so aggregate throughput and the full one-way latency distribution come from one run.",
@@ -551,14 +557,6 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "stream is a Zenoh SESSION, batched by default, so it is not a link-for-link "
         "throughput comparison (run_compose.sh is).",
         "ns p50 / p99 RTT and one-way · exchanges/s, frames/s, MB/s · bytes per pair"),
-    instrument_t(
-        "bench_noise_crypto.cpp", "framed", (),
-        "Prices the Noise_NNpsk0_25519_ChaChaPoly_SHA256 session on every crypto backend the "
-        "build found (libsodium, OpenSSL, mbedTLS PSA): ChaCha20-Poly1305 seal and open per "
-        "frame up to the datagram bound, X25519, HKDF and each side's whole handshake, with "
-        "the heap, allocations and stack each holds. Every backend must first reproduce the "
-        "RFC 7748 vector and every other backend's handshake transcript byte for byte.",
-        "ns p50 / p99 per op · frames/s, MB/s · bytes, allocations"),
     # -- concurrency & scaling, run locally on a many-core host -------------
     instrument_t(
         "bench_fanout_clone_storm.cpp", "scaling", (),
@@ -1060,8 +1058,8 @@ Read the p99 and tail there with that count in mind; the methodology says why.
 libtracer is compiled from source at `-O3`; Zenoh is the upstream prebuilt `zenoh-c 1.10.0`
 release binary that `cpp/bench/fetch_zenoh.sh` downloads, so its optimization profile is
 upstream's rather than a flag this repo sets. Both are optimized builds. Which rows do equal
-work, why there is no network *throughput* comparison, and which transports are absent and
-why, are all below — as are the three **designated model boundaries**, which say what the
+work, what the composed network *throughput* chart composes, and which transports are
+absent and why, are all below — as are the three **designated model boundaries**, which say what the
 two engines are respectively buying with the costs these charts show, and the matched
 `topics-bound` / `topics-addr` decomposition of topic count."""
 

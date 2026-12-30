@@ -1,0 +1,6 @@
+# Third-party Python packages the CI jobs install for tools/ (#3398). Each job installs what
+# it needs into its own venv under $RUNNER_TEMP (never the runner's tool cache), and
+# tools/check_test_deps.py fails on a third-party import under tools/ that is neither listed
+# here (with the module names it provides) nor guarded so its test skips with a reason.
+lizard==1.24.0   # module: lizard, lizard_ext   (complexity / ccn; pin = LIZARD_VERSION in check_ccn.py)
+pyserial==3.5    # module: serial               (tools/hil/hil_monitor.py; the HIL job's own venv)

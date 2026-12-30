@@ -141,7 +141,7 @@ egress_result_t send(egress_t& eg, egress_peer_t& p, fake_sock_t& sock, counting
     const bytes_t own(8, std::byte{mark});
     tr::net::egress_once_t once([&] { return frame(src, mark); });
     return eg.send(
-        p, lane, once, [&] { return sock.write(own); },
+        p, lane, once, [&](auto) { return sock.write(own); },
         [&](const egress_frame_t& f, std::size_t off) { return sock.write(f, off); },
         [&] { ++sock.condemned; });
 }
@@ -461,7 +461,7 @@ void test_stalled_peer_does_not_delay_others() {
     const bytes_t one(8, std::byte{0xA1});
     std::thread first([&] {
         tr::net::egress_once_t once([&] { return frame(src, 0xA1); });
-        (void)eg.send(a, lane, once, [&] { return blocking_a(one); }, write_a, [] {});
+        (void)eg.send(a, lane, once, [&](auto) { return blocking_a(one); }, write_a, [] {});
     });
     {
         std::unique_lock lock(m);
@@ -473,7 +473,7 @@ void test_stalled_peer_does_not_delay_others() {
         const bytes_t to_b(8, std::byte{0xB1});
         tr::net::egress_once_t once_b([&] { return frame(src, 0xB1); });
         (void)eg.send(
-            b, lane, once_b, [&] { return onto(wire_b, to_b); },
+            b, lane, once_b, [&](auto) { return onto(wire_b, to_b); },
             [&](const egress_frame_t& f, std::size_t off) {
                 std::array<std::span<const std::byte>, 4> spans;
                 (void)f.spans_from(off, spans.data());
@@ -482,7 +482,7 @@ void test_stalled_peer_does_not_delay_others() {
             [] {});
         const bytes_t two(8, std::byte{0xA2});
         tr::net::egress_once_t once_a2([&] { return frame(src, 0xA2); });
-        (void)eg.send(a, lane, once_a2, [&] { return onto(wire_a, two); }, write_a, [] {});
+        (void)eg.send(a, lane, once_a2, [&](auto) { return onto(wire_a, two); }, write_a, [] {});
     }  // the sends' own references go here, as a link's send returns
     const auto took = std::chrono::steady_clock::now() - t0;
     check(took < 50ms, "both sends returned at once while A's write was still stuck");
@@ -536,7 +536,8 @@ void test_close_races_senders() {
                 for (int i = 0; i < 50; ++i) {
                     tr::net::egress_once_t once([&] { return egress_frame_t::make(src, one); });
                     (void)eg.send(
-                        p, lane, once, [] { return egress_step_t{0, true, false}; }, none, [] {});
+                        p, lane, once, [](auto) { return egress_step_t{0, true, false}; }, none,
+                        [] {});
                 }
             });
         go.store(true, std::memory_order_release);
@@ -587,7 +588,8 @@ void test_concurrent_handoff() {
                     const std::span<const std::byte> one[1] = {own};
                     tr::net::egress_once_t once([&] { return egress_frame_t::make(src, one); });
                     const egress_result_t r = eg.send(
-                        p, lane, once, [&] { return take(own); }, write, [&] { ++condemned; });
+                        p, lane, once, [&](auto) { return take(own); }, write,
+                        [&] { ++condemned; });
                     shed.fetch_add(r.shed, std::memory_order_relaxed);
                 }
             });
@@ -678,7 +680,8 @@ void test_lane_lock_is_per_peer() {
     };
     const auto push = [&](egress_peer_t& p) {
         tr::net::egress_once_t once([&] { return egress_frame_t::make(src, one); });
-        (void)eg.send(p, lane, once, [] { return egress_step_t{0, true, false}; }, none, [] {});
+        (void)eg.send(
+            p, lane, once, [](auto) { return egress_step_t{0, true, false}; }, none, [] {});
     };
     push(a);  // each peer's socket holds its first frame on the wire, so the next send queues
     push(b);
@@ -771,7 +774,7 @@ void test_empty_flush_takes_no_role() {
     const bytes_t own(8, std::byte{7});
     tr::net::egress_once_t cannot_wait([]() -> egress_frame_t* { return nullptr; });
     const egress_result_t r = eg.send(
-        p, lane_of(&vertex_a, 4), cannot_wait, [&] { return sock.write(own); },
+        p, lane_of(&vertex_a, 4), cannot_wait, [&](auto) { return sock.write(own); },
         [&](const egress_frame_t& f, std::size_t off) { return sock.write(f, off); },
         [&] { ++sock.condemned; });
     {
@@ -881,44 +884,87 @@ void test_with_role_leaves_a_push_to_the_flush() {
 }
 
 /**
- * @brief The interleaving of #3270, on the waiter's rule that a busy egress keeps write
- *        interest: with_role asks for writability, the waiter's turn (its flush cannot claim
- *        the held role, and nothing waits yet) looks at the peer and keeps the request because
- *        the role is held, and only then a sender pushes, finds the role held and leaves its
- *        frame to the holder. The request stands when the role goes, so the next flush writes
- *        the frame. A rule that looked only at waiting frames withdrew the request here, and the
- *        frame waited with no writer and no request.
+ * @brief The interleaving of #3270, on the waiter's rule since #3396: with_role asks for
+ *        writability, the waiter's turn (its flush cannot claim the held role, and nothing waits
+ *        yet) finds the role held and leaves the request to the holder, and only then a sender
+ *        pushes, finds the role held and leaves its frame to the holder. The holder finds the
+ *        waiter's mark as it lets the role go and asks again, so the next flush writes the frame.
+ *        A rule that looked only at waiting frames withdrew the request here, and the frame
+ *        waited with no writer and no request.
  */
-void test_a_held_role_keeps_the_write_request() {
-    std::printf("a waiter keeps the write request while another thread holds the role:\n");
+void test_a_held_role_rearms_after_release() {
+    std::printf("a waiter leaves the write request to the holder, which asks again:\n");
     counting_source_t src;
     egress_t eg(src);
     egress_peer_t p;
     eg.open(p);
     fake_sock_t sock;
     const delivery_lane_t a = lane_of(&vertex_a, 4);
-    bool wanted = false;  // the waiter's write interest
+    int arms = 0;
+    bool left = false;  // the waiter left the request to the holder
     bool nothing_waited = false;
     egress_result_t pushed;
     const bool ran = eg.with_role(
         p, [](bool) {},
         [&] {
-            wanted = true;
+            if (++arms > 1) return;  // the holder asking again, once it let the role go
             // The waiter's turn: its flush cannot claim the held role, and it decides as the
-            // stream endpoint does (disarm_flushed): keep the request while the egress is busy.
+            // stream endpoint does (disarm_flushed).
             nothing_waited = !p.wants_write() && flush(eg, p, sock).shed == 0 && sock.got.empty();
-            wanted = p.busy();
+            left = !egress_t::waiter_arms(p);
             // Then another thread's send finds the role held: it pushes and leaves.
             std::thread sender([&] { pushed = send(eg, p, sock, src, 7, a); });
             sender.join();
         });
     check(ran && nothing_waited, "with_role ran; the waiter's flush found nothing to write");
-    check(wanted, "the waiter kept the request: the role was held");
+    check(left, "the waiter left the request to the holder: the role was held");
+    check(arms == 2, "the holder asked again as it let the role go");
     check(pushed.shed == 0 && sock.got.empty(), "the sender's frame waits in its lane");
-    check(p.busy(), "and the egress stays busy with it once the role is free");
+    check(egress_t::waiter_arms(p), "and with the role free, a waiter arms for it itself");
     (void)flush(eg, p, sock);
     check(marks(sock.got) == std::vector<std::uint8_t>{7}, "the next flush writes the frame");
-    check(!p.busy(), "after which the egress is idle");
+    check(!p.busy() && !egress_t::waiter_arms(p), "after which the egress is idle");
+    eg.close(p);
+    check(src.live.load() == 0, "nothing leaked");
+}
+
+/**
+ * @brief #3396: a sender holds a frame for a full socket and asks for writability; inside
+ *        its role still, the waiter disarms and finds the role held, so it leaves the request
+ *        to the holder. The holder finds the mark as it lets the role go, claims the role again
+ *        and takes a fresh turn, which holds the frame and asks again. Nothing is left waiting
+ *        with nobody asking for the socket.
+ */
+void test_a_waiter_mark_rearms_the_holder() {
+    std::printf("a waiter that disarms after the holder's arm is answered by a second arm:\n");
+    counting_source_t src;
+    egress_t eg(src);
+    egress_peer_t p;
+    eg.open(p);
+    fake_sock_t sock;
+    sock.room = 0;  // the peer is not reading
+    int arms = 0;
+    bool left = false;
+    egress_result_t r;
+    {
+        const bytes_t own(8, std::byte{1});
+        tr::net::egress_once_t once([&] { return frame(src, 1); });  // its reference ends here
+        r = eg.send(
+            p, lane_of(&vertex_a, 4), once, [&](auto) { return sock.write(own); },
+            [&](const egress_frame_t& f, std::size_t off) { return sock.write(f, off); },
+            [&] { ++sock.condemned; },
+            [&] {
+                if (++arms == 1) left = !egress_t::waiter_arms(p);  // the waiter, in between
+            });
+    }
+    check(r.shed == 0 && left, "the frame is held; the waiter found the role held and left it");
+    check(arms == 2, "the holder asked for writability again after the waiter's disarm");
+    check(p.wants_write() && egress_t::waiter_arms(p),
+          "the frame stays held, and a waiter with the role free arms for it");
+    sock.room = SIZE_MAX;
+    (void)flush(eg, p, sock);
+    check(marks(sock.got) == std::vector<std::uint8_t>{1}, "the next flush writes it once");
+    check(!egress_t::waiter_arms(p), "after which nothing waits");
     eg.close(p);
     check(src.live.load() == 0, "nothing leaked");
 }
@@ -940,6 +986,7 @@ int main() {
     test_concurrent_handoff();
     test_with_role_on_a_dead_peer();
     test_with_role_leaves_a_push_to_the_flush();
-    test_a_held_role_keeps_the_write_request();
+    test_a_held_role_rearms_after_release();
+    test_a_waiter_mark_rearms_the_holder();
     return tr::testing::summary("egress_test");
 }

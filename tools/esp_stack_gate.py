@@ -143,14 +143,29 @@ STACK_PINS = {
     # single-piece path: that path fell by 624 B (one-piece owning row below), and this worst
     # case, a rope of several links, pays only the thunk's 16 B. Raised by maintainer ruling
     # (2026-12-25, #2342). Measured in the pinned IDF image (transport_footprint, esp32c6).
-    "owning": 7664,
+    # #3353: +32 B, slot_server_t::send_one alone (176 -> 208 B): the direct write takes the
+    # send's frame builder (by value, dead with the policy off). The disassembly of both builds
+    # (esp-idf run 52125319594, image build objdump_symbols) shows the inlining unchanged,
+    # egress_t::send and the direct lambda folded into send_one on main as on #3353, and two
+    # more callee-saved registers (s10, s11) plus one 2-word slot, likely the function_ref
+    # builder kept live across the inlined call; 16 B frame alignment makes it +32. Raised by
+    # maintainer decision (2026-12-26, #3353).
+    # #3428 handle generation (two-word handle; get() outlined at -Os): +32 B. A vertex handle
+    # is two words, so frames that hold or pass one carry 4 B more on rv32, and
+    # vertex_handle_t::get() is its own 16 B frame at -Os (esp-idf run 52203054049). Raised by
+    # maintainer decision 2026-12-28, #3428.
+    "owning": 7728,
     # The owning row with the rope tier left out: the path a single-piece frame takes.
     # #2342: 6,400 B. The rope receiver thunk hands a one-link host rope to on_frame_impl, so
     # on_frame_rope_impl's frame (640 B) is no longer beneath it. The same path on the base
     # ran through on_frame_rope_impl: 7,024 B, so a single-piece frame needs 624 B less. The
     # thunk grows 80 -> 96 B; the borrowed thunk is 64 B, so this row is the borrowed path plus
     # 32 B. Measured in the pinned IDF image (transport_footprint, esp32c6).
-    "one-piece owning": 6400,
+    # #3353: +32 B, the same send_one frame as the owning row (176 -> 208 B). Raised by
+    # maintainer decision (2026-12-26, #3353).
+    # #3428 handle generation (two-word handle; get() outlined at -Os): +32 B, as the owning row.
+    # Raised by maintainer decision 2026-12-28, #3428.
+    "one-piece owning": 6464,
 }
 
 ROOT = r"^tr::net::ws_client_transport_t::on_conn\("

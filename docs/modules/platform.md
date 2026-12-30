@@ -36,9 +36,11 @@ The blocks, and the platform that composes them:
 | Block | Answers | Used by |
 | --- | --- | --- |
 | `std` | `sync` with the standard library, and its static thread with `pthread_create` | linux, esp-idf's `linux` target, the footprint builds |
+| `inline` | `tr::inline_sync_t`, the single-executor policy a fragment binds as `config_t::sync_t` (not yet a whole `sync` seam) | on the include path of linux, esp-idf and the footprint builds, whose fragment binds it |
 | `freertos` | `sync` with static FreeRTOS primitives (`tr::static_sync_t`) and the static task's declaration, `thread_id` with the running task's handle | esp-idf on a chip |
 | `posix-sockets` | `socket`, `wait` (the descriptor wait), the socket endpoint and the C library's socket write | linux, esp-idf |
 | `lwip-sockets` | the wait adapter on lwIP's socket callbacks and lwIP's socket write | esp-idf on a chip, a host test |
+| `lwip-raw` | `socket` and `wait` over lwIP's raw pcbs with `NO_SYS` 1: a descriptor table the BSD calls reach, a wait adapter that is one pass on the application's main loop, and its socket write | linux with `LIBTRACER_LINUX_LWIP_RAW` (a host test), and the bare-metal platform to come (#3260) |
 | `epoll` | the `epoll` wait adapter | linux, esp-idf's `linux` target |
 | `socketcan` | `bus` with SocketCAN | linux, esp-idf's `linux` target |
 | `socketcan-stub` | the always-off SocketCAN link the CAN module's config factory names where there is no SocketCAN | esp-idf on a chip, the PlatformIO package |
@@ -114,6 +116,66 @@ ctest --test-dir build -L seam_contract
 On esp-idf the same two suites are an IDF project, `cpp/platform/esp-idf/tests/seam_contract/`,
 built for the chips and built and run on the `linux` target, whose exit code is their verdict.
 
+## The main loop, with no OS
+
+The `lwip-raw` block (#2149) runs the socket links where lwIP is built `NO_SYS` 1: no RTOS, no
+tcpip thread, no lock. The application's main loop feeds lwIP, runs one pass of the node's wait
+module, which fires every ready socket, and sleeps until its next turn; libtracer runs no thread,
+keeps no timer and reads no clock. The loop, from the block's suites:
+
+```{literalinclude} /cpp/platform/blocks/lwip-raw/tests/raw_loop.hpp
+:language: cpp
+:start-at: inline void turn
+:end-before: /** @brief Turn the loop
+```
+
+`run_once` never waits on this block, so its timeout is not read, and `run` would only spin. The
+links and the stream endpoint are unchanged: they make the BSD calls through the `socket` seam,
+which reach the block's descriptor table, `LIBTRACER_LWIP_RAW_SOCKETS` records sized at build
+time. A record holds its pcb and what lwIP delivered to it: TCP bytes stay in lwIP's own pbuf
+chain until a read takes them, so a reader that stops reading closes the peer's window, and a
+datagram socket holds one datagram and drops and counts the next. A connection a listener has no
+record for is reset and counted on the listener. A build binds `kListedWaitSources` and the
+single-executor policy (below). On a Linux host, `-DLIBTRACER_LINUX_LWIP_RAW=ON` with the
+`lwip-raw` preset builds it on lwIP's Unix port, a tree for the block's suites: a suite that links
+the block's dispatch has its IPv4 socket calls routed to the table by the linker's `--wrap`, and
+`build-test-lwip-unix` runs them there.
+
+## The single-executor policy
+
+A build where one context runs all libtracer work (the application's task drives the wait
+module, and delivery runs to completion inline) binds `tr::inline_sync_t` from the inline block
+in its override fragment (#2596):
+
+```cpp
+#include <libtracer/platform/inline_sync.hpp>
+struct my_config_t : default_config_t {
+    using sync_t = ::tr::inline_sync_t;
+    static constexpr std::size_t kParkStripes = 0;
+};
+```
+
+Its locks are empty types whose operations compile away. Core's drain and contention waits
+find their predicate already true on one executor; one whose predicate is false, which no other
+context could ever make true, stops the program instead of returning. Core's data wait,
+`graph_t::await`, does not wait on such a build: an unchanged vertex answers `TIMEOUT` at
+once, and so does the synchronous AWAIT of an `op_resolver_t` with no await-defer sink. A
+router defers its AWAITs, as on any build. The policy declares `kSingleExecutor`, which core
+reads as `tr::kSingleExecutor`. With it, the park table may have no stripes, and a socket link
+given no wait module is refused instead of running a thread of its own (`tr::net::kLinkThreads`
+is false): a built-in factory answers `TYPE_MISMATCH` for it. On ESP-IDF,
+`CONFIG_LIBTRACER_INLINE_SYNC` binds it. The `sync=inline` leg of core-ci builds the whole tree
+under it and runs the core suite's single-threaded tests (`ctest -L core -LE threads`).
+
+The CAN link's lap fence (`transport_can.cpp`, a wait with no predicate while frames are in
+flight) is reached on one executor only by a send re-entered during a send, which deadlocked
+before; the CAN and TWAI receive threads are contexts of their own and are not single-executor
+capable. The thread-identity checks need no change under one executor: the control-plane re-entry
+stamps of `transport_vertex_t` and the self-heal driver seat still tell the one context
+re-entering from the one that is not, and the per-thread records (the QSBR participant cell,
+the LKV participant, the value cache) are one record, whose grace-period rule holds with one
+participant.
+
 ## Pitfalls
 
 - A block's own header (`libtracer/platform/posix_endpoint.hpp`) is not a seam: the socket links
@@ -126,6 +188,10 @@ built for the chips and built and run on the `linux` target, whose exit code is 
   the path.
 
 ## API reference
+
+```{doxygenstruct} tr::inline_sync_t
+:project: libtracer
+```
 
 ```{doxygenfunction} tr::yield_thread
 :project: libtracer

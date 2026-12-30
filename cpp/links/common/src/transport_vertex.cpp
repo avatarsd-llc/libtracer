@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <initializer_list>
@@ -53,8 +54,7 @@ namespace {
  * ONLY the universal
  * keys land here (ADR-0043 §5 leanness): kind-private pairs (e.g. quic's `tls`/`insecure`)
  * are the kind's factory's business — it parses them from the raw config TLV it
- * receives. Unknown pairs are ignored (forward-compat). `keepalive` is one of them since
- * #1666: it had no consumer, so it is accepted and dropped rather than stored.
+ * receives. Unknown pairs are ignored (forward-compat).
  */
 void parse_config(const tlv_node_t* config, conn_settings_t& s) {
     const wire::config_reader_t cfg(config);
@@ -319,14 +319,20 @@ transport_vertex_t::ctl_txn_t::ctl_txn_t(const transport_vertex_t& owner, ctl_sc
     // Both checks run BEFORE their locks, or the diagnosis would be the hang it exists to
     // replace: a thread that reaches here already holding one has come back round through a
     // graph or router callback, and both are plain non-recursive std::mutexes.
+    // On a single-executor build the locks are no-ops, so a re-entry would not hang but run on
+    // over half-changed state: there each check stops in every build type (kReentryStops).
     assert(!owner_.ctl_held_by_this_thread() &&
            "transport_vertex_t::ctl_m_ re-entered: a graph/router callback reached back into "
            "the control plane. The work that fans out or joins belongs in ctl_txn_t phase 2.");
+    if constexpr (kReentryStops)
+        if (owner_.ctl_held_by_this_thread()) std::abort();
     if (scope == ctl_scope_t::OPERATION) {
         assert(!owner_.ops_held_by_this_thread() &&
                "transport_vertex_t control-plane operation re-entered from inside its own "
                "discharge: a liveness subscriber (or another graph/router callback) is "
                "mutating the control plane. Only the LOOKUP doors are re-entrant.");
+        if constexpr (kReentryStops)
+            if (owner_.ops_held_by_this_thread()) std::abort();
         ops_lock_.lock();
         owner_.ops_owner_.store(detail::this_thread_id(), std::memory_order_relaxed);
     }
@@ -373,12 +379,13 @@ void transport_vertex_t::ctl_txn_t::destroy_link(transport_ptr_t link, mem::byte
     destroy_config_ = std::move(config);
 }
 
-result_t<void> transport_vertex_t::ctl_txn_t::retire(vertex_handle_t vertex, std::size_t reserved) {
+result_t<void> transport_vertex_t::ctl_txn_t::retire(vertex_handle_t vertex, std::size_t reserved,
+                                                     graph::graph_t::retire_room_t* room) {
     // Not under `ctl_m_`: a retirement gives back link holds through the `LOOKUP` doors.
     // `ops_m_` is what keeps `conns_` still while it is down.
     assert(ops_lock_.owns_lock());
     release_lock();
-    const result_t<void> out = owner_.graph_.retire(vertex, reserved);
+    const result_t<void> out = owner_.graph_.retire(vertex, reserved, room);
     lock_.lock();
     owner_.ctl_owner_.store(detail::this_thread_id(), std::memory_order_relaxed);
     return out;
@@ -536,6 +543,8 @@ transport_vertex_t::~transport_vertex_t() {
     // own: fail loudly instead of hanging.
     assert(!ops_held_by_this_thread() &&
            "transport_vertex_t destroyed from inside its own control-plane operation");
+    if constexpr (kReentryStops)
+        if (ops_held_by_this_thread()) std::abort();
     // First: every connection goes below, and its last edges publish to nothing.
     router_.set_link_edge_observer(nullptr, nullptr);
     // The creator endpoints first, so no connection can be created while the rest goes. Each
@@ -1236,20 +1245,29 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     bus_link_t* const bus = bus_of(*link);
     conn_park_t* const park = graph_.make_parked<conn_park_t>(conn_park_t::slots(bus), &graph_);
     if (park == nullptr) return std::unexpected(status_t::BACKPRESSURE);
-    if (bus != nullptr) {
-        park->bus.store(bus, std::memory_order_release);
-        handlers.on_children = {&conn_park_t::children, park};
-    }
+    park->bus.store(bus, std::memory_order_release);  // null for a point-to-point link
+    if (bus != nullptr) handlers.on_children = {&conn_park_t::children, park};
 
-    // Register the identity vertex at the composed /net/<name> key (graph owns addressing).
+    // Register the identity vertex at the composed /net/<name> key (graph owns addressing),
+    // with the room a rollback's retire of it draws, drawn under the same lock, and SEALED
+    // until this call returns (`seal` below): nothing registers below it meanwhile, so the
+    // room holds the whole subtree and a refused creation always rolls back completely, its
+    // address going with it. The room is held only for this call.
     // On failure the just-constructed socket (if any) is torn down by `owned`'s destructor,
     // and the park goes with it: nothing names it yet.
-    result_t<vertex_handle_t> v =
-        graph_.register_vertex_key(mem::as_span(mount_key), graph::role_t::STORED_VALUE, handlers);
+    graph::graph_t::retire_room_t room(graph_);
+    result_t<vertex_handle_t> v = graph_.register_vertex_key(
+        mem::as_span(mount_key), graph::role_t::STORED_VALUE, handlers, {}, {}, &room);
     if (!v) {
         graph_.drop_parked(park, conn_park_t::slots(bus));
-        return v;  // PATH_IN_USE on a duplicate connection name
+        return v;  // PATH_IN_USE on a duplicate connection name, BACKPRESSURE on a refusal
     }
+    // Lifted on every return below; a no-op once a rollback has retired the vertex.
+    const struct seal_t {
+        graph::graph_t& g;
+        vertex_handle_t v;
+        ~seal_t() { g.unseal(v); }
+    } seal{graph_, *v};
 
     const conn_role_t effective_role = settings.role;
     conn_t made{.vertex = *v,
@@ -1263,7 +1281,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
         // The table could not grow: the rollback a refused `add_child` takes below, minus the
         // table entry. A refused emplace moves nothing out of its arguments, so `made` still
         // owns the socket, which goes to phase 2 like every other join.
-        txn.park(park, txn.retire(*v, conn_park_t::slots(bus) - 1).has_value());
+        txn.park(park, txn.retire(*v, conn_park_t::slots(bus) - 1, &room).has_value());
         txn.destroy_link(std::move(made.owned), std::move(made.config));
         return std::unexpected(status_t::BACKPRESSURE);
     }
@@ -1301,7 +1319,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
         // nothing observes a half-built connection.
         txn.destroy_link(std::move(conn->owned), std::move(conn->config));
         conns_.erase(qv);
-        txn.park(park, txn.retire(*v, conn_park_t::slots(bus) - 1).has_value());
+        txn.park(park, txn.retire(*v, conn_park_t::slots(bus) - 1, &room).has_value());
         return std::unexpected(status_t::BACKPRESSURE);
     }
     // The staged link is CONSUMED only once the connection is fully wired. Erasing it before
@@ -1326,7 +1344,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
     // `remove_connection` takes any connection down, and the creation answers the exhausted-
     // resource status, as a refused `add_child` does above. `qv` is not read after this.
     if (!link->start_receiving()) {
-        (void)remove_connection_locked(txn, qv, true);
+        (void)remove_connection_locked(txn, qv, true, &room);
         return std::unexpected(status_t::BACKPRESSURE);
     }
     // An engine-managed connection is born RESTING (RFC-0014 §4: vertex exists, no
@@ -1406,7 +1424,8 @@ result_t<void> transport_vertex_t::remove_connection(std::string_view name) {
 
 /** @brief `remove_connection`'s body, for a caller that already holds `ctl_m_`. */
 result_t<void> transport_vertex_t::remove_connection_locked(ctl_txn_t& txn, std::string_view name,
-                                                            bool forced) {
+                                                            bool forced,
+                                                            graph::graph_t::retire_room_t* room) {
     const std::size_t at = conns_.lower_bound(name);
     if (at == conns_.size() || conns_.at(at).key != name)
         return std::unexpected(status_t::NOT_FOUND);
@@ -1445,9 +1464,9 @@ result_t<void> transport_vertex_t::remove_connection_locked(ctl_txn_t& txn, std:
     // there: this runs on whatever thread the teardown arrived on, which is precisely the free
     // location graph_t::collect() exists to take out of the library's hands. The embedder
     // calls collect() where it knows no reader holds a seam.
-    const result_t<void> retired =
-        txn.retire(entry.value.vertex,
-                   conn_park_t::slots(entry.value.park->bus.load(std::memory_order_relaxed)) - 1);
+    const result_t<void> retired = txn.retire(
+        entry.value.vertex,
+        conn_park_t::slots(entry.value.park->bus.load(std::memory_order_relaxed)) - 1, room);
     if (!retired && !forced) return retired;
     // The routing name is handed over with the entry's own key: the entry goes below, the
     // un-route happens in phase 2, and nothing is copied to bridge the two.

@@ -55,6 +55,7 @@
 #include <span>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -510,18 +511,21 @@ void stored_to_stream_delivers_once() {
         seen_b += b == 0x0B ? 1 : 0;
     };
     std::optional<tr::graph::subscription_t> sub;
+    std::optional<tr::graph::vertex_handle_t> revived;  // the new registration's handle (#3428)
     const tr::graph::result_t<void> r = write_parked(g, *h, park, [&] {
         check(g.retire(*h).has_value(), "/s retired under the parked write");
-        (void)g.register_vertex(at, role_t::STREAM);
+        revived = g.register_vertex(at, role_t::STREAM);
         // Depth above one, so a stray entry would survive into the next write's drain window.
-        check(g.set_policy(*h, {.retention = tr::graph::retention_t::N, .depth = 4}).has_value(),
+        check(g.set_policy(*revived, {.retention = tr::graph::retention_t::N, .depth = 4})
+                  .has_value(),
               "the revived STREAM keeps four entries");
         auto s = g.subscribe(at, on_value);
         check(s.has_value(), "subscribed to the revived STREAM");
         if (s) sub.emplace(std::move(*s));
     });
     check(r.has_value(), "the overlapped write succeeds under the role it read");
-    check(g.write(*h, tr::testing::make_value({0x0B})).has_value(), "a second write succeeds");
+    check(revived.has_value() && g.write(*revived, tr::testing::make_value({0x0B})).has_value(),
+          "a second write, through the revived vertex's handle, succeeds");
     check(seen_a == 0, "the overlapped value reached nobody at the revived vertex");
     check(seen_b == 1, "the second value was delivered exactly once");
 }
@@ -552,7 +556,11 @@ class live_count_source_t final : public tr::mem::block_source_t {
 
 /**
  * @brief Retire a STREAM `/s` and write it, the write either parked across the retire (it
- *        read STREAM) or made after it (it reads the placeholder's STORED_VALUE).
+ *        read STREAM, and the store finds the registration gone) or made after it (a handle
+ *        from before the retire names nothing, #3428, so it is refused). Neither holds
+ *        anything. Both free what is parked for reclamation before counting, so neither the
+ *        graph's park nor a `hazard_slot_t` retired list (the overlapped store's displaced
+ *        node, left by the writer thread as it exits) is counted.
  * @return The source's live blocks once both are done.
  */
 std::ptrdiff_t live_after_retired_write(bool overlapped) {
@@ -573,9 +581,15 @@ std::ptrdiff_t live_after_retired_write(bool overlapped) {
         } else {
             check(g.retire(*h).has_value(), "/s retired before the write");
             park.released = true;
-            check(g.write(*h, tr::testing::make_value({0x0A})).has_value(),
-                  "the write after the retire succeeds");
+            const auto late = g.write(*h, tr::testing::make_value({0x0A}));
+            check(!late.has_value() && late.error() == tr::graph::status_t::NOT_FOUND,
+                  "a write through the handle from before the retire answers NOT_FOUND");
         }
+        g.collect();  // free what a retire parked, ripe now that no frame is open
+        // Under hazard_slot_t an exited writer's retired list waits for the next scan; run it
+        // (the declaration_churn_test precedent). A no-op under every other slot.
+        if constexpr (std::is_same_v<tr::graph::lkv_slot_t, tr::graph::hazard_slot_t>)
+            tr::graph::detail_hp::retire_and_flush(nullptr);
         live = src.live.load();
     }
     return live;
@@ -584,7 +598,7 @@ std::ptrdiff_t live_after_retired_write(bool overlapped) {
 /** @brief A write that read STREAM, overlapped by a retire, pushes nothing onto a ring. */
 void stream_write_across_retire_pushes_nothing() {
     std::printf("a STREAM write overlapped by a retire pushes nothing:\n");
-    // The control writes the placeholder after the retire, so it never reaches a ring. A write
+    // The control's write is refused, so it holds nothing at all. A write
     // that pushed onto the retired vertex would hold more: a lazily created ring and its entry.
     const std::ptrdiff_t control = live_after_retired_write(false);
     const std::ptrdiff_t raced = live_after_retired_write(true);

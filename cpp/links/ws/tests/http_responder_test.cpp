@@ -44,7 +44,7 @@
 
 #include "libtracer/platform/wait.hpp"
 #include "libtracer/ws/transport_ws.hpp"
-#include "lwip_send_rule.hpp"
+#include "stream_pair.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -922,7 +922,7 @@ void test_limits() {
     // A handler that leaves no head room, or names no module, serves nothing.
     for (const bool no_wait : {false, true}) {
         int sv[2];
-        check(::socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "a socket pair");
+        check(tr::testing::stream_pair(sv), "a socket pair");
         tr::net::wait_module_t wait;
         tr::net::http_handler_t h{.head = &app_t::head, .ctx = &node.app};
         h.wait = no_wait ? nullptr : &wait;

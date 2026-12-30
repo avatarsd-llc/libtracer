@@ -23,11 +23,15 @@
  * | lwIP sockets (ESP-IDF chip) | `wait_lwip.cpp` (lwip-sockets) | lwIP's own socket event
  * callback marks the socket pending (#2148) | a binary semaphore on the driver's stack, given
  * once per burst |
+ * | lwIP raw pcbs, `NO_SYS` 1 (bare metal) | `wait_lwip_raw.cpp` (lwip-raw) | lwIP's raw
+ * callbacks change the block's descriptor records, which each pass reads (#2149) | none: the
+ * pass never waits, as nothing runs beside the application's loop |
  *
- * Both run one conformance suite (`wait_module_test`; the lwIP adapter on the host against a
- * model of the lwIP and FreeRTOS calls it makes). On lwIP the callback runs in lwIP's
- * context and only marks the socket and rings the driver: lwIP has already queued the packet
- * buffer on the socket, and graph code runs on the driver, never in the tcpip task.
+ * The two socket adapters run one conformance suite (`wait_module_test`); the lwip-raw adapter,
+ * on one executor, runs its block's own suites on lwIP's Unix port built `NO_SYS` 1. On lwIP's
+ * sockets the callback runs in lwIP's context and only marks the socket and rings the driver:
+ * lwIP has already queued the packet buffer on the socket, and graph code runs on the driver,
+ * never in the tcpip task.
  *
  * **Who drives it.** The application, from the thread or task it chooses, by calling
  * @ref tr::net::wait_module_t::run, and a link given that module through its config's `wait`
@@ -100,15 +104,17 @@ using listed_member_t = std::conditional_t<Listed, T, unlisted_t<T>>;
  * True on the `epoll` adapter of a host whose reclamation policy defers to dispatch exit
  * (`reclaim_qsbr_t`, the default). False on the lwIP adapter (#2148), where every socket
  * link waits on the node's module, driven by the application's task, and a link given none is
- * refused: a chip spends no task stack on a link. False too under a policy that does not
+ * refused: a chip spends no task stack on a link. False on a single-executor build too
+ * (`%tr::kSingleExecutor`, #2596): a link's own thread would be a second executor beside the
+ * one the build's no-op locks rely on. False too under a reclamation policy that does not
  * defer (`reclaim_strict_t`, maintainer decision 2026-12-26, #3383): that policy's
  * precondition is that no second thread runs inside a dispatch frame, and a link thread is
  * one, so a plane torn down while it delivers would free the receiver under it. There the
- * fallback is compiled out and a link given no module is refused the same way. Both inputs
- * are compile-time bindings, so the fallback needs no knob of its own.
+ * fallback is compiled out and a link given no module is refused the same way. Every input
+ * is a compile-time binding, so the fallback needs no knob of its own.
  */
 inline constexpr bool kLinkThreads =
-    !kListedWaitSources && graph::reclaim_policy_t::kDefersToDispatchExit;
+    !kListedWaitSources && !::tr::kSingleExecutor && graph::reclaim_policy_t::kDefersToDispatchExit;
 
 /** @brief The readiness bits a @ref tr::net::wait_source_t callback is handed. */
 enum class ready_t : std::uint8_t {
@@ -347,6 +353,9 @@ class wait_module_t {
      * the next due time a server's `sweep` answered. A wake from another thread (an attach,
      * a write interest armed, a @ref stop) ends the wait early. Returns at once with nothing
      * dispatched on a timeout, an interrupted wait or a pass whose sources were not ready.
+     *
+     * On the lwip-raw adapter (`NO_SYS` 1) the pass never waits and reads no @p timeout_ms :
+     * nothing beside the application's loop could end a wait, so the loop sleeps on its own.
      *
      * @param timeout_ms The longest wait, in milliseconds; 0 only looks.
      * @retval false @ref stop was called: nothing was waited for or dispatched.

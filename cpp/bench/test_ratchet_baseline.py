@@ -84,11 +84,23 @@ class Wiring(unittest.TestCase):
         # perf-local's density job keeps its history: it counts commits, on a hosted runner.
         self.assertNotIn("fetch-depth: 0", self.perf)
 
-    def test_zenoh_is_nightly_only(self):
-        for text in (self.perf, self.local):
-            step = text[text.index("name: Run the Zenoh comparison bench"):]
-            step = step[:step.index("\n      - ")]
-            self.assertIn("github.event_name == 'schedule'", step)
+    @staticmethod
+    def _zenoh_step(text: str) -> str:
+        step = text[text.index("name: Run the Zenoh comparison bench"):]
+        return step[:step.index("\n      - ")]
+
+    def test_hosted_zenoh_is_nightly_only(self):
+        self.assertIn("github.event_name == 'schedule'", self._zenoh_step(self.perf))
+
+    def test_bench_local_zenoh_runs_on_every_banked_run(self):
+        """@brief Every bench-local run that banks a libtracer point runs the Zenoh control
+        series too (#3424): the step carries no condition of its own, so it runs whenever
+        the bench-local job does, and the zenoh-pairing job reads the store after it."""
+        step = self._zenoh_step(self.local)
+        self.assertNotIn("\n        if:", step)
+        self.assertIn("./cpp/bench/build/bench_zenoh", step)
+        job = self.local[self.local.index("\n  zenoh-pairing:"):]
+        self.assertIn("needs: bench-local", job[:job.index("steps:")])
 
 
 if __name__ == "__main__":

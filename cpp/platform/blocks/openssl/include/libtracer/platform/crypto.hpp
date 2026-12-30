@@ -29,9 +29,11 @@
 #error "the OpenSSL Noise backend needs SHA256_Init/Update/Final (no allocation per call)"
 #endif
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 
 #include "libtracer/noise/security_noise_crypto.hpp"
 
@@ -45,15 +47,54 @@ struct openssl_crypto_t {
     /** @brief Nothing to set up in OpenSSL 3. */
     [[nodiscard]] static bool init() { return true; }
 
-    /** @brief SHA-256 of @p in, on a stack `SHA256_CTX` (no allocation). */
-    [[nodiscard]] static bool hash(std::span<const std::byte> in, key32_t& out) {
+    /** @brief SHA-256 of `a || b`, on a stack `SHA256_CTX` (no allocation). */
+    [[nodiscard]] static bool hash(std::span<const std::byte> a, std::span<const std::byte> b,
+                                   key32_t& out) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
         SHA256_CTX c;
-        const bool ok = SHA256_Init(&c) == 1 && SHA256_Update(&c, in.data(), in.size()) == 1 &&
+        const bool ok = SHA256_Init(&c) == 1 && SHA256_Update(&c, a.data(), a.size()) == 1 &&
+                        SHA256_Update(&c, b.data(), b.size()) == 1 &&
                         SHA256_Final(reinterpret_cast<unsigned char*>(out.data()), &c) == 1;
 #pragma GCC diagnostic pop
         OPENSSL_cleanse(&c, sizeof(c));
+        return ok;
+    }
+
+    /** @brief SHA-512 of @p in, on a stack `SHA512_CTX`. */
+    [[nodiscard]] static bool hash512(std::span<const std::byte> in,
+                                      std::array<std::byte, 64>& out) {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+        SHA512_CTX c;
+        const bool ok = SHA512_Init(&c) == 1 && SHA512_Update(&c, in.data(), in.size()) == 1 &&
+                        SHA512_Final(reinterpret_cast<unsigned char*>(out.data()), &c) == 1;
+#pragma GCC diagnostic pop
+        OPENSSL_cleanse(&c, sizeof(c));
+        return ok;
+    }
+
+    /**
+     * @brief OpenSSL's Ed25519 verify (RFC 8032). Call it through `noise::ed25519_verify`, which
+     *        applies the shared acceptance policy first (`libtracer/noise/ed25519.hpp`).
+     *
+     * @note It allocates (the key and the digest context), once per call: a verify runs once per
+     *       handshake, after the handshake proved the peer's static key.
+     */
+    [[nodiscard]] static bool ed25519_verify(const key32_t& public_key,
+                                             std::span<const std::byte> message,
+                                             std::span<const std::byte, 64> signature) {
+        EVP_PKEY* key = EVP_PKEY_new_raw_public_key(
+            EVP_PKEY_ED25519, nullptr, reinterpret_cast<const unsigned char*>(public_key.data()),
+            public_key.size());
+        EVP_MD_CTX* ctx = key != nullptr ? EVP_MD_CTX_new() : nullptr;
+        const bool ok =
+            ctx != nullptr && EVP_DigestVerifyInit(ctx, nullptr, nullptr, nullptr, key) == 1 &&
+            EVP_DigestVerify(
+                ctx, reinterpret_cast<const unsigned char*>(signature.data()), signature.size(),
+                reinterpret_cast<const unsigned char*>(message.data()), message.size()) == 1;
+        EVP_MD_CTX_free(ctx);
+        EVP_PKEY_free(key);
         return ok;
     }
 
@@ -61,7 +102,7 @@ struct openssl_crypto_t {
     [[nodiscard]] static bool hkdf(const key32_t& ck, std::span<const std::byte> ikm,
                                    std::span<std::byte> out) {
         return hkdf_from_hmac([](const key32_t& k, std::span<const std::byte> d,
-                                 key32_t& o) { return hmac_from_hash(&hash, k, d, o); },
+                                 key32_t& o) { return hmac_sha256(&hash, k, d, o); },
                               ck, ikm, out);
     }
 
@@ -83,6 +124,12 @@ struct openssl_crypto_t {
                    EVP_PKEY_get_raw_public_key(key_, reinterpret_cast<unsigned char*>(pub.data()),
                                                &len) == 1 &&
                    len == kDhLen;
+        }
+
+        /** @brief Release the private key: the pair holds nothing until the next @ref set. */
+        void clear() noexcept {
+            EVP_PKEY_free(key_);
+            key_ = nullptr;
         }
 
         /** @brief X25519 with @p peer; libcrypto refuses an all-zero result itself. */
@@ -133,6 +180,9 @@ struct openssl_crypto_t {
             const key32_t zero{};
             if (ctx_ != nullptr) (void)set_key(zero);
         }
+
+        /** @brief Exchange keys with @p other: a key moves without being set anew. */
+        void swap(aead_t& other) noexcept { std::swap(ctx_, other.ctx_); }
 
         /** @brief Seal @p pt under nonce @p n; @p out takes `pt.size() + kTagLen` bytes. */
         [[nodiscard]] bool seal(std::uint64_t n, std::span<const std::byte> ad,

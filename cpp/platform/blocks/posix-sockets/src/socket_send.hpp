@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <cstddef>
 
+#include "send_pin.hpp"
+
 namespace tr::net::detail {
 
 /**
@@ -47,8 +49,21 @@ namespace tr::net::detail {
  * @return The bytes the socket took, or -1 with `errno` set, as the call returned it. lwIP can
  *         answer -1 after queueing part of the bytes when the connection itself fails under
  *         the write (no route, or closed); a stream so failed is not written again.
+ *
  */
 ssize_t socket_send(int fd, const ::msghdr& msg) noexcept;
+
+/**
+ * @brief @ref socket_send for a stream write whose bytes @p pin owns, which the socket layer
+ *        may hold by reference until the peer acknowledges them (send_pin.hpp, #3353).
+ *
+ * Referenced only by a build that sends by reference (`LIBTRACER_SEND_BY_REF_MIN`), so a
+ * default build carries no call to it. A socket layer that sends by reference defines it (the
+ * lwip-raw block, #2149). The host's socket write defines it as a copy, so a host build can run
+ * the by-reference path's framing; lwIP's socket layer does not, so a chip build that turns the
+ * policy on without lwip-raw fails to link.
+ */
+ssize_t socket_send_pinned(int fd, const ::msghdr& msg, const send_pin_t& pin) noexcept;
 
 #ifdef MSG_MORE
 /** @brief The hold-for-more hint @ref socket_send reads from `msg_flags`: `MSG_MORE`. */

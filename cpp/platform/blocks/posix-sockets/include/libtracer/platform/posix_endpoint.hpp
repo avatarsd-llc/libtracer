@@ -86,6 +86,20 @@ struct write_fault_inject_hook_t {
 
 }  // namespace tr::detail
 
+namespace tr::net::detail {
+
+#ifdef LIBTRACER_SEND_BY_REF_MIN
+/** @brief The smallest record a stream write hands the socket layer by reference (#3353): the
+ *         platform's compile-time policy, set by a socket layer that sends by reference. */
+inline constexpr std::size_t kSendByRefMin = LIBTRACER_SEND_BY_REF_MIN;
+#else
+/** @brief No socket layer sends by reference in this build (#3353): every write copies, and
+ *         every branch that reads this compiles out. */
+inline constexpr std::size_t kSendByRefMin = SIZE_MAX;
+#endif
+
+}  // namespace tr::net::detail
+
 namespace tr::net {
 
 namespace detail {
@@ -260,9 +274,9 @@ class posix_endpoint_t {
      * @param src        The link's `link_memory_t::stack`. It MUST outlive @ref stop_and_join.
      * @retval false The private module or its thread was refused, or the link was given no
      *         module on a build without link threads (`%tr::net::kLinkThreads`: the lwIP
-     *         adapter's, #2148, and any build bound to `reclaim_strict_t`, #3383): nothing
-     *         waits and no thread starts. The caller MUST report it, by leaving the
-     *         link inert (`ok()` false) or bringing it down.
+     *         adapter's, #2148, a single-executor build's, #2596, or any build bound to
+     *         `reclaim_strict_t`, #3383): nothing waits and no thread starts. The caller MUST
+     *         report it, by leaving the link inert (`ok()` false) or bringing it down.
      */
     [[nodiscard]] bool start(std::size_t stack_size, mem::block_source_t& src);
 
@@ -527,6 +541,30 @@ class stream_endpoint_t : protected posix_endpoint_t {
     static egress_step_t write_gather(int fd, std::span<const ::iovec> vec);
 
     /**
+     * @brief @ref write_gather , given the builder of the send's shared frame.
+     *
+     * When the build sends by reference (`%detail::kSendByRefMin`, #3353) and @p vec holds
+     * at least that many bytes, the turn writes the shared frame @p frame builds instead, so
+     * that the socket layer may keep it until the peer acknowledges it and a fan-out's
+     * sessions share one block; a frame refused falls back to @p vec . Otherwise @p frame is
+     * not called, and the turn is @ref write_gather itself.
+     *
+     * @tparam Frame Callable `egress_frame_t*()`: an `%egress_once_t`, or a
+     *               `function_ref_t` to one.
+     */
+    template <class Frame>
+    egress_step_t write_gather(int fd, std::span<const ::iovec> vec, Frame& frame) {
+        if constexpr (detail::kSendByRefMin != SIZE_MAX) {
+            std::size_t bytes = 0;
+            for (const ::iovec& v : vec) bytes += v.iov_len;
+            if (bytes >= detail::kSendByRefMin)
+                if (const egress_frame_t* const f = frame()) return write_frame(fd, *f, 0);
+        }
+        (void)frame;
+        return write_gather(fd, vec);
+    }
+
+    /**
      * @brief A shared frame of the gathered record @p rec: what comes before @p value's links
      *        is copied, and @p value (whose non-empty links end @p rec) is kept by reference.
      * @return The frame, or null when the egress store refused it.
@@ -596,7 +634,9 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * never waits (#2252): what the socket did not take stays held, and the driving thread
      * resumes it on writability.
      *
-     * @tparam Direct Callable `egress_step_t(int fd)`: write the caller's own record.
+     * @tparam Direct Callable `egress_step_t(int fd, function_ref_t<egress_frame_t*()> frame)`:
+     *                write the caller's own record; @p frame is the send's frame builder,
+     *                which a write by reference uses (@ref write_gather , #3353).
      * @param frame  Builds the shared frame (the record copied, a kept value by reference)
      *               when the record has to wait.
      * @param epoch  The connection the record is for (`link_epoch_t::of`, read at the send's
@@ -619,11 +659,11 @@ class stream_endpoint_t : protected posix_endpoint_t {
         int fd = -1;
         const egress_result_t r = egress_.send(
             peer_, lane, frame,
-            [&] {
+            [&](function_ref_t<egress_frame_t*()> built) {
                 // No peer (the dial failed, or torn down) => a counted drop.
                 fd = conn_fd_.load(std::memory_order_acquire);
                 if (fd < 0) return egress_step_t{0, false, true};
-                return note_moved(tx_moved_, std::forward<Direct>(direct)(fd));
+                return note_moved(tx_moved_, std::forward<Direct>(direct)(fd, built));
             },
             [&](const egress_frame_t& f, std::size_t off) {
                 fd = conn_fd_.load(std::memory_order_acquire);
@@ -668,9 +708,10 @@ class stream_endpoint_t : protected posix_endpoint_t {
      */
     void flush_one(int fd);
 
-    /** @brief After a flush, set write interest on @p s to whether @p peer still holds a
-     *         frame, then re-arm it if a sender held one meanwhile (driving thread). */
-    void disarm_flushed(wait_source_t& s, const egress_peer_t& peer);
+    /** @brief After a flush, set write interest on @p s to whether a frame of @p peer still
+     *         waits, held or in a lane; while another thread holds its writer role, leave the
+     *         request to that holder (`egress_t::waiter_arms`, #3396). Driving thread. */
+    void disarm_flushed(wait_source_t& s, egress_peer_t& peer);
 
     /**
      * @brief Start a dialer's connect of @p fd to @p to , never waiting (#2857): the socket is
@@ -1309,7 +1350,12 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
           kind_(&kind),
           max_peers_(static_cast<std::uint32_t>(
               std::min<std::size_t>(max_peers != 0 ? max_peers : kDefaultMaxPeers, UINT32_MAX))),
-          peer_named_(peer_named) {}
+          peer_named_(peer_named) {
+        // The base's egress store is @p src too (#3359): a send's gather temporary draws from
+        // the store the frames and rings do, on a server built directly as on one a factory
+        // built. First, before anything can send.
+        set_egress_source(src);
+    }
 
     /**
      * @brief Closes the listen socket and sweeps every slot's fd.

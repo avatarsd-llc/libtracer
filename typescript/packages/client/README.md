@@ -21,7 +21,7 @@ in-memory fake with no socket.
 ## What it does
 
 ```ts
-import { LibtracerClient, encodeValue, entryLevel } from '@avatarsd-llc/libtracer-client';
+import { LibtracerClient, encodeValue } from '@avatarsd-llc/libtracer-client';
 import { TransportWs } from '@avatarsd-llc/libtracer-ws';
 
 const transport = new TransportWs('ws://robot.local:9000');
@@ -37,10 +37,10 @@ const subs = await client.readField('/sensor/temp', ':subscribers[]'); // -> POI
 // subscribe = a field-write of a SUBSCRIBER into :subscribers[]; deliveries fire the handler.
 // It resolves with the producer's entry for it: { slot, generation } (RFC-0030 §9.7).
 const { entry, unsubscribe } = await client.subscribe('/sensor/temp', (value) => render(value));
-unsubscribe(); // local detach; the producer's entry stays
-// Clearing that entry writes the empty STATUS (09 00 00 00) to the level naming it by generation;
-// once the slot holds another entry, the same write answers NOT_FOUND.
-await client.writeField('/sensor/temp', [entryLevel(entry)], Uint8Array.of(0x09, 0, 0, 0));
+// unsubscribe() clears the producer's entry: the empty STATUS to :subscribers[N] carrying its
+// generation. It detaches the handler once the producer replies; once the entry is gone or its
+// slot holds another, the same clear answers NOT_FOUND and clears nothing.
+await unsubscribe();
 
 // A kind=ERROR reply rejects with a typed FwdError (.code / .codeName, e.g. "NOT_FOUND").
 client.onError((err) => console.error('inbound decode error', err));
@@ -76,7 +76,7 @@ encodeField(':subscribers[]');                                 // === field-appe
 | `read` / `write` / `await_` / `readField` / `subscribe` over `FWD` | **implemented** (RFC-0004) | `fwd-read`, `fwd-write-value`, `fwd-await-timeout`, `fwd-write-subscriber-field` |
 | `encodeFwd` / `encodeField` builders + `decodeFwd` | **implemented** | `fwd-*`, `field-*`, `fwd-reply-*` |
 | `encodeValue` / `encodeSubscriber` / `encodePath` payload builders | **implemented** | `value-bool-true`, `value-ll-u32`, `value-ts-abs`, `subscriber-path`, `path-sensor-temp` |
-| inbound VALUE delivery (FWD{WRITE} / bare / ROUTER-shed) | **implemented** | `router-wrapped` + all vectors |
+| inbound VALUE delivery, a `FWD{WRITE}` routed to its subscription by `dst` | **implemented** | `test/roundtrip.test.mjs` |
 | typed `FwdError` on `kind=ERROR` reply | **implemented** (codes provisional) | `fwd-reply-error`; ERROR registry (#8) pins the code set. The ERROR is the first `ERROR` child of the STATUS **at whatever position** — `fwd-reply-error-after-description` pins that rule here and in the Rust binding |
 
 ## Dependencies

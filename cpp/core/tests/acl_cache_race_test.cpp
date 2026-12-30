@@ -79,6 +79,7 @@
 #include <thread>
 #include <vector>
 
+#include "fwd_frame_builder.hpp"
 #include "graph_sinks.hpp"
 #include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/vertex.hpp"
@@ -391,6 +392,290 @@ void test_mark_inside_rebuild_defeats_the_publish() {
 }
 
 /**
+ * @brief A CURRENT merge is evaluated with no lock (#3281), asserted rather than inspected.
+ *
+ * A second thread holds this vertex's stripe mutex across the whole evaluation. A verb that
+ * still took the lock on the current-merge path would block on it, and the holder releases
+ * only once the evaluation has returned, so that regression is a hang the test's ctest
+ * deadline names. The holder's release then lets the stale case below take the lock normally.
+ */
+void test_current_merge_takes_no_lock() {
+    std::printf("a current merge is evaluated with no lock (#3281):\n");
+    static const std::vector<std::byte> name = as_bytes("lockless");  // outlives v (#2672)
+    vertex_t v{role_t::STORED_VALUE, name, {}};
+    const ace_t keeper[] = {grant(kKeeper, acl_right_t::WRITE, false)};
+    (void)v.set_acl(keeper, tr::mem::table_source());
+    const std::vector<ace_t> inherited = {grant(kProbe, acl_right_t::READ, true)};
+    int rebuilds = 0;
+    const auto rebuild = [&](tr::graph::ace_table_t& merged) {
+        ++rebuilds;
+        return merged.append(inherited);
+    };
+    const auto last_subject = [](std::span<const ace_t> merged) { return merged_subject(merged); };
+    (void)v.with_effective_aces(tr::mem::table_source(), rebuild, last_subject);  // builds it
+
+    std::atomic<int> phase{0};  // 1: the holder has the lock; 2: the evaluation returned
+    std::thread holder([&] {
+        auto& m = tr::graph::vertex_stripe_of(&v).m;
+        m.lock();
+        phase.store(1, std::memory_order_release);
+        while (phase.load(std::memory_order_acquire) != 2) std::this_thread::yield();
+        m.unlock();
+    });
+    while (phase.load(std::memory_order_acquire) != 1) std::this_thread::yield();
+    const auto served = v.with_effective_aces(tr::mem::table_source(), rebuild, last_subject);
+    phase.store(2, std::memory_order_release);
+    holder.join();
+    check(served.has_value() && *served == as_bytes(kProbe),
+          "the evaluation returned the cached merge while another thread held the stripe lock");
+    check(rebuilds == 1, "and answered it from the cache, with no rebuild");
+}
+
+/** @brief Every draw counted by size, then served by the process root. */
+class counting_source_t final : public tr::mem::block_source_t {
+   public:
+    counting_source_t() noexcept : tr::mem::block_source_t("counting") {}
+    [[nodiscard]] void* try_alloc(std::size_t n, std::size_t a) noexcept override {
+        ++live;
+        merge_draws += std::size_t{n == sizeof(tr::graph::acl_merge_t)};
+        return tr::mem::default_root().try_alloc(n, a);
+    }
+    void release(void* p, std::size_t n, std::size_t a) noexcept override {
+        --live;
+        tr::mem::default_root().release(p, n, a);
+    }
+    std::ptrdiff_t live = 0;     /**< @brief Blocks drawn and not yet released. */
+    std::size_t merge_draws = 0; /**< @brief Draws the size of one published merge. */
+};
+
+/**
+ * @brief The published merge is drawn from the graph's injected source, never the platform
+ *        heap, and every merge a rebuild displaces goes back to it (#3281).
+ */
+void test_merge_block_draws_from_the_injected_source() {
+    std::printf("the merge block is drawn from the graph's injected source (#3281):\n");
+    counting_source_t src;
+    {
+        graph_t g(src);
+        g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
+        (void)g.register_vertex(path_t("/anc"), role_t::STORED_VALUE);
+        const vertex_handle_t bearer =
+            g.register_vertex(path_t("/anc/bearer"), role_t::STORED_VALUE);
+        const std::vector<ace_t> own = {grant(kKeeper, acl_right_t::WRITE, false)};
+        (void)g.write(path_t("/anc/bearer:acl"), make_value(tr::graph::encode_acl(own)));
+        (void)g.write(path_t("/anc:acl"), make_value(ancestor_acl(0)));  // both states exist
+        const std::size_t before = src.merge_draws;
+        (void)g.read(bearer, kProbe);  // the first gate builds and publishes the merge
+        check(src.merge_draws == before + 1, "the first gate drew one merge block from it");
+        // Each rewrite displaces the published merge, and each rebuild runs inside a router
+        // frame bracket, as one reached from an inbound frame does. The displaced merge must
+        // be freed at once all the same: the live count never climbs past its first level.
+        std::ptrdiff_t first = 0;
+        bool bounded = true;
+        for (std::uint32_t e = 1; e <= 8; ++e) {
+            (void)g.write(path_t("/anc:acl"), make_value(ancestor_acl(e)));
+            {
+                const tr::graph::detail_qsbr::frame_scope_t frame;
+                (void)g.read(bearer, kProbe);
+            }
+            if (e == 1) first = src.live;
+            bounded &= src.live <= first;
+        }
+        check(src.merge_draws == before + 9, "and one per rebuild after that");
+        check(bounded, "a rebuild inside a QSBR bracket frees the merge it displaced at once");
+    }
+    check(src.live == 0, "every block, displaced merges included, went back to it");
+}
+
+/**
+ * @brief A merge another thread is evaluating when a rebuild displaces it survives that
+ *        rebuild, and the next gate on the vertex frees it (#3281).
+ *
+ * The other thread parks INSIDE `eval`, under its pin, while this one invalidates and
+ * rebuilds. The displaced merge must not be freed under it (ASan names that) and must not
+ * outlive the next gate either: the live count returns to its level before the rebuild.
+ */
+void test_pinned_merge_is_freed_by_the_next_gate() {
+    std::printf("a merge pinned across its displacement is freed by the next gate (#3281):\n");
+    counting_source_t src;
+    static const std::vector<std::byte> name = as_bytes("pinned");  // outlives v (#2672)
+    vertex_t v{role_t::STORED_VALUE, name, {}};
+    const ace_t keeper[] = {grant(kKeeper, acl_right_t::WRITE, false)};
+    (void)v.set_acl(keeper, src);
+    const std::vector<ace_t> inherited = {grant(kProbe, acl_right_t::READ, true)};
+    const auto rebuild = [&](tr::graph::ace_table_t& merged) { return merged.append(inherited); };
+    const auto subject = [](std::span<const ace_t> merged) { return merged_subject(merged); };
+    (void)v.with_effective_aces(src, rebuild, subject);  // builds the first merge
+    const std::ptrdiff_t steady = src.live;
+
+    std::atomic<int> phase{0};  // 1: the reader is inside eval; 2: the rebuild is done
+    std::vector<std::byte> seen;
+    std::thread reader([&] {
+        (void)v.with_effective_aces(src, rebuild, [&](std::span<const ace_t> merged) {
+            phase.store(1, std::memory_order_release);
+            while (phase.load(std::memory_order_acquire) != 2) std::this_thread::yield();
+            seen = merged_subject(merged);  // still readable: the rebuild kept it
+            return 0;
+        });
+    });
+    while (phase.load(std::memory_order_acquire) != 1) std::this_thread::yield();
+    v.mark_acl_cache_dirty();
+    (void)v.with_effective_aces(src, rebuild, subject);  // rebuilds and displaces the pinned one
+    const std::ptrdiff_t during = src.live;
+    phase.store(2, std::memory_order_release);
+    reader.join();
+    check(during > steady, "the rebuild kept the merge the other thread had pinned");
+    check(seen == as_bytes(kProbe), "which that thread read whole after the rebuild");
+    (void)v.with_effective_aces(src, rebuild, subject);  // the next gate finds it unpinned
+    check(src.live == steady, "and the next gate freed it: one merge per vertex again");
+}
+
+/** @brief Gates that found this thread's edge-pin cell already announced, and gates seen. */
+std::atomic<std::uint64_t> g_pinned_at_gate{0};
+std::atomic<std::uint64_t> g_gates_seen{0};
+
+/**
+ * @brief The test resolver, plus a check that this thread's edge-pin cell is EMPTY when the
+ *        gate is entered. The resolver runs inside the gate, before the gate takes its own pin,
+ *        so a cell still announced here is a pin the caller leaked into the gate. A plain load,
+ *        so it holds with `NDEBUG` set, where `pin_t`'s own assertion compiles out.
+ */
+std::expected<void, tr::wire::err_t> subject_checking_pin(void*, std::string_view caller,
+                                                          tr::mem::bytes_t& out, std::uint64_t&) {
+    const std::size_t cell = tr::graph::detail_ep::index();
+    if (cell != tr::graph::detail_ep::kNoIndex &&
+        tr::graph::detail_ep::registry().cells[cell].pinned.load(std::memory_order_relaxed) !=
+            nullptr)
+        g_pinned_at_gate.fetch_add(1, std::memory_order_relaxed);
+    g_gates_seen.fetch_add(1, std::memory_order_relaxed);
+    return tr::testing::subject_into(out, caller);
+}
+
+/**
+ * @brief A fan-out delivering to a local target that bears its own `:acl` takes the edge pin
+ *        and the gate's pin on ONE thread, in sequence, while an ancestor `:acl` writer forces
+ *        rebuilds of the target's merge (#3281).
+ *
+ * The sequence is `snapshot_edges` (pin, copy-out, release) → `dispatch_edge_target` → the
+ * WRITE gate on the target (`with_effective_aces`: pin, eval, release). The pin does not
+ * nest, so the gate must find the cell empty; the resolver checks that at every gate entry.
+ * The ASan and TSan legs check the rest: a merge or an edge array freed under either pin is a
+ * use-after-free there.
+ */
+void test_fan_out_gate_after_edge_pin() {
+    std::printf("fan-out: edge pin, then the target's gate pin, under rebuilds (#3281):\n");
+    {
+        // The instrument is live: with this thread's pin held, the resolver counts it.
+        int target = 0;
+        const std::atomic<int*> published{&target};
+        tr::graph::detail_ep::pin_t pin;
+        if (pin.valid()) {
+            (void)pin.acquire(published);
+            tr::mem::bytes_t token(tr::mem::table_source());
+            std::uint64_t now = 0;
+            (void)subject_checking_pin(nullptr, "peer", token, now);
+            check(g_pinned_at_gate.exchange(0) == 1, "the resolver sees a held pin when one is");
+        }
+    }
+    constexpr std::uint32_t kEpochs = 1024;
+    constexpr std::uint32_t kPublishesMin = 4096;
+    graph_t g;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {subject_checking_pin, nullptr});
+    const vertex_handle_t src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/anc"), role_t::STORED_VALUE);
+    const vertex_handle_t sink = g.register_vertex(path_t("/anc/sink"), role_t::STORED_VALUE);
+    const std::vector<ace_t> src_acl = {grant("peer", acl_right_t::READ, false)};
+    (void)g.write(path_t("/src:acl"), make_value(tr::graph::encode_acl(src_acl)));
+    const std::vector<ace_t> sink_acl = {grant("peer", acl_right_t::WRITE, false)};
+    (void)g.write(path_t("/anc/sink:acl"), make_value(tr::graph::encode_acl(sink_acl)));
+    std::vector<std::byte> sub;
+    tr::wire::emit_tlv(sub, tr::wire::type_t::SUBSCRIBER, tr::wire::opt_t{.pl = true},
+                       tr::testing::b_path({"anc", "sink"}));
+    const auto field = path_t::parse("/src:subscribers[]");
+    check(g.write(src, field->field(), make_value(sub), "peer").has_value(),
+          "peer wires /src to the local target /anc/sink, which bears its own :acl");
+
+    std::vector<std::byte> datum;
+    const std::byte payload[1] = {std::byte{9}};
+    tr::wire::emit_tlv(datum, tr::wire::type_t::VALUE, tr::wire::opt_t{}, payload);
+    const std::vector<std::byte> even_acl = ancestor_acl(0);
+    const std::vector<std::byte> odd_acl = ancestor_acl(1);
+    const std::uint64_t gates_before = g_gates_seen.load();
+    std::atomic<std::uint32_t> written{0};
+    std::thread writer([&] {
+        for (std::uint32_t e = 1; e <= kEpochs; ++e) {
+            (void)g.write(path_t("/anc:acl"), make_value(grants_probe(e) ? even_acl : odd_acl));
+            written.store(e, std::memory_order_release);
+        }
+    });
+    std::uint32_t publishes = 0;
+    while (written.load(std::memory_order_acquire) < kEpochs || publishes < kPublishesMin) {
+        (void)g.write(src, make_value(datum));  // the owner's write fans out to the sink
+        ++publishes;
+    }
+    writer.join();
+    const std::uint64_t gates = g_gates_seen.load() - gates_before;
+    std::printf("  %u publishes, %llu target gates under %u ancestor rewrites\n", publishes,
+                static_cast<unsigned long long>(gates), kEpochs);
+    check(gates >= publishes, "every publish reached the target's WRITE gate");
+    check(g_pinned_at_gate.load() == 0, "no gate was entered with the thread's edge pin held");
+    check(g.read(sink).has_value(), "and the deliveries landed on the target");
+}
+
+/**
+ * @brief Readers evaluate a bearer's merge while rebuilds replace it and an ancestor `:acl`
+ *        writer invalidates it (#3281) — the reclamation half of the lock-free read.
+ *
+ * Every reader may trigger a rebuild, and every rebuild displaces the merge the other readers
+ * may be evaluating with no lock. The ASan and TSan legs are the instrument: a merge freed under
+ * a reader is a use-after-free there. The run ends on counts, never a clock (#2769), and the
+ * quiescent read after the join checks that the final merge is the final epoch's.
+ */
+void test_readers_vs_rebuild_and_acl_write() {
+    std::printf("lock-free readers vs rebuild vs ancestor :acl write (#3281):\n");
+    constexpr int kReaders = 3;
+    constexpr std::uint32_t kEpochs = 2048;
+    graph_t g;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
+    (void)g.register_vertex(path_t("/anc"), role_t::STORED_VALUE);
+    const vertex_handle_t bearer = g.register_vertex(path_t("/anc/bearer"), role_t::STORED_VALUE);
+    std::vector<std::byte> datum;
+    const std::byte payload[1] = {std::byte{7}};
+    tr::wire::emit_tlv(datum, tr::wire::type_t::VALUE, tr::wire::opt_t{}, payload);
+    (void)g.write(bearer, make_value(datum));
+    const std::vector<ace_t> own = {grant(kKeeper, acl_right_t::WRITE, false)};
+    (void)g.write(path_t("/anc/bearer:acl"), make_value(tr::graph::encode_acl(own)));
+    const std::vector<std::byte> even_acl = ancestor_acl(0);
+    const std::vector<std::byte> odd_acl = ancestor_acl(1);
+
+    std::atomic<std::uint32_t> written{0};
+    std::atomic<int> started{0};
+    std::atomic<std::uint64_t> reads{0};
+    std::vector<std::thread> readers;
+    for (int r = 0; r < kReaders; ++r)
+        readers.emplace_back([&] {
+            started.fetch_add(1, std::memory_order_acq_rel);
+            std::uint64_t n = 0;
+            while (written.load(std::memory_order_acquire) < kEpochs) {
+                (void)g.read(bearer, kProbe);
+                ++n;
+            }
+            reads.fetch_add(n, std::memory_order_relaxed);
+        });
+    while (started.load(std::memory_order_acquire) != kReaders) std::this_thread::yield();
+    for (std::uint32_t e = 1; e <= kEpochs; ++e) {
+        (void)g.write(path_t("/anc:acl"), make_value(grants_probe(e) ? even_acl : odd_acl));
+        written.store(e, std::memory_order_release);
+    }
+    for (std::thread& t : readers) t.join();
+    std::printf("  %u epochs, %llu concurrent gated reads\n", kEpochs,
+                static_cast<unsigned long long>(reads.load()));
+    check(reads.load() != 0, "the readers ran while the writer raced them");
+    check(g.read(bearer, kProbe).has_value() == grants_probe(kEpochs),
+          "the merge is the final epoch's once the writer is gone");
+}
+
+/**
  * @brief One thread rewrites the chain vertex at @p rewritten_level; another evaluates a
  *        descendant's gate.
  *
@@ -532,6 +817,11 @@ void test_ancestor_rewrite_vs_descendant_eval(std::size_t rewritten_level, std::
 
 int main() {
     test_mark_inside_rebuild_defeats_the_publish();
+    test_current_merge_takes_no_lock();
+    test_merge_block_draws_from_the_injected_source();
+    test_pinned_merge_is_freed_by_the_next_gate();
+    test_fan_out_gate_after_edge_pin();
+    test_readers_vs_rebuild_and_acl_write();
     // Both shapes, because neither subsumes the other — see the file header. TOP is the one
     // ADR-0078 measured against the predecessor protocol; NEAREST is the one that reaches the
     // shipped CAS's window (#1043).

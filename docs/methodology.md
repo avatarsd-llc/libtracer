@@ -334,7 +334,7 @@ thresholds, one hard invariant:
 
 | mechanism | when | comparison | threshold | effect |
 | --- | --- | --- | --- | --- |
-| **per-PR hard gate** ([`perf_gate.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/perf_gate.py)) | every PR | PR build vs `main` build, **one runner, interleaved A/B per family** | per row and leg, **3× the row's A/A-null spread, floor 3%** (flat p50 **+15%** · mean **+12%** · deliveries/s **−12%** where the null has no row) · per-vertex bytes **+2%** — *and* a bootstrap 95% interval on the median pair ratio that excludes 1 (a row at the flat threshold is decided by the separated-arms + majority-of-pairs rule) | fails the PR |
+| **per-PR hard gate** ([`perf_gate.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/perf_gate.py)) | every PR | PR build vs `main` build, **one runner, interleaved A/B per family** | per row, **instructions per operation** past **3× the row's A/A spread, floor 0.5%** (cycles and ns reported, never deciding) · per-vertex bytes **+2%** — *and* a bootstrap 95% interval on the median pair ratio that excludes 1; no counter = INCONCLUSIVE | fails the PR |
 | **ratchet** | once per landing batch on `main` (one replica) and nightly (three) | HEAD vs the last benched `main` commit, **on the pinned bench host** | same as above | **advisory** — each replica reports (see the tier note below) |
 | **forward-hop zero-alloc gate** | every CI run | absolute | `> 0` allocations on the forward hop | fails the build |
 | **soft trend alert** | per `main` commit | vs previous point, **one repeat on the pinned bench host** | series drifts past **125%** | a comment, *not* a verdict |
@@ -411,7 +411,8 @@ Details that make these trustworthy:
   sweep's two **lean** arms are measured and charted but **ungated**. A pullback confined to
   those ships without the gate objecting. They are
   `perf_gate.py`'s `POINTS`, named here in full because this page is hand-written and a
-  bare count says nothing about what is covered; each is keyed
+  bare count says nothing about what is covered. Every one is decided on instructions per
+  operation, its cycles and time reported beside it (#3559). Each is keyed
   `mode/payload/fan-out/endpoints`: `inproc/64/1/1` — the canonical 1:1 write;
   `inproc-borrow/64/1/1` — its zero-copy twin, the same write handed a *borrowed* view
   instead of an owned copy; `inproc/64/1024/1` — the
@@ -444,10 +445,8 @@ Details that make these trustworthy:
   `store-lat-wide-graph-write/32/1/1`, `store-lat-wide-graph-read/32/1/1` and
   `store-lat-wide-full/32/1/1`. The workload writes a 32 B value, the only size the sweep
   has, so no store row above 1 KiB exists to gate. These rows are batch medians in
-  picoseconds, so the clock-tick guard does not apply to them; their mean is not gated. An
-  A/A null of 40 runs on one pinned CPU put every row's robust spread under 1.3 % of its
-  median and failed none of 160 four-pair A/A verdicts, so they gate on the blocking tier
-  like every other point, at the cost of about one second per gate.
+  picoseconds; they print their counts per operation over the same windows, and gate on the
+  blocking tier like every other point, at the cost of about one second per gate.
 
   The multi-threaded rows are timed in their own invocation (`--family-set multi`), after
   every single-threaded one, and that invocation is judged on **foreign CPU time only**.
@@ -494,12 +493,10 @@ Details that make these trustworthy:
   [`host_guard.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/host_guard.py)
   rejects contaminated windows. Like the
   `lkv-store-*` pair they add **no wall-clock**: the default sweep already emits both rows
-  at every fan width, so this is two more keys read out of output already collected. Both
-  gate on **all three legs** at the nominal +15% / +12% / −12%: a fan-8 row's p50 and mean
-  time the whole 8-subscriber publish (~640 ns and ~800 ns p50 respectively, against
-  per-delivery costs of ~62–80 ns), so they sit far above the sub-100 ns band where the
-  tick guard would demand an extra +25 ns absolute and blunt them the way it blunts
-  `fold-b4`.
+  at every fan width, so this is two more keys read out of output already collected. A
+  fan-8 row times and counts the whole 8-subscriber publish (~640 ns and ~800 ns p50
+  respectively, against per-delivery costs of ~62–80 ns), so its figures are per publish,
+  not per delivery.
 
   `eptype-stream/64/1/1` is on the list too, and the reason it is gated while its two
   siblings are not is the whole point of adding it. `eptype-lean` and `eptype-lean-cached`
@@ -509,10 +506,8 @@ Details that make these trustworthy:
   list that declares a bounded history depth, and therefore the only one downstream of the
   **`STREAM` role's retention work**. Nothing else on the list touches that path, so without
   it a pullback confined to retention would pass every gate. It costs **no
-  wall-clock**: the default sweep already emits the row. And all three legs bite at the
-  nominal thresholds — it measures **~190 ns** p50 and mean over five best-of-rounds on a
-  busy 31-core host, far above the sub-100 ns band where the tick guard would demand an
-  extra +25 ns absolute.
+  wall-clock**: the default sweep already emits the row (about **190 ns** p50 and mean
+  over five best-of-rounds on a busy 31-core host).
 
   **What the row prices.** Under RFC-0025 §4.6.1 Amendment 2 **a producer never queues** —
   the queue belongs to the party that wants depth, so the ring lives on the **receiving**
@@ -584,203 +579,70 @@ Details that make these trustworthy:
   build) and from then on describes the aligned build, not the shipped one, so a step at that
   commit is the flag and not a code change. `test_perf_gate.py` checks that every timed arm
   in `perf.yml` takes it.
-- A point's leg fails only when **both** of these hold, and the gate prints each, with the
-  numbers: the **median of the per-pair ratios** candidate/baseline is past the row's
-  threshold (the effect is big enough), and a **bootstrap 95% confidence interval** on
-  that median (2 000 resamples of the pairs, seeded) **excludes 1** (the effect is real).
-  The threshold is **per row and per leg**, from a banked **A/A null**
-  ([`cpp/bench/aa_null.json`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/aa_null.json),
-  written by [`cpp/bench/aa_null.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/aa_null.py)):
-  **3× the robust spread** of the gate's own statistic between *different builds of the
-  same source* (one source built at three function alignments, so code layout moves the
-  way an unrelated change moves it), **floor 3%**, and **capped at the flat thresholds**
-  above: a measured null may tighten a row, never loosen it. The allocator-cliff rows
-  (`cliff-alloc-pool`; the heap twin is layout-bound and takes no null, see below) take **5×** instead of 3×: banked on the bench
-  CPUs, three of them false-failed a held-out A/A replay at 3× and none at 5×, and raising
-  their floor to 5% instead cleared fewer. A stable row gets as little as
-  3%, so a real 10% regression fails it. A row the null does not carry is gated on the flat
-  thresholds, and the report says `flat`. Disjoint ranges alone are not enough to fail a
-  stable row: within one session two builds of one source differ by a layout offset, and
-  disjoint ranges read that offset as real (changes that could not touch a row, and one with
-  identical sources, read 15–22% under clean conditions). The null
-  is banked on the gate's own host and pin (`bench.slice` CPUs 3–6, single-threaded families
-  on CPU 3, the bench runner stopped while it measures): a null first measured on a shared
-  runner CPU was tighter than the bench CPUs' own spread and false-failed nine rows of a
-  real gate run at the 3% floor. It is re-banked there when the CPU layout changes and when
-  a gated row is added. A bank is fitted on **25 or more rounds** (`aa_null.py bank` refuses
-  fewer), measured in several windows of one runner stop each, and pooled so that no gate
-  window straddles two stops. Each leg banks the spread of its **noisiest window**, not the
-  spread pooled over all of them: a layout offset between two builds moves with host state
-  (in the 2026-10-09 bank, `fwd-demux-scan`'s `-falign-functions=64` build ran level with the
-  others in one window and 9–12% slower in two), and the pooled spread diluted that to a
-  threshold the held-out window then false-failed in 6 of 18 sessions. A further window the
-  fit never sees is replayed into the null's meta, which records each window's date and
-  rounds, the held-out A/A false-fail count and how many rows an injected 10% slowdown fails
-  in every session.
-  [`cpp/bench/aa_null_campaign.sh`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/aa_null_campaign.sh)
-  is that procedure on the bench host: it waits until no perf run is queued or running
-  before each stop (or, with `DRAIN=1`, takes the runner's job label away and waits for its
-  current job), and restarts the runner after every window, failures and signals included.
-  From #2906 it builds a fourth layout, `-falign-functions=128`, so the next bank also covers
-  the placement swings that setting reaches.
-- **The layout null beside each row (#2906).** Every gated line also prints the row's
-  **layout null**: **2×** its banked spread, capped at the leg's flat threshold, the move code
-  placement alone explains between two builds of one source. A move inside it, in either
-  direction, is named `within layout null`. It never changes a verdict, and because of the
-  cap a move the gate fails is never inside it. A row the bank does not carry, or banks at a
-  zero spread, prints `layout n/a` and is judged as before. The
+- **The deciding figure is instructions per operation (#3559).** Every gated row prints a
+  `RESULT_PMU` line beside its time: the **user-mode instructions** (`instructions:u`) and the
+  **user-mode core cycles** (`cycles:u`) over the same work, divided by its operations, from
+  two hardware counters the bench opens with `perf_event_open` (user mode only, so
+  `perf_event_paranoid` 2 allows them; pinned, so never multiplexed; inherited by every thread
+  the bench starts, so a multi-threaded row counts its workers). A batch row counts its kept
+  windows, a quantized row its sample loop (the operation plus the loop's two timer reads and
+  sample store, the same code on both arms), and a row whose samples are taken on worker
+  threads counts the workers' whole phase. A count does not move with the core clock, and the
+  bench host's cores run anywhere from 1.2 to 4.12 GHz, so a time A/B there carries frequency
+  noise that is not the code's; the TSC timer (#3558) counts at a fixed reference rate and its
+  ticks are not cycles. **Cycles and nanoseconds are printed for every row, with their own
+  per-pair ratio, and never decide.**
+- A row fails when the **median of the per-pair instruction ratios** candidate/baseline is
+  past the row's threshold, a **bootstrap 95% confidence interval** on that median (2 000
+  resamples of the pairs, seeded) **excludes 1**, and the arms' **second-best** samples are
+  past it too. The threshold is **per row**, from an **A/A run of main against main** on the
+  bench host
+  ([`cpp/bench/instr_null.json`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/instr_null.json)):
+  **3×** the row's worst per-pair |ratio − 1| in that run, **floor 0.5%**; a row the bank does
+  not carry yet takes 2% and the report says `unbanked`. The A/A run is a gate run whose two
+  arms build the same source (the gate writes every pair's figures with `--samples-out`, and
+  `perf_gate.py bank-null` banks them and prints the A/A table: per row, the median and spread
+  of instructions, cycles and ns, and the threshold). Re-bank when a gated row is added. A
+  re-bank PR names in its body the gate run whose samples it banked, and the reviewer checks
+  that run; the file is `bank-null`'s output, unedited. No lint guards the bank: the 2% cap
+  below bounds how far a re-bank can widen a threshold (x1.06).
+- **A row whose A/A spread is past 2% is UNJUDGEABLE.** Its count is not near-deterministic,
+  and a threshold wide enough to hold the noise would pass a real regression (a 7% spread
+  would derive x1.21). It never widens the threshold and never passes: the run is
+  INCONCLUSIVE. The one gated row past the cap today, `poolalloc-mt4/64/1/1` (four workers
+  contend for one pool lock, so the retry count spreads 7.0%), is listed in `perf_gate.py`'s
+  `INSTR_REPORT_ONLY`: reported, and named on every run, not judged. The A/B bench in
+  `perf-local.yml` applies the same cap and marks such a row UNJUDGEABLE; any REGRESS row
+  makes that step fail.
+- **A counter that cannot be opened is INCONCLUSIVE.** A host with no virtual PMU, or a
+  `perf_event_paranoid` above 2, prints `unavailable` for every row, and the gate renders
+  INCONCLUSIVE (blocking tier: exit 3). It never falls back to time. Only the self-hosted
+  bench host has the counters, so only there is the gate blocking; on a hosted VM, which has
+  no PMU, it runs at the advisory tier, and its INCONCLUSIVE (no counter, or a TSC that failed
+  verification) exits 0. A hosted leg records ns only, and its history carries no count. A candidate that prints
+  no count for a gated row fails, like a missing row (#1847); a baseline that predates the
+  count, or counted a different span, is named and not gated for that run.
+- **What instructions give up.** The count is of user-mode instructions only. A slowdown that
+  adds none (kernel work, cache misses, an atomic or fence in place of a plain store,
+  mispredicts, a slower `memcpy` per byte) does not fail the gate; it shows in the reported
+  cycles and ns, and in the trend charts, which record all three figures per row. A
+  multi-threaded row's count includes its workers' spin-waits and contended retries, so its
+  A/A spread, and with it its threshold, is wider than a single-threaded row's. Sizes of the
+  cliff family past the 64 KiB last class are served by the host's malloc, whose state flips a
+  process between two instruction counts, so they are reported and not judged.
+- **The layout readout.** The timed rows' layout null (`aa_null.json`, the last bank of the
+  timed gate, #2906) no longer decides anything. The gate prints it beside a row's time as
+  `layout ±x%`, and the
   [step detector](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/step_detect.py)
-  applies the same bar to the merge-by-merge history, where every point is a new build: a
-  step on a banked row inside it is reported as `within layout null`, not as slower or
-  faster.
-- **The fast-mode veto (#2168).** Under either rule a leg also needs the arms'
-  **second-best samples** (second-lowest p50 and mean, second-highest deliveries/s across the
-  pairs) to be past the same threshold. Several rows are bimodal per process (`store-lat`
-  graph-write ~75 or ~120 ns, `lkv-store` 16 KiB ~120 or ~180 ns, main included), and a
-  candidate whose pairs landed on the slow mode failed PRs that could not reach the row. A
-  slow mode or contention only slows a process, so the second-best sample is the fast mode;
-  the second rather than the best, so one lucky fast pair cannot clear a leg. The gate now
-  fails only a regression that **moves the fast mode**. A change that only makes processes
-  land on the slow mode more often, or that slows only the slow mode, is invisible within one
-  session unless it leaves at most one candidate pair on the fast mode. This is a departure
-  from the #1874 ruling's "no row looser": on a flat leg it can pass a session main's rule
-  failed. The root-cause fix is the bench host's CPU isolation (bench vCPUs pinned to
-  dedicated host cores with idle siblings), after which the rows are unimodal; the veto is
-  the backstop. The report prints it as `fast mode x…`.
-- **Layout-sensitive, held at the flat threshold.** On these rows 3× the banked spread is at
-  or past the flat threshold, because builds of one source move them by several percent
-  (the `-falign-functions=64` build ran `lkv-store-heap` ~40% slower), so they are decided
-  by the flat threshold **and** the separation rule (the median pair ratio breaches, the
-  candidate's best run is worse than the baseline's median run, a strict majority of pairs
-  breach), and the report says `cap`. Until #2205 this asked for disjoint [min..max] ranges;
-  with a fresh copy per run (#2215) one copy on a slow placement overlapped them, and a
-  replayed x1.20 regression passed a flat row in 9 of 10 sessions at a 1/4 slow-copy rate.
-  The separation rule supersedes the #1874 capped-leg rule (ruled 2026-10-25). A row the null does not carry is decided the same
-  way. In the 2026-10-09 null (27 fit rounds in three windows, banked from main@738c0a29)
-  the null tightens 27 of the 89 legs outside the cliff family and 18 of the 294 cliff legs;
-  every other leg is at the cap. Rows at the cap on every leg: `acl-inherit-d4-mt4`,
-  both `eptype-stream` rows, all three `fwd-demux-*` rows, both
-  `inproc-borrow` rows, `inproc-mt4`, `inproc-path/64/1/8192`, `inproc/16384`,
-  `lkv-alloc-heap/1024`, `mixed`, `poolalloc-mt4`, and the `store-lat` full, net-fwd and
-  narrow graph-read rows (these five are instruction-gated since #3108, see **The layout-bound
-  rows** below). `fold-b4/512/1/1` is tightened on p50 only (x1.113). The `chain-*`
-  rows are not in this bank, so they are decided flat. 97 of the 98
-  cliff rows hold at least one leg at the cap. The held-out window gave no A/A false fail in
-  18 sessions, and an injected 10% slowdown failed 12 of the 133 rows in every session.
-  Fitting on any three of the four windows and replaying the fourth gave false fails in 10 of
-  54 sessions, all but two in the two daytime windows. The `cliff-alloc-heap` and
-  `lkv-alloc-heap` rows move by up to x1.20 with code placement alone, more than three
-  alignment builds sample, so a null cannot price them without loosening them, and a null
-  never loosens a row. They are not
-  gated on time at all: see **The layout-bound rows** below.
-- **The layout-bound rows.**
-  `cliff-alloc-heap` and `lkv-alloc-heap` time one alloc/free in 3–60 ns, and where the linker
-  puts the code decides the figure: a 32 B shift of identical code moved them by x1.20, and one
-  source spread x1.18–1.26 over shuffled link orders (`-ffunction-sections`, lld
-  `--shuffle-sections`). A null fitted over layouts is wider than the flat threshold, so the
-  cap holds the row at the flat 15% and a layout crosses it; a null that loosened the row to
-  fit would stop catching a real 10%. So the verdict does not come from time. `bench_forward_heap`
-  counts the **user-mode instructions** of one heap-backend alloc/free pair at every cliff-ladder
-  size (`RESULT instr`, from `perf_event_open`, no clock): nine layouts of one source read the
-  same count at every size. The gate fails a size whose count is more than 2% and more than two
-  instructions over main's, so ten extra instructions (about 10% of a pair) fail on any layout. The timed
-  legs of these rows keep only a gross backstop of x1.5, which is above the worst measured
-  layout and still catches an allocator on a slow path (a request pushed past glibc's
-  per-thread cache reads about x2.7); sizes past
-  the 64 KiB last class are not counted, because the host allocator's own state moves them run
-  to run (their timed legs hold a x3 backstop for the same reason). Replayed over nine layouts of
-  one source (default and eight shuffled link orders, ten rounds on the bench CPUs, 216 gate
-  sessions), these rows gave no false fail, the instruction count gave none in all 72 ordered
-  layout pairs, and ten injected extra instructions (+9.6%) failed all 48 sizes. The copy-store rows `lkv-store-heap/64`, `lkv-store-heap/1024` and `lkv-store-pool/64` take the same mechanism: on time, unchanged source false-fails 7-24 of
-  216 replay sessions each. `bench_forward_heap` counts the instructions of one two-link `rope_t::materialize`
-  (backend alloc, payload copy, free) as `RESULT instr-store B=<heap|pool> S=<size>`: 256, 292 and 243 instructions,
-  identical on all nine layouts, and the gate fails a row more than 2% and two instructions over main. Their 16 KiB
-  twins are copy-dominated and stay on the null. Replaying the nine layouts of one source (216 gate sessions) with the banked null, the three rows false-failed 20, 24 and 7 sessions; with the instruction gate and the x1.5 timed backstop they false-fail none, and an injected +9-11% of instructions (26 added instructions on the store path) fails all three rows on every layout. A host with no hardware counter emits no rows and the gate says the ratchet did not run, except on the self-hosted bench runner, where `perf.yml` sets `PERF_GATE_REQUIRE_INSTR=1` and a missing counter fails the gate.
-
-  **Capped means instruction-gated (#3108).** A row in a family that counts instructions for
-  every row is layout-bound whenever the cap catches it on any leg: three times its banked
-  spread reaches the flat threshold, so code placement alone can fail it. `perf_gate.py`
-  computes this from `aa_null.json` (`layout_bound`, `COUNTED_PREFIXES`), with no hand list,
-  so the next capped row of such a family is assigned the same way when the null is re-banked.
-  `aa_null.py` keeps banking those rows' spreads, because the spread is what puts them there;
-  it banks none for the listed allocator and copy-store rows above. A capped row in a family
-  with no count stays on the capped flat threshold until its family gains one. The first
-  counted family is `store-lat`: `bench_store_sweep instr` counts the user-mode instructions
-  per op of every leg of every store profile (`RESULT_STORE_INSTR`, the smallest of five
-  4096-op windows after a warm one), and the 2026-10-09 bank caps `store-lat-narrow-net-fwd`
-  (spread 24%), `store-lat-wide-net-fwd` (39%), `store-lat-narrow-full` (23%),
-  `store-lat-wide-full` (18%) and `store-lat-narrow-graph-read` (6%). Those five take the
-  instruction ratchet (more than 2% and two instructions over main per op) and the x1.5 timed
-  backstop; their timed x1.15 verdict is gone. `wide-graph-read` and both `graph-write` rows
-  stay on the null, and the ratchet does not read their counts. The counts per op (NARROW /
-  WIDE: net-fwd 4043 / 4214, full 8079 / 10068, NARROW graph-read 3119) were identical on the
-  default build, on builds at `-falign-functions=16/32/64`, and on relinks with 0, 1088, 2112
-  and 3136 B of code ahead of the library. A never-called function added to `fwd_router.cpp`
-  ahead of the forward hop moved net-fwd by one instruction (0.02%), and the gate passed it.
-  130 added instructions at the forward hop's entry (`on_frame_rope_impl`) moved both net-fwd
-  rows x1.03 and failed both; the full rows, which contain the hop, moved +1.6%, under the
-  2%, and passed. Both arms must be linked the same way: a pad object without the
-  CET property note drops the IBT PLT and moves every count by up to 0.6%, which is a link
-  difference, not a layout one. Membership is the bank's even where a run gates on flat
-  thresholds (an unpinned runner), and on the bench runner (`PERF_GATE_REQUIRE_INSTR=1`) a
-  candidate whose sweep emits no instruction rows fails. The added gate time is one `instr` run per arm, 0.1 s on the bench host's class of CPU.
-  **What this gives up.** The count is of user-mode instructions only. A slowdown that adds none
-  (kernel work, since kernel mode is excluded, cache misses, an atomic or fence in place of a
-  plain store, mispredicts) is not held at the flat 15%: it passes up to **x1.5**. The
-  cliff-step check is weaker in the same way: a new size-class cliff fails only when the
-  right-hand row is slower than main by the same-size rule, which is x1.5 for
-  `cliff-alloc-heap`, so one up to x1.5 slower passes (the pool family is not affected). The
-  exact segment-draw ratchet is unaffected.
-  The same holds for the three copy-store rows: a slowdown that adds no user-mode instruction (cache or
-  page behaviour in the copy, a slower kernel path, an atomic in place of a plain store) passes up to its backstop
-  on `lkv-store-heap/64`, `lkv-store-heap/1024` and `lkv-store-pool/64` (table below). The payload copy is `memcpy`, whose instruction count does not follow its time at 1 KiB, so a
-  copy that gets slower per byte is seen only by the backstop.
-  The five instruction-gated `store-lat` rows give up the same: a forward hop, write or read
-  that gets slower without adding user-mode instructions passes up to x1.5.
-  **Backstop per row.** The same nine-layout campaign (10 rounds, 216 sessions per row) gives each
-  `lkv` row its own backstop. "Spread" is the largest, over the p50, mean and throughput legs, of the worst-to-best
-  per-layout median. The "smallest clean bound" is the lowest backstop, found by a sweep in steps of 0.01
-  (not 0.05) from x1.35 down, at which none of the 216 replayed sessions false-fails. The bound is 1.1 x the
-  larger of the two, rounded up to 0.05, so it clears both the layout spread and the lowest replay-clean point.
-
-  | row | worst spread (p50 / mean / throughput) | smallest clean bound | bound |
-  | --- | --- | --- | --- |
-  | `lkv-alloc-heap/1024` | x1.18 / x1.20 / x1.20 | x1.20 | x1.35 |
-  | `lkv-store-heap/64` | x1.08 / x1.09 / x1.10 | x1.11 | x1.25 |
-  | `lkv-store-heap/1024` | x1.16 / x1.19 / x1.35 | below x1.05 | x1.5 |
-  | `lkv-store-pool/64` | x1.18 / x1.19 / x1.15 | x1.29 | x1.45 |
-
-  `lkv-store-heap/1024` is not tightened: its p50 spread is only x1.16, but its throughput leg spreads x1.35 across
-  layouts, which x1.1 rounds back to x1.5, and one bound serves all three legs. The replay alone would allow a tighter
-  bound (it never false-failed down to x1.05) because the verdict also needs the arms' ranges to separate; that is
-  one campaign on one source, so the rule above is kept. `cliff-alloc-heap` rows keep x1.5 (not re-measured here).
-  **Stated blind spot:** at 65584 B (past the last size class) there is no instruction row and the
-  time backstop is x3, so a real extra-instructions regression is not guaranteed to fail at
-  that size.
-  **Bimodal processes (#2069).** One `cliff-alloc-heap` binary has read its small sizes at
-  ~3.7 ns in one process and ~8 ns in the next, every size of that process together (main
-  included). That is x2.2, past the x1.5 backstop. The verdict on these rows is the instruction
-  count, which does not move with the mode. The timed backstop also needs the fast-mode veto
-  above, and that absorbs the mode only in part: the second-best sample decides, so a session
-  passes with at most 6 of 8 candidate processes slow and fails at 7 or 8, on unchanged code as
-  well. `cpp/bench/test_perf_gate.py` pins both sides (6 of 8 slow passes, 8 of 8 fails at every
-  size).
-  The clean record since then does not come from the gate absorbing the mode. It comes from the
-  mode no longer appearing: since `perf.yml` runs each pair on a fresh copy of each binary
-  (#2215), the placement A/A spreads stay at x1.16 or below. The record:
-  `gh run list --workflow perf.yml --created 2026-10-18..2026-10-23T00:38Z` lists 156 runs
-  (122 success, 9 failure, 21 cancelled, 4 in progress). None of the 9 failures has a
-  `cliff-alloc-heap` effect, fail or pullback line; their only such lines are the step warnings
-  main shares (4096 B x2.44-2.45, 65584 B x2.13-2.18) and placement spreads of at most x1.16,
-  and each failed on another family. If the mode came back at the rate #2069 recorded (about one
-  process in two, in both arms), P(7 or more of 8 slow) = 9/256, about 3.5% false fails per
-  session (about 0.7 over 20 sessions); the root-cause fix is the bench host's CPU isolation.
+  applies it to the merge-by-merge history, where a timed step inside it is reported as
+  `within layout null`.
 - **The payload ladder.**
   Every data-path family is swept over 64 B, 984 B, 985 B, 1 KiB, 4 KiB, 16 KiB and 64 KiB:
   `inproc`, `inproc-borrow`, the four `lkv-*` rows, `eptype-stream`, both `chain-*` arms
   and `fwd-demux-value`, and the pooled-backend `inproc-pool`, `inproc-pool-borrow` and `inproc-pool-batch` rows. The two-process network
-  rows (`net-tcp`, `net-ws`) gain a 64 KiB row on both engines; UDP keeps its four sizes,
-  because a 64 KiB datagram is over the IPv4 limit. 984 and 985 B sit either side of the heap's one-block boundary (984 B
+  rows sweep every power of two from 64 B to 32 KiB, and 16 B, on both engines; the stream
+  transports (`net-tcp`, `net-ws`) add 64 KiB, which UDP cannot carry because a 64 KiB
+  datagram is over the IPv4 limit. 984 and 985 B sit either side of the heap's one-block boundary (984 B
   plus the 48 B segment header is glibc's 1032 B per-thread-cache ceiling). Ladder rows run
   after a family's other rows, so they do not move them. Above 8 KiB the
   operation budget shrinks in proportion to the payload, and the `chain-*` and
@@ -791,13 +653,9 @@ Details that make these trustworthy:
   `cliff-alloc-heap` and `cliff-alloc-pool` time one segment alloc/free, each family in its
   own fresh process, at every size of the cliff ladder: 960–1096 B in steps of 8 plus 985 B,
   and 2^k, 2^k − 48 and 2^k + 48 from 64 B to 64 KiB. They are batch rows (picosecond p50,
-  every window at least 20 µs). The gate reads every size twice: against main at the same
-  size (the paired rule above, at the p50 threshold; for `cliff-alloc-heap` that threshold is the x1.5 backstop of the layout-bound rows below), and against the next smaller size,
-  where a step of more than **1.75×** in the median and in a majority of pairs is a cliff.
-  A cliff fails only when main does not have it and the row to the right of the step is
-  itself slower than main by the same-size rule. One main has too is printed as a warning.
-  A step that grew only because the row to its left got faster, with the right-hand row flat
-  or faster than main, is printed as info and does not fail.
+  every window at least 20 µs). The gate judges every size against main at the same size on
+  instructions per operation, like any other row (sizes past the 64 KiB last class are
+  reported only, see above).
   The exact half is the **segment-draw ratchet**: `bench_forward_heap` counts what one heap
   segment asks the allocator for at every ladder size (draws, total bytes, largest block),
   which is `mem_heap_request_size_test` promoted to a gate. No draw may pass the 1032 B
@@ -806,10 +664,9 @@ Details that make these trustworthy:
   draw). The timed rows do not, on this host: with glibc 2.39 a 1033 B request costs about
   as much as two cached draws in a fresh process, so the 2x step the 1 KiB copy-store rows show does not
   appear in an alloc-only row timed this way. The count is what holds the boundary.
-- Each arm's own spread across the pairs is printed, and the **baseline arm's worst
-  spread is reported as the run's drift figure** — the baseline binary cannot be moved
-  by the change under test, so its spread is the invariant control leg. It does not
-  gate; it tells a reader whether the run was worth believing.
+- Each arm's own range across the pairs is printed for the deciding figure, and the
+  baseline arm's copies that spread past x1.10 on p50 are named as a placement A/A. Neither
+  gates.
 - The same gate additionally checks **five memory probes** (`perf_gate.py`'s
   `MEM_POINTS`, named here in full because this page is hand-written and a bare count
   rots): `vertex` — a leaf at rest, its tables drawn per object (see *Per object, not per slab*); `vertex_value` — the increment one LKV write
@@ -854,9 +711,27 @@ Details that make these trustworthy:
   false-failure sample sets must pass, and the recorded real regressions must still fail.
 - The **ratchet** re-runs that gate on the pinned bench host, HEAD against the last benched
   `main` commit, so a reported regression may come from any commit of the landing batch, not
-  only its last: one advisory replica per landing batch, three nightly. A regression that slips through
-  the PR gate is reported the moment it lands; no single run can fail `main`, and the 2-of-3
-  agreement over the nightly's replicas is not built yet.
+  only its last: one advisory replica per landing batch, three nightly. Its verdict is
+  advisory, but a row that regressed on instructions turns the run red and is tracked in one
+  issue per row, titled `perf ratchet: <row> instructions`
+  ([`ratchet_issue.py`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/ratchet_issue.py)):
+  a later run that sees the same row regress comments on that issue with its numbers instead
+  of opening another. Issues are filed on a FAIL only; an INCONCLUSIVE run says so in its
+  summary and files nothing. The first passing run closes the open tracking issues. The
+  2-of-3 agreement over the nightly's replicas is not built yet.
+- **An intended instruction cost is accepted by a re-pin.** The PR that adds the instructions
+  raises that row's pin in
+  [`cpp/bench/instr_pins.json`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/instr_pins.json)
+  in the same diff, with the reason in the PR body, and the reviewer judges it. A pin
+  multiplies the row's threshold, on `gate-pr` and in the ratchet, so the first ratchet run
+  after the merge passes and closes the row's tracking issue. A pin spends once: it applies
+  only against a baseline whose own `instr_pins.json` lacks it (a raised pin, only by the
+  increase), so a later PR that adds a second cost to the row fails like any other. Once the
+  baseline carries the pin the gate says it is spent, and the entry is deleted. A ratchet run
+  that is INCONCLUSIVE is red and closes nothing, so it never becomes the next baseline, and a
+  pass against the first-parent fallback closes nothing either. A re-pin is the only way a pin
+  moves: `tools/check_instr_pins.py` (the `lint` job) fails a diff that adds or raises a pin
+  without changing compiled code in a tree `perf.yml` measures, and a pin without a reason.
 - The **forward-hop zero-alloc gate** is the one **absolute** gate: it is a
   structural invariant, not a speed target. Steady-state forwarding must allocate
   nothing, so the threshold is literally zero.
@@ -865,10 +740,8 @@ Details that make these trustworthy:
 
 The per-PR gate never compares against a *recorded* number at all: both binaries are
 in hand on the runner, so every sample on both sides is drawn in the same interleaved
-rotation, minutes apart at most. (`cpp/bench/perf_baseline.json` still exists for the
-local / root-commit path, where there is no baseline binary to interleave with. It is
-**host-specific and never committed as a fixed number**, precisely so the gate can
-never encode one machine's speed as another machine's target.)
+rotation, minutes apart at most. Without a baseline binary there is nothing to compare,
+and the gate refuses to run.
 
 ---
 
@@ -952,22 +825,27 @@ of work per operation*.
 - **ACL is disabled in the comparison rows.** No subject resolver is installed, so
   the access gate is a single null check. The *cost of enforcement* is measured
   separately (the `acl-inherit` rows), never hidden inside the comparison.
-- **No network throughput comparison is published.** A valid one needs a real subscriber
-  in a second process on **both** sides, with deliveries counted at the receiver rather
-  than sends counted at the publisher — an engine whose publisher has no peer emits
-  nothing to the wire at all, and a per-send rate multiplied by a composition width is
-  arithmetic, not a measurement. That bench **exists** (`cpp/bench/run_compose.sh`): two
-  processes per engine over real loopback UDP, the composition width K swept on both
-  sides, and every rate taken from the subscriber's own count over the subscriber's own
-  clock. It carries two guards, and reports nothing unless both hold — the receiver emits
-  no row at all when it observed no values, any malformed record, or fewer throughput
-  datagrams than the sample floor the driver hands it, and a **wire-use audit** runs the
-  publisher under `strace` and fails the point below a send-syscall floor (`COMPOSE_SEND_FLOOR`,
-  default 50), so an engine that has only emitted scouting beacons reports no rate. What is
-  absent is
-  the **chart**: publishing this comparison is a claim, so it is a separate, reviewed step,
-  and until it is taken the chapter states the gap rather than showing a number.
-- **Network latency is the surviving network comparison**, and it is fair: a
+- **The network throughput comparison is composed throughput** (`cpp/bench/run_compose.sh`,
+  charted since #3424). A valid one needs a real subscriber in a second process on **both**
+  sides, with deliveries counted at the receiver rather than sends counted at the publisher —
+  an engine whose publisher has no peer emits nothing to the wire at all, and a per-send rate
+  multiplied by a composition width is arithmetic, not a measurement; the chart that did
+  that was withdrawn (#568). This harness runs two processes per engine over real loopback
+  UDP and sweeps the composition width K: each group is K values of 64 B, which libtracer
+  sends as **one composite datagram** and Zenoh, having no composite send, as **K
+  messages**. Every rate is the subscriber's own count over the subscriber's own clock. It
+  carries two guards, and reports nothing unless both hold — the receiver emits no row at
+  all when it observed no values, any malformed record, or fewer throughput datagrams than
+  the sample floor the driver hands it, and a **wire-use audit** runs the publisher under
+  `strace` and fails the point below a send-syscall floor (`COMPOSE_SEND_FLOOR`, default
+  50), so an engine that has only emitted scouting beacons reports no rate. The docs job
+  runs it in the same step and on the same runner as the other comparison rows, after
+  `run_net.sh`, once per build (not best of rounds). The chart is drawn only when both
+  engines have the same widths, so a failed point never leaves one engine alone on the
+  axes. Its caption states each engine's share of the sent values that the receiver counted
+  (the harness's `COMPOSE_LOSS` line), because a rate taken over a lossy stream is a rate of
+  what arrived. It keeps no history, because the store banks no compose rows.
+- **Network latency is the other network comparison**, and it is fair: a
   single-value, two-process, same-clock measurement over the real loopback kernel path,
   identical topology for both engines. **p50**, the **p99 tail** and the **p999 deep
   tail** are charted per transport — for a latency-first substrate the tail is the
@@ -1205,9 +1083,8 @@ it has to price the move on the bench before the pin is allowed to move with it.
   therefore rejects a dirty round, while the median merely counts them, and the median
   flips as soon as half the rounds are dirty — which is why an ad-hoc driver
   estimates best-of-N. **The per-PR gate does not:** it runs the two binaries in
-  interleaved pairs and judges the **median of the per-pair ratios** with a bootstrap
-  interval, as *What actually stops a regression* sets out; best-of-N survives only in its
-  local mode (a recorded `perf_baseline.json`, no baseline build). Measured on the pinned
+  interleaved pairs and judges the **median of the per-pair instruction ratios** with a
+  bootstrap interval, as *What actually stops a regression* sets out. Measured on the pinned
   host with one binary against itself: in a window where a
   neighbouring job got busy, median-of-rounds put `fwd-rope-hop` at **−33 % … +54 %**
   while best-of-rounds on the very same samples stayed inside **1.44 %**; quiet, both
@@ -1280,6 +1157,25 @@ it has to price the move on the bench before the pin is allowed to move with it.
   rather than integer-divided to whole nanoseconds, and no batch row publishes a p99. Each
   run records the host's **clock floor** — the clock's resolution and the measured cost of
   one timed sample — and the bench-local store carries it in every point's tooltip.
+- **The timer is the TSC, and a bench checks it before it trusts it.** `bench::now_ns()`
+  reads the TSC itself (`rdtscp`, then `lfence`), not the kernel's clocksource. A guest
+  whose kernel fell back to `acpi_pm` pays 20–32 µs per `clock_gettime`, which no batch row
+  survives. Each bench process measures the TSC reference rate against
+  `CLOCK_MONOTONIC_RAW` over three 40 ms windows. It checks that the TSC is synchronised
+  across every CPU of its affinity mask and that the windows agree within 0.5 %. At exit it
+  checks that the rate over the whole run still agrees. It prints a `TIMER` line for the
+  calibration and a `TIMER_EXIT` line for the exit check. The gate, the ratchet and the
+  bench-local stamp print both as one verification line. A process that fails a check
+  prints `BENCH_CLOCK_REFUSED` and exits 4. The gate then reads INCONCLUSIVE, never PASS.
+  When the exit check fails, the rows are already printed, so `bench_conditions.py run`
+  drops that transcript and nothing records them. A two-process latency carries the raw
+  TSC as its stamp (`wire_stamp`), and the receiver ages it at its own calibrated rate
+  (`wire_ns`). It never subtracts two processes' `now_ns()`, whose origins differ. A stamp
+  later than its receipt refuses the run. Targets other than x86-64 Linux keep
+  `steady_clock` and print no `TIMER` line, so their summary reads "timer not verified".
+  Both arms of every A/B build with the candidate's `bench_common.hpp`, so a comparison
+  never mixes two timers. The rate it prints is the TSC reference rate, not the core clock:
+  the cores run at their own, varying frequency.
 
 **The A/B protocol — what a two-arm comparison may and may not vary.** An A/B of a code change runs two binaries and attributes the difference to the change.
 That attribution is only sound if **nothing else** differed. Two things that look
@@ -1384,7 +1280,15 @@ it is what the trend charts and the soft alert read from.
 The history is two stores. **bench-local** (`dev/bench-local/data.js`, one pinned
 self-hosted CPU) is the **trend instrument**, and the trend charts open on it: every point
 is the same silicon, and both arms of each libtracer-vs-Zenoh point come from the same
-pass, so the zenoh ÷ libtracer ratio is computed there and only there. The ratchet store
+pass, so the zenoh ÷ libtracer ratio is computed there and only there. Every run that banks
+a libtracer point there also runs the Zenoh control series, best effort: a Zenoh failure
+banks the libtracer point with a warning, and the comparison's default pick prefers one with
+both engines. A tripwire keeps that from thinning the comparison out silently
+(`cpp/bench/zenoh_pairing.py`, #3424). Its own job reads the settled store after the bench
+job and counts the newest banked runs without a Zenoh point, from the commits that carry the
+tripwire onward, so the store's older nightly-only entries do not count. At three,
+perf-local goes red and one tracking issue with a fixed title is opened or updated; the next
+paired run closes it. The ratchet store
 (`dev/bench/data.js`) kept the best of three GitHub-hosted runners per series until #2433;
 their consecutive points swing by up to about 50%, bimodally, so a 2× step in one row is
 lost in them. Since #2433 a push records one repeat on the pinned bench host (the nightly

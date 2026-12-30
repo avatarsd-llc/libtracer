@@ -33,6 +33,7 @@
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/transport.hpp"
+#include "libtracer/platform/wait.hpp"
 
 namespace tr::net {
 
@@ -119,38 +120,25 @@ template <class T, class... Args>
  * `0` as if it were an omitted key, which conflated "you forgot the port" with "you do not
  * care which port", and left an in-band-created listener no way to ask for one. A DIAL still
  * refuses `0`: there is no such thing as dialling the ephemeral port.
+ *
+ * On a build without link threads (`%tr::net::kLinkThreads`: the lwIP adapter's, #2148, or a
+ * single-executor build's, #2596) a node with no wait module (@p wait null) cannot run a
+ * socket link at all, so every role answers `TYPE_MISMATCH` before a socket is opened: a
+ * PERMANENT "this node cannot serve that configuration", the cause named, where the link
+ * would otherwise come up inert and answer the TRANSIENT `TRANSPORT_DOWN` a retry never cures.
  */
 template <class Dial, class Listen>
-[[nodiscard]] graph::result_t<transport_ptr_t> dial_or_listen(const conn_settings_t& s, Dial&& dial,
-                                                              Listen&& listen) {
+[[nodiscard]] graph::result_t<transport_ptr_t> dial_or_listen(const conn_settings_t& s,
+                                                              const wait_module_t* wait,
+                                                              Dial&& dial, Listen&& listen) {
+    if constexpr (!kLinkThreads)
+        if (wait == nullptr) return std::unexpected(graph::status_t::TYPE_MISMATCH);
     if (s.role == conn_role_t::DIAL) {
         if (s.addr.empty() || s.port == 0) return std::unexpected(graph::status_t::TYPE_MISMATCH);
         return dial();
     }
     if (!s.port_set) return std::unexpected(graph::status_t::TYPE_MISMATCH);
     return listen();
-}
-
-/**
- * @brief Wire @p egress_src into a just-constructed link — the EGRESS half of a factory's
- *        memory injection (#873 family 1, ADR-0079's net-plane failable store).
- *
- * The `rx_backend` argument every factory already carries is the INGRESS seam (ADR-0042 §2);
- * this is its egress twin, and the two are deliberately separate objects: an inbound frame
- * becomes a refcounted `segment_t` the receiver may keep, while an egress gather is a raw,
- * per-send scratch block whose exhaustion answer is "drop this frame". Applied right after
- * construction and before the link is wired into the router, which is the
- * @ref transport_t::set_egress_source contract ("before frames flow").
- *
- * A failed construction passes through untouched, so a factory can wrap its
- * `dial_or_listen` result in one expression.
- * @param link       The factory's result — forwarded on unchanged.
- * @param egress_src The store to wire; `nullptr` leaves the link on the process default.
- */
-[[nodiscard]] inline graph::result_t<transport_ptr_t> with_egress_source(
-    graph::result_t<transport_ptr_t> link, mem::block_source_t* egress_src) noexcept {
-    if (link.has_value() && egress_src != nullptr) (*link)->set_egress_source(*egress_src);
-    return link;
 }
 
 /**
@@ -167,30 +155,31 @@ template <class Dial, class Listen>
 /**
  * @brief The `link_memory_t` a built-in udp, tcp or ws factory builds a link with (#2574).
  *
- * With no node-wide default (@p node null) it is today's: the receive plane on
- * @p rx_backend and every other plane at its process default. With one, the link's `io`
- * is @p egress (see @ref builtin_egress) and its `state` and `stack` are the default's, so
- * a connected peer's session, the receive thread and the per-frame io all land on the
- * sources the node owner supplied (receiver pays, ADR-0083). `rx` stays @p rx_backend
- * either way: that is the vertex's own receive plane.
+ * The link's `io` is @p egress (see @ref builtin_egress) either way: the ADR-0079 egress
+ * store, which every built-in link wires into its base as well as its own frames, so a
+ * factory wires nothing after construction (#3359). With no node-wide default (@p node null)
+ * `state` and `stack` stay at their process defaults; with one they are the default's, so a
+ * connected peer's session, the receive thread and the per-frame io all land on the sources
+ * the node owner supplied (receiver pays, ADR-0083). `rx` stays @p rx_backend either way:
+ * that is the vertex's own receive plane.
  */
 [[nodiscard]] inline link_memory_t builtin_link_memory(mem::mem_backend_t* rx_backend,
                                                        mem::block_source_t* egress,
                                                        const link_memory_t* node) noexcept {
-    if (node == nullptr) return link_memory_t{.rx = rx_backend};
+    if (node == nullptr) return link_memory_t{.rx = rx_backend, .io = egress};
     return link_memory_t{
         .rx = rx_backend, .io = egress, .state = node->state, .stack = node->stack};
 }
 
 /** @brief Register the built-in `udp` transport factory on @p vertex (needs transport_udp).
- *         @p egress_src is the ADR-0079 egress store — see `with_egress_source`. */
+ *         @p egress_src is the ADR-0079 egress store — see `builtin_link_memory`. */
 void register_udp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
-                            mem::block_source_t* egress_src = &mem::net_source());
+                            mem::block_source_t* egress_src = nullptr);
 
 /** @brief Register the built-in `tcp` transport factory on @p vertex (needs transport_tcp).
- *         @p egress_src is the ADR-0079 egress store — see `with_egress_source`. */
+ *         @p egress_src is the ADR-0079 egress store — see `builtin_link_memory`. */
 void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
-                            mem::block_source_t* egress_src = &mem::net_source());
+                            mem::block_source_t* egress_src = nullptr);
 
 /** @brief What the `ws` kind parsed for one LISTEN connection, handed to its listen half. */
 struct ws_listen_args_t {
@@ -221,7 +210,7 @@ void register_ws_listen_transport(ws_halves_t& ws);
 
 /** @brief Register the built-in `ws` kind on @p vertex: its DIAL half (the core WS client,
  *         needs transport_ws) and @p ws's LISTEN half when it has one.
- *         @p egress_src is the ADR-0079 egress store — see `with_egress_source`. */
+ *         @p egress_src is the ADR-0079 egress store — see `builtin_link_memory`. */
 void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
                                 mem::block_source_t* egress_src, const ws_halves_t& ws);
 
@@ -235,14 +224,14 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
  * @param vertex     The transport vertex to register the catalog entries on.
  * @param rx_backend The ADR-0042 §2 receive-segment seam threaded to owning transports.
  * @param egress_src The ADR-0079 net-plane EGRESS store threaded to every socket these
- *                   factories construct — see `with_egress_source`. Default: the
- *                   process net sub-pool (#1777).
+ *                   factories construct — see `builtin_link_memory`. Default (`nullptr`):
+ *                   each link keeps its own default, `mem::io_source()` (#3093).
  *
  * Each register_*_transport also reads the vertex's node-wide link memory default
  * (`transport_vertex_t::link_memory`, #2574) and builds every link from it — see
  * `builtin_link_memory`.
  */
 void register_builtin_transports(transport_vertex_t& vertex, mem::mem_backend_t* rx_backend,
-                                 mem::block_source_t* egress_src = &mem::net_source());
+                                 mem::block_source_t* egress_src = nullptr);
 
 }  // namespace tr::net
