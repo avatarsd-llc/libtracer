@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-30
+
+The crate moved from `bindings/rust/` to `rust/` in the repository (#3250). No API or behaviour changes. The Rust crate is a native implementation and does not link the C++ core. Released in lockstep with core 0.25.0.
+
 ## [0.24.1] — 2026-12-21
 
 No Rust-binding changes. The Rust crate is a native implementation and does not link the C++ core. Released in lockstep with core 0.24.1.

@@ -35,6 +35,9 @@
 #if defined(__x86_64__)
 #include <x86intrin.h>
 #endif
+#if defined(BENCH_SOFT_COUNT)
+#include <valgrind/valgrind.h>
+#endif
 
 namespace bench {
 
@@ -300,6 +303,9 @@ struct tsc_scale_t {
 
 /** @brief Nanoseconds on the verified TSC, from an arbitrary origin. */
 [[nodiscard]] inline std::uint64_t now_ns() {
+#if defined(BENCH_SOFT_COUNT)
+    return detail::raw_ns();  // no figure of a counted build is a time; see soft_read
+#endif
     const detail::tsc_scale_t& s = detail::tsc_scale();
     return static_cast<std::uint64_t>(static_cast<double>(detail::tsc() - s.origin.ticks) *
                                       s.ns_per_tick);
@@ -421,8 +427,55 @@ inline const bool kPmuOpenedAtStart = (static_cast<void>(pmu_fds()), true);
 
 }  // namespace detail
 
+#if defined(BENCH_SOFT_COUNT)
+/** @brief Operations a counted build runs before, and then inside, a batch row's one window. */
+inline constexpr std::size_t kSoftOps = 4096;
+/** @brief A counted build runs this many times fewer operations in a budgeted loop. */
+inline constexpr std::uint64_t kSoftBudgetDivisor = 40;
+/** @brief The fewest operations it runs there: a count needs no median, so no 2000. */
+inline constexpr std::uint64_t kSoftMinOps = 256;
+
+/**
+ * @brief The software twin of the hardware counter: instructions executed so far, as callgrind
+ *        counts them (`BENCH_SOFT_COUNT` builds only, `soft_count.py`).
+ *
+ * A host without a PMU, which every GitHub-hosted runner is, can still count: under
+ * `valgrind --tool=callgrind` each read asks for a dump of every thread's cost since the last
+ * one, adds the dump's `totals:` line up and zeroes the cost again, so reading the dump is not
+ * itself counted. `BENCH_SOFT_COUNT_FILE` names the `--callgrind-out-file` the dumps are
+ * numbered after. There are no cycles here: the figure is always 0. Outside valgrind, or
+ * with no dump to read, the count is unavailable, as a refused hardware event is.
+ */
+[[nodiscard]] inline pmu_count_t soft_read() {
+    static std::uint64_t total = 0;
+    static unsigned part = 0;
+    static const char* const base = std::getenv("BENCH_SOFT_COUNT_FILE");
+    pmu_count_t c;
+    if (base == nullptr || RUNNING_ON_VALGRIND == 0) return c;
+    // The monitor commands act on every thread; the client requests only on the caller's.
+    VALGRIND_MONITOR_COMMAND("dump");
+    char path[4096];
+    std::snprintf(path, sizeof path, "%s.%u", base, ++part);
+    if (std::FILE* f = std::fopen(path, "r")) {
+        char line[1024];
+        unsigned long long n = 0;
+        while (std::fgets(line, sizeof line, f) != nullptr)
+            if (std::sscanf(line, "totals: %llu", &n) == 1) c.ok = true;
+        std::fclose(f);
+        std::remove(path);
+        total += n;
+    }
+    c.instr = total;
+    VALGRIND_MONITOR_COMMAND("zero");
+    return c;
+}
+#endif
+
 /** @brief Read both counters now. */
 [[nodiscard]] inline pmu_count_t pmu_read() {
+#if defined(BENCH_SOFT_COUNT)
+    return soft_read();
+#endif
     const detail::pmu_fds_t& f = detail::pmu_fds();
     pmu_count_t c;
     c.ok = true;
@@ -781,6 +834,10 @@ inline constexpr std::uint64_t kLatencyDeliveryBudget = 200'000;
 
 [[nodiscard]] inline std::size_t publishes_for(std::size_t fanout, std::uint64_t budget) {
     const std::uint64_t n = budget / std::max<std::uint64_t>(1, fanout);
+#if defined(BENCH_SOFT_COUNT)
+    return static_cast<std::size_t>(
+        std::clamp<std::uint64_t>(n / kSoftBudgetDivisor, kSoftMinOps, 200000));
+#endif
     return static_cast<std::size_t>(std::clamp<std::uint64_t>(n, 2000, 200000));
 }
 
@@ -1111,6 +1168,39 @@ inline constexpr std::size_t kMinBatchSamples = 16;
     std::abort();
 }
 
+#if defined(BENCH_SOFT_COUNT)
+/**
+ * @brief A counted build's batch row: one window of a FIXED number of operations.
+ *
+ * Nothing here is sized by a clock, so two runs of one binary execute the same instructions.
+ * The times it fills in are valgrind's, and only keep the row well-formed.
+ *
+ * @param stage   Called with the coming window's batch, uncounted.
+ * @param op      The operation.
+ * @param max_ops The row's own operation budget, which caps the window.
+ */
+template <typename Stage, typename Op>
+[[nodiscard]] batch_timing_t count_batch(Stage&& stage, Op&& op, std::size_t max_ops) {
+    const std::size_t batch = std::max<std::size_t>(1, std::min(kSoftOps, max_ops));
+    stage(batch);
+    for (std::size_t i = 0; i < batch; ++i) op();  // warm-up
+    stage(batch);
+    const std::uint64_t a = now_ns();
+    const pmu_count_t c0 = pmu_read();
+    for (std::size_t i = 0; i < batch; ++i) op();
+    const pmu_count_t c1 = pmu_read();
+    const std::uint64_t w = std::max<std::uint64_t>(1, now_ns() - a);
+    batch_timing_t t;
+    t.batch = batch;
+    t.samples = 1;
+    t.min_window_ns = w;
+    t.p50_ps = t.mean_ps = per_op_ps(w, batch);
+    t.ops_per_s = static_cast<double>(batch) * 1e9 / static_cast<double>(w);
+    t.pmu = pmu_per_op(c0, c1, batch, "window");
+    return t;
+}
+#endif
+
 /**
  * @brief Time @p op in window-calibrated batches and report per-op picoseconds (#1804).
  *
@@ -1131,6 +1221,10 @@ template <typename Op>
 [[nodiscard]] batch_timing_t time_batches(
     Op&& op, std::uint64_t budget_ns,
     std::size_t max_ops = std::numeric_limits<std::size_t>::max()) {
+#if defined(BENCH_SOFT_COUNT)
+    (void)budget_ns;
+    return count_batch([](std::size_t) {}, op, max_ops);
+#else
     std::size_t batch = calibrate_batch_for_window(op, kBatchWindowTargetNs);
     const auto window = [&] {
         for (std::size_t i = 0; i < batch; ++i) op();
@@ -1191,6 +1285,7 @@ template <typename Op>
     std::sort(ps.begin(), ps.end());
     t.p50_ps = ps[std::min(ps.size() - 1, ps.size() / 2)];
     return t;
+#endif
 }
 
 /**
@@ -1211,6 +1306,10 @@ template <typename Op>
 template <typename Stage, typename Op>
 [[nodiscard]] batch_timing_t time_staged_batches(Stage&& stage, Op&& op, std::uint64_t budget_ns,
                                                  std::size_t max_ops) {
+#if defined(BENCH_SOFT_COUNT)
+    (void)budget_ns;
+    return count_batch(stage, op, max_ops);
+#else
     std::size_t batch = 1;
     for (; batch < kMaxBatch; batch *= 2) {
         stage(batch);
@@ -1274,6 +1373,7 @@ template <typename Stage, typename Op>
     std::sort(ps.begin(), ps.end());
     t.p50_ps = ps[std::min(ps.size() - 1, ps.size() / 2)];  // Latency::summarize's convention
     return t;
+#endif
 }
 
 /** @brief Steps in the `dce-canary` short chain. */
