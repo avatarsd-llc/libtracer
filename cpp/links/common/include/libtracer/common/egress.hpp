@@ -236,6 +236,17 @@ class egress_frame_t {
     egress_frame_t& operator=(const egress_frame_t&) = delete;
 
     /**
+     * @brief Writes @p in into @p out as it goes on the wire: how a staged frame's value is
+     *        transformed (a WebSocket client's mask).
+     * @param out  `in.size()` bytes of the frame's own block.
+     * @param in   Bytes of the kept value, which others may share: only read.
+     * @param head The frame's copied part.
+     * @param at   Where the first byte of @p in lies in the frame.
+     */
+    using stage_t = void (*)(std::byte* out, std::span<const std::byte> in,
+                             std::span<const std::byte> head, std::size_t at) noexcept;
+
+    /**
      * @brief Draw a frame of @p head_bytes copied bytes and let @p fill write them.
      *
      * @param src        The link's egress source.
@@ -243,13 +254,18 @@ class egress_frame_t {
      * @param fill       Writes the copied part into the span it is given and returns the
      *                   byte count it wrote; `0` refuses (nothing could be encoded).
      * @param value      A payload to keep by reference after the copied part, or null.
+     * @param stage      With @p value : the value does not go out as it is but through this,
+     *                   a piece at a time, in the room @p fill left of @p head_bytes (#3505).
+     *                   The published block, which its vertex and the other subscribers share,
+     *                   is only read. The room is the peer's writer's, so such a frame is for
+     *                   one peer, never shared by a fan-out. Null: the value goes out as it is.
      * @return The frame with one reference (the caller's), or null when @p src refused the
      *         block, @p fill refused, or @p value could not be kept.
      */
     [[nodiscard]] static egress_frame_t* make(
         mem::block_source_t& src, std::size_t head_bytes,
         function_ref_t<std::size_t(std::span<std::byte>)> fill,
-        const graph::value_t* value = nullptr) noexcept {
+        const graph::value_t* value = nullptr, stage_t stage = nullptr) noexcept {
         const std::size_t bytes = sizeof(egress_frame_t) + head_bytes;
         void* const mem = src.try_alloc(bytes, alignof(egress_frame_t));
         if (mem == nullptr) return nullptr;
@@ -260,7 +276,41 @@ class egress_frame_t {
             release(f);
             return nullptr;
         }
+        if (value != nullptr) f->stage_ = stage;
         return f;
+    }
+
+    /**
+     * @brief A frame of @p total copied bytes in blocks of at most @p block bytes, so that no
+     *        draw is as wide as the frame (#3505).
+     *
+     * Every block is drawn here, before a byte of the frame can be written. A refused draw
+     * gives back the blocks drawn before it and answers null, so the source refuses a frame
+     * whole and never cuts one short on the wire.
+     *
+     * @param src   The link's egress source.
+     * @param total The frame's bytes, at least 1.
+     * @param block Bytes of the widest block, this header included.
+     * @param fill  Writes the frame's next bytes, in order: called once per block, and fills
+     *              the whole span it is given.
+     */
+    [[nodiscard]] static egress_frame_t* make_chained(
+        mem::block_source_t& src, std::size_t total, std::size_t block,
+        function_ref_t<void(std::span<std::byte>)> fill) noexcept {
+        egress_frame_t* first = nullptr;
+        for (egress_frame_t** at = &first; total != 0; at = &(*at)->next_) {
+            const std::size_t n = std::min(total, block - sizeof(egress_frame_t));
+            *at = make(src, n, [&](std::span<std::byte> out) {
+                fill(out);
+                return out.size();
+            });
+            if (*at == nullptr) {
+                release(first);
+                return nullptr;
+            }
+            total -= n;
+        }
+        return first;
     }
 
     /** @brief Draw a frame whose copied part is @p spans, in order, then @p value if any. */
@@ -285,16 +335,21 @@ class egress_frame_t {
     /** @brief One more reference (a peer's ring entry). */
     void retain() noexcept { refs_.fetch_add(1, std::memory_order_relaxed); }
 
-    /** @brief Drop one reference; the last one returns the block. Null is a no-op. */
+    /** @brief Drop one reference; the last one returns the frame's blocks. Null is a no-op. */
     static void release(egress_frame_t* f) noexcept {
-        if (f == nullptr || f->refs_.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
-        mem::block_source_t* const src = f->src_;
-        const std::size_t bytes = f->block_bytes_;
-        f->~egress_frame_t();
-        src->release(f, bytes, alignof(egress_frame_t));
+        // A chained frame's further blocks hold one reference each, the block's before it.
+        while (f != nullptr && f->refs_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            mem::block_source_t* const src = f->src_;
+            const std::size_t bytes = f->block_bytes_;
+            egress_frame_t* const next = f->next();
+            f->~egress_frame_t();
+            src->release(f, bytes, alignof(egress_frame_t));
+            f = next;
+        }
     }
 
-    /** @brief The copied part: the link's framing and the caller's head spans. */
+    /** @brief The copied part: the link's framing and the caller's head spans. The first
+     *         block's of a chained frame. */
     [[nodiscard]] std::span<const std::byte> head() const noexcept {
         return {head_data(), head_len_};
     }
@@ -302,23 +357,32 @@ class egress_frame_t {
     [[nodiscard]] const graph::value_t* value() const noexcept { return value_.get(); }
     /** @brief The frame's whole length on the wire. */
     [[nodiscard]] std::size_t size() const noexcept {
-        return head_len_ + (value_ ? value_->total_length() : 0);
+        std::size_t n = value_ ? value_->total_length() : 0;
+        for (const egress_frame_t* f = this; f != nullptr; f = f->next()) n += f->head_len_;
+        return n;
     }
-    /** @brief Spans the frame is written from: the head, then one per value link. */
+    /** @brief The most spans the frame is written from: one per block, then one per value
+     *         link. */
     [[nodiscard]] std::size_t span_count() const noexcept {
-        return 1 + (value_ ? value_->link_count() : 0);
+        std::size_t n = value_ ? value_->link_count() : 0;
+        for (const egress_frame_t* f = this; f != nullptr; f = f->next()) ++n;
+        return n;
     }
 
     /**
      * @brief Write the frame's spans that lie past its first @p off bytes into @p out.
      *
-     * @p out must hold @ref span_count entries. Empty spans are skipped.
+     * @p out must hold @p max entries, or @ref span_count of them. Empty spans are skipped.
+     * With fewer entries than spans, or a staged value longer than its room, the entries hold
+     * the frame's next bytes and not all of them: the caller writes them and asks again. A
+     * staged value's bytes are the frame's own and stand until the next call, which only the
+     * peer's writer makes.
      * @tparam Entry `std::span<const std::byte>`, or a `{pointer, length}` aggregate such as
      *               `iovec`, filled straight from each span so a writer needs no second table.
      * @return The number of spans written.
      */
     template <class Entry>
-    std::size_t spans_from(std::size_t off, Entry* out) const noexcept {
+    std::size_t spans_from(std::size_t off, Entry* out, std::size_t max = SIZE_MAX) const noexcept {
         std::size_t n = 0;
         const auto put = [&](std::span<const std::byte> s) {
             // An empty span takes no entry, as socket_send takes them (#3235).
@@ -326,6 +390,7 @@ class egress_frame_t {
                 off -= s.size();
                 return;
             }
+            if (n == max) return;
             const std::span<const std::byte> rest = s.subspan(off);
             if constexpr (std::is_same_v<Entry, std::span<const std::byte>>)
                 out[n++] = rest;
@@ -333,8 +398,10 @@ class egress_frame_t {
                 out[n++] = Entry{const_cast<std::byte*>(rest.data()), rest.size()};
             off = 0;
         };
-        put(head());
-        if (value_)
+        for (const egress_frame_t* f = this; f != nullptr; f = f->next()) put(f->head());
+        if (value_ && stage_ != nullptr)
+            put(staged(std::exchange(off, 0)));
+        else if (value_)
             for (const view::view_t& l : value_->links()) put(l.bytes());
         return n;
     }
@@ -343,6 +410,30 @@ class egress_frame_t {
     egress_frame_t(mem::block_source_t& src, std::size_t bytes) noexcept
         : src_(&src), block_bytes_(bytes) {}
     ~egress_frame_t() = default;
+
+    /** @brief The block after this one of a chained frame, or null. */
+    [[nodiscard]] egress_frame_t* next() const noexcept { return value_ ? nullptr : next_; }
+
+    /** @brief The value's bytes from its byte @p off , as many as the room holds, put through
+     *         the stage into it. */
+    [[nodiscard]] std::span<const std::byte> staged(std::size_t off) const noexcept {
+        const std::size_t room = block_bytes_ - sizeof(egress_frame_t) - head_len_;
+        // The room is no part of what the frame says: it is its one writer's scratch.
+        std::byte* const out = const_cast<egress_frame_t*>(this)->head_data() + head_len_;
+        std::size_t n = 0;
+        std::size_t at = head_len_;  // where the link starts in the frame
+        for (const view::view_t& l : value_->links()) {
+            const std::span<const std::byte> all = l.bytes();
+            const std::size_t skip = std::min(off, all.size());
+            const std::span<const std::byte> in =
+                all.subspan(skip, std::min(all.size() - skip, room - n));
+            stage_(out + n, in, head(), at + skip);
+            n += in.size();
+            off -= skip;
+            at += all.size();
+        }
+        return {out, n};
+    }
 
     [[nodiscard]] std::byte* head_data() noexcept { return reinterpret_cast<std::byte*>(this + 1); }
     [[nodiscard]] const std::byte* head_data() const noexcept {
@@ -354,6 +445,10 @@ class egress_frame_t {
     mem::block_source_t* src_;           /**< @brief Where the block goes back to. */
     std::size_t block_bytes_;            /**< @brief The block's size, for the sized release. */
     graph::value_ref_t value_;           /**< @brief The kept payload, or empty. */
+    union {
+        egress_frame_t* next_ = nullptr; /**< @brief With no value: the frame's next block. */
+        stage_t stage_;                  /**< @brief With a value: how it goes out, or null. */
+    };
 };
 
 /** @brief How one write turn on one frame ended — the link's write callback answers this. */

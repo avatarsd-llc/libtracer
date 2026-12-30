@@ -93,6 +93,16 @@ libtracer_test_warnings(ws_mask_seed_test)
 add_test(NAME ws_mask_seed COMMAND ws_mask_seed_test)
 libtracer_skips_own_thread_links(ws_mask_seed)
 
+# #3505 — a client's send draws no block wider than mem::kLinkIoBlockBytes, never writes the
+# bytes it masks, and is refused whole. The wrap of the socket writes cuts frames short. Built
+# again over the link I/O pool preset in cpp/core/tests (ws_mask_chunk_pool).
+add_executable(ws_mask_chunk_test ws_mask_chunk_test.cpp)
+target_link_libraries(ws_mask_chunk_test PRIVATE libtracer_ws)
+target_link_options(ws_mask_chunk_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg")
+libtracer_test_warnings(ws_mask_chunk_test)
+add_test(NAME ws_mask_chunk COMMAND ws_mask_chunk_test)
+libtracer_skips_own_thread_links(ws_mask_chunk)
+
 # #2781 — a server session's first frame (the 101) that the socket cuts short is finished
 # on writability: the link-time wrap of send(2) lets the server's first write move one
 # byte, and the raw client still reads the whole 101 rather than waiting for a next send.

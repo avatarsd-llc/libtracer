@@ -1211,6 +1211,24 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(link_io_pool_test PRIVATE libtracer_link_io_pool)
     libtracer_test_warnings(link_io_pool_test)
     add_test(NAME link_io_pool COMMAND link_io_pool_test)
+
+    if(LIBTRACER_TRANSPORT_WS)
+        # #3505: the WebSocket client's sends in blocks of that pool's largest class, and from
+        # the pool itself. The same test runs over the library in links/ws/tests.
+        add_executable(ws_mask_chunk_pool_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../links/ws/tests/ws_mask_chunk_test.cpp
+            ${LIBTRACER_SOURCES_TRANSPORT_WS} ${LIBTRACER_SOURCES_TRANSPORT_HTTP}
+            ${LIBTRACER_PLATFORM_WAIT_SOURCES} ${LIBTRACER_PLATFORM_SOCKET_SOURCES})
+        target_include_directories(ws_mask_chunk_pool_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR} ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
+        target_link_libraries(ws_mask_chunk_pool_test PRIVATE libtracer_link_io_pool
+            ${LIBTRACER_PLATFORM_LINK_LIBRARIES})
+        target_link_options(ws_mask_chunk_pool_test PRIVATE
+            "-Wl,--wrap=send" "-Wl,--wrap=sendmsg")
+        libtracer_test_warnings(ws_mask_chunk_pool_test)
+        add_test(NAME ws_mask_chunk_pool COMMAND ws_mask_chunk_pool_test)
+        libtracer_skips_own_thread_links(ws_mask_chunk_pool)
+    endif()
 endif()
 
 if(LIBTRACER_NET_PLANE)

@@ -452,6 +452,13 @@ inline std::size_t mask_copy(std::byte* dst, std::span<const std::byte> src,
     return phase + n;
 }
 
+/** @brief The four bytes of masking key @p key , in wire order. */
+[[nodiscard]] constexpr std::array<std::uint8_t, 4> mask_key_bytes(std::uint32_t key) noexcept {
+    return {static_cast<std::uint8_t>((key >> 24) & 0xFFu),
+            static_cast<std::uint8_t>((key >> 16) & 0xFFu),
+            static_cast<std::uint8_t>((key >> 8) & 0xFFu), static_cast<std::uint8_t>(key & 0xFFu)};
+}
+
 /**
  * @brief XOR @p data in place with the RFC 6455 masking key @p key (§5.3): @ref mask_copy
  *        over itself. Unmasks a received frame (`decode_one`) and masks a client control
@@ -829,10 +836,7 @@ inline constexpr std::size_t kMaxClientControlFrame = 2 + 4 + kMaxControlPayload
     if (len > kMaxControlPayload) return 0;
     out[0] = static_cast<std::byte>(0x80u | static_cast<std::uint8_t>(op));   // FIN=1
     out[1] = static_cast<std::byte>(0x80u | static_cast<std::uint8_t>(len));  // MASK=1
-    const std::array<std::uint8_t, 4> mk{static_cast<std::uint8_t>((mask_key >> 24) & 0xFFu),
-                                         static_cast<std::uint8_t>((mask_key >> 16) & 0xFFu),
-                                         static_cast<std::uint8_t>((mask_key >> 8) & 0xFFu),
-                                         static_cast<std::uint8_t>(mask_key & 0xFFu)};
+    const std::array<std::uint8_t, 4> mk = detail::mask_key_bytes(mask_key);
     for (std::size_t i = 0; i < 4; ++i) out[2 + i] = static_cast<std::byte>(mk[i]);
     if (len > 0) std::memcpy(out.data() + 6, payload.data(), len);
     detail::xor_mask(std::span<std::byte>(out.data() + 6, len), mk);
@@ -849,10 +853,35 @@ namespace detail {
 }
 
 /**
+ * @brief Write the header of a MASKED client frame of @p len payload bytes at @p out: the one
+ *        client-side length encoding for DATA frames.
+ * @pre @p out.size() >= `client_frame_bytes(len) - len`, at most @ref kMaxClientFrameHeader.
+ * @return The number of bytes written, the masking key's 4 last.
+ */
+inline std::size_t put_client_header(std::span<std::byte> out, opcode_t op, std::size_t len,
+                                     std::uint32_t mask_key, bool fin) noexcept {
+    std::size_t n = 0;
+    out[n++] = static_cast<std::byte>((fin ? 0x80u : 0x00u) | static_cast<std::uint8_t>(op));
+    if (len < 126) {
+        out[n++] = static_cast<std::byte>(0x80u | static_cast<std::uint8_t>(len));  // MASK=1
+    } else if (len <= 0xFFFF) {
+        out[n++] = static_cast<std::byte>(0x80u | 126u);
+        out[n++] = static_cast<std::byte>((len >> 8) & 0xFFu);
+        out[n++] = static_cast<std::byte>(len & 0xFFu);
+    } else {
+        out[n++] = static_cast<std::byte>(0x80u | 127u);
+        for (int i = 7; i >= 0; --i) {
+            out[n++] = static_cast<std::byte>((static_cast<std::uint64_t>(len) >> (i * 8)) & 0xFFu);
+        }
+    }
+    for (const std::uint8_t m : mask_key_bytes(mask_key)) out[n++] = static_cast<std::byte>(m);
+    return n;
+}
+
+/**
  * @brief Write one whole MASKED client frame into @p out, its payload gathered from @p parts
- *        and masked in the same pass (@ref mask_copy, #2145) — the one client-side
- *        length-encoding + masking implementation for DATA frames, used by
- *        @ref ws::try_encode_client_frame.
+ *        and masked in the same pass (@ref mask_copy, #2145), behind the header
+ *        @ref put_client_header writes. Used by @ref ws::try_encode_client_frame.
  *
  * No SHIPPING path routes a control frame through here — the client PONG is built by
  * @ref ws::encode_client_control (`transport_ws.cpp:739`), which masks its own payload
@@ -873,29 +902,10 @@ namespace detail {
 inline std::size_t put_client_frame(std::span<std::byte> out, opcode_t op,
                                     std::span<const std::span<const std::byte>> parts,
                                     std::uint32_t mask_key, bool fin) noexcept {
-    std::size_t n = 0;
-    out[n++] = static_cast<std::byte>((fin ? 0x80u : 0x00u) | static_cast<std::uint8_t>(op));
-
     std::size_t len = 0;
     for (const std::span<const std::byte>& part : parts) len += part.size();
-    if (len < 126) {
-        out[n++] = static_cast<std::byte>(0x80u | static_cast<std::uint8_t>(len));  // MASK=1
-    } else if (len <= 0xFFFF) {
-        out[n++] = static_cast<std::byte>(0x80u | 126u);
-        out[n++] = static_cast<std::byte>((len >> 8) & 0xFFu);
-        out[n++] = static_cast<std::byte>(len & 0xFFu);
-    } else {
-        out[n++] = static_cast<std::byte>(0x80u | 127u);
-        for (int i = 7; i >= 0; --i) {
-            out[n++] = static_cast<std::byte>((static_cast<std::uint64_t>(len) >> (i * 8)) & 0xFFu);
-        }
-    }
-
-    const std::array<std::uint8_t, 4> mk{static_cast<std::uint8_t>((mask_key >> 24) & 0xFFu),
-                                         static_cast<std::uint8_t>((mask_key >> 16) & 0xFFu),
-                                         static_cast<std::uint8_t>((mask_key >> 8) & 0xFFu),
-                                         static_cast<std::uint8_t>(mask_key & 0xFFu)};
-    for (std::uint8_t m : mk) out[n++] = static_cast<std::byte>(m);
+    const std::size_t n = put_client_header(out, op, len, mask_key, fin);
+    const std::array<std::uint8_t, 4> mk = mask_key_bytes(mask_key);
     std::size_t at = 0;
     for (const std::span<const std::byte>& part : parts)
         at = mask_copy(out.data() + n + at, part, mk, at);
