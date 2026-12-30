@@ -81,9 +81,8 @@ enum class link_state_t : std::uint8_t {
  * This record carries ONLY the universal keys every transport kind shares (the ADR-0043
  * §5 leanness ruling): a kind's PRIVATE config (e.g. quic's `tls` profile name) never
  * lands here — the kind's own factory parses it from the raw config SETTINGS TLV it
- * receives alongside these settings. A universal key with no consumer is not kept here either:
- * the `keepalive` key is still ACCEPTED on the wire (existing configs parse) but is ignored and
- * lands nowhere (#1666) — a keepalive a kind needs belongs in that kind's own config.
+ * receives alongside these settings. A universal key with no consumer is not kept here either
+ * (#1666, #3485): a keepalive a kind needs belongs in that kind's own config.
  *
  * The two text keys are VIEWS, not owned strings (ADR-0083 Q15, #1780): they borrow the config
  * bytes they were parsed from. `transport_vertex_t` parses them out of its own copy of the

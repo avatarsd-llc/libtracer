@@ -191,7 +191,7 @@ void test_unknown_pairs_are_still_tolerated() {
     value_child<std::uint16_t>(ch, 8080);
     name_child(ch, "transport_tcp");
     raw_child(ch, type_t::SETTINGS, opt_t{.pl = true}, nested);
-    name_child(ch, "keepalive");
+    name_child(ch, "max_frame");
     value_child<std::uint32_t>(ch, 30000);
     const auto blob = settings(ch);
     const config_reader_t cfg(blob->node());
@@ -199,12 +199,29 @@ void test_unknown_pairs_are_still_tolerated() {
     check(is(cfg.name("addr"), "10.0.0.1"), "a known key after an unknown integer pair");
     check(cfg.u16("port") == std::optional<std::uint16_t>{8080},
           "a known key after an unknown string pair");
-    check(cfg.u32("keepalive") == std::optional<std::uint32_t>{30000},
+    check(cfg.u32("max_frame") == std::optional<std::uint32_t>{30000},
           "a known key after an unknown NESTED-SETTINGS pair (module namespacing)");
     check(!cfg.name("future_u32").has_value() && !cfg.u32("future_string").has_value(),
           "an unknown key still answers by TYPE — no accidental cross-type read");
     check(!cfg.name("send_buf_kb").has_value(),
           "the walk does not descend into a nested SETTINGS value");
+}
+
+/** @brief A u64 key reads only an 8-byte VALUE, and a u32 one only a 4-byte VALUE: the
+ *         widths do not alias, so a reader that accepts both asks for each. */
+void test_u64_width() {
+    std::printf("u64 reads an 8-byte VALUE and nothing narrower:\n");
+    std::vector<std::byte> ch;
+    name_child(ch, "rekey_after");
+    value_child<std::uint64_t>(ch, 5'000'000'000ULL);  // above what a u32 holds
+    name_child(ch, "retry");
+    value_child<std::uint32_t>(ch, 20);
+    const auto blob = settings(ch);
+    const config_reader_t cfg(blob->node());
+    check(cfg.u64("rekey_after") == std::optional<std::uint64_t>{5'000'000'000ULL},
+          "a u64 VALUE above 2^32 reads whole");
+    check(!cfg.u32("rekey_after").has_value() && !cfg.u64("retry").has_value(),
+          "an 8-byte VALUE is no u32, and a 4-byte VALUE is no u64");
 }
 
 /** @brief The universal transport keys (`transport_vertex::parse_config`) round-trip. */
@@ -219,8 +236,6 @@ void test_universal_keys_unchanged() {
     value_child<std::uint16_t>(ch, 7000);
     name_child(ch, "role");
     value_child<std::uint8_t>(ch, 1);
-    name_child(ch, "keepalive");
-    value_child<std::uint32_t>(ch, 15000);
     name_child(ch, "max_frame");
     value_child<std::uint32_t>(ch, 65536);
     name_child(ch, "backoff");
@@ -235,11 +250,10 @@ void test_universal_keys_unchanged() {
     check(cfg.u16("port") == std::optional<std::uint16_t>{7000} &&
               cfg.u8("role") == std::optional<std::uint8_t>{1},
           "port / role (u16, u8)");
-    check(cfg.u32("keepalive") == std::optional<std::uint32_t>{15000} &&
-              cfg.u32("max_frame") == std::optional<std::uint32_t>{65536} &&
+    check(cfg.u32("max_frame") == std::optional<std::uint32_t>{65536} &&
               cfg.u32("backoff") == std::optional<std::uint32_t>{250} &&
               cfg.u32("connect_timeout") == std::optional<std::uint32_t>{3000},
-          "keepalive / max_frame / backoff / connect_timeout (u32)");
+          "max_frame / backoff / connect_timeout (u32)");
 }
 
 /** @brief The kind-private key sets (tcp+ws listener, quic, can) parse as before. */
@@ -339,17 +353,17 @@ void test_repeat_and_illformed_semantics_unchanged() {
         // config the sender never wrote. Scoped to config_reader_t; the codebase-wide
         // convention is decided once alongside #906/#927.
         std::vector<std::byte> ch;
-        name_child(ch, "keepalive");  // documented u32, sent as u16
+        name_child(ch, "max_frame");  // documented u32, sent as u16
         value_child<std::uint16_t>(ch, 30000);
         name_child(ch, "port");  // documented u16, sent as u32
         value_child<std::uint32_t>(ch, 8080);
         const auto blob = settings(ch);
         const config_reader_t cfg(blob->node());
-        check(!cfg.u32("keepalive").has_value(),
+        check(!cfg.u32("max_frame").has_value(),
               "a narrower-than-requested VALUE is absent, not zero-extended");
         check(!cfg.u16("port").has_value(),
               "a wider-than-requested VALUE is absent, not high-byte-truncated");
-        check(cfg.u16("keepalive") == std::optional<std::uint16_t>{30000} &&
+        check(cfg.u16("max_frame") == std::optional<std::uint16_t>{30000} &&
                   cfg.u32("port") == std::optional<std::uint32_t>{8080},
               "the same payloads read at their ACTUAL width still parse (the gate is "
               "per-accessor width, not a verdict on the pair)");
@@ -550,6 +564,7 @@ int main() {
     test_known_key_value_cannot_hijack();
     test_cert_key_pair_cannot_be_hijacked();
     test_unknown_pairs_are_still_tolerated();
+    test_u64_width();
     test_universal_keys_unchanged();
     test_kind_private_keys_unchanged();
     test_repeat_and_illformed_semantics_unchanged();

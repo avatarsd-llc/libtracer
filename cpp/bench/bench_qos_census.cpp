@@ -42,6 +42,7 @@
  * by construction, and `bench_libtracer`'s write/store arms are what measure it.
  */
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdio>
@@ -64,7 +65,7 @@ struct census_t {
 
 /** @brief Classify one vertex by whether its cold block exists. */
 void classify(const vertex_handle_t& v, census_t& c) {
-    if (std::bit_cast<tr::graph::vertex_t*>(v)->has_extension_block()) {
+    if (std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(v)[0]->has_extension_block()) {
         ++c.ext_borne;
     } else {
         ++c.no_ext;

@@ -1,0 +1,4 @@
+{
+ "about": "Accepted instruction costs (#3559). The PR that intentionally adds instructions to a row raises its pin here in the same diff, with the reason in the PR body; the reviewer judges it. A pin multiplies the row's threshold (gate-pr and the ratchet). Once main carries the cost the pin is unspent and is deleted. tools/check_instr_pins.py refuses a pin added or raised without measured code.",
+ "rows": {}
+}

@@ -128,7 +128,7 @@ int run_pub(int argc, char** argv) {
 
     // Paced groups: one 8-byte timestamp store per group, then one sendmsg.
     for (std::uint64_t i = 0; i < lat_groups; ++i) {
-        bench::compose::stamp(lat_recs[0], bench::now_ns());
+        bench::compose::stamp(lat_recs[0], bench::wire_stamp());
         t.send(std::span<const std::span<const std::byte>>(lat_iov));
         const auto until = bench::Clock::now() + std::chrono::nanoseconds(bench::compose::kPaceNs);
         while (bench::Clock::now() < until) {
@@ -168,6 +168,9 @@ int run_pub(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Calibrate the timer here, before any socket or receive thread: a lazy calibration on
+    // the receive thread at the first probe would stall it for 120 ms of paced probes.
+    (void)bench::wire_stamp();
     if (argc >= 8 && std::string_view(argv[1]) == "sub") return run_sub(argc, argv);
     if (argc >= 8 && std::string_view(argv[1]) == "pub") return run_pub(argc, argv);
     std::fprintf(stderr,

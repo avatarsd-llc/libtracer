@@ -19,19 +19,17 @@ and shows which edge survived.
 - **The allocation is not freed.** A `vertex_handle_t` never dangles — the vertex map is
   pinned and insert-only
   ([ADR-0057](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0057-graph-composite-vertex-tree.md))
-  — so the vertex is *emptied*, not erased. `retire_generation` is the stamp a cached
-  resolution carries and re-reads: a mismatch means the path was retired, and possibly
-  re-created for a different owner, since the resolution.
+  — so the vertex is *emptied*, not erased, and a later registration reuses it. The retired
+  owner's `vertex_handle_t` names the registration it was minted for, so a write through it
+  after the revive answers `NOT_FOUND` and never reaches the new owner (#3428).
 - **There is no wire operation that reaches here.** Retirement is owner-side; a peer goes
   through the device's own logic, which is what calls it. It is idempotent, and the root
   cannot be retired.
-- **This is the only owner-side eviction that exists today.** ⚠️ The per-subscriber
-  heartbeat described in
-  [04 §Liveness loss](../reference/04-communication-flows.md) is a statement of *intent*:
-  no `:liveness.*` field is implemented in either direction and no wire spelling for the
-  refresh is ratified ([#586](https://github.com/avatarsd-llc/libtracer/issues/586)). The
-  transport-level counterpart — evicting every edge that fanned out over a departed link,
-  in one sweep, without retiring the target vertices (RFC-0009 §D) — is
+- **This is the only owner-side eviction that exists today.** There is no per-subscriber
+  heartbeat and no `:liveness.*` field. The transport-level counterpart
+  ([04 §Link departure evicts edges](../reference/04-communication-flows.md)), evicting every
+  edge that fanned out over a departed link in one sweep without retiring the target vertices
+  (RFC-0009 §D), is
   `graph_t::evict_link_edges`, which needs a live link and so is not shown here.
 
 ## Source

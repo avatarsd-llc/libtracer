@@ -83,14 +83,15 @@ struct edges_t {
     }
 };
 
-/** @brief A loopback listening socket with backlog @p backlog; its port in @p port. */
-int listener(std::uint16_t& port, int backlog) {
+/** @brief A loopback socket bound to an ephemeral port, its port in @p port; listening with
+ *         backlog @p backlog, or not listening at all for a negative one. */
+int bound(std::uint16_t& port, int backlog) {
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     (void)::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a));
-    (void)::listen(fd, backlog);
+    if (backlog >= 0) (void)::listen(fd, backlog);
     socklen_t len = sizeof(a);
     (void)::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
     port = ntohs(a.sin_port);
@@ -111,15 +112,22 @@ int raw_connect(std::uint16_t port) {
 /**
  * @brief A listener that never accepts, its queue filled so a further SYN is dropped: a
  *        connect to it stays in flight until the dialer gives it up.
+ *
+ * With backlog 0 the accept queue is full once it holds one connection, and the kernel then
+ * drops every SYN. The fillers' handshakes complete on the kernel's own time, which a loaded
+ * host defers, so the server is silent only once the listener reports a connection waiting:
+ * a dial made before that could be answered (#3243).
  */
 struct silent_server_t {
     int fd = -1;
     std::uint16_t port = 0;
     std::vector<int> fillers;
+    bool full = false; /**< @brief The accept queue holds a connection: the server is silent. */
     silent_server_t() {
-        fd = listener(port, 0);
+        fd = bound(port, 0);
         for (int i = 0; i < 4; ++i) fillers.push_back(raw_connect(port));
-        ::poll(nullptr, 0, 50);  // let the fillers' handshakes land in the full queue
+        pollfd p{.fd = fd, .events = POLLIN, .revents = 0};
+        full = ::poll(&p, 1, 5000) == 1;  // the bound is a hang guard, not a wait for time
     }
     ~silent_server_t() {
         for (const int f : fillers) ::close(f);
@@ -129,31 +137,20 @@ struct silent_server_t {
     silent_server_t& operator=(const silent_server_t&) = delete;
 };
 
-/** @brief Wall time a call took, as the caller saw it. */
-template <class Fn>
-std::chrono::milliseconds timed(Fn&& fn) {
-    const auto t0 = std::chrono::steady_clock::now();
-    fn();
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
-                                                                 t0);
-}
-
 void test_a_silent_server_does_not_hold_the_caller() {
     std::printf("a connect the server never answers holds no caller, and the check ends it:\n");
     silent_server_t server;
+    check(server.full, "the silent server's accept queue is full");
     edges_t edges;
-    std::unique_ptr<tr::net::tcp_transport_t> link;
-    const auto took =
-        timed([&] { link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", server.port); });
-    std::printf("       the constructor returned in %lld ms\n",
-                static_cast<long long>(took.count()));
-    check(took < 1000ms, "the constructor returned at once: the connect is not waited for");
+    // The server answers no SYN, so a constructor that waited for the connect would not
+    // return before the kernel gave the connect up, past the test's timeout.
+    auto link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", server.port);
     check(link->ok(), "ok(): the dial started");
     check(!link->link_up(), "link_up(): false while the connect is in flight");
     link->set_link_state_notifier(&edges_t::notify, &edges);
     check(link->start_receiving(), "the connection went on the wait");
-    check(!edges.wait_down(300ms) && !link->link_up(),
-          "the connect stays in flight: no up, no down, nothing waits");
+    check(edges.now() == std::pair<int, int>{0, 0} && !link->link_up(),
+          "the connect stays in flight: no up, no down");
     // The application's clock: the first check records the dial, a second one window on with
     // nothing moved finds it frozen.
     (void)link->sweep(1000, 0);
@@ -161,8 +158,7 @@ void test_a_silent_server_does_not_hold_the_caller() {
     check(link->frozen_closed() == 1, "the liveness check abandoned the connect, counted");
     check(edges.wait_down(4s), "and the link reported down");
     check(!link->link_up() && edges.now().first == 0, "never up");
-    const auto gone = timed([&] { link.reset(); });
-    check(gone < 1000ms, "the link was destroyed at once");
+    link.reset();  // a teardown that waited for the connect would outlast the test's timeout
 }
 
 void test_an_unshut_connect_still_goes_down_on_the_check() {
@@ -170,6 +166,7 @@ void test_an_unshut_connect_still_goes_down_on_the_check() {
         "where shutdown cannot end a connect (lwIP), the check still takes the link "
         "down at once:\n");
     silent_server_t server;
+    check(server.full, "the silent server's accept queue is full");
     edges_t edges;
     auto link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", server.port);
     link->set_link_state_notifier(&edges_t::notify, &edges);
@@ -187,27 +184,31 @@ void test_an_unshut_connect_still_goes_down_on_the_check() {
     const auto before = link->drop_stats().dropped_tx;
     link->send(early);
     check(link->drop_stats().dropped_tx == before + 1, "a send after the abandon is shed, counted");
-    check(!edges.wait_up(300ms), "the socket, still connecting, never brings the link up");
     g_lwip_shutdown.store(false);
-    const auto gone = timed([&] { link.reset(); });
-    check(gone < 1000ms, "the link was destroyed at once");
+    link.reset();
+    // Read after the teardown, this covers the link's whole life: the socket, still
+    // connecting, never brought the link up.
     check(edges.now() == std::pair<int, int>{0, 1}, "exactly one down, and no up");
 }
 
 void test_a_teardown_ends_a_connect_in_flight() {
     std::printf("a teardown ends a connect in flight at once:\n");
     silent_server_t server;
+    check(server.full, "the silent server's accept queue is full");
     auto link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", server.port);
     check(link->ok() && link->start_receiving() && !link->link_up(),
           "dialled, on the wait, not up");
-    const auto took = timed([&] { link.reset(); });
-    check(took < 1000ms, "the destructor did not wait for the connect");
+    // The server answers no SYN: a destructor that waited for the connect would outlast the
+    // test's timeout.
+    link.reset();
 }
 
 void test_a_refused_connect_is_a_link_down() {
     std::printf("a refused connect is a link-down (or a dial that never started):\n");
+    // A port bound and never listened on, held for the whole case: the kernel refuses a SYN to
+    // it, and no other process can take the port meanwhile, as one could a port closed here.
     std::uint16_t port = 0;
-    ::close(listener(port, 1));  // a port nothing listens on
+    const int held = bound(port, -1);
     edges_t edges;
     tr::net::tcp_transport_t link("127.0.0.1", port);
     link.set_link_state_notifier(&edges_t::notify, &edges);
@@ -218,6 +219,7 @@ void test_a_refused_connect_is_a_link_down() {
         check(edges.wait_down(4s), "the refusal came back as a link-down");
     }
     check(!link.link_up() && edges.now().first == 0, "never up");
+    ::close(held);
 }
 
 /** @brief One record's bytes as the peer reads it. */
@@ -230,7 +232,7 @@ std::vector<std::byte> record(std::uint8_t fill, std::size_t n) {
 void test_sends_before_the_connect_are_counted_drops() {
     std::printf("sends made before the connect completes are counted drops; after it, sent:\n");
     std::uint16_t port = 0;
-    const int lfd = listener(port, 4);
+    const int lfd = bound(port, 4);
     edges_t edges;
     tr::net::tcp_transport_t link("127.0.0.1", port);
     check(link.ok(), "dialled");

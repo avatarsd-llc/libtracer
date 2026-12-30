@@ -143,6 +143,10 @@ body[data-theme="dark"] .ph-hist, :root[data-theme="dark"] .ph-hist {
 .ph-hist .ph-gl { stroke: var(--ph-grid); stroke-width: 1; }
 .ph-hist .ph-glm { stroke: var(--ph-gridminor); stroke-width: 1; }
 .ph-hist .ph-frame { stroke: var(--ph-hair); stroke-width: 1; fill: none; }
+/* Trio panel captions (#3559): which metric a stacked trend panel draws; the one the
+   metric switch selected is bold. */
+.ph-hist .ph-panlab { fill: var(--ph-muted); font-family: var(--ph-mono); font-size: 10.5px; }
+.ph-hist .ph-panlab.on { fill: var(--ph-ink); font-weight: 700; }
 /* The one-line generated 'reading' under a comparison chart. Computed from the
    data's own endpoints at render time, never written by hand. */
 /* Transport-coverage note + provenance stamp on the comparison block. */
@@ -169,6 +173,8 @@ body[data-theme="dark"] .ph-hist, :root[data-theme="dark"] .ph-hist {
 .ph-hist .ph-carried { opacity: .45; }
 .ph-hist .ph-sus { fill: none; stroke-width: 1.4; stroke-dasharray: 2 1.5; opacity: .9; }
 .ph-hist .ph-tip .ph-nogap { opacity: .7; }
+/* A trio tooltip's per-metric group heading (#3559). */
+.ph-hist .ph-tip .ph-tipmet { color: var(--ph-muted); font-family: var(--ph-mono); font-size: 10px; margin: 4px 0 1px; }
 
 /* sweep view: commit recency ramp */
 .ph-hist .ph-swold { stroke: var(--ph-sweep); stroke-width: 1.3; }

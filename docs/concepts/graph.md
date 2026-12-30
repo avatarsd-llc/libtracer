@@ -120,7 +120,7 @@ semantics [v1 §1](../spec/v1.md#1-scope) promises: subscription, delivery, and 
 surface.
 
 **Exercised by:** `fwd-write-subscriber-field`, `fold-carries-composed-batch`, `create-child`,
-`graph_test`, `subscribe_toward_test`.
+`graph_test`, `subscriber_door_test`.
 
 Next concept: [Vertices](graph/vertex.md). Go deeper:
 [reference 02](../reference/02-graph-model.md#assign-propagate-and-the-coalescing-sweep), then the

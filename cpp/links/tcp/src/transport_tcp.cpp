@@ -157,6 +157,8 @@ tcp_transport_t::tcp_transport_t(std::string_view peer_host, std::uint16_t peer_
       backend_(config.memory.rx),
       recv_stack_(config.recv_stack),
       stack_src_(&config.memory.stack_or_default()) {
+    // The base's egress store is the frames' (#3359), before anything can send.
+    set_egress_source(config.memory.io_or_default());
     const std::size_t max_frame = config.max_frame;
     max_frame_ = length_prefix_framer_t::configured_cap(max_frame);  // tighten-only (#1035)
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -204,6 +206,8 @@ tcp_transport_t::tcp_transport_t(std::uint16_t bind_port, const tcp_config_t& co
     : stream_endpoint_t(config.memory.io_or_default(), false, config.wait),
       listen_(true),
       backend_(config.memory.rx) {
+    // The base's egress store is the frames' (#3359), before anything can send.
+    set_egress_source(config.memory.io_or_default());
     const std::size_t max_frame = config.max_frame;
     const std::size_t recv_stack = config.recv_stack;
     max_frame_ = length_prefix_framer_t::configured_cap(max_frame);  // tighten-only (#1035)
@@ -324,8 +328,14 @@ void tcp_transport_t::on_conn(void* ctx, wait_source_t& self, std::uint8_t ready
         }
         link.notify_up();
     }
+    // A shut link delivers nothing (#2813), though the rest of this read's frames still frame:
+    // shut_down leaves the socket open, and a callback in flight may have run it. What it
+    // frames is dropped, counted (#3199).
     auto framing = prefix_framing(link.max_frame_, link.drops_, [&link](view::view_t frame) {
-        link.rx_.deliver(std::move(frame));
+        if (link.shut())
+            link.drops_.count_dropped_rx();
+        else
+            link.rx_.deliver(std::move(frame));
     });
     if (link.peer_turn(
             ready,
@@ -509,7 +519,10 @@ read_end_t tcp_server_transport_t::on_readable(session_base_t& base, int fd) {
     // deliverable 3), so the per-frame path reads a member and gains no dispatch (#1438). The
     // FLAT tier's WHO (#375 Part 2) is one 8-byte store, cleared once the frame is handed up,
     // so the field names a session only while its frame is being delivered (#1915).
+    // A shut link delivers nothing (#2813): a frame behind the one whose callback was in
+    // flight across shut_down is framed by this same pass, and dropped here, counted (#3199).
     auto framing = prefix_framing(max_frame_, drops_, [&](view::view_t f) {
+        if (shut()) return drops_.count_dropped_rx();
         delivering_ = s.handle;
         if (bus_mode())
             deliver_to_peer(s.handle, std::move(f));

@@ -202,9 +202,11 @@ foreach(_libtracer_option LIBTRACER_TRANSPORT_TCP LIBTRACER_TRANSPORT_UDP LIBTRA
         set(_libtracer_socket_link ON)
     endif()
 endforeach()
+# The platform's private headers (the socket write, and the lwip-raw block's descriptor table,
+# which its wait adapter reads too), for every adapter it compiles.
+target_include_directories(libtracer_platform PRIVATE ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
 if(_libtracer_socket_link)
     target_sources(libtracer_platform PRIVATE ${LIBTRACER_PLATFORM_SOCKET_SOURCES})
-    target_include_directories(libtracer_platform PRIVATE ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
 endif()
 
 # The link modules (#3254): one folder under cpp/links/ and one target each, over links/common
@@ -252,6 +254,14 @@ foreach(_libtracer_module TCP UDP HTTP WS CAN)
 endforeach()
 # noise: a decorator over any byte link, header-only, when LIBTRACER_NOISE_CRYPTO names a backend.
 add_subdirectory(${LIBTRACER_LINKS_DIR}/noise ${CMAKE_CURRENT_BINARY_DIR}/links_noise)
+# The CWT verifier policy module (#1995): header-only, outside core, when LIBTRACER_CWT_VERIFIER.
+# The option lives here, not in the module folder, so a build or a copy of the tree that leaves
+# the module out (a testbed image, a vendored archive) never needs cpp/policies.
+option(LIBTRACER_CWT_VERIFIER
+       "Build the CWT/COSE_Sign1 Ed25519 verifier policy module (needs a Noise crypto backend)" OFF)
+if(LIBTRACER_CWT_VERIFIER)
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../policies/cwt ${CMAKE_CURRENT_BINARY_DIR}/policies_cwt)
+endif()
 get_property(LIBTRACER_LINK_TARGETS GLOBAL PROPERTY LIBTRACER_LINK_TARGETS)
 
 # The library around the modules: the in-process loopback link and, with the net plane, the
@@ -390,6 +400,17 @@ if(LIBTRACER_INSTALL)
     if(TARGET libtracer_noise)
         list(APPEND _libtracer_installed libtracer_noise)
     endif()
+    if(TARGET libtracer_monocypher)
+        list(APPEND _libtracer_installed libtracer_monocypher)
+        install(FILES ${LIBTRACER_PLATFORM_CRYPTO_DIR_psa}/../vendor/monocypher/monocypher.h
+                      ${LIBTRACER_PLATFORM_CRYPTO_DIR_psa}/../vendor/monocypher/monocypher-ed25519.h
+                DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/libtracer/monocypher)
+    endif()
+    if(TARGET libtracer_cwt)
+        list(APPEND _libtracer_installed libtracer_cwt)
+        install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../policies/cwt/include/libtracer
+                DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    endif()
     install(TARGETS ${_libtracer_installed}
         EXPORT libtracerTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -414,8 +435,34 @@ if(LIBTRACER_INSTALL)
                 DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     endif()
     # config.hpp itself is the checked-in default the directory copy above brought along. The
-    # build no longer generates an override fragment (#1722), so an embedder that configures a
-    # non-default package ships its own libtracer/config_override.hpp beside it (ADR-0068).
+    # fragment this build found, if any, goes beside it (ADR-0068, #3436), so an installed
+    # non-default package is self-consistent: its consumers bind the same config_t. The build
+    # finds a fragment where its compiler does, on the include path CMAKE_CXX_FLAGS gives every
+    # target (-I or -isystem), first match first. A consumer whose config_t still differs fails
+    # to link, by graph_t's constructor (config_stamp_t). A fragment an embedding parent puts on
+    # a target's own include path is that parent's to ship; such a build installs nothing.
+    separate_arguments(_libtracer_flags NATIVE_COMMAND "${CMAKE_CXX_FLAGS}")
+    set(_libtracer_fragment "")
+    set(_libtracer_dir_next FALSE)
+    foreach(_libtracer_flag IN LISTS _libtracer_flags)
+        set(_libtracer_dir "")
+        if(_libtracer_dir_next)
+            set(_libtracer_dir "${_libtracer_flag}")
+            set(_libtracer_dir_next FALSE)
+        elseif(_libtracer_flag STREQUAL "-I" OR _libtracer_flag STREQUAL "-isystem")
+            set(_libtracer_dir_next TRUE)
+        elseif(_libtracer_flag MATCHES "^-(isystem|I)(.+)$")
+            set(_libtracer_dir "${CMAKE_MATCH_2}")
+        endif()
+        if(NOT _libtracer_fragment AND _libtracer_dir
+           AND EXISTS "${_libtracer_dir}/libtracer/config_override.hpp")
+            set(_libtracer_fragment "${_libtracer_dir}/libtracer/config_override.hpp")
+        endif()
+    endforeach()
+    if(_libtracer_fragment)
+        message(STATUS "libtracer: installing the configuration fragment ${_libtracer_fragment}")
+        install(FILES "${_libtracer_fragment}" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/libtracer)
+    endif()
 
     set(LIBTRACER_CMAKE_CONFIG_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/libtracer)
 
@@ -523,6 +570,10 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
                              ${CMAKE_CURRENT_BINARY_DIR}/platform_${_libtracer_module}_tests)
         endif()
     endforeach()
+    if(TARGET libtracer_cwt)
+        add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../policies/cwt/tests
+                         ${CMAKE_CURRENT_BINARY_DIR}/policies_cwt_tests)
+    endif()
     # The seam contract suite (#3253), run on the selected platform.
     add_subdirectory(${LIBTRACER_BLOCKS_DIR}/contract/tests ${CMAKE_CURRENT_BINARY_DIR}/seam_contract_tests)
     # The lwip-sockets block's suites and lwIP's Unix port's own (#3258), where linux runs on it.
@@ -536,6 +587,10 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
         # build-test-lwip-unix); every other test of this build keeps the C library's.
         libtracer_lwip_unix_executable(seam_contract_test thread_id_test wait_module_test
                                        http_responder_test)
+    endif()
+    # The lwip-raw block's suites (#2149), where linux runs it on lwIP's Unix port with NO_SYS 1.
+    if(LIBTRACER_LINUX_LWIP_RAW)
+        add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-raw/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_raw_tests)
     endif()
     # The esp-idf platform's host suites (#3256): its chip TUs (the static FreeRTOS task, and the
     # twai module's TWAI link) compiled against host fakes of the IDF facilities they rest on.

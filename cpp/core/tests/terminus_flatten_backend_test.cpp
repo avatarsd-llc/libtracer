@@ -941,7 +941,7 @@ void test_ownership_copy_refusal_is_answered(tier_t t) {
     {
         arming_source_t probe_src;
         src_node_t probe(probe_src);
-        fwd_router_t probe_router(probe.g);
+        fwd_router_t probe_router(probe.g, raw_planes());  // the router under test's planes
         (void)probe_router.attach_link("in", probe.in);
         probe_src.reset_counts();
         deliver(t, probe, probe_router);

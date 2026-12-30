@@ -9,18 +9,20 @@
  * each message's payload self-identifies its phase and carries a send timestamp,
  * so the subscriber needs no out-of-band coordination and tolerates UDP drops.
  *
- * payload = [ send_ts : 8 bytes LE CLOCK_MONOTONIC ns ][ phase : 1 byte ][ filler ]
+ * payload = [ send_ts : 8 bytes LE bench::wire_stamp() ][ phase : 1 byte ][ filler ]
  *   phase 0 = latency  (publisher paces these → no queueing; one-way latency)
  *   phase 1 = throughput (publisher blasts these; rate = count / span)
  *   phase 2 = EOF      (end of this size; subscriber prints the RESULT)
  *
- * CLOCK_MONOTONIC is system-wide on Linux, so one-way latency (recv_ts - send_ts)
- * is valid across the two processes on one machine.
+ * The stamp is the host's shared TSC (bench::wire_stamp), and the subscriber ages it with
+ * bench::wire_ns at its own calibrated rate, so one-way latency is valid across the two
+ * processes on one machine; a stamp later than its receipt refuses the run.
  */
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <span>
@@ -33,7 +35,16 @@
 
 namespace bench::net {
 
-inline constexpr std::size_t kSizes[] = {16, 256, 1024, 8192};  // ≥ 9 (ts+phase)
+/**
+ * @brief The payload sizes of a datagram transport (UDP): every power of two from 64 B to
+ *        32 KiB, and 16 B, so the published curve has a point at 1, 4 and 16 KiB (#3424).
+ *
+ * Every size is at least 9 bytes (timestamp and phase). 32 KiB is the largest power of two
+ * under the IPv4 datagram limit of 65507 payload bytes; the bench's UDP links take
+ * `kMaxDatagram` frames, so no size is refused.
+ */
+inline constexpr std::size_t kSizes[] = {16,   64,   128,  256,   512,  1024,
+                                         2048, 4096, 8192, 16384, 32768};
 
 /**
  * @brief The payload sizes of a stream transport (TCP, WebSocket): @ref kSizes, then 64 KiB.
@@ -44,7 +55,8 @@ inline constexpr std::size_t kSizes[] = {16, 256, 1024, 8192};  // ≥ 9 (ts+pha
  * the IPv4 limit of 65507 payload bytes, and the Zenoh UDP rows stay on the same sizes as
  * libtracer's.
  */
-inline constexpr std::size_t kStreamSizes[] = {16, 256, 1024, 8192, 65536};
+inline constexpr std::size_t kStreamSizes[] = {16,   64,   128,  256,   512,   1024,
+                                               2048, 4096, 8192, 16384, 32768, 65536};
 
 /**
  * @brief The payload sizes a `<proto>` run sweeps, on both engines.
@@ -66,7 +78,7 @@ inline constexpr std::size_t kStreamSizes[] = {16, 256, 1024, 8192, 65536};
  *
  * `LIBTRACER_BENCH_LAT_MSGS` overrides it. At @ref kPaceNs the cost is linear and cheap:
  * 4000 probes is 0.6 s per size, 10000 is 1.5 s, so clearing the floor adds about 0.9 s per
- * size: 3.6 s to a UDP publisher run, 4.5 s to a TCP or WebSocket one (five sizes, see
+ * size: 9.9 s to a UDP publisher run (11 sizes), 10.8 s to a TCP or WebSocket one (12, see
  * @ref sizes_for). Raise `run_net.sh`'s `timeout` alongside it.
  */
 [[nodiscard]] inline std::size_t latency_msgs() {
@@ -116,7 +128,7 @@ enum Phase : std::uint8_t { kLatency = 0, kThroughput = 1, kEof = 2 };
 /** @brief Fill `out` (size S) with a fresh message of the given phase. */
 inline void make_payload(std::vector<std::uint8_t>& out, std::size_t S, Phase phase) {
     out.assign(S, 0xAB);
-    const std::uint64_t ts = now_ns();
+    const std::uint64_t ts = wire_stamp();
     for (int i = 0; i < 8; ++i) out[static_cast<std::size_t>(i)] = (ts >> (8 * i)) & 0xFF;
     out[8] = static_cast<std::uint8_t>(phase);
 }
@@ -147,14 +159,22 @@ struct SubState {
     /**
      * @brief Feed one received payload (raw application bytes).
      *
-     * Prints a RESULT on EOF.
+     * Prints a RESULT on EOF, or when a payload of the next size arrives before any of the
+     * current size's EOF markers did. A blast can overflow the receive buffer and drop all
+     * eight markers; the size's samples were still taken at that size, so its row is printed
+     * (with a NOTE on stderr) instead of being folded into the next size's row (#3424).
      */
     void on_payload(std::span<const std::byte> p) {
         if (p.size() < 9) return;
         const std::uint64_t now = now_ns();
+        const std::uint64_t wire_now = wire_stamp();
         const std::uint64_t ts = read_ts(p);
         const auto phase = static_cast<Phase>(std::to_integer<std::uint8_t>(p[8]));
-        if (phase == kEof) {
+        const bool eof_lost = phase != kEof && cur_size != 0 && p.size() != cur_size;
+        if (eof_lost)
+            std::fprintf(stderr, "NOTE %s %s size=%zu ended without an EOF marker\n",
+                         system.c_str(), mode.c_str(), cur_size);
+        if (phase == kEof || eof_lost) {
             if (cur_size && thru_count) {
                 const double secs = (thru_last - thru_first) / 1e9;
                 const double mps = secs > 0 ? thru_count / secs : 0;
@@ -169,12 +189,12 @@ struct SubState {
             cur_size = 0;
             thru_first = thru_last = thru_count = 0;
             lat = Latency{};
-            return;
+            if (phase == kEof) return;
         }
         cur_size = p.size();
         if (phase == kLatency) {
-            lat.add(now - ts);  // one-way
-        } else {                // throughput
+            lat.add(wire_ns(ts, wire_now));  // one-way
+        } else {                             // throughput
             if (thru_count == 0) thru_first = now;
             thru_last = now;
             ++thru_count;

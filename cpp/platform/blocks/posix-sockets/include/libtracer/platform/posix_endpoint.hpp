@@ -707,9 +707,10 @@ class stream_endpoint_t : protected posix_endpoint_t {
      */
     void flush_one(int fd);
 
-    /** @brief After a flush, set write interest on @p s to whether @p peer still holds a
-     *         frame, then re-arm it if a sender held one meanwhile (driving thread). */
-    void disarm_flushed(wait_source_t& s, const egress_peer_t& peer);
+    /** @brief After a flush, set write interest on @p s to whether a frame of @p peer still
+     *         waits, held or in a lane; while another thread holds its writer role, leave the
+     *         request to that holder (`egress_t::waiter_arms`, #3396). Driving thread. */
+    void disarm_flushed(wait_source_t& s, egress_peer_t& peer);
 
     /**
      * @brief Start a dialer's connect of @p fd to @p to , never waiting (#2857): the socket is
@@ -1348,7 +1349,12 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
           kind_(&kind),
           max_peers_(static_cast<std::uint32_t>(
               std::min<std::size_t>(max_peers != 0 ? max_peers : kDefaultMaxPeers, UINT32_MAX))),
-          peer_named_(peer_named) {}
+          peer_named_(peer_named) {
+        // The base's egress store is @p src too (#3359): a send's gather temporary draws from
+        // the store the frames and rings do, on a server built directly as on one a factory
+        // built. First, before anything can send.
+        set_egress_source(src);
+    }
 
     /**
      * @brief Closes the listen socket and sweeps every slot's fd.
