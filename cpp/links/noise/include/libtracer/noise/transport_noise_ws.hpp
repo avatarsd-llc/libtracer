@@ -45,7 +45,8 @@
  * retransmitted, so `retry` and `retry_cap` are not read.
  *
  * Not built here: IK, the client family's pattern without a PSK (§13.11), whose first message is
- * refused as malformed; and the dial-out responder (§13.4).
+ * refused as malformed; and the dial-out responder (§13.4). A peer gets no lasting name
+ * (`config_t::kLastingNames`): the verifier answers its subject and nothing answers a name.
  */
 #pragma once
 
