@@ -594,14 +594,15 @@ void test_owner_edge_bytes() {
     // The one-pointer target key (#3429) takes 8 B off subscriber_t, and so off each edge: 176 B
     // and 299 B on the same tree (this fixture measured 176 B and 316 B after #3447, core-ci run
     // 52618638581, the mount row 8 B under its 324 B before the rebase). The maintainer's budget
-    // on #3447: a local-target edge unchanged, a mount-routed one at most 48 B more.
+    // on #3447: a local-target edge unchanged, a mount-routed one at most 48 B more. The 48 B
+    // published entry (#3509) takes 8 B off each edge: 168 B and 291 B on the same tree.
     if constexpr (sizeof(void*) == 8) {
-        constexpr std::ptrdiff_t kBeforeLocal = 176;
-        constexpr std::ptrdiff_t kBeforeMount = 299;
+        constexpr std::ptrdiff_t kBeforeLocal = 168;
+        constexpr std::ptrdiff_t kBeforeMount = 291;
         check(local_bytes == kBeforeLocal, "a local-target edge costs exactly what it did (" +
-                                               std::to_string(local_bytes) + " B, was 176 B)");
+                                               std::to_string(local_bytes) + " B, was 168 B)");
         check(mount_bytes <= kBeforeMount + 48, "a mount-routed edge costs at most 48 B more (" +
-                                                    std::to_string(mount_bytes) + " B, was 299 B)");
+                                                    std::to_string(mount_bytes) + " B, was 291 B)");
     }
     const auto recs = records_of(g, mount);
     const std::vector<std::byte> want =

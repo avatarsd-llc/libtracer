@@ -10,7 +10,7 @@
  *
  *   1. There is no slot table (#2737): the published array holds each slot's retained view
  *      in a tail after the entries, so the published entry the fan-out walks keeps its width
- *      (56 B and 32 B) and the edge block carries only the table's length.
+ *      (48 B and 32 B, #3509) and the edge block carries only the table's length.
  *   2. A `:subscribers[N]` replace is all or nothing. At every point the table source can refuse
  *      it, either the write answers BACKPRESSURE and the vertex is exactly as it was (the old
  *      edge still delivers, the count and the read-back are unchanged), or it succeeds and the
@@ -129,8 +129,10 @@ void test_census() {
     constexpr std::size_t entry = sizeof(tr::graph::pub_edge_t);
     constexpr std::size_t block = sizeof(tr::graph::edge_block_t);
     std::printf("  pub_edge_t %zu B, edge_block_t %zu B\n", entry, block);
+    check(tr::graph::pub_edge_t::kMaxSlot == 65535,
+          "a vertex holds 65,536 subscriber slots on every target (#3509)");
     if constexpr (sizeof(void*) == 8) {
-        check(entry == 56, "a published entry stays 56 B on LP64 (generation in the key's word)");
+        check(entry == 48, "a published entry is 48 B on LP64 (16-bit slot index, #3509)");
         check(block == 32, "the edge block is 32 B on LP64 (it carried a slot table)");
     } else {
         check(entry == 32, "a published entry stays 32 B on ILP32 (generation in the key's word)");
