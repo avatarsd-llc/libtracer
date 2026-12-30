@@ -25,8 +25,8 @@
  * materialized span, which the rope tier had to build regardless.
  */
 
+#include <algorithm>
 #include <array>
-#include <cstring>
 #include <optional>
 #include <utility>
 
@@ -74,6 +74,12 @@ class view_node {
     view_node() = default;
     explicit view_node(wire::tlv_view_t v, flatten_seam_t* seam = nullptr) noexcept
         : v_(std::move(v)), seam_(seam) {}
+    /** @brief A root node over a copy of @p v whose chain draws from @p src (null: @p v's
+     *         own source), made in place; @ref copied says whether the source served it. */
+    view_node(const wire::tlv_view_t& v, mem::block_source_t* src, flatten_seam_t* seam)
+        : v_(v.try_copy(src)), seam_(seam) {}
+    /** @brief Whether the root's copy was served (see the copying constructor). */
+    [[nodiscard]] bool copied() const noexcept { return v_.has_value(); }
 
     [[nodiscard]] type_t type() const noexcept { return v_->type(); }
     [[nodiscard]] opt_t opt() const noexcept { return v_->opt(); }
@@ -127,10 +133,15 @@ class view_node {
     struct lender_t {};
     /** @brief The trailer-excluded whole TLV lent for the call: a subrope of the delivery's
      *         own links (refcount, zero copy, no flatten). A payload split across more links
-     *         than a rope holds inline spills its chain into @p rx, the receiving link's own
-     *         source, so the peer that split it pays from its own link's budget. */
-    [[nodiscard]] view::rope_t lend_wire(lender_t& /*lent*/, mem::block_source_t* rx) const {
-        return v_->wire().subrope(0, wire_size(), rx);
+     *         than a rope holds inline spills its chain into the frame's source, which
+     *         `op_resolver_t::resolve` made the receiving link's own, so the peer that split it
+     *         pays from its own link's budget. A refused chain is the empty rope, which the
+     *         walk answers `BACKPRESSURE`, recorded so the resolve counts it as a drop. */
+    [[nodiscard]] view::rope_t lend_wire(lender_t& /*lent*/) const {
+        std::optional<view::rope_t> sub = v_->wire().subrope(0, wire_size());
+        if (sub) return std::move(*sub);
+        note_refusal();
+        return view::rope_t{};
     }
 
     /**
@@ -152,15 +163,19 @@ class view_node {
      * TLV lands inside one RX segment is exactly that case, and it is the common one.
      */
     [[nodiscard]] view::view_t own_wire(mem::mem_backend_t& flat) const {
-        const view::rope_t sub = v_->wire().subrope(0, wire_size());  // trailer excluded
-        if (sub.link_count() > 1) {  // one flatten, adopt (no 2nd copy)
+        const std::optional<view::rope_t> sub = v_->wire().subrope(0, wire_size());  // no trailer
+        if (!sub) {  // the chain was refused: the walk's empty-value BACKPRESSURE, recorded
+            note_refusal();
+            return view::view_t{};
+        }
+        if (sub->link_count() > 1) {  // one flatten, adopt (no 2nd copy)
             // Through the injected seam (#766): the ADR-0053 ⑤ ownership flatten of a
             // fragmented WRITE payload is peer-provoked and must stay inside the node's
             // memory bound. An empty result is already the walk's BACKPRESSURE signal
             // (`own_tlv` → the empty-value guards in `resolve_node`), so the refusal needs
             // no second channel here — but it is recorded so a LATER span read on the same
             // walk cannot be believed either.
-            view::view_t owned = sub.flatten(flat);
+            view::view_t owned = sub->flatten(flat);
             if (owned.empty()) note_refusal();
             return owned;
         }
@@ -170,7 +185,7 @@ class view_node {
         // the empty view the walk's empty-value guards already read as BACKPRESSURE. It is
         // recorded for the same reason the flatten branch records its own: a LATER span read
         // on this walk must not be believed either.
-        std::optional<view::view_t> owned = view::over_bytes(sub.only().bytes(), flat);
+        std::optional<view::view_t> owned = view::over_bytes(sub->only().bytes(), flat);
         if (!owned) {
             note_refusal();
             return view::view_t{};
@@ -200,7 +215,9 @@ class view_node {
      *
      * `frame_view` is unused (the rope IS
      * the owning delivery here). Eligibility (opt-in / size / trailer-less) is the
-     * caller's; this always CAN pin.
+     * caller's. A payload over more links than a rope holds inline draws its chain from the
+     * frame's source (the receiving link's); a refusal is `std::nullopt`, and the caller
+     * takes the copy arm instead.
      */
     [[nodiscard]] std::optional<view::rope_t> pin_wire(const view::view_t*) const {
         return v_->wire().subrope(0, wire_size());
@@ -208,20 +225,19 @@ class view_node {
 
     /**
      * @brief Gather the trailer-excluded whole TLV into @p out (exactly @ref wire_size bytes) —
-     *        the copy arm's fill of an inline value (RFC-0028 §5.1): one `memcpy` per link, no
+     *        the copy arm's fill of an inline value (RFC-0028 §5.1): one copy per link span, no
      *        flatten block.
      * @retval false A link is not CPU-readable (DEVICE space): the caller takes the
      *         `own_wire` flatten, which moves device bytes through the backend's transfer.
      */
     [[nodiscard]] bool copy_wire_into(std::span<std::byte> out) const {
-        const view::rope_t sub = v_->wire().subrope(0, wire_size());
-        if (!sub.all_host()) return false;
-        std::size_t at = 0;
-        for (const view::view_t& l : sub.links()) {
-            const std::span<const std::byte> b = l.bytes();
-            std::memcpy(out.data() + at, b.data(), b.size());
-            at += b.size();
-        }
+        // Read straight off the frame's links: no subrope, so no chain to draw.
+        const view::rope_t& w = v_->wire();
+        if (!w.all_host()) return false;
+        std::byte* at = out.data();
+        wire::grammar::rope_cursor_t{w}.for_each_span(
+            0, wire_size(),
+            [&at](std::span<const std::byte> b) { at = std::ranges::copy(b, at).out; });
         return true;
     }
 
@@ -239,6 +255,11 @@ class view_node {
             : ch_(std::move(ch)), seam_(seam) {}
         [[nodiscard]] std::optional<view_node> next() {
             std::expected<std::optional<wire::tlv_view_t>, wire::err_t> n = ch_.next();
+            // A child whose chain the frame's source refused ends the sweep like a grammar
+            // error, but it is this node's memory state: recorded, so the walk answers
+            // BACKPRESSURE rather than blaming the peer's frame for the missing children.
+            if (!n && n.error() == wire::err_t::FLOW_BACKPRESSURE && seam_ != nullptr)
+                seam_->refused = true;
             if (!n || !n->has_value()) return std::nullopt;
             return view_node{std::move(**n), seam_};
         }
@@ -329,7 +350,13 @@ result_t<view::rope_t> op_resolver_t::resolve(const wire::tlv_view_t& fwd,
     // AND a refusal anywhere in the walk is visible at the walk's decision points. Its
     // lifetime covers the nodes', which never outlive `resolve_node`.
     flatten_seam_t seam{.backend = flat_, .refused = false};
-    view_node root{fwd, &seam};
+    // The walk's root is a copy of the request's view onto the receiving link's own source
+    // (`inbound.walk`), so every subrope the walk carves from it (the body, each child, the
+    // pinned or lent payload) is paid for by that link. A frame split across more links than a
+    // rope holds inline needs a chain for the copy; a refusal drops the request as
+    // BACKPRESSURE, which the router counts and answers.
+    // The copy is made straight into the root node, with no second view on this frame.
+    const view_node root{fwd, inbound.walk, &seam};
     // `egress` is the reply head + mint seam (#795, ADR-0074), separate from the flatten seam
     // the walk's nodes carry: it is passed straight to `resolve_node` because only the reply
     // builders draw from it, never a node's `wire()`/`body()`. Default `heap_backend()` when
@@ -338,9 +365,20 @@ result_t<view::rope_t> op_resolver_t::resolve(const wire::tlv_view_t& fwd,
     // empty store places nothing, so a caller that passes none is byte-unchanged.
     mem::mem_backend_t& egress = egress_ != nullptr ? *egress_ : mem::heap_backend();
     reply_store_t ack(reply_store, egress);
-    return resolve_node(graph_, root, inbound.link, subject, frame_view, root.backend(), egress,
-                        ack, retained_backend(root.backend()), reverse_ref_fn_, reverse_ref_ctx_,
-                        dst_target, link_token_seam(inbound), await_defer_seam(deferred));
+    // ONE returned object, built in place, so the result costs this frame no second copy.
+    result_t<view::rope_t> reply =
+        root.copied()
+            ? resolve_node(graph_, root, inbound.link, subject, frame_view, root.backend(), egress,
+                           ack, retained_backend(root.backend()), reverse_ref_fn_, reverse_ref_ctx_,
+                           dst_target, link_token_seam(inbound), await_defer_seam(deferred))
+            : result_t<view::rope_t>(std::unexpect, status_t::BACKPRESSURE);
+    // A refusal anywhere in the walk (a flatten, a child it could not carve, a payload chain)
+    // answers BACKPRESSURE by value, whatever the walk built: the router counts it as a drop and
+    // answers from the stack. A request parsed short of a refused child would otherwise read as
+    // malformed, and an unacknowledged WRITE refused this way would go uncounted. No refusal
+    // the seam records lets the walk reach the graph, so nothing was applied.
+    if (seam.refused) reply = std::unexpected(status_t::BACKPRESSURE);
+    return reply;
 }
 
 }  // namespace tr::graph

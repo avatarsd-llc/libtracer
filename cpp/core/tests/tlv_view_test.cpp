@@ -80,7 +80,7 @@ bool lazy_equals_eager(const tr::wire::tlv_view_t& v, const tr::wire::tlv_t& t) 
     if (v.type() != t.type || !(v.opt() == t.opt)) return false;
     if (!v.verify().has_value()) return false;
     if (!v.structured()) {
-        const std::vector<std::byte> body = rope_bytes(v.body());
+        const std::vector<std::byte> body = rope_bytes(v.body().value());
         return std::ranges::equal(body, t.payload);
     }
     auto it = v.children();
@@ -232,8 +232,8 @@ void test_partial_delivery_semantics() {
     const auto bad = (*c1)->verify();
     check(!bad.has_value() && bad.error() == tr::wire::err_t::FRAME_CRC_FAIL,
           "child[1] fails ITS OWN verify() with FRAME_CRC_FAIL");
-    check(std::ranges::equal(rope_bytes((*c0)->body()), pay0) &&
-              std::ranges::equal(rope_bytes((*c2)->body()), pay2),
+    check(std::ranges::equal(rope_bytes((*c0)->body().value()), pay0) &&
+              std::ranges::equal(rope_bytes((*c2)->body().value()), pay2),
           "sibling payloads deliver byte-intact");
 }
 
@@ -288,7 +288,7 @@ void test_zero_copy_and_ownership() {
         if (!v) {
             check(false, "over() accepts the split frame");
         } else {
-            const tr::view::rope_t body = v->body();
+            const tr::view::rope_t body = v->body().value();
             bool same_memory = body.link_count() == 2;
             if (same_memory) {
                 same_memory = body.links()[0].bytes().data() == sr.parts[0].data() + 4 &&
@@ -306,7 +306,7 @@ void test_zero_copy_and_ownership() {
         std::vector<std::byte> got;
         {
             const auto v = tr::wire::tlv_view_t::over(tr::view::rope_t{owned});
-            if (v) got = rope_bytes(v->body());
+            if (v) got = rope_bytes(v->body().value());
         }  // the tlv_view_t (and its subropes) released their refcounts here
         check(std::ranges::equal(got, pay), "view reads through refcounted segment ownership");
     }

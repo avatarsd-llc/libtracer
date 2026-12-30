@@ -9,9 +9,13 @@
  * Before #2264 a span-tier READ cost three draws on the receiving link's source: the decode
  * arena's node table, its open-node stack, and the reply's iov table. The open-node stack now
  * threads through the node table itself, and the reply gathers into the caller's inline table,
- * so the request costs exactly ONE draw (the node table) and a rope-tier request or forward of
- * a few links costs none. Only a reply wider than its inline table (4 links) spills into the
- * source, which `try_probe_window_test` and the wide-reply case below pin.
+ * so the request costs exactly ONE draw (the node table) and a rope-tier forward of a few links
+ * costs none. A rope-tier TERMINUS request of more links than a rope holds inline pays the
+ * chains of its lazy decode here (#3589): the walk's copy of the request, its body and each
+ * child spread over more than two links. Those chains used to come from the process-wide table
+ * source, uncounted; they are the same draws, now on the receiving link. Only a reply wider
+ * than its inline table (4 links) spills into the source on top, which `try_probe_window_test`
+ * and the wide-reply case below pin.
  *
  * The instrument counts every `try_alloc` the router's `rx` plane serves. The link's state
  * source stays the heap, so nothing else is counted.
@@ -221,8 +225,8 @@ void test_ack_draws(bool ropes, int expected) {
     std::printf("  %s acknowledged WRITE: %d rx draws / %d requests, ack of %zu link(s)\n",
                 ropes ? "rope" : "span", draws, kRequests, in.iov_entries);
     check(in.sent == kRequests && in.iov_entries == 1, "every WRITE was acknowledged, in one link");
-    check(draws == expected * kRequests,
-          ropes ? "rope-tier ack: no rx draw" : "span-tier ack: the arena's draw only");
+    check(draws == expected * kRequests, ropes ? "rope-tier ack: the request's decode chains only"
+                                               : "span-tier ack: the arena's draw only");
 }
 
 /**
@@ -265,11 +269,13 @@ void test_wide_reply_draws(bool ropes, int request_draws) {
 int main() {
     std::printf("#2264: receive-source draws per terminus request\n");
     test_read_draws(/*ropes=*/false, /*expected=*/1);  // the arena node table, nothing else
-    test_read_draws(/*ropes=*/true, /*expected=*/0);   // no arena, inline reply table
+    // No arena and an inline reply table; the four-link request's decode chains: the walk's
+    // copy, the body and one child spread over more than two links.
+    test_read_draws(/*ropes=*/true, /*expected=*/3);
     test_forward_draws();
     test_ack_draws(/*ropes=*/false, /*expected=*/1);
-    test_ack_draws(/*ropes=*/true, /*expected=*/0);
+    test_ack_draws(/*ropes=*/true, /*expected=*/4);  // the request's decode chains, as above
     test_wide_reply_draws(/*ropes=*/false, /*request_draws=*/1);
-    test_wide_reply_draws(/*ropes=*/true, /*request_draws=*/0);
+    test_wide_reply_draws(/*ropes=*/true, /*request_draws=*/3);
     return tr::testing::summary("terminus_rx_draws");
 }
