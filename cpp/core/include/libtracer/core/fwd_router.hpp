@@ -119,8 +119,9 @@ static_assert(frame_observer<graph::config_t::frame_observer_t>,
  * operator symptom (#1503 Q3).
  */
 struct router_stats_t {
-    /** @brief Frames dropped because the reject-reply flatten could not be served by the
-     *         injected byte backend (`fwd_router.cpp`, the `reject` arm). */
+    /** @brief Rope-tier flattens the injected byte backend could not serve: a refused hop whose
+     *         answer needed one, so the frame was dropped, or an addressed refusal whose edge
+     *         reclaim needed one, so the edge stayed bound. */
     std::size_t flatten_dropped = 0;
     /** @brief Forward hops dropped because the scatter-gather iov table could not be built —
      *         the rope arm's source refusing growth, or the contiguous arm overrunning
@@ -152,7 +153,11 @@ struct router_stats_t {
     /** @brief Frames dropped as MALFORMED — a failed decode, a failed root CRC, an oversized
      *         or non-forwardable op, an unknown/unauthorized opcode. ONE bucket by ruling:
      *         an operator reads every one of these as the same symptom ("a peer is speaking
-     *         something this node cannot parse"), and nothing is sized against them. */
+     *         something this node cannot parse"), and nothing is sized against them. Also here,
+     *         as frames this node cannot route and answers to nobody: a rope holding a
+     *         device-memory link or too short for a TLV header, an outer type that is neither
+     *         `FWD`, retired nor a bare `ERROR` report, one from a removed child or from a bus
+     *         peer its link does not name, and a delivery into a session whose door denies it. */
     std::size_t malformed_rx = 0;
     /** @brief Outer frames of a RETIRED core type code — `0x11`, `0x12`, `0x13`, the
      *         `ADVERTISE` / `COMPACT` / `HANDLE_NACK` an older peer still sends (RFC-0032
@@ -1644,15 +1649,17 @@ class fwd_router_t {
     [[nodiscard]] transport_t* reply_link(std::string_view inbound_name,
                                           const child_rx_ctx_t* inbound_ctx) noexcept;
     /**
-     * @brief The disposition of an outer frame that is not a `FWD`, by its type byte.
+     * @brief The disposition of a frame `route_fwd_ingress` did not take, by its type byte:
+     *        an outer frame that is not a `FWD`, or a `FWD` from a removed child.
      *
      * A RETIRED code (`0x11`-`0x13`, RFC-0032 §6.1) is counted in `retired_rx` and answered
      * with one bare `ERROR{tr::schema::type_mismatch}` on the link it arrived on, never
-     * dropped in silence. Any other type is dropped as before; a bare `ERROR` in particular
-     * is a report, not a request, so it is never answered and two nodes cannot loop.
+     * dropped in silence. Any other type is dropped and counted in `malformed_rx`, except a
+     * bare `ERROR`: that is a report, not a request, so it is neither answered (two nodes
+     * cannot loop) nor counted.
      */
-    [[gnu::cold]] void refuse_unserved_type(std::byte type, std::string_view inbound_name,
-                                            const child_rx_ctx_t* inbound_ctx) noexcept;
+    [[gnu::cold]] void refuse_unrouted(std::byte type, std::string_view inbound_name,
+                                       const child_rx_ctx_t* inbound_ctx) noexcept;
     /**
      * @brief Hand a request this node terminates to @p terminus, unless the READ budget
      *        (#2774) refuses it: a READ whose session is over the budget while another
@@ -1700,7 +1707,8 @@ class fwd_router_t {
      *
      * @pre `cur.size() >= 4` — the callers' own runt-frame gate has already run.
      * @retval true  The frame was FWD-classified and is fully handled; the caller returns.
-     * @retval false Not a FWD frame at all — the caller continues to its control arm.
+     * @retval false Not a FWD frame, or one from a removed child: the caller counts it through
+     *               `refuse_unrouted`.
      */
     template <class Cursor, class Reject, class Terminus, class Reply>
     bool route_fwd_ingress(std::string_view inbound_name, const Cursor& cur,

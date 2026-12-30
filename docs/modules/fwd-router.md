@@ -502,6 +502,10 @@ Inside the process a link is addressed by its connection vertex's handle (the ro
   in `retired_rx` and answered with one bare `ERROR{tr::schema::type_mismatch}` on the link it
   came in on, even when that answer is refused (RFC-0032 §6.1, #1951). A bare outer `ERROR` is
   never answered.
+- **A frame the router cannot route and answers to nobody is counted in `malformed_rx` (#3587).**
+  That covers a rope holding a device-memory link or too short for a TLV header, an outer type
+  that is neither `FWD`, retired nor a bare `ERROR`, a frame from a removed child or from a bus
+  peer its link does not name, and a delivery into a session whose door denies it.
 
 ## The rest of the plane
 

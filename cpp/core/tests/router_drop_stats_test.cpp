@@ -484,6 +484,126 @@ void test_malformed_frames_land_in_one_bucket() {
           "control: the well-formed twin counts nothing");
 }
 
+// --- the frames the router cannot route and answers to nobody (#3587) ------------------
+
+/** @brief @ref bus_link_impl_t as a bus that delivers ropes, able to push a frame upward from
+ *         any handle, one it cannot name included. */
+struct rope_bus_t final : bus_link_impl_t {
+    [[nodiscard]] bool delivers_ropes() const override { return true; }
+    /** @brief Push @p frame up the peer rope receiver as peer @p index. */
+    void inject(std::uint32_t index, tr::view::rope_t frame) {
+        const tr::net::peer_handle_t peer{tr::wire::pair_t{.index = index, .generation = 1}};
+        (void)peer_rx_.deliver_rope(peer, std::move(frame));
+    }
+};
+
+/**
+ * @brief The rope tier counts every frame it cannot route: once, in `malformed_rx`, with
+ *        nothing answered or written and the link still served afterwards.
+ */
+void test_unroutable_ropes_are_counted() {
+    std::printf("a rope the router cannot route is counted once and the link stays up:\n");
+    graph_t g;
+    const path_t sink = *path_t::parse("/sink");
+    (void)g.register_vertex(sink, role_t::STORED_VALUE);
+    fwd_router_t router(g);
+    rec_link_t in(/*ropes=*/true);
+    (void)router.attach_link("in", in);
+    const std::vector<std::byte> write =
+        b_fwd(fwd_op_t::WRITE, b_path({"sink"}), b_path({"origin"}), {}, b_value_u32(1));
+
+    // The good WRITE above with its last half, or all of it, in device memory.
+    std::vector<std::byte> dev_bytes = write;
+    const auto device_from = [&](std::size_t at) {
+        tr::view::rope_t r = as_rope(std::span<const std::byte>(write).first(at), 1);
+        r.append(tr::view::view_t::over(
+            tr::view::borrow_device(std::span<std::byte>(dev_bytes).subspan(at))));
+        return r;
+    };
+    const std::array<std::byte, 2> runt{std::byte{0x0F}, std::byte{0x40}};
+    const auto dropped = [&](tr::view::rope_t frame, std::size_t by, const char* what) {
+        const router_stats_t before = router.drop_stats();
+        const std::size_t sent = in.sent.size();
+        in.inject(std::move(frame));
+        const router_stats_t after = router.drop_stats();
+        check(only_moved(before, after, &router_stats_t::malformed_rx, by) &&
+                  after.retired_rx == before.retired_rx,
+              what);
+        check(in.sent.size() == sent && !g.read(sink).has_value(), "  nothing answered or written");
+    };
+    dropped(device_from(write.size() / 2), 1, "a host link then a device link: one malformed_rx");
+    dropped(device_from(0), 1, "a single device link: one malformed_rx");
+    dropped(as_rope(runt, 2), 1, "a two-link rope shorter than a header: one malformed_rx");
+    dropped(as_rope(b_value_u32(7), 2), 1, "an outer VALUE in two links: one malformed_rx");
+    std::vector<std::byte> report;
+    tr::wire::emit_tlv(report, type_t::ERROR, opt_t{.pl = true}, b_value_u32(0x30));
+    dropped(as_rope(report, 2), 0, "a bare ERROR report: not counted, it is no lost work");
+
+    const router_stats_t before = router.drop_stats();
+    in.inject(as_rope(write, 2));
+    check(in.sent.size() == 1 && g.read(sink).has_value(),
+          "control: the link is still up, and the host twin is written and answered");
+    check(only_moved(before, router.drop_stats(), &router_stats_t::malformed_rx, 0),
+          "control: and counts nothing");
+}
+
+/** @brief A rope from a bus peer its link does not name is counted; a named peer's is served. */
+void test_unnamed_bus_peer_is_counted() {
+    std::printf("a rope from a bus peer the link does not name is counted:\n");
+    graph_t g;
+    (void)g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
+    fwd_router_t router(g);
+    rope_bus_t bus;
+    p2p_link_t alice;
+    bus.peers.emplace_back("alice", &alice);
+    (void)router.attach_link("net/ws-server/srv", bus);
+    const std::vector<std::byte> write =
+        b_fwd(fwd_op_t::WRITE, b_path({"sink"}), b_path({"origin"}), {}, b_value_u32(1));
+
+    const router_stats_t before = router.drop_stats();
+    bus.inject(1, as_rope(write, 2));
+    const router_stats_t mid = router.drop_stats();
+    check(only_moved(before, mid, &router_stats_t::malformed_rx, 1) && alice.received == 0,
+          "an unnamed peer's frame counts one malformed_rx and reaches nobody");
+    bus.inject(0, as_rope(write, 2));
+    check(only_moved(mid, router.drop_stats(), &router_stats_t::malformed_rx, 0) &&
+              alice.received == 1,
+          "control: the named peer is answered and counts nothing");
+}
+
+/** @brief An addressed refusal whose edge reclaim the byte backend refuses is counted. */
+void test_refused_reclaim_flatten_is_counted() {
+    std::printf("a refused reclaim flatten is counted as flatten_dropped:\n");
+    graph_t g;
+    arming_backend_t fb;
+    fwd_router_t router(g, {.flat = &fb});
+    rec_link_t in(/*ropes=*/true);
+    (void)router.attach_link("in", in);
+
+    // FWD{ REPLY, dst, src = the refused route, kind = ERROR, STATUS{ERROR{path::invalid}} }.
+    std::vector<std::byte> code;
+    const std::array<std::byte, 2> invalid{std::byte{0x21}, std::byte{0x00}};
+    tr::wire::emit_tlv(code, type_t::VALUE, opt_t{}, invalid);
+    std::vector<std::byte> error;
+    tr::wire::emit_tlv(error, type_t::ERROR, opt_t{.pl = true}, code);
+    std::vector<std::byte> status;
+    tr::wire::emit_tlv(status, type_t::STATUS, opt_t{.pl = true}, error);
+    const std::vector<std::byte> refusal = tr::testing::b_fwd_reply(
+        tr::graph::reply_kind_t::ERROR, b_path({"origin"}), b_path({"gone"}), status);
+
+    const router_stats_t before = router.drop_stats();
+    fb.arm();
+    in.inject(as_rope(refusal, 2));
+    const router_stats_t mid = router.drop_stats();
+    check(fb.refusals() == 1, "instrument: the reclaim asked the flatten seam and was refused");
+    check(only_moved(before, mid, &router_stats_t::flatten_dropped, 1),
+          "exactly one flatten_dropped, and no other counter moved");
+    fb.disarm();
+    in.inject(as_rope(refusal, 2));
+    check(fb.draws() == 1 && only_moved(mid, router.drop_stats(), &router_stats_t::malformed_rx, 0),
+          "control: the served reclaim counts nothing");
+}
+
 // --- delivery: the remote fan-out iov table -------------------------------------------
 
 /**
@@ -921,6 +1041,15 @@ int main() {
     test_arena_refusal_counts_apart_from_malformed();
     std::printf("\n");
     test_malformed_frames_land_in_one_bucket();
+    std::printf("\n");
+    test_unroutable_ropes_are_counted();
+    std::printf("\n");
+    if constexpr (kBusLinks)
+        test_unnamed_bus_peer_is_counted();
+    else
+        std::printf("unnamed bus peer: SKIPPED (kBusLinks = false)\n");
+    std::printf("\n");
+    test_refused_reclaim_flatten_is_counted();
     std::printf("\n");
     test_delivery_draws_nothing_from_the_source();
     std::printf("\n");
