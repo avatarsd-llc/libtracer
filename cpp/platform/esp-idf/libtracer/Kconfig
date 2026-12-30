@@ -629,12 +629,16 @@ menu "libtracer"
 
     config LIBTRACER_IRAM_ROUTER
         bool "The router terminus"
-        default y
+        default n
         depends on LIBTRACER_IRAM_HOT_PATH
         help
             A received frame addressed to this node, from fwd_router_t's
             receive entry to the operation it resolves to, and a delivery to a
-            remote subscriber (iram/router.lf). The largest group.
+            remote subscriber (iram/router.lf). OFF by default, since it is by
+            far the largest group: 19,162 B on esp32c6 against 4,450 B for the
+            write path and 1,680 B for UDP. Most of it is the operation
+            resolver, which is built twice, once per frame layout. Turn it on
+            when your own cycle counts earn that RAM.
 
     config LIBTRACER_IRAM_UDP
         bool "The UDP link's send and receive"
