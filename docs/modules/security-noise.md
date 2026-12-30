@@ -232,7 +232,7 @@ one binary message. `noise_ws_link_t<B, Host, Ws>` takes the WebSocket link it r
 `ws_client_transport_t` it dials and initiates, with `ws_server_transport_t` it answers every
 connection. Both run over the `Host` of the UDP link, unchanged, so one key store, one policy and
 one `link_list()` serve both carriers. A build asks for them with `config_t::kWsSeal`, off by
-default; a plain WebSocket link then carries no code and no byte of the binding.
+default; a plain WebSocket link then carries no sealing code and no byte of its state.
 
 ```cpp
 noise_ws_link_t<B, host_t, ws_server_transport_t> server(host, "fleet", 9000, {.peer_named = true});

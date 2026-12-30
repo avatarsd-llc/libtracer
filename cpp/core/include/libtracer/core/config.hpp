@@ -1282,8 +1282,10 @@ struct default_config_t {
      * With it, a WebSocket client or server built with a seal hands every whole message to it
      * and sends only what it sealed. An end built with no seal behaves as before.
      *
-     * **Default `false`**: a plain WebSocket link carries none of its code and no byte of its
-     * state. Override fragment: `static constexpr bool kWsSeal = true;`
+     * **Default `false`**: a plain WebSocket link then holds no byte of its state and none of the
+     * sealing code. What stays is the shared send and receive paths' new shape, 56 to 74 bytes of
+     * flash on an ESP32-C6. With it, every queued frame of every stream link is 8 bytes larger on
+     * a 32-bit target. Override fragment: `static constexpr bool kWsSeal = true;`
      */
     static constexpr bool kWsSeal = false;
 

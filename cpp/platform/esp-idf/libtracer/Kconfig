@@ -125,7 +125,8 @@ menu "libtracer"
             and server: they can hand each message to a binding that seals it.
             The Noise link itself also needs LIBTRACER_NOISE_CRYPTO_PSA, or
             another crypto backend. OFF by default: a plain WebSocket link
-            carries none of it, no code and no byte per connection. Binds
+            then carries no sealing code and no byte per connection. ON, every
+            queued frame of every stream link is 8 bytes larger. Binds
             tr::graph::config_t::kWsSeal.
 
     config LIBTRACER_BUS_LINKS

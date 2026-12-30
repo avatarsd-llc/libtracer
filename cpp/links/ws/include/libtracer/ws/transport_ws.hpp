@@ -540,7 +540,7 @@ class ws_server_transport_t : public stream_server_base_t {
      *
      * @param frame A complete TLV's bytes.
      */
-    void send(std::span<const std::byte> frame) override;
+    void send(std::span<const std::byte> frame) final;
 
     /**
      * @brief Zero-copy scatter-gather broadcast: emit the gathered @p iov spans as
@@ -556,7 +556,7 @@ class ws_server_transport_t : public stream_server_base_t {
      *
      * @param iov The spans to emit, in order, as a single frame.
      */
-    void send(std::span<const std::span<const std::byte>> iov) override;
+    void send(std::span<const std::span<const std::byte>> iov) final;
 
     /**
      * @brief Retained broadcast (RFC-0028 §6.9): @p head then @p value as one BINARY message
@@ -564,16 +564,16 @@ class ws_server_transport_t : public stream_server_base_t {
      *        @p value by reference, in @p lane's ring (ADR-0087 §2).
      */
     void send(std::span<const std::span<const std::byte>> head, const graph::value_t& value,
-              const graph::delivery_lane_t& lane) override;
+              const graph::delivery_lane_t& lane) final;
 
     /** @brief The retained broadcast for the link's epoch @p to carries
      *         (@ref transport_t::link_epoch), 0 for the one the call is made in: once its
      *         last session has departed, nobody takes it, counted. */
     void send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
-                 const graph::value_t& value, const graph::delivery_lane_t& lane) override;
+                 const graph::value_t& value, const graph::delivery_lane_t& lane) final;
     /** @brief A forwarded frame broadcast for the link's epoch @p to, as the retained
      *         @ref send_to. */
-    void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) override;
+    void send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) final;
     /// @cond
     // The reply to one session keeps the base's; hidden from the API docs, which would list
     // the retained override twice.
@@ -911,13 +911,13 @@ class ws_client_transport_t : public transport_t, protected stream_endpoint_t {
      *
      * @param frame A complete TLV's bytes.
      */
-    void send(std::span<const std::byte> frame) override;
+    void send(std::span<const std::byte> frame) final;
 
     /**
      * @brief Gathered send: @p iov's spans as one MASKED BINARY message, gathered and masked
      *        in one pass (#2145) — never flattened into a temporary first.
      */
-    void send(std::span<const std::span<const std::byte>> iov) override;
+    void send(std::span<const std::span<const std::byte>> iov) final;
 
     /**
      * @brief Retained send: @p head then @p value as one MASKED BINARY message, waiting in
@@ -926,7 +926,7 @@ class ws_client_transport_t : public transport_t, protected stream_endpoint_t {
      *        same pass (#2145); it is never flattened first.
      */
     void send(std::span<const std::span<const std::byte>> head, const graph::value_t& value,
-              const graph::delivery_lane_t& lane) override;
+              const graph::delivery_lane_t& lane) final;
 
     /**
      * @brief Put the dialing socket on the wait the constructor held back (#1025).
