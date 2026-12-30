@@ -121,6 +121,11 @@ jobs:
         with:
           name: soft-count-${{ github.run_id }}
           path: soft-count
+      # Start from the tip of gh-pages. The action fetches the branch itself, and without a
+      # local copy to continue from that is every commit it ever had: 8 of this job's 8.5
+      # minutes on the first recorded point.
+      - name: Fetch only the tip of the history branch
+        run: git fetch --no-tags --depth=1 origin gh-pages:gh-pages
       # About 25 KB a point, so GitHub's 100 MB file limit is some 4,000 points away; bound it
       # with store_prune.py, as the other two stores are, before then.
       - name: Record the raw counts
