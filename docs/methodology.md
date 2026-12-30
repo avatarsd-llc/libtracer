@@ -620,6 +620,12 @@ Details that make these trustworthy:
   reports a higher count and never fails on one. Its counts are compared with each other
   only: valgrind presents its own CPU and runs one thread at a time, so the multi-threaded
   rows, cycles, cache effects and contention still need the bench host.
+  A push to `main` records its counts in a store of their own, `dev/bench-count/data.js`. The
+  recorded value is the instruction count. A row the bench host has timed also shows an
+  estimated time, the count multiplied by that row's own picoseconds per instruction
+  (`cpp/bench/soft_count_ps.json`, with each row's worst error). One rate for every row does
+  not work: a target write and a fold differ by about three times. The estimate moves only
+  when the count does, so it is not evidence about time.
 - **What instructions give up.** The count is of user-mode instructions only. A slowdown that
   adds none (kernel work, cache misses, an atomic or fence in place of a plain store,
   mispredicts, a slower `memcpy` per byte) does not fail the gate; it shows in the reported
@@ -1275,7 +1281,7 @@ persisted build-to-build history on the machine-maintained `gh-pages` branch. Th
 numbers on the Performance page are one run; that history is the durable signal, and
 it is what the trend charts and the soft alert read from.
 
-The history is two stores. **bench-local** (`dev/bench-local/data.js`, one pinned
+The timed history is two stores. **bench-local** (`dev/bench-local/data.js`, one pinned
 self-hosted CPU) is the **trend instrument**, and the trend charts open on it: every point
 is the same silicon, and both arms of each libtracer-vs-Zenoh point come from the same
 pass, so the zenoh ÷ libtracer ratio is computed there and only there. Every run that banks

@@ -4,8 +4,14 @@
 # instruction counter, which only the self-hosted bench host has. While that host is down,
 # nothing compares the speed of two commits. This job counts the same single-threaded gated
 # rows under callgrind, both arms in one job, and prints a table. It is not a required check,
-# a higher count never fails it, and it writes to no banked series and no baseline. It is red
-# only when a row could not be counted.
+# a higher count never fails it, and it writes to no bench-host series and no baseline. It is
+# red only when a row could not be counted.
+#
+# HISTORY. A push to main also records its raw counts as one point of a store of its own,
+# `dev/bench-count` on gh-pages, never mixed into `dev/bench` or `dev/bench-local`: a software
+# count and a bench-host number are not comparable. The point is the instruction count; the
+# time in its tooltip is an estimate computed from it (soft_count.py says how). A PR and a
+# batch build the same point and keep it as an artifact only.
 #
 # What still needs the bench host: time, cycles, cache and contention effects, and the
 # multi-threaded rows (soft_count.py says why).
@@ -15,8 +21,9 @@ name: soft-count
 
 on:
   # Every batch before it lands, against the main it would land on.
+  # Every push to main, for its point of the history.
   push:
-    branches: ["batch/**"]
+    branches: [main, "batch/**"]
     paths:
       - 'cpp/core/**'
       - 'cpp/links/**'
@@ -38,7 +45,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: soft-count-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref_name }}-${{ github.event_name }}
+  # Per commit on main, so that no push loses its point to the next one.
+  group: soft-count-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref_name == 'main' && github.sha || github.ref_name }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -85,11 +93,45 @@ jobs:
         run: |
           set -o pipefail
           python3 cpp/bench/soft_count.py --baseline-build ../base/build-count \
-            --candidate-build build-count --json "$RUNNER_TEMP/soft-count.json" | tee -a "$GITHUB_STEP_SUMMARY"
+            --candidate-build build-count --json "$RUNNER_TEMP/soft-count.json" \
+            --history "$RUNNER_TEMP/soft-count-history.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: soft-count-${{ github.run_id }}
-          path: ${{ runner.temp }}/soft-count.json
+          path: |
+            ${{ runner.temp }}/soft-count.json
+            ${{ runner.temp }}/soft-count-history.json
           if-no-files-found: warn
           retention-days: 30
+
+  # The only job that may write, and it builds and runs nothing: it takes the point the job
+  # above made and appends it. Only a push to main reaches it.
+  history:
+    name: soft-count history
+    needs: count
+    if: github.repository == 'avatarsd-llc/libtracer' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # benchmark-action pushes the point to the gh-pages branch
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: soft-count-${{ github.run_id }}
+          path: soft-count
+      # About 25 KB a point, so GitHub's 100 MB file limit is some 4,000 points away; bound it
+      # with store_prune.py, as the other two stores are, before then.
+      - name: Record the raw counts
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          name: libtracer instructions per operation (counted in software, smaller is better)
+          tool: customSmallerIsBetter
+          output-file-path: soft-count/soft-count-history.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: dev/bench-count
+          comment-on-alert: false
+          fail-on-alert: false

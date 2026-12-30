@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 """@brief `soft_count.py`'s rules, on literal counts: no build, no valgrind."""
+import json
 import pathlib
 import sys
 import unittest
@@ -25,6 +26,19 @@ class SoftCount(unittest.TestCase):
             rows, uncounted = sc.compare(base, cand, ["a"])
             self.assertEqual((rows, uncounted), ([], ["a"]))
             self.assertIn("NOT COUNTED", sc.report(rows, uncounted))
+
+    def test_a_history_point_records_the_raw_count_and_names_the_time_an_estimate(self):
+        fitted, plain = sc.history({"b": 2000.0, "c": 7.0}, {"b": [50.0, 9.0]})
+        self.assertEqual((fitted["value"], fitted["unit"]), (2000.0, "instructions/op"))
+        self.assertIn("estimated 100.0 ns", fitted["extra"])
+        self.assertIn("NOT a measured time", fitted["extra"])
+        self.assertEqual(plain["value"], 7.0)
+        self.assertNotIn("ns", plain["extra"])
+
+    def test_every_fitted_row_is_a_row_this_counts(self):
+        rows = json.loads(sc.PS_PER_INSTR.read_text())["rows"]
+        self.assertTrue(rows)
+        self.assertFalse(set(rows) - set(sc.gated_rows()))
 
     def test_the_multi_threaded_rows_are_left_to_the_bench(self):
         rows = sc.gated_rows()

@@ -8,6 +8,7 @@ does not have: there it can only say INCONCLUSIVE. This counts the same gated ro
 the same benches under `valgrind --tool=callgrind`, which needs no counter and no quiet machine.
 
   soft_count.py --baseline-build DIR --candidate-build DIR [--jobs N] [--json FILE]
+                [--history FILE]
 
 Both builds take `-DCMAKE_CXX_FLAGS="-falign-functions=64 -DBENCH_SOFT_COUNT"` and the same
 bench sources. `BENCH_SOFT_COUNT` (bench_common.hpp) swaps the counter for callgrind's and
@@ -20,7 +21,13 @@ misses, branch misses, memory bandwidth, or an instruction that became slower. V
 thread at a time, so contention does not happen under it and the multi-threaded rows are not
 counted at all. Valgrind also presents its own CPU to the program (no AVX-512), so a library
 routine picked by CPU may differ from the bench host's, and these counts are compared with each
-other only, never with a bench-host count or a banked series.
+other only, never with a bench-host count or a bench-host series.
+
+`--history` writes the candidate's counts as one point of this instrument's own store
+(`dev/bench-count` on gh-pages, soft-count.yml). THE COUNT IS WHAT IS RECORDED. Beside it, in
+the tooltip, a row of `soft_count_ps.json` also gets a time ESTIMATED from the count: count x
+that row's picoseconds per instruction, fitted to what the bench host timed. It moves only
+when the count moves, so it cannot show a change the count does not.
 """
 from __future__ import annotations
 
@@ -50,6 +57,8 @@ FAMILIES = ("inproc-size", "eptype", "inproc-fan", "inproc-borrow", "inproc-path
 # A row is named when its count moved by more than the hardware gate's own floor.
 FLOOR = pg.INSTR_FLOOR
 TIMEOUT_S = 1500
+# Row -> [picoseconds per instruction, the estimate's worst error in the fit, in %].
+PS_PER_INSTR = pathlib.Path(__file__).resolve().parent / "soft_count_ps.json"
 
 
 def gated_rows() -> list[str]:
@@ -116,6 +125,22 @@ def report(rows: list[tuple[str, float, float, float]], uncounted: list[str]) ->
     return "\n".join(lines)
 
 
+def history(counts: dict[str, float], ps: dict[str, list[float]]) -> list[dict]:
+    """@brief One benchmark-action point: each row's raw count, and its estimated time as text."""
+    out = []
+    for k, n in sorted(counts.items()):
+        if k in pg.MAY_BE_ABSENT:
+            continue
+        note = "counted in software (callgrind)"
+        if k in ps:
+            rate, err = ps[k]
+            note += (f"\nestimated {n * rate / 1000:.1f} ns, within {err:.0f}% in the fit: the count "
+                     f"x {rate:.1f} ps per instruction, NOT a measured time")
+        out.append({"name": f"{k} instructions/op", "unit": "instructions/op",
+                    "value": round(n, 3), "extra": note})
+    return out
+
+
 def main() -> int:
     """@brief Count both arms and print the comparison; 1 when a row could not be counted."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -123,6 +148,8 @@ def main() -> int:
     ap.add_argument("--candidate-build", type=pathlib.Path, required=True)
     ap.add_argument("--jobs", type=int, default=len(os.sched_getaffinity(0)))
     ap.add_argument("--json", type=pathlib.Path, help="also write every row's counts here")
+    ap.add_argument("--history", type=pathlib.Path,
+                    help="also write the candidate's counts here, as a benchmark-action point")
     a = ap.parse_args()
     steps = [("main", ("--family", f)) for f in FAMILIES]
     steps += [(k, ()) for k in pg.BENCH_BY_KEY if k != "main"]
@@ -146,6 +173,9 @@ def main() -> int:
     print(report(rows, uncounted))
     if a.json:
         a.json.write_text(json.dumps(got, indent=1, sort_keys=True) + "\n")
+    if a.history:
+        ps = json.loads(PS_PER_INSTR.read_text())["rows"]
+        a.history.write_text(json.dumps(history(got["cand"], ps), indent=1) + "\n")
     return 1 if uncounted else 0
 
 
