@@ -101,7 +101,7 @@ Statuses: `draft`, `proposed`, `in-comment`, `accepted`, `superseded`, `rejected
 | [ADR-0087](adr/0087-the-peer-path-is-one-frame-ingress-one-shared-egress-frame-one-wait-module-per-node.md) | The peer path is one frame-ingress module, one shared egress frame, one wait module per node and one peer record per peer | accepted |  | [ADR-0044](adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md) (part), [ADR-0071](adr/0071-host-transport-is-a-separate-tu-with-shared-nothing-epoll.md) (part) |
 | [ADR-0088](adr/0088-coroutines-are-not-the-core-execution-model.md) | Coroutines are not the core execution model; a single executor over the wait module is, and an app-side coroutine adapter is allowed only within fixed limits | accepted |  |  |
 | [ADR-0089](adr/0089-scatter-gather-is-the-one-required-transport-send.md) | Scatter-gather is the one required transport send; the span send is a non-virtual wrapper and the retained send stays an optional override | accepted |  |  |
-| [ADR-0090](adr/0090-the-application-saves-permanent-subscriptions-through-two-optional-hooks.md) | The application saves permanent subscriptions itself, through two optional hooks | proposed |  |  |
+| [ADR-0090](adr/0090-the-application-saves-permanent-subscriptions-through-two-optional-hooks.md) | The application saves permanent subscriptions itself, through two optional hooks | accepted |  |  |
 
 ## RFCs
 

@@ -1,20 +1,19 @@
 # The application saves permanent subscriptions itself, through two optional hooks
 
-<!-- status: proposed -->
+<!-- status: accepted -->
 
-Status: **PROPOSED (2026-12-30).** Reopens the maintainer ruling of 2026-10-23 on
+Status: **ACCEPTED** by the maintainer on 2026-12-30, **not implemented yet.**
+Replaces the maintainer ruling of 2026-10-23 on
 [#2255](https://github.com/avatarsd-llc/libtracer/issues/2255#issuecomment-6372680986) (app-owned
 persistence); the original request is
 [#1931](https://github.com/avatarsd-llc/libtracer/issues/1931) (persist flag through a storage
-seam). Nothing here is in force, and no code is written, until the maintainer approves this text.
-It would amend
+seam). It amends
 [ADR-0076](0076-external-subscription-mutations-are-observable-at-the-admission-door.md) (the
 subscription observer). It depends on
 [RFC-0021](../spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md) Amendment 2
 ([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517), one meaning for `PATH`; accepted)
 and on its Amendment 3 ([#3460](https://github.com/avatarsd-llc/libtracer/issues/3460), permanent
-and temporary records; accepted, landing in
-[PR #3617](https://github.com/avatarsd-llc/libtracer/pull/3617)).
+and temporary records; accepted).
 
 **Why an ADR and not an RFC.** It changes the C++ host API only. No wire byte, normative clause or
 conformance vector changes, and a peer cannot tell whether a node saves its records
@@ -82,7 +81,7 @@ It needs no new library code. What this decision adds is a contract, held by tes
 4. **A permanent record is accepted while its connection is down.** It starts paused and delivers
    the next write once the connection is up. Amendment 3 says this for a connection that drops
    later, and does not spell it out for a record written while the connection is already down.
-   **Approving this ADR confirms that reading.**
+   **The maintainer confirmed that reading with this ADR.**
 5. **A given-back entry belongs to no session,** so no connection's departure removes it. Today
    one whose subject equals a connection's name is removed when that connection closes.
 
@@ -173,7 +172,7 @@ fresh graph left one identical entry each; a saved subject without the right was
 - **Leaving it as documentation only** (the October scope). It keeps the queue-and-read-later
   race, or the polling.
 
-## If accepted
+## What follows
 
 - Target v0.27.0, the milestone #2255 already has. v0.26.0 does not wait for it.
 - One PR adds the field, the policy reader and the tests for the five points above, with a
