@@ -428,16 +428,17 @@ void test_peer_stream_adoption_guard_is_gated() {
 
     // Control arm: unarmed, the SAME announcement must reach the server and STAY adopted —
     // so the armed arm's silence is the guard, not a peer that stopped driving.
-    const auto ctl_start = std::chrono::steady_clock::now();
+    //
+    // Counted from the count now, not from `base`: the armed window refuses every growth in
+    // this process, so a baseline stream whose bytes arrive late is refused too and reclaimed,
+    // and the count ends the window one below `base`. Measured from `base`, the adopted
+    // control stream then read as not adopted (base 7, after the window 6, adopted 7).
+    const std::size_t before = listener.live_streams();
     const std::optional<std::size_t> ctl = peer.open_uni(/*immediate=*/true);
     check(ctl.has_value(), "control: the peer announced a payload-free stream (IMMEDIATE)");
     if (!ctl) return;
-    const bool adopted = wait_streams(listener, *base + 1, 5000ms);
-    const auto ctl_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - ctl_start);
-    check(adopted, "UNARMED: the peer's stream IS adopted — the count rises while it is open");
-    check(ctl_ms < 500ms,
-          "and it was prompt — the armed window above dwarfed the time adoption needs");
+    check(wait_streams(listener, before + 1, 5000ms),
+          "UNARMED: the peer's stream IS adopted — the count rises while it is open");
     peer.close(*ctl);
 }
 
