@@ -86,7 +86,7 @@ SIDEBAR = ("Start here", "Learn", "Concepts", "Recipes", "Reference", "Specifica
 CAPTION = re.compile(r"^:caption:\s*(.+?)\s*$")
 
 # Generated pages: the generators own their text, and the committed copies are snapshots.
-GENERATED = {"docs/performance.md", "docs/test-report.md"}
+GENERATED = {"docs/performance.md", "docs/performance-history.md", "docs/test-report.md"}
 #: The reference header block's fields, in order (#2408). Status and Audience are required.
 HEADER_FIELDS = ("Status", "Audience", "Prerequisites", "See also", "Numbering")
 HEADER_FIELD = re.compile(r"^>\s*\*\*([^*]+)\*\*:\s*(.*)")

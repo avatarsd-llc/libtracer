@@ -21,6 +21,7 @@
 #include <thread>
 
 #include "libtracer/udp/transport_udp.hpp"
+#include "own_thread_links.hpp"
 
 namespace {
 
@@ -45,6 +46,7 @@ void on_frame(void* ctx, std::span<const std::byte> frame) {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     sink_t sink;
     tr::net::udp_transport_t listener(0, {}, 0);
     listener.set_receiver(&on_frame, &sink);
