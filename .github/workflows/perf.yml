@@ -426,11 +426,13 @@ jobs:
   # starts a process, opens a socket, or counts a delivery, so a refactor could break any of
   # the harness's three load-bearing properties with every check still green.
   #
-  # This leg runs the harness's AUDIT pass and nothing else. No rate is taken and none is
-  # published: shared runners vary ~2x in absolute speed, and the audit pass runs the
-  # publisher under strace, where a timing would mean nothing anyway. What it asserts is
-  # deterministic — the publisher reached the wire, the values arrived intact, and
-  # values/message == K, which is the composite send itself.
+  # This leg runs the harness's AUDIT pass and nothing else. No rate is taken here: the
+  # audit pass runs the publisher under strace, where a timing would mean nothing. The
+  # published rate is taken by docs.yml's comparison step, which runs the whole harness
+  # (audit, then the measured pass) on the same runner and in the same step as the other
+  # libtracer-vs-Zenoh rows (#3424). What this leg asserts is deterministic — the publisher
+  # reached the wire, the values arrived intact, and values/message == K, which is the
+  # composite send itself — so it gates a landing batch, which the page does not.
   #
   # The Zenoh arm is optional (cpp/bench/fetch_zenoh.sh vendors it) and is not fetched here,
   # matching how the ratchet job treats the Zenoh control series: absent is not a failure.
@@ -753,7 +755,9 @@ jobs:
           done
       # NIGHTLY ONLY, first replica only (#2466): 3-6 min of bench host per run, and a control
       # needs no point per push. A push records no Zenoh row; the nightly records no history
-      # point either (see `history`), so its transcript is this run's artifact.
+      # point either (see `history`), so its transcript is this run's artifact. The page's
+      # comparison history reads bench-local only (render_compare.history), where every
+      # banked run also runs the Zenoh control series, best effort (perf-local.yml, #3424).
       # Zenoh, on the SAME runner and in the same pass. Its version is pinned, so its line
       # is expected to be FLAT — which is the point: it is a control. A libtracer series
       # that moves while Zenoh's stays put is the code changing; both moving together is
