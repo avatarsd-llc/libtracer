@@ -73,7 +73,8 @@ enum class delivery_mode_t { IF_NEWER, UNCONDITIONAL, EXPLICIT };
 // (RFC-0028 §4.12, D12). Nothing is inherited (§3.F).
 
 struct delivery_policy_t {  // ONE subscription's delivery policy (RFC-0022 §3.A) — 2 B packed
-    std::uint16_t bits;     // 0-1 reliability | 2-4 priority | 5 durability_request | 6-15 rsvd
+    std::uint16_t bits;     // 0-1 reliability | 2-4 priority | 5 durability_request | 6-7 delivery_class
+                            // 8 one_shot | 9 suspended | 10 permanent | 11-15 rsvd
 };
 
 struct write_ctx_t {         // the per-call context a write carries into on_write (#375)
@@ -233,6 +234,12 @@ so once it is unsubscribed a later subscribe may reuse the slot, and a second or
 `unsubscribe`, `set_suspended` or `is_suspended` through the old handle answers `NOT_FOUND`
 and leaves the new edge installed. A `:subscribers[N]` clear or replace that carries the
 generation lands only on that entry.
+
+One target has one entry: a second subscribe to the same target answers the live entry when its
+policy is the same, and replaces it in its slot under a new generation when it is not. An edge to
+a vertex on this node stands until it is cleared. An edge through a mount ends when that mount's
+link goes down, unless its policy sets `permanent`
+([05 §Entry lifetime](../reference/05-protocol-tlvs.md#entry-lifetime)).
 
 ```{admonition} `ctx` lives until the reclamation policy's grace point — and the library tells you when
 :class: important

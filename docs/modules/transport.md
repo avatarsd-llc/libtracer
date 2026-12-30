@@ -386,7 +386,7 @@ flowchart LR
   is dropped and counted, never truncated. A store whose concurrency contract is
   single-threaded belongs to a link only one thread sends on.
 - **The link-state notifier is a routing seam, not a log hook.** Its down re-enters the
-  routing plane to evict the departed link's subscriber edges, so it must be fired
+  routing plane to evict the departed link's temporary subscriber edges, so it must be fired
   with no internal transport locks held; a connectionless kind simply never fires it.
   Every kind with a connection fires one up per down-to-up transition (a reconnect, an
   accept, a connect, a flat server's first open session) and never two downs without an

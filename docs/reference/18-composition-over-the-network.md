@@ -15,8 +15,8 @@ it are the ordinary three verbs
 [ADR-0027 — Transports and connections are vertices](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0027-transport-and-connections-are-vertices.md)).
 **Nothing is replicated.** The vertex stays where its owner registered it; what crosses the
 wire is an operation, never a copy of the graph. What composition *adds* is the second half of
-this page: the address becomes **location-dependent**, a peer is **not the owner** (creation,
-and the frame a `SUBSCRIBER` target is spelled in, are deliberately asymmetric), and the link
+this page: the address becomes **location-dependent**, a peer is **not the owner** (creation
+is deliberately asymmetric), and the link
 becomes a **participant** — partition, late join and retire are states a single-node graph
 never had.
 ```
@@ -187,38 +187,46 @@ the flow is [13](13-network-formation.md)).
 The asymmetry is the ruling, not an accident: the two callers differ in exactly the property
 that matters — one is the owner of the graph, the other is a peer.
 
-### 3. The wire subscribe door is mount-routed only
+### 3. A subscription's target is a place on the producer
 
-A `SUBSCRIBER` carrying a `PATH` child has that path resolved **from the receiving producer's
-own root**, by the same strip-K mount descent a `FWD` `dst` receives
-([RFC-0021](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md) §4.A).
-That is what lets a third party wire two *other* nodes together and depart: because the edge
-stores the **mount**, it is not keyed to the writer's session, so the writer's departure does
-not evict it (§4.C). The end-to-end recipe is gated by
+A `SUBSCRIBER`'s `PATH` is resolved **from the producer's own root**, by the same strip-K mount
+descent a `FWD` `dst` receives, whoever wrote the record: the consumer, the producer or a third
+party. Nothing in it is spelled in the sender's frame
+([05 §`0x04` SUBSCRIBER](05-protocol-tlvs.md#0x04--subscriber)). What differs across a node
+boundary is therefore the spelling: the same consumer has one path on its own node and another on
+each producer that reaches it.
+
+| The record's `PATH` | The edge |
+| --- | --- |
+| omitted | delivers to the writer: the producer composes the path from the request's return address |
+| routes through a mount | delivers over that mount's link |
+| names a vertex on the producer | delivers into that vertex |
+| names nothing on the producer | refused `tr::path::not_found` for a peer; the owner may wire ahead of a vertex |
+| names a mount it cannot deliver through | refused `tr::path::invalid`, never silently degraded |
+
+That is what lets a third party wire two *other* nodes together and depart: the edge stores the
+**target**, so the writer's departure does not touch it. The end-to-end recipe is gated by
 `cpp/core/tests/orchestrate_depart_test.cpp` — three real in-process nodes, a real socket
 teardown, and the assertion that delivery continues after the orchestrator leaves.
 
-What a peer may **not** spell over the wire is a purely *local* target on the producer.
-RFC-0021 amendment 1 (2026-08-15) rejects that arm permanently: a `PATH` matching no mount
-keeps the arrival-session meaning, and the in-process doors (`graph_t::subscribe`, the
-owner's `:subscribers[]` write) keep the full frame of reference. The
-ground is blast radius — the wire door is peer-triggered, and permitting it would let a remote
-peer provoke edge allocations on arbitrary local vertices of the producer's graph, an address
-space the peer chooses rather than one the producer registered.
+**Rights decide who may write it.** A peer with `READ` on the source and `WRITE` on a local target,
+or `READ` on the connection vertex of a remote one, can wire edges between vertices it does not own.
+With no subject resolver installed every peer has those rights, so a node that untrusted peers can
+reach installs one.
 
-A target that names a mount it cannot deliver through — the mount exactly with no residual, or
-a bus link's own connection NAME — is **refused** with `tr::path::invalid`, never silently
-degraded
-([RFC-0020](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0020-bus-name-not-a-routable-next-hop.md);
-RFC-0021 §4.F). A target below a *bus peer* binds that peer's session for the producer's owner
-alone (any other writer's subscribe naming one is refused): the edge delivers to the peer alone,
-by the pair it stores, and leaves when the session does
+A target that names the mount exactly with no residual, or a bus link's own connection NAME, is a
+mount it cannot deliver through
+([RFC-0020](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0020-bus-name-not-a-routable-next-hop.md)).
+A target below a *peer* of a peer-named listener binds that peer's session, under the same gate for
+every writer: the edge delivers to the peer alone, by the pair it stores
 ([#3512](https://github.com/avatarsd-llc/libtracer/issues/3512),
 `cpp/core/src/fwd_router.cpp:fwd_router_t::split_subscriber_target`). So one connection serves
 both ways: the node that accepted it can subscribe toward the dialer's vertices. Only a link
 that answers a session for each peer takes such an edge: the TCP and WebSocket servers do. A bus
 that keeps the default peer route, CAN among them, answers no session, so a target below one of
-its peers is refused with `tr::path::invalid`, as before: the edge could only broadcast.
+its peers is refused with `tr::path::invalid`: the edge could only broadcast. The peers of a flat
+listener share one name, so a spelled target through it is refused too; such a peer subscribes by
+omitting the `PATH`.
 
 ### 4. There is no cross-node atomicity, and no cross-node order
 
@@ -291,29 +299,33 @@ forwarder holding ≥ 2 links (rung 2, P2), **WIDE** is a full host (rungs 4–5
 
 **What the wire does.** When a connection-oriented link's session dies, the transport fires the
 link-departure hook `fwd_router_t::link_down`, and
-`graph_t::evict_link_edges` deactivates and reclaims every subscriber edge whose stored link is
-that link. That is why a producer stops addressing a dead session; the header records what it
+`graph_t::evict_link_edges` deactivates and reclaims every **temporary** subscriber edge that
+delivers over that link. A permanent one stays in its slot and pauses, and an edge whose target is
+on the producer has no link to lose. That is why a producer stops addressing a dead session; the
+header records what it
 releases — roughly 90 bytes of route/link/caller state per edge, against the ESP32-C6's measured
 ~27 KB per browser session that motivated it. The router holds no per-flow route state beyond
 the edges, so there is nothing mid-chain to unwind. A delivery whose chain names an element the
 reconnect invalidated fails that hop's generation check and is dropped there; it carries an empty
 `src`, so no error comes back to the producer. The producer's edge recovers through its own link's
-departure, which evicts it, or through a re-learn once a departure clears its chain
+departure, which evicts a temporary edge and clears a permanent one's chain, so that it re-learns
 ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §7.2, §8).
 
-**What it does not do.** Three gaps, all deliberate and all load-bearing when designing a
+**What it does not do.** Four gaps, all deliberate and all load-bearing when designing a
 deployment:
 
 - **Connectionless kinds and buses never fire it.** UDP has no closure event and CAN is an
   announce census; both honestly never call the hook (RFC-0009 §D.5). At **NARROW** — a leaf on
   a bus — partition is therefore not signalled by the transport at all, and a consumer's own
   `await` timeout or the advertise census is the only evidence.
-- **Eviction is not parking, and re-binding is the application's job.** The `(link, route)`
-  split of a mount-routed subscription is computed once at bind time; if the link later tears
-  down the binding is evicted with it, and nothing tracks topology churn for it.
-  Re-establishment is the reconnecting party's
-  responsibility — a consumer re-issues its subscribe-write from firmware or NVS config
-  ([13](13-network-formation.md) §self-healing without a coordinator).
+- **A temporary edge is evicted, not parked.** It is the default: a record that does not set
+  `permanent` ends with the connection its target routes through, and the reconnecting party writes
+  it again from firmware or NVS config ([13](13-network-formation.md) §self-healing without a
+  coordinator).
+- **A permanent edge pauses, and nothing is queued for it.** It delivers the next write after the
+  link is up again, so what was written during the outage is not replayed. A consumer that needs
+  the current value reads it once on reconnect. The edge is state in memory: a restart of the
+  producer loses it ([05 §Entry lifetime](05-protocol-tlvs.md#entry-lifetime)).
 - **A lost reply is silence.** Because there is no correlation-id and no per-hop request state
   (RFC-0004 §D), a one-shot whose reply is lost to a partition produces no answer rather than an
   error, and `cpp/core/include/libtracer/core/fwd_router.hpp` exposes no reply-deadline surface —
@@ -597,8 +609,9 @@ and the watermark is left for STREAM flows, where every frame matters.
   boundary the orchestrator that issued it may be gone by then
   ([13](13-network-formation.md) §pitfalls).
 - **Assuming a partition will be signalled.** On UDP and CAN the link-departure hook never fires
-  (RFC-0009 §D.5), and even where it does, it evicts rather than parks — a consumer that does not
-  re-issue its subscribe-write after a reconnect has a link that is up and a flow that is gone.
+  (RFC-0009 §D.5). Where it does, it evicts every temporary edge over the link — a consumer whose
+  record did not set `permanent`, and that does not re-issue its subscribe-write after a reconnect,
+  has a link that is up and a flow that is gone.
 - **Expecting a retired remote vertex to announce itself.** It answers `not_found` and nothing
   else. Any UI that shows a device's endpoints must treat disappearance as a poll result, not as
   an event it will be told about (RFC-0009 §C).
@@ -631,4 +644,7 @@ and the watermark is left for STREAM flows, where every frame matters.
   [RFC-0036](../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md).
 - RFC-0027's path-label tables were the one per-hop table in the path plane, and RFC-0029 slice S3
   deleted them.
+- [RFC-0021](../spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md) Amendments 2 and 3
+  (2026-12-30): the wire subscribe door took only mount-routed targets, and read any other `PATH` in
+  the sender's frame; every edge over a link was evicted with it.
 :::
