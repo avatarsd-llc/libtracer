@@ -802,6 +802,15 @@ jobs:
           cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="$preset"
           cmake --build cpp/core/build --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build --output-on-failure
+      - name: "Census: suites skipped for #3383"
+        # Every leg states how many suites skipped themselves because the build refuses a
+        # socket link a thread of its own (#3383, cpp/core/tests/own_thread_links.hpp), so the
+        # coverage gap is visible, never silent. Each migration to a wait module removes its
+        # suite's skip and lowers the count. LastTest.log holds every suite's output.
+        if: always()
+        run: |
+          f=cpp/core/build/Testing/Temporary/LastTest.log; names=""; [ ! -f "$f" ] || names=$(awk '/^[0-9]+\/[0-9]+ Testing: /{t=$3} /^SKIP: own-thread link refused under strict reclaim \(#3383\)/{print t}' "$f" | sort -u | tr '\n' ' ')
+          set -- $names; echo "::notice::#3383 census: $# suites skipped (own-thread link refused under strict reclaim): $names"
       - name: Save the compiler cache (hosted)
         if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
         uses: actions/cache/save@v4
@@ -998,9 +1007,19 @@ jobs:
           cat "cpp/core/tests/presets/${{ matrix.preset }}/libtracer/config_override.hpp"
           cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="$preset"
           cmake --build cpp/core/build --parallel "$BUILD_JOBS"
-          ctest --test-dir cpp/core/build --output-on-failure ${{ matrix.ctest_args }}
-          # The binding this whole suite ran under, printed (the full run hides passing output).
+          # The binding this whole suite runs under, printed (the full run hides passing output).
+          # First, so the full run's LastTest.log is the one the census below reads.
           ctest --test-dir cpp/core/build -R '^config_binding$' -V
+          ctest --test-dir cpp/core/build --output-on-failure ${{ matrix.ctest_args }}
+      - name: "Census: suites skipped for #3383"
+        # Every leg states how many suites skipped themselves because the build refuses a
+        # socket link a thread of its own (#3383, cpp/core/tests/own_thread_links.hpp), so the
+        # coverage gap is visible, never silent. Each migration to a wait module removes its
+        # suite's skip and lowers the count. LastTest.log holds every suite's output.
+        if: always()
+        run: |
+          f=cpp/core/build/Testing/Temporary/LastTest.log; names=""; [ ! -f "$f" ] || names=$(awk '/^[0-9]+\/[0-9]+ Testing: /{t=$3} /^SKIP: own-thread link refused under strict reclaim \(#3383\)/{print t}' "$f" | sort -u | tr '\n' ' ')
+          set -- $names; echo "::notice::#3383 census: $# suites skipped (own-thread link refused under strict reclaim): $names"
       - name: Save the compiler cache (hosted)
         if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
         uses: actions/cache/save@v4
@@ -2702,6 +2721,15 @@ jobs:
           cmake --build cpp/core/build-focused --parallel "$BUILD_JOBS" ${targets[@]:+--target "${targets[@]}"}
           setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-focused --output-on-failure \
             --no-tests=error -R "$TEST_REGEX" --repeat "until-fail:$REPEAT"
+      - name: "Census: suites skipped for #3383"
+        # Every leg states how many suites skipped themselves because the build refuses a
+        # socket link a thread of its own (#3383, cpp/core/tests/own_thread_links.hpp), so the
+        # coverage gap is visible, never silent. Each migration to a wait module removes its
+        # suite's skip and lowers the count. LastTest.log holds every suite's output.
+        if: always()
+        run: |
+          f=cpp/core/build-focused/Testing/Temporary/LastTest.log; names=""; [ ! -f "$f" ] || names=$(awk '/^[0-9]+\/[0-9]+ Testing: /{t=$3} /^SKIP: own-thread link refused under strict reclaim \(#3383\)/{print t}' "$f" | sort -u | tr '\n' ' ')
+          set -- $names; echo "::notice::#3383 census: $# suites skipped (own-thread link refused under strict reclaim): $names"
       - name: Save the compiler cache (hosted)
         if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
         uses: actions/cache/save@v4

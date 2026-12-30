@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0021 |
 | **Title** | The frame of reference of a wire SUBSCRIBER's PATH target |
-| **Status** | **accepted** — maintainer ruling 2026-08-01: §3's fork is resolved in favour of **(b), the producer's frame**, and §E is answered **1 — `SUBSCRIBE` is sufficient authority**. Comment window waived for a sole maintainer (precedent: RFC-0020). **Implemented (#491)**: §4.B.1 (mount-routed target) and the mount-involving refusals of §4.B.3 are live at the wire door. **Amendment 1** (§4.B.2, 2026-08-15, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)) closes §7 open question 3 by **RESTRICT**: the wire door is **mount-routed-only**, §4.B.2's purely-local arm is **rejected**, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning **permanently** — which is what the implementation already does and what every existing sender sends. **Erratum** (2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016)): reference/05 now says `target_path` is optional on the routed append, as §4.D already did. |
+| **Status** | **accepted** — maintainer ruling 2026-08-01: §3's fork is resolved in favour of **(b), the producer's frame**, and §E is answered **1 — `SUBSCRIBE` is sufficient authority**. Comment window waived for a sole maintainer (precedent: RFC-0020). **Implemented (#491)**: §4.B.1 (mount-routed target) and the mount-involving refusals of §4.B.3 are live at the wire door. **Amendment 1** (§4.B.2, 2026-08-15, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)) closes §7 open question 3 by **RESTRICT**: the wire door is **mount-routed-only**, §4.B.2's purely-local arm is **rejected**, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning **permanently** — which is what the implementation already does and what every existing sender sends. **Erratum** (2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016)): reference/05 now says `target_path` is optional on the routed append, as §4.D already did. **Amendment 2** (accepted 2026-12-30, [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)) withdraws Amendment 1: a `PATH` always names a place on the producer. It is not implemented yet. **Amendment 3** (accepted 2026-12-30, [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)) lets the record say whether it outlives the connection in its target path. It is not implemented yet. |
 | **Author** | filed from the #491 refutation, 2026-08-01 |
 | **Amends** | [RFC-0004](0004-remote-operation-addressing.md) §D (operation semantics), §E (delivery/fanout) |
 | **Tracking** | [#491](https://github.com/avatarsd-llc/libtracer/issues/491) |
@@ -57,6 +57,8 @@ A `SUBSCRIBER` carrying a `PATH` child MUST have that path resolved **from the r
 1. **Routes through a transport mount** — the leading segments name a registered mount, with a residual below it. The edge binds to `(link = that mount's registry identity, return_route = the residual)`. This is exactly what `subscribe_toward` computes in-process today.
 2. **Names a purely local vertex** — no mount is involved. ~~The edge binds as a **local re-dispatch target**, identically to the in-process subscribe door.~~ **REJECTED by amendment 1 (2026-08-15) — see below.** The wire door is mount-routed-only: a `PATH` matching no mount keeps the **arrival-session (sender's-frame)** binding, permanently and by decision rather than by deferral. §7 open question 3 is closed.
 3. **Resolves to nothing**, or names a mount exactly with no residual, or (per [RFC-0020](0020-bus-name-not-a-routable-next-hop.md)) names a bus link's own connection NAME — the subscribe-write is **rejected**; §F fixes the code. **The mount-involving arms only:** a target that names no mount at all is the same address as outcome 2's, and after amendment 1 it is not an error at all — it is the defined arrival-session binding.
+
+> **Withdrawn by Amendment 2 (2026-12-30), below.** The text is kept as the record.
 
 **Amendment 1 ([#491](https://github.com/avatarsd-llc/libtracer/issues/491), 2026-08-15) — outcome
 B.2 is withdrawn: the wire door is MOUNT-ROUTED-ONLY, and a `SUBSCRIBER` `PATH` matching no mount
@@ -106,6 +108,8 @@ Because outcome B.1 stores the **mount** link, the edge is no longer keyed to th
 
 ### D. Absent `PATH` child — unchanged
 
+> **Restated by Amendment 2 (2026-12-30), rule 2.**
+
 A `SUBSCRIBER` with no `PATH` child keeps today's behaviour exactly: bind to the arrival session, deliver along the accumulated `src`. This is the consumer-subscribes-for-itself case, which is the overwhelmingly common one, and it is untouched. **No existing flow changes.**
 
 ### E. Access control — the open question this RFC most needs answered
@@ -150,7 +154,7 @@ A `PATH` child that fails §B.3 answers `tr::path::invalid` (`0x0021`), the code
 
 1. ~~§3's fork: reading (a) or (b)?~~ **Ruled 2026-08-01: (b), the producer's frame.** The decisive argument is §3's own: a `FWD`'s `dst` is resolved from the receiver's root and a subscription's delivery *is* a write, so under (a) the `SUBSCRIBER` `PATH` would be the only address on the wire spelled in the *sender's* frame. An inconsistency that arbitrary is far likelier to be an accident of implementation than a design. §5's one real caveat — that (b) is a behaviour change for a sender relying on the field being ignored — is void while the wire is `DRAFT` and pinning is instructed.
 2. ~~§E: is `SUBSCRIBE` sufficient authority?~~ **Ruled 2026-08-01: yes** — see §4.E.
-3. ~~Should outcome B.2 (a local target through the wire door) be permitted at all, or is the wire door restricted to mount-routed targets?~~ **Ruled 2026-08-15: RESTRICT** — the wire door is mount-routed-only, §4.B.2 is rejected, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning permanently. See **amendment 1** in §4.B. Three grounds: (a) the wire door is peer-triggered, and B.2 would let a remote peer provoke edge allocations on **arbitrary local vertices** — the ADR-0079/ADR-0080-fenced class — whereas mount-routed-only bounds the reachable set to links the producer registered; (b) **no capability is lost**, because the in-process door still reaches purely-local vertices and only the *remote spelling* is excluded; (c) §5's compat claim was already recorded FALSE, so permitting would break **every** existing sender (the TS client, `cpp/core/tests/acl_test.cpp`), while RESTRICT is what the shipped implementation (#491) already does and costs no code. The senders are therefore **not** corrected: the sender's-frame `PATH` keeps a defined meaning.
+3. **Reopened and reversed by Amendment 2 (2026-12-30).** ~~Should outcome B.2 (a local target through the wire door) be permitted at all, or is the wire door restricted to mount-routed targets?~~ **Ruled 2026-08-15: RESTRICT** — the wire door is mount-routed-only, §4.B.2 is rejected, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning permanently. See **amendment 1** in §4.B. Three grounds: (a) the wire door is peer-triggered, and B.2 would let a remote peer provoke edge allocations on **arbitrary local vertices** — the ADR-0079/ADR-0080-fenced class — whereas mount-routed-only bounds the reachable set to links the producer registered; (b) **no capability is lost**, because the in-process door still reaches purely-local vertices and only the *remote spelling* is excluded; (c) §5's compat claim was already recorded FALSE, so permitting would break **every** existing sender (the TS client, `cpp/core/tests/acl_test.cpp`), while RESTRICT is what the shipped implementation (#491) already does and costs no code. The senders are therefore **not** corrected: the sender's-frame `PATH` keeps a defined meaning.
 4. Does the delivery-compaction opt-in (RFC-0004 §E.1) interact with a mount-routed target? The route handle is per `(link, route)`, and both are now the mount's — expected to work unchanged, but it wants a vector.
 
 ## Erratum (2026-10-08) — `target_path` is optional on the routed append ([#2016](https://github.com/avatarsd-llc/libtracer/issues/2016))
@@ -185,3 +189,289 @@ routed append and refused by the local field door, bound by
 **Instrument: erratum, not amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **No
 wire surface moves**: no codepoint, error code or frame shape changes, and a receiver that
 implements §4.D already admits this record exactly as the corrected text says.
+
+## Amendment 2 (2026-12-30, accepted) — one rule for every subscription write: the `PATH` is a place on the producer ([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517))
+
+**Status:** **accepted** by the maintainer on 2026-12-30. The comment window is waived by default
+while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **Not
+implemented yet:** the reference implementation still behaves as Amendment 1 describes until
+[#3517](https://github.com/avatarsd-llc/libtracer/issues/3517) lands, and the annex text changes
+with it.
+
+**Instrument: amendment.** A conforming peer can observe every change here. No TLV, type code, op,
+right or error code is added.
+
+**What it replaces.** Amendment 1, in full, with §4.B outcome 2, §4.D and §7 question 3. §4.A,
+§4.B.1, §4.C, §4.E and §4.F stand. It also amends the texts listed under "Text that changes".
+
+### Why
+
+Creating a subscription is an ordinary `WRITE` to `<vertex>:subscribers[]`
+([RFC-0004](0004-remote-operation-addressing.md) §D). A write means the same thing whoever sends it.
+This one does not:
+
+| The record's `PATH` | A peer appends it (`[]`) | A peer replaces a slot with it (`[N]`) |
+| --- | --- | --- |
+| routes through a mount | delivers to that path | delivers to that path |
+| names a vertex on the producer | ignored: delivers back to the writer, and answers `RESULT` | delivers to that vertex |
+| names nothing on the producer | ignored: delivers back to the writer, and answers `RESULT` | admitted, and delivers nowhere until the vertex exists |
+
+So one record has two meanings, and the `:subscribers[]` listing shows a path that is not where the
+data goes. Every browser tab reads back as the same `client/sub1`. §4.F forbids that silence for a
+mount; Amendment 1 kept it for every other path.
+
+### The rule
+
+**Normative.**
+
+1. **One meaning.** The `PATH` of a `SUBSCRIBER` written to `:subscribers[]` or `:subscribers[N]` is
+   the delivery target, resolved from the **producer's** root, whoever wrote the record: the
+   consumer, the producer or a third party. A producer MUST NOT read it in the sender's frame.
+2. **An omitted `PATH` means the writer.** When a routed `WRITE` carries a `SUBSCRIBER` with no
+   `PATH`, the producer MUST take the target from the request's return address: its own name for the
+   link the request arrived on (the mount run, and the peer segment on a peer-named link), followed
+   by the request's `src` as it arrived. From there the write is the same write as one that spelled
+   that path. A record with no `PATH` and no return address (an owner's write in process, or a routed
+   write with an empty `src`) names no target and is refused `tr::schema::type_mismatch`.
+3. **What the target resolves to decides the delivery, and nothing else does.**
+   - **Through a mount:** §4.B.1, unchanged.
+   - **A vertex on the producer:** the edge delivers into that vertex, as the in-process subscribe
+     does.
+   - **A mount it cannot deliver through:** `tr::path::invalid` (§4.F), unchanged.
+   - **Nothing on the producer:** a peer's write MUST be refused `tr::path::not_found`, and no edge
+     is appended or replaced. The owner MAY still name a vertex that does not exist yet, so firmware
+     can wire its graph in any order.
+4. **Rights decide who may write it, not identity.** The gate is
+   [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4: READ on the source, and
+   WRITE on a local target or READ on the connection vertex of a remote one. It runs before the
+   duplicate check and before rule 3's `tr::path::not_found` is answered to a caller without READ on
+   the source. A target below a peer of a peer-named link is gated the same way for every writer; it
+   is no longer the owner's alone.
+5. **Identity is the target and the options, not the creator.** An append whose resolved target and
+   `delivery_policy` equal a live entry's MUST answer that entry's identity and MUST NOT install a
+   second edge, whoever wrote either one. The first admission's subject stays on the entry.
+6. **The listing shows the target.** A `:subscribers[]` or `:subscribers[N]` read returns each
+   entry's full target `PATH` in the producer's frame, a composed one included, and the option
+   children its subscriber set. It carries no slot, generation or creator.
+
+**A link whose peers have no names.** A flat listener's peers share one link name, so the path that
+rule 2 composes does not tell them apart. Such an entry is bound to the arrival session's pair, as
+today, and the pair is part of its identity under rule 5. Its listing shows the link's name followed
+by the `src`. A path written explicitly through that listener does not name one peer, and stays
+refused (§4.F).
+
+### Example
+
+Board A accepts a connection from board C1. A reaches C1's sensor at
+`/net/ws-server/client1/1wire/sensor`, and C1 calls its link to A `/net/ws-client/client1`.
+
+| Who subscribes the sensor to A's `/control/input` | `PATH` in the record | Return address on arrival at C1 | Target C1 stores |
+| --- | --- | --- | --- |
+| A itself | omitted | `/net/ws-client/client1/control/input` | `/net/ws-client/client1/control/input` |
+| a third device | `/net/ws-client/client1/control/input` | the third device's | `/net/ws-client/client1/control/input` |
+
+Both writes name one entry. A never computes its backward path: the hops spell it into `src`, as
+they do for the reply to a `READ` or a `WRITE`.
+
+A record in the writer's frame would need no omitted form, but the producer could reach a third
+party's target only back through the third party. Every sample would cross that device, and the edge
+would end when it left. That is the relay §6 alternative 3 rejects.
+
+### Amendment 1's three grounds
+
+1. **Blast radius.** Amendment 1 feared that a peer could provoke edges on arbitrary local vertices.
+   RFC-0036 Amendment 1 came later: a peer now needs READ on the source and WRITE on the target. A
+   peer with those rights can already install the same edge with a `[N]` replace. Rule 3 refuses a
+   target that does not exist, rule 5 folds duplicates, and the edge still ends with the session that
+   made it. With no resolver installed any peer may do it, as with every other gate of the open
+   default.
+2. **"No capability is lost."** One was: an orchestrator could not wire two vertices of one board by
+   an append.
+3. **Existing senders.** They do break. See Compatibility.
+
+### Compatibility
+
+**A breaking change before 1.0, with no compatibility arm.**
+
+- A client that sends its own reply endpoint as the `PATH` (the TypeScript client does) is refused
+  `tr::path::not_found`. It MUST omit the `PATH`. If that path happens to name a vertex on the
+  producer, the edge binds there, subject to WRITE on it.
+- A peer's `[N]` write with no `PATH` was refused `tr::schema::type_mismatch`. It now replaces the
+  entry with one that delivers to the writer. The slot-clear sentinel is still the empty `STATUS`.
+- A peer's `[N]` write naming a missing vertex was admitted. It is now refused.
+- Two parties that append the same record now share one entry, so a clear by either removes it for
+  both.
+
+### What does not change
+
+- **The lifetime of an edge** (§4.C, [RFC-0009](0009-vertex-removal-and-subscriber-eviction.md)
+  §D.5). An edge a peer makes to a local target still ends with the session that made it, also when
+  another party's append was answered with that entry.
+  Amendment 3, below, changes that
+  ([#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)).
+- **The delivery frame,** and the reverse chain of [RFC-0029](0029-one-path-primitive.md) §7.1. An
+  entry that rule 2 composed stores the chain; an entry whose `PATH` was spelled starts without one
+  (RFC-0029 §7.2).
+
+### Text that changes with the implementation
+
+- [reference/05](../../reference/05-protocol-tlvs.md), a normative annex: §`0x04` (where
+  `target_path` is required, "Producer fan-out to remote subscribers", "Entry identity", Validation)
+  and §`0x06` "Note on string form vs PATH-TLV form".
+- [reference/13](../../reference/13-network-formation.md): §Departure and §Boundaries.
+- [reference/18](../../reference/18-composition-over-the-network.md): "The wire subscribe door is
+  mount-routed only".
+- [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.7 item 2, "the same party".
+- [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4: a peer's target that does
+  not exist yet is refused, not admitted unjudged.
+- [RFC-0004](0004-remote-operation-addressing.md) §D, the forward note to this RFC.
+
+### Conformance vectors
+
+| Vector | Change |
+| --- | --- |
+| `subscriber/target-local` | reinstated (§4.G.2): a peer's append naming a vertex on the producer delivers into it |
+| `subscriber/target-unresolved` | new: a peer's append naming nothing is refused `tr::path::not_found`, and no entry is added |
+| `subscriber/no-target` | its bytes stay; the listing now shows the composed `PATH` |
+| `subscriber/no-target-refused` | its bytes stay; the refusal now covers only a write with no return address |
+| `subscriber/duplicate-other-party` | new: the same record from two parties answers one identity |
+
+## Amendment 3 (2026-12-30, accepted) — the record says how long it lives ([#3460](https://github.com/avatarsd-llc/libtracer/issues/3460))
+
+**Status:** **accepted** by the maintainer on 2026-12-30. The comment window is waived by default
+while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **Not
+implemented yet:** it is implemented together with Amendment 2
+([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)), and the annex text changes with it.
+
+**Instrument: amendment.** A conforming peer can observe every change here. It assigns one reserved
+`delivery_policy` bit. No TLV, type code, op, right or error code is added.
+
+**What it replaces.** §4.C, rule 5 of Amendment 2, and the lifetime bullet under Amendment 2's "What
+does not change". It also amends the texts listed under "Text that changes".
+
+### Why
+
+Today every entry that stores a connection is deleted when that connection closes
+([RFC-0009](0009-vertex-removal-and-subscriber-eviction.md) §D.5). Which connection it stores
+depends on the target and on who wrote it:
+
+| Target | Written by | Deleted when |
+| --- | --- | --- |
+| through a mount | anyone | the mount's connection closes |
+| a vertex on the producer | a peer | the **writer's** connection closes |
+| a vertex on the producer | the owner | never: it stands until cleared |
+
+Two things are wrong with that. A link between two boards is lost at every dropped connection, and
+someone must write it again. A link inside one board is lost when the browser that made it leaves,
+though no data ever crossed that browser's connection. The record shows neither.
+
+### The rule
+
+**Normative.**
+
+1. **The record says it.** `delivery_policy` bit 10 (`0x0400`) is `permanent`. `1` is a permanent
+   entry and `0` a temporary one. A `:subscribers[]` or `:subscribers[N]` read shows the bit as
+   written. A producer MUST NOT decide an entry's lifetime from anything outside the record and its
+   target, such as who wrote it or which connection the write arrived on.
+2. **A record that does not say is temporary.** An absent `delivery_policy` reads as all zero, as for
+   every other bit.
+3. **Temporary.** The producer MUST remove the entry when the connection its target routes through
+   closes (RFC-0009 §D.5). This is today's behaviour for a target through a mount.
+4. **Permanent.** The producer MUST keep the entry when that connection closes. While the connection
+   is down the entry delivers nothing, and no delivery is queued for it. When the connection is up
+   again, the next write is delivered. The entry keeps its slot, generation, target and options, and
+   drops its reverse chain ([RFC-0029](0029-one-path-primitive.md) §7.2). Only a clear, a replace,
+   its own `one_shot` delivery or the removal of the vertex it sits on ends it.
+5. **A target on the producer has no connection in its path,** so no departure removes the entry,
+   whatever its bit says and whoever wrote it. It stands until it is cleared or replaced, or its
+   vertex is removed.
+6. **A permanent entry needs a target that can come back.** A record with `permanent` = 1 whose target
+   routes through a peer that has no name lasting beyond its connection MUST be refused
+   `tr::path::invalid`, and no entry is added or replaced. That covers a peer of a flat listener, and
+   a peer whose name the listener made up for one connection. Such a target takes a temporary entry.
+7. **One entry per target; the last write wins.** This replaces rule 5 of Amendment 2. An append whose
+   resolved target equals a live entry's MUST NOT install a second entry:
+   - **The same `delivery_policy`,** compared without bit 9 (`suspended`,
+     [RFC-0035](0035-subscribers-slot-surface-suspend-and-manage.md) §6.2): nothing changes, and the
+     append answers the live entry's identity. A retry after a lost reply is therefore safe.
+   - **A different one:** the append replaces the live entry in its slot, exactly as a `SUBSCRIBER`
+     written to `:subscribers[N]` does. It passes the same gate, takes the new writer's subject, and
+     answers the slot with a new generation. A refused replace leaves the live entry as it was.
+
+   The creator is not part of the identity. On a listener whose peers have no names, the arrival
+   session's pair still is (Amendment 2, "A link whose peers have no names").
+
+**The connection in the path** is the producer's own link: the first hop of the target. The producer
+does not see a connection beyond it close. A link that never reports a departure (UDP, CAN) never
+removes an entry, as today.
+
+**Permanent is not persistent.** An entry is state in memory. It does not survive a restart of the
+producer, which writes its links again from firmware or stored configuration, as today.
+
+### Example
+
+| Link | Record | When the connection closes |
+| --- | --- | --- |
+| board to board: `/net/ws-client/b/control/input` | `permanent` = 1 | stays, pauses, and continues when `b` is back |
+| a browser's live view: no `PATH` | bit absent | removed |
+| inside one board: `/control/input`, written by a browser | either | the browser leaving changes nothing |
+
+### Why temporary is the default
+
+- It is what the bit's zero already means: a sender that predates the bit keeps today's lifetime for
+  every target that has a connection in its path.
+- The two mistakes cost differently. A link that was meant to be permanent is missed at the first
+  reconnect, and writing it again with the bit fixes it. An entry left behind by every browser tab is
+  noticed only when the producer's memory runs out.
+
+### What bounds the entries that stay
+
+Amendment 2 answered the blast-radius concern partly with "the edge still ends with the session that
+made it". For a target on the producer that is no longer true, and a permanent entry through a mount
+stays too. What bounds them now:
+
+- the gate: READ on the source, and WRITE on a local target or READ on the connection vertex of a
+  remote one ([RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4);
+- one entry per target (rule 7), where before each different policy word added one;
+- a local target must exist (Amendment 2, rule 3);
+- the producer's own store and its admission seam, which refuse an entry they have no room for.
+
+Paths through a mount are the writer's to choose, so a peer with those rights can add many permanent
+entries, and they no longer go with a connection. With no resolver installed any peer has the rights.
+A node that untrusted peers can reach installs one.
+
+### Compatibility
+
+- A sender that does not set the bit sees one change in lifetime: an entry it makes to a target on
+  the producer stays after it leaves. It clears the entry when it is done.
+- Two appends that name one target with different policies used to make two entries. Now the second
+  replaces the first, also when another party wrote the first. The first writer's guarded clear then
+  answers `tr::path::not_found`, because the generation changed.
+- A producer that predates the bit ignores it, as it must ignore every reserved bit, and treats the
+  entry as temporary. A writer sees the bit in the read-back either way, so the read-back does not
+  prove that the producer honours it.
+
+### Text that changes with the implementation
+
+- [reference/05](../../reference/05-protocol-tlvs.md), a normative annex: §`0x04`, the
+  `delivery_policy` table and "Entry identity".
+- [reference/13](../../reference/13-network-formation.md): §Departure and the self-healing list.
+- [reference/18](../../reference/18-composition-over-the-network.md): "Eviction is not parking".
+- [CONTEXT.md](../../../CONTEXT.md): "Session".
+- RFC-0009 §D.5: "every subscriber edge that named that link".
+- [RFC-0022](0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.A and RFC-0035 §3:
+  the reserved bits become 11–15.
+- [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.7 item 2: what makes an
+  append a duplicate.
+- RFC-0035 §6.2 and §9: a different policy word replaces, and a departure no longer ends every
+  suspension.
+
+### Conformance vectors
+
+| Vector | Change |
+| --- | --- |
+| `subscriber/policy-permanent` | new: `delivery_policy` = `0x0400` |
+| `subscriber/policy-reserved-bits` | same bytes; the reserved bits narrow to 11–15 |
+| `subscriber/permanent-unnamed-peer` | new: rule 6's refusal, and no entry is added |
+| `subscriber/same-target-replaces` | new: the same target with another policy answers the same slot and a new generation |
+| `subscriber/duplicate-other-party` | unchanged from Amendment 2: the same record from two parties answers one identity |

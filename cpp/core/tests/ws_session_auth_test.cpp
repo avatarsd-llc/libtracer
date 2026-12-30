@@ -50,6 +50,7 @@
 #include "libtracer/platform/wait.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 
@@ -1229,6 +1230,7 @@ void test_cap_and_busy_counted_apart() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #2152: WebSocket admission and in-band authentication ==\n");
     test_admission_refuses();
     test_refuse_after_upgrade();

@@ -64,6 +64,7 @@
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -392,6 +393,7 @@ void test_server_two_doors_race() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== RFC-0028 §6.9: two frames racing onto one WS peer arrive whole ==\n");
     test_client_queue_race();
     test_server_two_doors_race();
