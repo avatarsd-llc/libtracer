@@ -350,7 +350,7 @@ not fix it: the population they would have to chase is the subscriber count, whi
 unbounded quantity that made `flat` a byte budget rather than a fixed pool.
 
 **`retained` defaults to null, meaning `link_src`** (#2875), the router's long-lived link plane:
-a peer's subscription is long-lived state of the link it arrived on, so a node that bounds and
+a peer's subscription is long-lived state that its link's frames created, so a node that bounds and
 counts `link_src` bounds and counts its subscriptions too, and a refusal there answers the
 subscribe `BACKPRESSURE`. A host that injects `retained` typically points
 it at a plain counted heap arm: one allocation and one free per subscription is not churn and

@@ -51,6 +51,15 @@ It also lands the discrimination in **one function**. `observing_subscriptions(c
 
   > **Erratum (2026-08-08), [#943](https://github.com/avatarsd-llc/libtracer/issues/943): that question is now answered, and the gap is closed.** `vertex_t::evict_link_edges` no longer keys on the delivery link alone — it matches the link an edge was **admitted over**, which is `subscriber_remote_t::link` when the edge carries one and the stored `caller` context otherwise. Nothing about the asymmetry itself changed: a `graph_t::field_write` admission still stores only the context, and deliberately so, because such an edge re-dispatches to a *local* target and has no return route to send over — assigning it a link would make `graph_t::dispatch_edge` emit a phantom `FWD{WRITE}` per publish. Two clarifications to the paragraph above: the `[]` **append** arm of `field_write` has the same shape (it too stores only the context), it is simply not reached from the wire, since the resolver diverts a remote append bearing a `SUBSCRIBER` to `subscribe_wire`; and the consequence of the gap was heavier than "never matches" suggests — such an edge stayed `active` for the process's life, held its slot against `add_edge` reuse, and kept writing into its target under a departed session's context.
 
+  > **Note (2026-12-30),
+  > [RFC-0021](../spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md) Amendments 2 and 3
+  > ([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517),
+  > [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)):** an edge is no longer
+  > evicted by the link it was admitted over. A departure ends an edge only when the edge's target
+  > routes through that link and its record is temporary, so an edge to a local target stays after
+  > its writer leaves. A `PATH` is the target in the producer's frame, not "the consumer's own
+  > spelling of itself".
+
 ## Amendment 1 (2026-12-27): every door reports ([#3447](https://github.com/avatarsd-llc/libtracer/issues/3447), [#3459](https://github.com/avatarsd-llc/libtracer/issues/3459))
 
 The maintainer decision of 2026-12-27 on #3447 reverses the Decision's "for EXTERNAL mutations

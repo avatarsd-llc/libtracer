@@ -123,15 +123,21 @@ std::vector<std::byte> b_value_u32(std::uint32_t v) {
 }
 
 /**
- * @brief A SUBSCRIBER TLV whose PATH child carries @p marker — byte-distinguishable
- *        per edge, so an indexed `:subscribers[N]` read identifies WHICH edge occupies
- *        a slot (the §D.2 stability / reuse oracle).
+ * @brief A SUBSCRIBER TLV that names no target, so it means its writer (RFC-0021 Amendment 2
+ *        rule 2), with a NAME child carrying @p marker — byte-distinguishable per edge, so an
+ *        indexed `:subscribers[N]` read identifies WHICH edge occupies a slot (the §D.2
+ *        stability / reuse oracle).
  */
 std::vector<std::byte> b_subscriber(std::string_view marker) {
-    std::vector<std::byte> body;
-    append(body, b_path({marker}));
     std::vector<std::byte> out;
-    tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, body);
+    tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, b_name(marker));
+    return out;
+}
+
+/** @brief A SUBSCRIBER TLV whose PATH names the producer's own vertex @p target. */
+std::vector<std::byte> b_subscriber_to(std::string_view target) {
+    std::vector<std::byte> out;
+    tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({target}));
     return out;
 }
 
@@ -182,9 +188,8 @@ using tr::testing::b_fwd;
 /** @brief Bind one wire subscriber at @p v arriving over @p link, tagged @p marker. */
 bool wire_sub(graph_t& g, vertex_handle_t v, std::string_view link, std::string_view marker) {
     return g
-        .subscribe_wire(v, make_value(b_subscriber(marker)),
-                        make_value(b_path({std::string(link)})), std::string(link), {}, {}, {},
-                        tr::testing::test_link(std::string(link)))
+        .subscribe_wire(v, make_value(b_subscriber(marker)), make_value(b_path({link, marker})),
+                        std::string(link), {}, {}, {}, tr::testing::test_link(std::string(link)))
         .has_value();
 }
 
@@ -646,13 +651,12 @@ void test_stale_index_entries_are_harmless() {
     vertex_handle_t w = g.register_vertex(path_t("/w"), role_t::STORED_VALUE);
 
     check(wire_sub(g, v, "cli", "a"), "the peer subscribes at /v");
-    check(wire_sub(g, w, "cli", "b"), "and at /w");
+    check(wire_sub(g, w, "cli", "a"), "and at /w, from the same route");
     check(g.link_edge_candidates("cli") == 2, "two candidate vertices");
 
-    // The route-scoped reclaim takes BOTH edges: wire_sub stores the link name as the return
-    // route, so one route matches both. That leaves the link with no edges at all — and, by
-    // design, with both of its index entries still standing.
-    const std::vector<std::byte> route = b_path({std::string("cli")});
+    // The route-scoped reclaim takes BOTH edges: they were made from one route. That leaves the
+    // link with no edges at all — and, by design, with both of its index entries still standing.
+    const std::vector<std::byte> route = b_path({"cli", "a"});
     check(g.evict_route_edges("cli", tr::testing::test_link("cli"), route) == 2,
           "the narrow route-scoped reclaim takes both edges");
     check(g.link_edge_candidates("cli") == 2,
@@ -670,23 +674,6 @@ void test_stale_index_entries_are_harmless() {
     check(g.link_edge_candidates("cli") == 0, "and clears them, so the staleness is not immortal");
 }
 
-/**
- * @brief #1071 + #943: a FIELD-WRITE-admitted edge is indexed under the link that admitted
- *        it, on a vertex that link never subscribed on by any other door.
- *
- * The index key must be `vertex_t::evict_link_edges`'s own spelling — `remote->link`, falling
- * back to `remote->caller` — and this is the case that separates the two. A `:subscribers[N]`
- * replace arriving over a link lands in `graph_t::field_write`, which stores the inbound link
- * ONLY as the gate context and leaves `link` empty precisely so dispatch does not grow a
- * phantom remote leg (#943). Keying the index on `link` alone therefore un-indexes exactly
- * these edges, and a departure walks straight past them.
- *
- * #943's own test cannot see that: it seeds slot 0 with a `subscribe_wire` append over the
- * SAME link, which indexes the vertex anyway, so the fallback is masked. Here the seed comes
- * over a DIFFERENT link, so the only thing that can put this vertex on 'cli's candidate list
- * is the caller fallback. Ablating the fallback to `s.remote->link` turns the two assertions
- * below red — that is the check that this test is not decorative.
- */
 /** @brief A resolver naming every caller as one principal, `fleet`: two links, one subject. */
 std::expected<void, tr::wire::err_t> one_principal(void*, std::string_view, tr::mem::bytes_t& out,
                                                    std::uint64_t&) {
@@ -695,8 +682,15 @@ std::expected<void, tr::wire::err_t> one_principal(void*, std::string_view, tr::
     return tr::testing::subject_into(out, std::vector<std::byte>(p, p + kFleet.size()));
 }
 
-void test_field_write_admitted_edge_is_indexed_under_its_caller() {
-    std::printf("#1071/#943 — a field-write-admitted edge is indexed by its CALLER:\n");
+/**
+ * @brief #1071: a `:subscribers[N]` replace that names its writer is indexed under the link it
+ *        delivers over, whoever seeded the slot and whatever subject the writer resolved to.
+ *
+ * The seed comes over a DIFFERENT link, so the only thing that can put this vertex on 'cli's
+ * candidate list is the replace itself.
+ */
+void test_slot_replace_is_indexed_under_its_link() {
+    std::printf("#1071 — a slot replace that names its writer is indexed by its link:\n");
     graph_t g;
     // 'seed' and 'cli' are one principal; with no ACE anywhere every caller may replace any
     // slot (RFC-0036 Amendment 1), whoever made it.
@@ -706,45 +700,28 @@ void test_field_write_admitted_edge_is_indexed_under_its_caller() {
     fake_link_t cli;
     (void)router.attach_link("seed", seed_link);
     (void)router.attach_link("cli", cli);
+    const vertex_handle_t p = g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
 
-    (void)g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
-    (void)g.register_vertex(path_t("/t"), role_t::STORED_VALUE);
-
-    const auto value_of = [&](const char* p) -> std::vector<std::byte> {
-        const auto r = g.read(path_t(p));
-        return r ? rope_bytes(**r) : std::vector<std::byte>{};
-    };
-
-    // Seed slot 0 over a DIFFERENT link, so /p is indexed for 'seed' and NOT for 'cli'.
-    // A `[N]` replace requires the slot to exist, and this is the door that creates one.
-    // Its target names no mount: one naming the mount `seed` exactly would be refused (#3447).
     seed_link.inject(b_fwd(fwd_op_t::WRITE, b_path({"p"}), b_path({"seed"}),
                            b_field_subscribers_append(), b_subscriber("seedling")));
-    seed_link.drain();
     check(g.link_edge_candidates("seed") == 1, "/p is a candidate for the SEEDING link");
     check(g.link_edge_candidates("cli") == 0, "and is NOT yet a candidate for 'cli'");
-
-    // The door under test: a `:subscribers[0]` REPLACE arriving over 'cli'. It goes through
-    // field_write, which leaves `remote->link` empty and stores 'cli' as the caller only.
     cli.inject(b_fwd(fwd_op_t::WRITE, b_path({"p"}), b_path({"cli"}), b_field_subscribers_index(0),
-                     b_subscriber("t")));
+                     b_subscriber("me")));
+    seed_link.drain();
     cli.drain();
 
     check(g.write(path_t("/p"), rope_t{make_value(b_value_u8(0x51))}).has_value(),
           "write /p while the 'cli' session is up");
-    check(value_of("/t") == b_value_u8(0x51), "the field-write-admitted edge IS delivering");
-
-    // THE ASSERTION. Without the caller fallback this reads 0 and the edge is invisible to
-    // 'cli's teardown — a subscriber edge that outlives the session that created it.
-    check(g.link_edge_candidates("cli") == 1,
-          "the caller fallback put /p on 'cli's candidate list");
+    check(cli.count() == 1 && seed_link.count() == 0, "the replacement IS delivering, over 'cli'");
+    check(g.link_edge_candidates("cli") == 1, "the replace put /p on 'cli's candidate list");
 
     cli.die();  // the transport reports the connection dead → fwd_router_t::link_down
-
+    cli.drain();
     check(g.write(path_t("/p"), rope_t{make_value(b_value_u8(0x52))}).has_value(),
           "write /p after the 'cli' session departed");
-    check(value_of("/t") == b_value_u8(0x51),
-          "the departed session's edge delivered NOTHING — it was found and reclaimed");
+    check(cli.count() == 0 && g.own_subs(p) == 0,
+          "the departed connection's edge was found and reclaimed");
 }
 
 /** @brief §D.2: surviving indices stable; freed slots reused before growth; reuse delivers. */
@@ -1002,22 +979,15 @@ void test_default_route_bus_peer_hop_is_refused() {
 }
 
 /**
- * @brief #943 — a FIELD-WRITE-admitted subscriber edge is reclaimed by its link's teardown.
+ * @brief An edge into a vertex of this node outlives the connection that wrote it (RFC-0021
+ *        Amendment 3 rule 5): no connection is in its target, so no teardown reclaims it.
  *
- * `graph_t::field_write`'s `:subscribers[N]` arm (RFC-0009 §D.1 replace) admits an edge whose
- * cold half stores ONLY the gate context: the edge re-dispatches to a LOCAL target, so it has
- * no return route and no delivery link. `vertex_t::evict_link_edges` matched on the delivery
- * link alone, so this edge was never reclaimed — boot-lifetime, still `active`, still holding
- * its slot against `add_edge` reuse, and still writing into its target under a departed
- * session's context.
- *
- * Driven through the PRODUCTION wiring (a `fwd_router_t` child fed real `FWD` frames), because
- * the whole question is which door the wire actually enters. The oracle is the re-dispatch
- * TARGET's stored value, not a callback on it: delivery terminates at the target (ADR-0051),
- * so the target's own subscribers never fire.
+ * Driven through the PRODUCTION wiring (a `fwd_router_t` child fed real `FWD` frames). The
+ * oracle is the re-dispatch TARGET's stored value, not a callback on it: delivery terminates at
+ * the target (ADR-0051), so the target's own subscribers never fire.
  */
-void test_evict_reaches_field_write_admitted_edges() {
-    std::printf("link teardown reclaims a FIELD-WRITE-admitted edge (#943):\n");
+void test_local_edge_outlives_its_writer() {
+    std::printf("an edge into this node outlives its writer's link:\n");
     graph_t g;
     fwd_router_t router(g);
     fake_link_t cli;
@@ -1033,25 +1003,20 @@ void test_evict_reaches_field_write_admitted_edges() {
     };
 
     // A `[N]` replace needs slot N to EXIST (admit_subscriber refuses OUT_OF_RANGE), so seed
-    // slot 0 the ordinary way: a wire `:subscribers[]` append, which the resolver diverts to
-    // subscribe_wire — that door stores the link and has always been evictable.
+    // slot 0 with a wire `:subscribers[]` append that names its writer.
     cli.inject(b_fwd(fwd_op_t::WRITE, b_path({"p"}), b_path({"cli"}), b_field_subscribers_append(),
                      b_subscriber("seed")));
     cli.drain();
 
-    // The door under test: a REMOTE `:subscribers[0]` REPLACE bearing a SUBSCRIBER whose PATH
-    // names the local vertex /t. This one lands in graph_t::field_write, not subscribe_wire.
+    // Then a REMOTE `:subscribers[0]` REPLACE bearing a SUBSCRIBER whose PATH names /t.
     cli.inject(b_fwd(fwd_op_t::WRITE, b_path({"p"}), b_path({"cli"}), b_field_subscribers_index(0),
-                     b_subscriber("t")));
+                     b_subscriber_to("t")));
     cli.drain();
 
     check(g.write(path_t("/p"), rope_t{make_value(b_value_u8(0x51))}).has_value(),
           "write /p while the session is up");
     check(value_of("/t") == b_value_u8(0x51),
-          "the field-write-admitted edge IS delivering into /t (the test is not vacuous)");
-    // The edge carries no return route, so it must take the LOCAL leg only. This is why the
-    // fix is in the eviction predicate and not an `r.link.assign(caller)` at the admission
-    // door: a non-empty link there would make dispatch_edge add a phantom remote leg here.
+          "the edge IS delivering into /t (the test is not vacuous)");
     check(cli.count() == 0, "no phantom remote delivery for a local-target edge");
 
     cli.die();  // the transport observes its one connection dead → fwd_router_t::link_down
@@ -1059,13 +1024,9 @@ void test_evict_reaches_field_write_admitted_edges() {
     check(g.write(path_t("/p"), rope_t{make_value(b_value_u8(0x52))}).has_value(),
           "write /p after the session departed");
     check(value_of("/p") == b_value_u8(0x52), "the producer itself still took the write");
-    check(value_of("/t") == b_value_u8(0x51),
-          "the departed session's edge delivered NOTHING after teardown");
-    const auto slot0 = g.read(path_t("/p:subscribers[0]"));
-    check(!slot0.has_value() || rope_bytes(**slot0).empty(),
-          "slot 0 was RECLAIMED, not just left active (free for add_edge reuse)");
+    check(value_of("/t") == b_value_u8(0x52), "and so did /t: the edge stayed");
     check(g.evict_link_edges("cli", tr::testing::test_link("cli")) == 0,
-          "a second eviction for 'cli' finds nothing left");
+          "an eviction for 'cli' finds nothing of its");
 }
 
 /**
@@ -1106,7 +1067,7 @@ void test_empty_link_name_evicts_nothing() {
               g.write(p, append_fp->field(), make_value(b_subscriber_compact("tc"))).has_value(),
           "admit a LOCAL subscriber carrying the retired delivery_compact member");
     check(append_fp.has_value() &&
-              g.write(p, append_fp->field(), make_value(b_subscriber("tp"))).has_value(),
+              g.write(p, append_fp->field(), make_value(b_subscriber_to("tp"))).has_value(),
           "admit a plain LOCAL subscriber under an empty caller");
 
     check(g.write(path_t("/p"), rope_t{make_value(b_value_u8(0x61))}).has_value(), "write /p");
@@ -1712,6 +1673,14 @@ void test_arrival_retenants_a_recycled_name() {
         bus.inject_peer(peer, b_fwd(fwd_op_t::WRITE, b_path({"s"}), b_path({peer}),
                                     b_field_subscribers_append(), b_subscriber(marker)));
     };
+    /** @brief The record @ref sub left: the PATH composed for its peer, then its marker. */
+    const auto record = [](std::string_view peer, std::string_view marker) {
+        std::vector<std::byte> body = b_path({"srv", peer, peer});
+        append(body, b_name(marker));
+        std::vector<std::byte> out;
+        tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, body);
+        return out;
+    };
     /** @brief The SUBSCRIBER bytes `:subscribers[]` lists, in slot order. */
     const auto listed = [&] {
         std::vector<std::vector<std::byte>> out;
@@ -1738,16 +1707,16 @@ void test_arrival_retenants_a_recycled_name() {
     // Generation 7 drops and its departure never reaches the router; slot 3 is claimed again
     // under a fresh name. The arrival reclaims what the predecessor's name still holds.
     bus.peer_arrive("p3~8", 8);
-    check(listed() == std::vector<std::vector<std::byte>>{b_subscriber("bystander")},
+    check(listed() == std::vector<std::vector<std::byte>>{record("p1~1", "bystander")},
           "the arrival reclaimed exactly gen-7's edge, before gen 8 said anything");
     check(g.link_edge_candidates("p3~7") == 0, "and released p3~7's link-index entry with it");
     check(anchor_gen() > gen7_anchor, "the anchor moved to a generation gen 7 never held");
 
     sub("p3~8", "gen8");
     const auto subs = listed();
-    check(
-        subs.size() == 2 && subs[0] == b_subscriber("bystander") && subs[1] == b_subscriber("gen8"),
-        ":subscribers[] shows the bystander and gen 8 (in gen 7's freed slot), and no ghost");
+    check(subs.size() == 2 && subs[0] == record("p1~1", "bystander") &&
+              subs[1] == record("p3~8", "gen8"),
+          ":subscribers[] shows the bystander and gen 8 (in gen 7's freed slot), and no ghost");
     bus.peer("p1~1").drain();
     bus.peer("p3~7").drain();
     bus.peer("p3~8").drain();
@@ -1854,12 +1823,12 @@ int main() {
     test_index_recreated_after_a_full_eviction();
     test_index_insert_is_idempotent();
     test_stale_index_entries_are_harmless();
-    test_field_write_admitted_edge_is_indexed_under_its_caller();
+    test_slot_replace_is_indexed_under_its_link();
     test_local_unsubscribe();
     test_clear_edge_releases_the_slot_pin();
     test_slot_reuse_and_index_stability();
     test_router_link_down();
-    test_evict_reaches_field_write_admitted_edges();
+    test_local_edge_outlives_its_writer();
     test_empty_link_name_evicts_nothing();
     test_departure_notifier_seam();
     test_public_peer_door();

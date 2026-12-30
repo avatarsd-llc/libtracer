@@ -17,8 +17,7 @@
  *   - await(path, ns?)      — FWD{ op=AWAIT, dst=path, src=…, await_timeout? }
  *   - readField(path, sel)  — FWD{ op=READ,  dst=path, FIELD=sel, src=… }
  *   - subscribe(prod, h)    — FWD{ op=WRITE, dst=prod, FIELD=:subscribers[],
- *                                  src=<reply-ep>/sub<n>,
- *                                  payload=SUBSCRIBER{ target=<reply-ep>/sub<n> } }
+ *                                  src=<reply-ep>/sub<n>, payload=SUBSCRIBER{} }
  *     and its unsubscribe()  — FWD{ op=WRITE, dst=prod, FIELD=:subscribers[N] + generation,
  *                                  src=…, payload=STATUS{} }
  * Each one-shot op sends a FWD and resolves the FWD{REPLY} the responder
@@ -96,8 +95,8 @@ export interface Subscription {
 export interface ClientOptions {
   /**
    * @brief The originator's reply endpoint, as path segments — the `src` route seeded on
-   * every outbound FWD. A subscription targets its own path one segment below it
-   * (`<reply-ep>/sub<n>`), used as both its `src` and its SUBSCRIBER `target`. Over a single
+   * every outbound FWD. A subscription has its own path one segment below it
+   * (`<reply-ep>/sub<n>`), the `src` its producer composes the target from. Over a single
    * ws hop the responder replies back over the same link, so any 1+-segment path
    * is fine; default `["client"]`.
    */
@@ -385,8 +384,8 @@ export class LibtracerClient {
    * @brief Hand a delivered VALUE to the one subscription its `dst` names.
    *
    * A producer addresses a delivery by the return route its subscribe request
-   * carried, which is that subscription's own target `<reply-ep>/sub<n>`. `dst`
-   * shrinks per hop, so what arrives is a TAIL of that target: its last segment
+   * carried, which is that subscription's own `src` `<reply-ep>/sub<n>`. `dst`
+   * shrinks per hop, so what arrives is a TAIL of that path: its last segment
    * names the subscription and whatever precedes it must end the reply endpoint (a
    * node whose link shares the endpoint's first segment consumes that segment as a
    * hop). A delivery whose `dst` names no live subscription (the bare reply endpoint, a
@@ -554,8 +553,9 @@ export class LibtracerClient {
    * The append form (`":children[]"` — a whole-array ELEMENT selector with no index) is
    * how a vertex is CREATED in band: `writeField('/cfg', ':children[]', spec)` mints a
    * `stored_value` child on a remote device (ADR-0017), and
-   * `writeField('/sensor/temp', ':subscribers[]', encodeSubscriber(…))` binds a
-   * consumer-initiated subscription (ADR-0026). Neither was expressible from this client
+   * `writeField('/sensor/temp', ':subscribers[]', encodeSubscriber(target))` wires the
+   * producer to `target`, a place on that producer: one of its own vertices, or a path through
+   * one of its links (ADR-0026, RFC-0021 Amendment 2). Neither was expressible from this client
    * before: {@link write} takes no selector, so every field-addressed write — the entire
    * in-band formation plane — was out of reach.
    *
@@ -640,14 +640,19 @@ export class LibtracerClient {
   }
 
   /**
-   * @brief Subscribe to a remote producer: a `WRITE` of a `SUBSCRIBER{
-   * target=<reply-ep>/sub<n> }` into `producer:subscribers[]` (RFC-0004 §C/§D —
-   * subscribe is a field-write).
+   * @brief Subscribe to a remote producer: a `WRITE` of a `SUBSCRIBER` that names no target
+   * into `producer:subscribers[]` (RFC-0004 §C/§D — subscribe is a field-write).
    *
-   * Each call targets its own path `<reply-ep>/sub<n>` below the reply endpoint and
-   * sends the write from it, so the producer addresses its deliveries there. `handler`
-   * fires only for deliveries whose `dst` is that path; another subscription's
-   * deliveries never reach it.
+   * A record with no `PATH` means the writer (RFC-0021 Amendment 2, rule 2): the producer
+   * composes the target from the write's return address, its own name for the arrival link
+   * followed by the `src`. Each call sends its write from a `src` of its own,
+   * `<reply-ep>/sub<n>`, so every subscription of this client is another target, also when
+   * two of them name one producer: the producer keeps one entry per target (Amendment 3,
+   * rule 7) and folds neither into the other. `handler` fires only for deliveries whose
+   * `dst` is that path; another subscription's deliveries never reach it.
+   *
+   * To wire a producer to something else, a vertex on it or a device behind one of its
+   * links, use {@link writeField} with `encodeSubscriber(target)`.
    *
    * SCOPE: this issues the SUBSCRIBER and receives VALUEs the producer directly
    * delivers to this client's reply endpoint. Full standing-stream delivery
@@ -669,7 +674,10 @@ export class LibtracerClient {
    * @param handler      invoked with each inbound VALUE delivery
    * @param opts         the SUBSCRIBER's optional children — notably RFC-0022 §3.A's
    *                     `deliveryPolicy`, whose bit 5 asks the producer to deliver its
-   *                     latched last value on join (omitted ⇒ today's behaviour)
+   *                     latched last value on join (omitted ⇒ today's behaviour). Its bit 10,
+   *                     `DELIVERY_PERMANENT`, needs a peer whose name outlasts the connection:
+   *                     a producer refuses it for a client that dialled a listener, a browser
+   *                     included, and `subscribe` rejects with codeName `INVALID_PATH`
    * @returns the producer's entry for it (its slot and generation, RFC-0030 §9.7) and the
    *   `unsubscribe` that clears it
    * @throws {FwdError} when the subscribe-write is rejected
@@ -685,8 +693,7 @@ export class LibtracerClient {
     // A copy: the clear `unsubscribe` sends later must not follow a caller's edits to their array.
     const dst = [...splitPath(producerPath)];
     const key = `sub${this.nextSubscription++}`;
-    const target = [...this.replyEndpoint, key];
-    const subscriber = encodeSubscriber(target, opts);
+    const subscriber = encodeSubscriber(null, opts); // no target: the writer itself
     // Register the handler BEFORE awaiting the ack: a producer may stream its
     // first delivery before its subscribe REPLY is seen on the wire, and we must
     // not drop it. On a rejected subscribe we detach again.
@@ -738,7 +745,7 @@ export class LibtracerClient {
   }
 
   /** @brief {@link encodeSubscriber} — the exact SUBSCRIBER TLV bytes. */
-  static encodeSubscriber(targetPath: string[], opts?: SubscriberOptions): Uint8Array {
+  static encodeSubscriber(targetPath: string[] | null, opts?: SubscriberOptions): Uint8Array {
     return encodeSubscriber(targetPath, opts);
   }
 }

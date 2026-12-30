@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0022 |
 | **Title** | Delivery policy is per-subscription; `settings_t` dissolves |
-| **Status** | **accepted** — maintainer ruling 2026-08-01; comment window waived by sole maintainer per [GOVERNANCE](../../../.github/GOVERNANCE.md) §Errata, amendments, and the comment window. **Amendment 1** (2026-08-01, below) replaced §3.B–§3.D before any implementation landed; **Amendment 2** (2026-08-02, below — accepted) answers §6's measurement demand, fixes `kPinPayloadRatio`'s shipped default at the sentinel, and renames the owner-side knob. To be implemented and tested **before v0.7.0**. **Amended by [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md)** (accepted 2026-10-07): bit 8 assigned. **Amendment 3** (2026-10-14, below — accepted) makes the copy-or-share decision a compile-time backend trait plus a per-vertex `SHARE` / `COPY` / default hint; no wire change. |
+| **Status** | **accepted** — maintainer ruling 2026-08-01; comment window waived by sole maintainer per [GOVERNANCE](../../../.github/GOVERNANCE.md) §Errata, amendments, and the comment window. **Amendment 1** (2026-08-01, below) replaced §3.B–§3.D before any implementation landed; **Amendment 2** (2026-08-02, below — accepted) answers §6's measurement demand, fixes `kPinPayloadRatio`'s shipped default at the sentinel, and renames the owner-side knob. To be implemented and tested **before v0.7.0**. **Amended by [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md)** (accepted 2026-10-07): bit 8 assigned. **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3** (accepted 2026-12-30): bit 10, `permanent`, assigned; bits 11–15 stay reserved. **Amendment 3** (2026-10-14, below — accepted) makes the copy-or-share decision a compile-time backend trait plus a per-vertex `SHARE` / `COPY` / default hint; no wire change. |
 | **Amends** | [RFC-0004](0004-remote-operation-addressing.md) §E (delivery/fanout), [RFC-0010](0010-owner-app-fields-and-schema.md) §B.2 (the synthesized `:schema` protocol part), §A.4 (the `:settings` read container) |
 | **Supersedes** | [#617](https://github.com/avatarsd-llc/libtracer/issues/617) (intern the QoS profile) — the struct it proposed to intern ceases to exist |
 | **Dissolves** | [#706](https://github.com/avatarsd-llc/libtracer/issues/706) (`:schema` under-reports knobs) — there is nothing left to under-report |
@@ -59,6 +59,13 @@ A `SUBSCRIBER` MAY carry a delivery-policy value in its **existing `SETTINGS` ch
 | 2–4 | `priority` | 0–7, 0 = default |
 | 5 | `durability_request` | 1 = deliver the latched last value on join |
 | 6–15 | reserved | MUST be written 0, MUST be ignored on read |
+
+> **Amended since.** Bits 6–7 are `delivery_class`
+> ([RFC-0025](0025-stream-class-values.md) §4.1), bit 8 is `one_shot`
+> ([RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §10.4), bit 9 is `suspended`
+> ([RFC-0035](0035-subscribers-slot-surface-suspend-and-manage.md) §3), and bit 10 is `permanent`
+> ([RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3, 2026-12-30,
+> [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)). Bits **11–15** stay reserved.
 
 Absent ⇒ all-zero ⇒ today's default behaviour. **No magnitudes** are packed: a bit-width on a magnitude is a synthetic limit, which this project forbids (bounds come from injected resources or per-target config, never a magic constant).
 

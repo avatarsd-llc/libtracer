@@ -257,7 +257,7 @@ std::vector<std::byte> b_field_subscribers_append() {
     return out;
 }
 
-/** @brief `SUBSCRIBER{ PATH target }`. */
+/** @brief `SUBSCRIBER{ PATH target }`, or `SUBSCRIBER{}` for an empty @p target. */
 std::vector<std::byte> b_subscriber(const std::vector<std::byte>& target) {
     std::vector<std::byte> out;
     tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, target);
@@ -639,9 +639,8 @@ void test_delivery_draws_nothing_from_the_source() {
         g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
     const vertex_handle_t quiet =
         g.register_vertex(*path_t::parse("/sensor/quiet"), role_t::STORED_VALUE);
-    router.on_frame("client",
-                    b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
-                          b_field_subscribers_append(), b_subscriber(b_path({"display"}))));
+    router.on_frame("client", b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
+                                    b_field_subscribers_append(), b_subscriber({})));
     // Warm both vertices so a first-write setup draw cannot skew the comparison below.
     (void)g.write(feed, as_rope(b_value_u32(0x01010101u), 1));
     (void)g.write(quiet, as_rope(b_value_u32(0x01010101u), 1));
@@ -1004,10 +1003,12 @@ void test_subscribe_refusal_at_every_flatten() {
     sweep_refusals(
         "remote subscribe", router, up, flat, /*replies=*/true,
         [&](std::uint32_t seq) {
-            std::vector<std::byte> tail = b_subscriber(b_path({"s", std::to_string(seq)}));
+            std::vector<std::byte> tail = b_subscriber({});
             append(tail, reverse);
-            return b_fwd(fwd_op_t::WRITE, b_path({"sensor"}), b_path({"origin"}),
-                         b_field_subscribers_append(), tail);
+            // A return route of its own: one target has one entry.
+            return b_fwd(fwd_op_t::WRITE, b_path({"sensor"}),
+                         b_path({"origin", std::to_string(seq)}), b_field_subscribers_append(),
+                         tail);
         },
         [&](std::uint32_t) {
             const std::vector<std::vector<std::byte>> replies = up.sent;  // keep the answer

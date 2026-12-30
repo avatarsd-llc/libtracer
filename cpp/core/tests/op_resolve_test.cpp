@@ -1429,6 +1429,8 @@ void test_subscription_observer() {
     tr::graph::vertex_handle_t v =
         g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
     (void)g.register_vertex(*path_t::parse("/ui/panel"), role_t::STORED_VALUE);
+    (void)g.register_vertex(*path_t::parse("/ui/other"), role_t::STORED_VALUE);
+    (void)g.register_vertex(*path_t::parse("/ui/third"), role_t::STORED_VALUE);
 
     // --- the local doors report too (#3447, ADR-0076 Amendment 1) ---------------------
     (void)g.subscribe(*path_t::parse("/sensor/temp"), *path_t::parse("/ui/panel"));
@@ -1456,7 +1458,7 @@ void test_subscription_observer() {
     // --- the external append ------------------------------------------------------------
     {
         const auto fwd = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}),
-                               b_field_subs_append(), b_subscriber({"ui", "panel"}));
+                               b_field_subs_append(), b_subscriber({"ui", "other"}));
         auto reply = resolve_bytes(resolver, fwd, "link-a");
         const auto d = decode_reply(*reply);
         check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
@@ -1464,14 +1466,13 @@ void test_subscription_observer() {
     }
     check(seen.size() == local_events + 1, "an external :subscribers[] append fires exactly once");
     const std::string added = seen.empty() ? std::string{} : render(seen.back());
-    // A wire append binds a REMOTE subscriber (op_resolve_walk's remote_sub branch =>
-    // subscribe_wire), which DROPS target_key — the event still reports the PATH the peer
-    // sent, because that is what the record says.
-    check(added == "ADDED /sensor/temp -> /ui/panel via link-a [2]",
+    // The PATH is a place on this node, whoever wrote it (RFC-0021 Amendment 2 rule 1).
+    check(added == "ADDED /sensor/temp -> /ui/other via link-a [1]",
           std::string("... ADDED, with producer / target / link / slot (got '") + added + "')");
-    check(g.own_subs(v) == 3, "the external append really landed as a third slot");
+    check(g.own_subs(v) == 2, "the external append really landed as a second slot");
 
-    // A SUBSCRIBER carrying no PATH at all: the bare remote subscriber => empty target.
+    // A SUBSCRIBER carrying no PATH at all means its writer: the event names the PATH composed
+    // from the arrival link and the request's `src`.
     {
         std::vector<std::byte> bare;
         tr::wire::emit_tlv(bare, type_t::SUBSCRIBER, opt_t{.pl = true}, {});
@@ -1479,26 +1480,26 @@ void test_subscription_observer() {
                                b_field_subs_append(), bare);
         (void)resolve_bytes(resolver, fwd, "link-b");
     }
-    check(render(seen.back()) == "ADDED /sensor/temp -> (none) via link-b [3]",
-          "a PATH-less SUBSCRIBER reports an EMPTY target (the bare remote-subscriber case)");
+    check(render(seen.back()) == "ADDED /sensor/temp -> /link-b/reply-ep via link-b [2]",
+          "a PATH-less SUBSCRIBER reports the target this node composed for it");
 
     // --- the external CLEAR (RFC-0009 §D.1 eviction sentinel) ---------------------------
     {
         const auto fwd = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}),
-                               b_field_subs_at(2), b_evict_sentinel());
+                               b_field_subs_at(1), b_evict_sentinel());
         auto reply = resolve_bytes(resolver, fwd, "link-a");
         const auto d = decode_reply(*reply);
         check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              "the external :subscribers[2] clear resolved to RESULT");
+              "the external :subscribers[1] clear resolved to RESULT");
     }
-    check(render(seen.back()) == "REMOVED /sensor/temp -> /ui/panel via link-a [2]",
+    check(render(seen.back()) == "REMOVED /sensor/temp -> /ui/other via link-a [1]",
           "the external clear fires REMOVED, naming the DEPARTING edge's target");
 
     // Clearing an already-empty slot changed nothing and must not be reported.
     const std::size_t before_noop = seen.size();
     {
         const auto fwd = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}),
-                               b_field_subs_at(2), b_evict_sentinel());
+                               b_field_subs_at(1), b_evict_sentinel());
         (void)resolve_bytes(resolver, fwd, "link-a");
     }
     check(seen.size() == before_noop, "re-clearing an empty slot fires nothing");
@@ -1507,11 +1508,11 @@ void test_subscription_observer() {
     const std::size_t before_refill = seen.size();
     {
         const auto fwd = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}),
-                               b_field_subs_append(), b_subscriber({"ui", "panel"}));
+                               b_field_subs_append(), b_subscriber({"ui", "other"}));
         (void)resolve_bytes(resolver, fwd, "link-c");
     }
     check(seen.size() == before_refill + 1 &&
-              render(seen.back()) == "ADDED /sensor/temp -> /ui/panel via link-c [2]",
+              render(seen.back()) == "ADDED /sensor/temp -> /ui/other via link-c [1]",
           "an append that FILLS an empty slot is one ADDED, no REMOVED");
 
     // --- the external REPLACE (§D.1) is two events, in causal order ---------------------
@@ -1519,13 +1520,13 @@ void test_subscription_observer() {
     const std::size_t before_replace = seen.size();
     {
         const auto fwd = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}),
-                               b_field_subs_at(2), b_subscriber({"ui", "other"}));
+                               b_field_subs_at(1), b_subscriber({"ui", "third"}));
         (void)resolve_bytes(resolver, fwd, "link-c");
     }
     check(seen.size() == before_replace + 2, "a replace of a LIVE slot fires two events");
     check(seen.size() >= 2 &&
-              render(seen[seen.size() - 2]) == "REMOVED /sensor/temp -> /ui/panel via link-c [2]" &&
-              render(seen.back()) == "ADDED /sensor/temp -> /ui/other via link-c [2]",
+              render(seen[seen.size() - 2]) == "REMOVED /sensor/temp -> /ui/other via link-c [1]" &&
+              render(seen.back()) == "ADDED /sensor/temp -> /ui/third via link-c [1]",
           "... REMOVED (displaced) then ADDED (incoming), same slot");
 
     // A replace of a slot another party made (slot 0 is the owner's) takes the same gate as
@@ -1559,9 +1560,8 @@ void test_subscription_observer() {
 
     // --- link teardown is documented as SILENT ------------------------------------------
     const std::size_t before_evict = seen.size();
-    // `link-b`'s slot is the one an APPEND made — that is the door (subscribe_wire) that stores
-    // the edge's link NAME; a `[N]` replace stores only the gate context, so its edge carries no
-    // link and eviction never matches it (pre-existing, unrelated to this observer).
+    // `link-b`'s slot is the one whose target routes over a link: the others name vertices of
+    // this node, which no departure ends (RFC-0021 Amendment 3 rule 5).
     const std::size_t evicted = g.evict_link_edges("link-b", tr::testing::test_link("link-b"));
     check(evicted > 0 && seen.size() == before_evict,
           "evict_link_edges (link teardown) is SILENT by design — the app's link-down is the "
@@ -1583,8 +1583,8 @@ void test_subscription_observer() {
 }
 
 /**
- * @brief `subscriber/no-target`: on a routed `:subscribers[]` append the return route is the
- *        target, so `target_path` is optional there (RFC-0021 §4.D, erratum 2026-10-08, #2016).
+ * @brief `subscriber/no-target`: a routed `:subscribers[]` append that names no target means its
+ *        writer (RFC-0021 Amendment 2 rule 2, #2016).
  *
  * The vector's targetless `SUBSCRIBER{}` rides a `FWD{WRITE}` in over a link. It is admitted,
  * and the producer's next write reaches the remote sink on that link with the subscribe's `src`
@@ -1631,6 +1631,10 @@ void test_routed_append_needs_no_target() {
     check(seen_link == tr::testing::test_link("link-a"),
           "... over the link the subscribe arrived on");
     check(seen_route == return_route, "... along the subscribe's src: the return route");
+    const auto listed = tr::testing::read_subscribers(g, v);
+    check(listed && listed->size() == 1 &&
+              std::ranges::equal((*listed)[0].bytes(), b_subscriber({"link-a", "reply-ep"})),
+          "... and the listing shows the PATH composed from the link and the src");
 
     // The ablation: the local field door delivers to a local target, and the record names none.
     tr::graph::field_path_t append;
