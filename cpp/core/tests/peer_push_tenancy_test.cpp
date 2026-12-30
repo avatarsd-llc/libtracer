@@ -1,6 +1,7 @@
 /**
  * @file
- * @brief #2923: a subscription push to a peer-named session reaches that session and no other.
+ * @brief #2923: a subscription push to a peer-named session reaches that session and no other;
+ *        #3512: the accepting node subscribes toward a vertex of an inbound peer over its session.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -25,8 +26,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -54,6 +57,7 @@ using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
 using tr::graph::role_t;
+using tr::graph::status_t;
 using tr::graph::vertex_handle_t;
 using tr::net::fwd_router_t;
 using tr::wire::opt_t;
@@ -109,7 +113,8 @@ std::vector<std::byte> b_value_u32(std::uint32_t v) {
     return out;
 }
 
-/** @brief `FWD{WRITE /sink:subscribers[], SUBSCRIBER{PATH /cli}}`: subscribe to `/sink`. */
+/** @brief `FWD{WRITE /sink:subscribers[], SUBSCRIBER{PATH /display}}`: subscribe to `/sink`,
+ *         delivered over the arrival session (the target names no mount here). */
 std::vector<std::byte> b_subscribe() {
     std::vector<std::byte> field_body;
     tr::wire::emit_name(field_body, "subscribers");
@@ -118,13 +123,33 @@ std::vector<std::byte> b_subscribe() {
     std::vector<std::byte> field;
     tr::wire::emit_tlv(field, type_t::FIELD, opt_t{.pl = true}, field_body);
     std::vector<std::byte> sub;
-    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"cli"}));
+    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"display"}));
     return b_fwd(fwd_op_t::WRITE, b_path({"sink"}), b_path({"cli"}), field, sub);
 }
 
 /** @brief `FWD{READ, dst=/other, src=/cli}`. */
 std::vector<std::byte> b_read_other() {
     return b_fwd(fwd_op_t::READ, b_path({"other"}), b_path({"cli"}));
+}
+
+/** @brief `FWD{WRITE /sink:subscribers[<slot>], SUBSCRIBER{PATH <target>}}`: the append for no
+ *         @p slot, else the `[N]` replace of that slot. */
+std::vector<std::byte> b_subscribe_to(std::initializer_list<std::string_view> target,
+                                      std::optional<std::uint32_t> slot) {
+    std::vector<std::byte> field_body;
+    tr::wire::emit_name(field_body, "subscribers");
+    if (slot) {
+        std::byte index[4];
+        tr::detail::store_le<std::uint32_t>(index, *slot);
+        tr::wire::emit_tlv(field_body, type_t::VALUE, opt_t{}, index);
+    }
+    const std::byte element[1] = {std::byte{1}};  // index_mode = ELEMENT
+    tr::wire::emit_tlv(field_body, type_t::VALUE, opt_t{}, element);
+    std::vector<std::byte> field;
+    tr::wire::emit_tlv(field, type_t::FIELD, opt_t{.pl = true}, field_body);
+    std::vector<std::byte> sub;
+    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path(target));
+    return b_fwd(fwd_op_t::WRITE, b_path({"sink"}), b_path({"cli"}), field, sub);
 }
 
 /** @brief Poll until @p pred holds or @p limit passes. */
@@ -145,6 +170,19 @@ bool answered(Client& c, frame_sink_t& rx) {
         [&] {
             c.send(b_read_other());
             return rx.wait_holds(b_value_u32(2), 50ms);
+        },
+        3s);
+}
+
+/** @brief Write @p mark to `/other`, then READ it over @p c until the answer carries it: every
+ *         frame @p c sent before has been handled, since one session's frames run in order. */
+template <class Client>
+bool synced(Client& c, frame_sink_t& rx, graph_t& g, vertex_handle_t other, std::uint32_t mark) {
+    (void)g.write(other, make_value(b_value_u32(mark)));
+    return eventually(
+        [&] {
+            c.send(b_read_other());
+            return rx.wait_holds(b_value_u32(mark), 50ms);
         },
         3s);
 }
@@ -260,16 +298,114 @@ void push_to_a_reused_slot(const char* kind) {
     }
 }
 
+/**
+ * @brief #3512: one connection used both ways. The accepting node's producer subscribes toward
+ *        `/cli/<peer>/<vertex>`, a vertex of the peer that dialed it, and the push goes over that
+ *        peer's own inbound session. The edge leaves with the session, a later session never
+ *        receives it, and the listener's own name with a residual is still refused (RFC-0020).
+ *        A bus-peer first hop binds only for the producer's owner: a peer's subscribe or `[N]`
+ *        replace naming a sibling session's vertex is refused.
+ *
+ * Before #3512 the subscribe answered INVALID_PATH: the mount split refused every bus-peer first
+ * hop, on the ground that the edge would broadcast, which stopped being true when an edge began
+ * to store its peer's pair (#1941).
+ */
+template <class Server, class Client, class Config>
+void subscribe_toward_an_inbound_peer(const char* kind) {
+    std::printf("%s listener (peer-named): a subscription toward an inbound peer's vertex:\n",
+                kind);
+    if constexpr (!tr::net::kBusLinks) {
+        std::printf("  SKIP: this build binds no bus links\n");
+        return;
+    } else {
+        graph_t g;
+        const vertex_handle_t sink =
+            g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
+        const vertex_handle_t other =
+            g.register_vertex(*path_t::parse("/other"), role_t::STORED_VALUE);
+        (void)g.write(other, make_value(b_value_u32(2)));
+        fwd_router_t router(g);
+        Server server(0, Config{.max_peers = 4, .peer_named = true});
+        check(router.attach_link("cli", server), "  the listener is a routed child");
+        frame_sink_t rx_a;
+        auto a = std::make_unique<Client>("127.0.0.1", server.local_port());
+        a->set_receiver(rx_a);
+        (void)a->start_receiving();
+        check(answered(*a, rx_a), "  session A is open and answered");
+        const std::string a_name = session_in_slot(server, 0);
+        check(!a_name.empty(), "  A holds slot 0");
+
+        const auto bound = g.subscribe(*path_t::parse("/sink"),
+                                       *path_t::parse("/cli/" + a_name + "/clock/offset"));
+        check(bound.has_value(),
+              "  the producer subscribes toward A's /clock/offset over A's session");
+        check(eventually(
+                  [&] {
+                      (void)g.write(sink, make_value(b_value_u32(7)));
+                      return rx_a.wait_holds(b_value_u32(7), 50ms);
+                  },
+                  3s),
+              "  a producer write reaches A over its own inbound session");
+
+        const auto bare = g.subscribe(*path_t::parse("/sink"), *path_t::parse("/cli/clock/offset"));
+        check(!bare && bare.error() == status_t::INVALID_PATH,
+              "  the listener's own name with a residual names no peer: INVALID_PATH (RFC-0020)");
+
+        // A bus-peer first hop binds only for the producer's owner: a peer's subscribe naming a
+        // sibling session's vertex is refused, by the append and by a `[N]` replace alike.
+        frame_sink_t rx_b;
+        auto b = std::make_unique<Client>("127.0.0.1", server.local_port());
+        b->set_receiver(rx_b);
+        (void)b->start_receiving();
+        check(answered(*b, rx_b), "  session B is open and answered");
+        const std::string b_name = session_in_slot(server, 1);
+        check(!b_name.empty(), "  B holds slot 1");
+        a->send(b_subscribe_to({"cli", b_name, "clock", "offset"}, std::nullopt));
+        check(synced(*a, rx_a, g, other, 101) && g.own_subs(sink) == 1,
+              "  A's subscribe toward B's vertex is refused: no edge is added");
+        a->send(b_subscribe());  // an edge of A's own, delivered over A's session
+        check(synced(*a, rx_a, g, other, 102) && g.own_subs(sink) == 2,
+              "  A's subscribe of its own lands as slot 1");
+        a->send(b_subscribe_to({"cli", b_name, "clock", "offset"}, 1u));
+        check(synced(*a, rx_a, g, other, 103) && g.own_subs(sink) == 2,
+              "  A's [1] replace toward B's vertex is refused: slot 1 keeps A's own edge");
+        (void)g.write(sink, make_value(b_value_u32(11)));
+        check(rx_a.wait_holds(b_value_u32(11), 1s), "  a write still reaches A");
+        std::this_thread::sleep_for(300ms);
+        check(!rx_b.holds(b_value_u32(11)), "  and never reaches B");
+
+        a.reset();  // A's session ends; its departure evicts both edges that deliver to it
+        check(eventually([&] { return g.own_subs(sink) == 0; }, 3s),
+              "  A's departure evicts the edges toward A");
+        frame_sink_t rx_c;
+        auto c = std::make_unique<Client>("127.0.0.1", server.local_port());
+        c->set_receiver(rx_c);
+        (void)c->start_receiving();
+        // `/other` now holds the last sync mark, not the 2 `answered` waits for.
+        check(synced(*c, rx_c, g, other, 104), "  session C is open and answered");
+        (void)g.write(sink, make_value(b_value_u32(8)));
+        std::this_thread::sleep_for(300ms);
+        check(!rx_c.holds(b_value_u32(8)), "  and a later session never receives A's push");
+        c.reset();
+        b.reset();
+        (void)router.remove_child("cli");
+    }
+}
+
 }  // namespace
 
 int main() {
 #if defined(LIBTRACER_TEST_HAS_TCP)
     push_to_a_reused_slot<tr::net::tcp_server_transport_t, tr::net::tcp_transport_t,
                           tr::net::tcp_server_config_t>("tcp");
+    subscribe_toward_an_inbound_peer<tr::net::tcp_server_transport_t, tr::net::tcp_transport_t,
+                                     tr::net::tcp_server_config_t>("tcp");
 #endif
 #if defined(LIBTRACER_TEST_HAS_WS)
     push_to_a_reused_slot<tr::net::ws_server_transport_t, tr::net::ws_client_transport_t,
                           tr::net::ws_server_config_t>("ws");
+    subscribe_toward_an_inbound_peer<tr::net::ws_server_transport_t, tr::net::ws_client_transport_t,
+                                     tr::net::ws_server_config_t>("ws");
 #endif
     return tr::testing::summary("peer_push_tenancy");
 }

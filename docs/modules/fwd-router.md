@@ -139,14 +139,10 @@ class fwd_router_t {
     // 0 for an unknown mount, a foreign handle, or a peer with nothing left to reclaim.
     std::size_t link_down(std::string_view link_name, peer_handle_t peer);
 
-    // Bind a LOCAL producer's subscription toward a MOUNT-PATH target (#739): resolves
-    // `target` through the SAME strip-K cached descent the forward path uses (ADR-0061),
-    // derives (link, return route), and admits through graph_t::subscribe_wire — so a
-    // caller never hand-splits, and an arbitrarily nested /net/A/net/B/x target works.
-    // Bind-time resolution, link-lifetime durability: teardown drops the binding, and
-    // re-binding is the application's job. A bus-PEER first hop answers INVALID_PATH.
-    graph::result_t<void> subscribe_toward(const graph::path_t& producer,
-                                           const graph::path_t& target);
+    // A LOCAL producer's subscription toward a MOUNT-PATH target is the owner's ordinary
+    // graph_t::subscribe(producer, target) (#3447): every `:subscribers[]` door asks the
+    // router's split_subscriber_target, the SAME strip-K descent the forward path uses
+    // (ADR-0061), so a caller never hand-splits and a nested /net/A/net/B/x target works.
 
     // The reply sink: function pointer + opaque context, never std::function (ADR-0047).
     using reply_fn_t            = void (*)(void* ctx, const view::rope_t& reply);
@@ -193,8 +189,7 @@ Signature source:
 (constructor; its planes are the `router_planes_t` aggregate at
 `cpp/core/include/libtracer/core/fwd_router.hpp:router_planes_t`),
 `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::add_child`
-(`add_child`), `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::subscribe_toward`
-(`subscribe_toward`), `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::reply_fn_t` (the
+(`add_child`), `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::reply_fn_t` (the
 reply sink's function-pointer type);
 `cpp/core/include/libtracer/core/child_registry.hpp:child_registry_t::add` (`add`),
 `cpp/core/include/libtracer/core/child_registry.hpp:resolve_peer(egress_t eg, std::string_view peer)`

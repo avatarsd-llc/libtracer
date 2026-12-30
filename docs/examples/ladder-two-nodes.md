@@ -41,7 +41,7 @@ program; only the type of the link changed.
 The links are declared after everything they call into, so they are destroyed first, and
 their receive threads stop before the routers, graphs and callback go away.
 
-**4. The subscription.** The `subscribe_toward` line is the first program's, unchanged. Each
+**4. The subscription.** The `subscribe` line is the first program's, unchanged. Each
 write of `/sensor/temp` is sent to B as one datagram, and B's router writes it into
 `/mirror/temp`, which runs the callback. `main` waits until the callback has seen the value it
 wrote. The five-second limit is not a timing assumption: on loopback the datagram arrives in

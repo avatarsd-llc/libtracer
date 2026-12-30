@@ -38,7 +38,7 @@ bound by address: it must stay alive until it is unsubscribed.
 **2. A vertex as the target.** `subscribe(src, target)` makes every write of `/sensor/temp` a
 write of `/display/temp`. Delivery is a write, so the target could be a handler vertex
 ([step 2](ladder-handler.md)) or, as in the first program, a vertex on another node. This is
-the same subscription the first program bound with `subscribe_toward`, with a local target.
+the same subscription the first program bound with `graph_t::subscribe`, with a local target.
 
 **3. Unsubscribe.** `unsubscribe(sub)` removes the callback. The handle comes from the
 callback form only; the vertex-to-vertex subscription is removed by clearing the producer's
