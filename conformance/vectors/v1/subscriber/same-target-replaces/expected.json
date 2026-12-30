@@ -1,0 +1,12 @@
+{
+  "name": "same-target-replaces",
+  "category": "subscriber",
+  "hex": "0F406600010001000106000C000673656E736F720474656D701040140002000B007375627363726962657273010001000106000200017804402F0006000E0007636F6E74726F6C05696E7075740B40190002000F0064656C69766572795F706F6C696379010002000100",
+  "total_bytes": 106,
+  "decoded": {
+    "type": "0x0F FWD",
+    "structured": true,
+    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/x, SUBSCRIBER{ target=/control/input, SETTINGS{ NAME \"delivery_policy\" VALUE u16=0x0001 } } } — after subscriber/target-local, it replaces that entry: the same slot, a new generation",
+    "note": "RFC-0021 Amendment 3 rule 7, which replaces Amendment 2 rule 5; behaviour bound by the C++ suite (HARNESS.md)"
+  }
+}

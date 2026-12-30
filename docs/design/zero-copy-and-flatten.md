@@ -249,7 +249,7 @@ view path themselves, so the rope tier's stack frame is never beneath it ([#2342
 point-to-point receiver at `cpp/core/src/fwd_router.cpp:cc->self->on_frame_impl(cc->name, frame.only().bytes()`
 and the bus one at `cpp/core/src/fwd_router.cpp:on_frame_impl(name, frame.only().bytes()`). Only
 the test-only `on_frame_rope` door sends every rope it is handed through the rope tier
-(`cpp/core/src/fwd_router.cpp:on_frame_rope_impl(inbound_name, std::move(frame), nullptr, false)`). Second, the tier earns its place only
+(`cpp/core/src/fwd_router.cpp:on_frame_rope_impl(inbound_name, std::move(frame), nullptr)`). Second, the tier earns its place only
 on large, lightly
 fragmented frames: at 64 KB across 2 links it is ~12% ahead of flatten-then-arena, and behind it
 everywhere smaller (`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::on_frame_impl`,

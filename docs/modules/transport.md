@@ -137,7 +137,7 @@ carries — the registered child NAME — so its only seam is the whole link
 (`posix_endpoint.cpp:slot_server_t::teardown_slot`). Firing it on a mid-life close would evict the surviving peers'
 edges along with the departed one's.
 
-The library invents no path text. The one name it mints itself is the creatorless-session fallback `p<slot>~<gen>` (the slot and its tenancy generation, so a reused slot gets a fresh name), which identifies a **session**, not a device; a device-stable identity is a named link.
+The library invents no path text. The one name it mints itself is the creatorless-session fallback `p<slot>~<gen>` (the slot and its tenancy generation, so a reused slot gets a fresh name), which identifies a **session**, not a device. A device-stable identity is a named link, or for a device that dials in the lasting name the application gives its session (`fwd_router_t::name_peer`, [RFC-0031](../spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md) Amendment 1).
 
 ## Closing the bus module out at build time
 
@@ -386,7 +386,7 @@ flowchart LR
   is dropped and counted, never truncated. A store whose concurrency contract is
   single-threaded belongs to a link only one thread sends on.
 - **The link-state notifier is a routing seam, not a log hook.** Its down re-enters the
-  routing plane to evict the departed link's subscriber edges, so it must be fired
+  routing plane to evict the departed link's temporary subscriber edges, so it must be fired
   with no internal transport locks held; a connectionless kind simply never fires it.
   Every kind with a connection fires one up per down-to-up transition (a reconnect, an
   accept, a connect, a flat server's first open session) and never two downs without an
@@ -475,6 +475,11 @@ they are the reason a new binding is small.
 ```
 
 ```{doxygenclass} tr::net::bus_link_t
+:project: libtracer
+:members:
+```
+
+```{doxygenclass} tr::net::session_bus_link_t
 :project: libtracer
 :members:
 ```

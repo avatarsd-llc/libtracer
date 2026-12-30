@@ -88,11 +88,11 @@ handshake slot and is carried into the session when it is promoted; the link the
 judge it. A rekey asks nothing, and the subject carries over.
 
 **Revoke.** `link_list_t::revoke(key)`, called by the policy after it makes `verify` refuse the
-key, ends at once every session bound to the key on every link of the list, and any handshake
-that has already proven it (a verified key still waiting for its confirmation included). The link
-goes down, its generation advances and the peer's subscriptions are evicted; a DIAL link is also
-held refused. Nothing is sent to the peer. The receive path decrypts under the same lock, so no
-frame of the key is decrypted after `revoke` returns; a frame decrypted before may still be
+key, ends at once every session bound to the key on every link of the list, and any handshake that
+has already proven it (a verified key still waiting for its confirmation included). The link goes
+down, its generation advances and the peer's temporary subscriptions are evicted; a DIAL link is
+also held refused. Nothing is sent to the peer. The receive path decrypts under the same lock, so
+no frame of the key is decrypted after `revoke` returns; a frame decrypted before may still be
 delivered, since no lock is held across delivery.
 
 **One request and its reply.** DIAL initiates and LISTEN answers. A send on a link with no

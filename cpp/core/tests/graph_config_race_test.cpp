@@ -252,13 +252,6 @@ std::vector<std::byte> b_path(std::initializer_list<std::string_view> segs) {
     return out;
 }
 
-/** @brief `SUBSCRIBER{ PATH @p marker }` — one wire subscription record. */
-std::vector<std::byte> b_subscriber(std::string_view marker) {
-    std::vector<std::byte> out;
-    tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({marker}));
-    return out;
-}
-
 /** @brief `SPEC{ NAME "type" @p type, NAME "name" @p name }` — one in-band creation. */
 view_t b_spec(std::string_view type, std::string_view name) {
     std::vector<std::byte> body;
@@ -274,7 +267,7 @@ view_t b_spec(std::string_view type, std::string_view name) {
 /** @brief Bind one wire subscriber at @p v arriving over @p link. */
 bool wire_sub(graph_t& g, vertex_handle_t v, std::string_view link, std::string_view marker) {
     return g
-        .subscribe_wire(v, make_value(b_subscriber(marker)), make_value(b_path({link})),
+        .subscribe_wire(v, make_value({0x04, 0x40, 0x00, 0x00}), make_value(b_path({link, marker})),
                         std::string(link), {}, {}, {}, tr::testing::test_link(std::string(link)))
         .has_value();
 }

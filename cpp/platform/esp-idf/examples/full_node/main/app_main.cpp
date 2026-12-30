@@ -322,17 +322,17 @@ bytes_t b_field_subscribers_append() {
 }
 
 /**
- * @brief SUBSCRIBER{ PATH target, SETTINGS{ NAME "delivery_policy" VALUE u16 }? } — the
- *        remote-subscriber record a subscribe appends.
+ * @brief SUBSCRIBER{ SETTINGS{ NAME "delivery_policy" VALUE u16 }? } — the record a subscribe
+ *        appends. It names no target, so its target is the writer.
  *
  * The optional SETTINGS child carries `delivery_policy` (u16, RFC-0022 §3.A): bits 0–1
- * reliability, 2–4 priority, 5 `durability_request`, 6–15 reserved. Zero emits no child at
+ * reliability, 2–4 priority, 5 `durability_request`, 10 permanent. Zero emits no child at
  * all — absent ⇒ all-zero ⇒ the default behaviour, byte-identically to what a sender that
  * predates the key produces.
  */
-bytes_t b_subscriber(std::span<const std::byte> target, std::uint16_t delivery_policy = 0) {
+bytes_t b_subscriber(std::uint16_t delivery_policy = 0) {
     bytes_t body(tr::mem::heap_source());
-    bool ok = append(body, target);
+    bool ok = true;
     if (delivery_policy != 0) {
         bytes_t members(tr::mem::heap_source());
         ok &= tr::wire::emit_name(members, "delivery_policy");
@@ -643,11 +643,10 @@ int run_host_probe(device_node_t& dev) {
     //    Every delivery is a full-route `FWD{WRITE}`; the router's long-lived link state
     //    (receive contexts and the like) is drawn from the bounded `link_src` region of
     //    the one slab, which the census printed at the end reports.
-    router.on_frame(
-        "self",
-        b_fwd(tr::graph::fwd_op_t::WRITE, b_path({"net", "udp-client", "dev", "sensor", "temp"}),
-              b_path({"probe"}), b_field_subscribers_append(),
-              b_subscriber(b_path({"probe"}), tr::graph::delivery_policy_t::kDurabilityRequest)));
+    router.on_frame("self", b_fwd(tr::graph::fwd_op_t::WRITE,
+                                  b_path({"net", "udp-client", "dev", "sensor", "temp"}),
+                                  b_path({"probe"}), b_field_subscribers_append(),
+                                  b_subscriber(tr::graph::delivery_policy_t::kDurabilityRequest)));
 
     // The latch delivery races our next call, so poll-read until it lands.
     bool latched = false;

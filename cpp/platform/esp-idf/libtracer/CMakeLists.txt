@@ -462,6 +462,12 @@ if(CONFIG_LIBTRACER_SESSION_ADMISSION)
 else()
     set(LIBTRACER_SESSION_ADMISSION false)
 endif()
+# How many lasting names a listener keeps (#3513): 0, closed out, on the early pass.
+if(DEFINED CONFIG_LIBTRACER_LASTING_NAMES)
+    set(LIBTRACER_LASTING_NAMES ${CONFIG_LIBTRACER_LASTING_NAMES})
+else()
+    set(LIBTRACER_LASTING_NAMES 0)
+endif()
 # What a WebSocket server session that has not been admitted yet may assemble as one message.
 # Absent — the early pass, or a build without the WS server — binds the core default.
 if(DEFINED CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE)
@@ -541,6 +547,7 @@ struct esp_config_t : default_config_t {
     static constexpr bool kCreationHooks = ${LIBTRACER_CREATION_HOOKS};
     static constexpr bool kInstrumentCounters = ${LIBTRACER_INSTRUMENT_COUNTERS};
     static constexpr bool kSessionAdmission = ${LIBTRACER_SESSION_ADMISSION};
+    static constexpr std::size_t kLastingNames = ${LIBTRACER_LASTING_NAMES};
     static constexpr std::uint8_t kReadBudget = ${LIBTRACER_READ_BUDGET};
     static constexpr bool kListedWaitSources = ${LIBTRACER_LISTED_WAIT_SOURCES};
     static constexpr std::size_t kWsPendingMaxMessage = ${LIBTRACER_WS_PENDING_MAX_MESSAGE};
