@@ -2801,7 +2801,8 @@ class vertex_t {
         // No entry is minted generation 0, so an address carrying 0 names nothing.
         if (generation && p->entries()[at].generation != *generation) return std::nullopt;
         const view::view_t& v = p->views()[at];
-        if (link != nullptr) *link = link_of(p->entries()[at]);
+        if constexpr (kLastingNames != 0)
+            if (link != nullptr) *link = link_of(p->entries()[at]);
         if (v.owner) return v;  // clone (refcount bump)
         return std::nullopt;
     }
@@ -2893,14 +2894,16 @@ class vertex_t {
         const edge_block_t* b = edges_locked();
         if (b == nullptr) return true;
         const std::span<pub_edge_t> all = b->published();
-        if (!out.reserve(all.size()) || (links != nullptr && !links->reserve(all.size())))
+        if (!out.reserve(all.size()) ||
+            (kLastingNames != 0 && links != nullptr && !links->reserve(all.size())))
             return false;
         const view::view_t* const views = b->published_views();
         for (std::size_t i = 0; i < all.size(); ++i) {
             const view::view_t& v = views[i];
             if (all[i].cleared || !v.owner) continue;
             (void)out.push_back(v);  // reserved
-            if (links != nullptr) (void)links->push_back(link_of(all[i]));
+            if constexpr (kLastingNames != 0)
+                if (links != nullptr) (void)links->push_back(link_of(all[i]));
         }
         return true;
     }
@@ -4070,7 +4073,7 @@ class vertex_t {
         match->found = true;
         match->generation = at->generation;
         match->same = (s.target_key || at->remote->link.belongs_to(s.remote->link) ||
-                       (at->remote->permanent && s.remote->permanent)) &&
+                       ((kLastingNames != 0) & at->remote->permanent & s.remote->permanent) != 0) &&
                       same(b->published_views()[at - live.begin()], s.source_view);
         return at->slot;
     }

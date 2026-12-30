@@ -1545,6 +1545,7 @@ std::size_t graph_t::evict_route_edges(std::string_view link_name, link_pair_t l
 
 bool graph_t::delivers_through(std::string_view link_name,
                                function_ref_t<bool(link_pair_t)> through) {
+    if constexpr (kLastingNames == 0) return false;  // only a lasting name asks
     const mem::block_array_t<vertex_t*> candidates = link_index_.candidates(link_name, false);
     // A refused copy says nothing about the edges, so it says yes.
     if (candidates.empty()) return link_index_.candidate_count(link_name) != 0;
@@ -1562,6 +1563,7 @@ bool graph_t::delivers_through(std::string_view link_name,
 bool graph_t::find_twins(std::string_view link_name, function_ref_t<bool(link_pair_t)> stays,
                          function_ref_t<bool(link_pair_t)> goes,
                          mem::block_array_t<subscription_t>& out) {
+    if constexpr (kLastingNames == 0) return true;  // only a lasting name asks
     const mem::block_array_t<vertex_t*> candidates = link_index_.candidates(link_name, false);
     if (candidates.empty()) return link_index_.candidate_count(link_name) == 0;
     bool ok = true;
