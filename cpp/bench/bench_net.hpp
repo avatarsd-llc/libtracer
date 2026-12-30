@@ -159,10 +159,10 @@ struct SubState {
     /**
      * @brief Feed one received payload (raw application bytes).
      *
-     * Prints a RESULT on EOF, or when a payload of the next size arrives before any of the
-     * current size's EOF markers did. A blast can overflow the receive buffer and drop all
-     * eight markers; the size's samples were still taken at that size, so its row is printed
-     * (with a NOTE on stderr) instead of being folded into the next size's row (#3424).
+     * Closes the size (@ref finish) on EOF, or when a payload of the next size arrives before
+     * any of the current size's EOF markers did. A blast can overflow the receive buffer and
+     * drop all eight markers; the size's samples were still taken at that size, so its row is
+     * printed instead of being folded into the next size's row (#3424).
      */
     void on_payload(std::span<const std::byte> p) {
         if (p.size() < 9) return;
@@ -170,27 +170,8 @@ struct SubState {
         const std::uint64_t wire_now = wire_stamp();
         const std::uint64_t ts = read_ts(p);
         const auto phase = static_cast<Phase>(std::to_integer<std::uint8_t>(p[8]));
-        const bool eof_lost = phase != kEof && cur_size != 0 && p.size() != cur_size;
-        if (eof_lost)
-            std::fprintf(stderr, "NOTE %s %s size=%zu ended without an EOF marker\n",
-                         system.c_str(), mode.c_str(), cur_size);
-        if (phase == kEof || eof_lost) {
-            if (cur_size && thru_count) {
-                const double secs = (thru_last - thru_first) / 1e9;
-                const double mps = secs > 0 ? thru_count / secs : 0;
-                // Summarize ONCE: summarize() sorts in place, and calling it twice would
-                // re-sort an already-sorted vector for no reason and, worse, invite the two
-                // lines to disagree if the collector were ever mutated between them.
-                const Latency::Summary s = lat.summarize();
-                emit(system.c_str(), mode.c_str(), cur_size, 1, 1, mps, mps,
-                     thru_count * static_cast<double>(cur_size) / (secs > 0 ? secs : 1) / 1e6, s);
-                emit_tail(system.c_str(), mode.c_str(), cur_size, 1, 1, s);
-            }
-            cur_size = 0;
-            thru_first = thru_last = thru_count = 0;
-            lat = Latency{};
-            if (phase == kEof) return;
-        }
+        if (phase == kEof || p.size() != cur_size) finish(phase == kEof);
+        if (phase == kEof) return;
         cur_size = p.size();
         if (phase == kLatency) {
             lat.add(wire_ns(ts, wire_now));  // one-way
@@ -199,6 +180,34 @@ struct SubState {
             thru_last = now;
             ++thru_count;
         }
+    }
+
+    /**
+     * @brief Close the current size: print its RESULT and reset. Nothing to do when none is open.
+     *
+     * The subscriber also calls it once its stream has gone quiet: no later size follows the
+     * last one, so when all eight of its EOF markers are lost only this prints its row (#3601).
+     * @param eof an EOF marker closed the size; without one a NOTE on stderr names it.
+     */
+    void finish(bool eof = false) {
+        if (cur_size == 0) return;
+        if (!eof)
+            std::fprintf(stderr, "NOTE %s %s size=%zu ended without an EOF marker\n",
+                         system.c_str(), mode.c_str(), cur_size);
+        if (thru_count) {
+            const double secs = (thru_last - thru_first) / 1e9;
+            const double mps = secs > 0 ? thru_count / secs : 0;
+            // Summarize ONCE: summarize() sorts in place, and calling it twice would
+            // re-sort an already-sorted vector for no reason and, worse, invite the two
+            // lines to disagree if the collector were ever mutated between them.
+            const Latency::Summary s = lat.summarize();
+            emit(system.c_str(), mode.c_str(), cur_size, 1, 1, mps, mps,
+                 thru_count * static_cast<double>(cur_size) / (secs > 0 ? secs : 1) / 1e6, s);
+            emit_tail(system.c_str(), mode.c_str(), cur_size, 1, 1, s);
+        }
+        cur_size = 0;
+        thru_first = thru_last = thru_count = 0;
+        lat = Latency{};
     }
 };
 
