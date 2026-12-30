@@ -705,6 +705,15 @@ at the terminus, which is what makes a per-writer subject reachable at `peer_nam
 :project: libtracer
 ```
 
+```{doxygentypedef} tr::net::transport_result_t
+:project: libtracer
+```
+
+```{doxygenstruct} tr::net::factory_refusal_t
+:project: libtracer
+:members:
+```
+
 ```{doxygenenum} tr::net::conn_role_t
 :project: libtracer
 ```

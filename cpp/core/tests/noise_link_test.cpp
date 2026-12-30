@@ -53,6 +53,7 @@
 #include <vector>
 
 #include "ctor_egress.hpp"
+#include "factory_refusal.hpp"
 #include "fwd_frame_builder.hpp"
 #include "graph_sinks.hpp"
 #include "libtracer/common/conn_spec.hpp"
@@ -1704,6 +1705,33 @@ void ctor_wires_the_base_egress() {
     tr::testing::check_ctor_wires_egress(link, io);
 }
 
+/** @brief #3551: the factory's refusal names the key that caused it. */
+void factory_refusal_names_the_key() {
+    std::printf("the Noise factory names the SPEC key it refuses:\n");
+    using tr::graph::status_t;
+    test_host_t h;
+    const tr::net::udp_config_t carrier{};
+    const auto factory = tr::net::noise_transport_factory<tr::net::udp_transport_t, B>(h, carrier);
+    const auto spec = [] { return tr::net::conn_spec_t("x").text("psk", "link-psk"); };
+    const auto listen = tr::testing::whole_settings(conn_role_t::LISTEN);
+    for (const std::string_view key : noise::kRemovedDeadlineKeys)
+        tr::testing::check_refusal(factory, listen, spec().u32(key, 1), status_t::SCHEMA_NOT_FOUND,
+                                   key);
+    tr::testing::check_refusal(factory, listen, tr::net::conn_spec_t("x"), status_t::TYPE_MISMATCH,
+                               "psk");
+    auto no_port = listen;
+    no_port.port_set = false;
+    tr::testing::check_refusal(factory, no_port, spec(), status_t::TYPE_MISMATCH, "port");
+    auto no_addr = tr::testing::whole_settings(conn_role_t::DIAL);
+    no_addr.addr = {};
+    tr::testing::check_refusal(factory, no_addr, spec(), status_t::TYPE_MISMATCH, "addr");
+    auto any_port = listen;
+    any_port.port = 0;
+    tr::testing::check_refusal(factory, any_port,
+                               tr::net::conn_spec_t("x").text("psk", "no-such-key"),
+                               status_t::TRANSPORT_DOWN, {});
+}
+
 /**
  * @brief A verifier refusal on each side and in each pattern (RFC-0038 §6.6): counted in
  *        `noise_identity_refused`, nothing sent, nothing kept; a refused DIAL link is held
@@ -2760,6 +2788,7 @@ int main() {
     state_from_the_links_own_source();
     inert_link_reports_bind_failed();
     ctor_wires_the_base_egress();
+    factory_refusal_names_the_key();
     verifier_refusals();
     changed_key_never_falls_back();
     revoke_cases();

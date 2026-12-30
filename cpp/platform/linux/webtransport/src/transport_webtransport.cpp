@@ -1150,7 +1150,7 @@ std::atomic<std::uint64_t> g_insecure_refusals{0};
 transport_factory_t webtransport_transport_factory(std::span<const tls_profile_t> profiles,
                                                    mem::mem_backend_t* rx_backend) {
     return [profiles, rx_backend](const conn_settings_t& s, const wire::tlv_node_t* raw_config,
-                                  mem::block_source_t& src) -> graph::result_t<transport_ptr_t> {
+                                  mem::block_source_t& src) -> transport_result_t {
         // BOTH roles carry kind-private keys, so the parse precedes the role split:
         // the DIAL branch used to return before parse_wt_config ever ran, which is
         // why no SPEC could reach the dial-side trust knobs at all (#918).
@@ -1163,12 +1163,16 @@ transport_factory_t webtransport_transport_factory(std::span<const tls_profile_t
         if constexpr (!kAllowInsecureTls) {
             if (priv.insecure) {
                 g_insecure_refusals.fetch_add(1, std::memory_order_relaxed);
-                return std::unexpected(graph::status_t::PERMISSION_DENIED);
+                return refuse_key(graph::status_t::PERMISSION_DENIED, "insecure");
             }
         }
-        const graph::result_t<const tls_profile_t*> selected = select_tls_profile(profiles, cfg);
+        const auto selected = select_tls_profile(profiles, cfg);
         if (!selected) return std::unexpected(selected.error());
         const tls_profile_t* const prof = *selected;
+        // `port = 0` on a LISTEN is the EPHEMERAL request (#1362), not a missing key: the
+        // OS picks and `local_port()` reports it.
+        if (const std::string_view key = missing_endpoint_key(s); !key.empty())
+            return refuse_key(graph::status_t::TYPE_MISMATCH, key);
         // The link object and its egress (endpoint, stream contexts, send records) are drawn
         // from `src`, the receiving vertex's store (#1780); `make_checked` answers a refused
         // object as BACKPRESSURE and a link that did not come up as TRANSPORT_DOWN (#929).
@@ -1181,9 +1185,8 @@ transport_factory_t webtransport_transport_factory(std::span<const tls_profile_t
             // indistinguishable from a rejected certificate or an unreachable peer.
             // Empty still means "unset" and normalises to "/" in the constructor;
             // nothing beyond the leading "/" is judged.
-            const bool bad_path = !priv.path.empty() && !priv.path.starts_with('/');
-            if (s.addr.empty() || s.port == 0 || bad_path)
-                return std::unexpected(graph::status_t::TYPE_MISMATCH);
+            if (!priv.path.empty() && !priv.path.starts_with('/'))
+                return refuse_key(graph::status_t::TYPE_MISMATCH, "path");
             // Secure by default (#918): with no profile, or a profile with no anchor,
             // this verifies the server certificate against the system trust store.
             // `insecure = 1` is the explicit dev opt-out.
@@ -1204,11 +1207,9 @@ transport_factory_t webtransport_transport_factory(std::span<const tls_profile_t
                                       .max_frame = s.max_frame,
                                       .max_handshake = priv.max_handshake});
         }
-        // `port = 0` on a LISTEN is the EPHEMERAL request (#1362), not a missing key: the
-        // OS picks and `local_port()` reports it. Only an ABSENT key is the config error,
-        // and so is a profile that carries no credential to serve.
-        if (!s.port_set || prof == nullptr || prof->cert_file.empty() || prof->key_file.empty())
-            return std::unexpected(graph::status_t::TYPE_MISMATCH);
+        // A LISTEN needs a profile that carries a credential to serve.
+        if (prof == nullptr || prof->cert_file.empty() || prof->key_file.empty())
+            return refuse_key(graph::status_t::TYPE_MISMATCH, "tls");
         return make_checked<webtransport_transport_t>(
             src, s.port, prof->cert_file, prof->key_file,
             webtransport_config_t{.memory = {.rx = rx_backend, .io = &src},

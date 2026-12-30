@@ -197,7 +197,7 @@ settings carry none of it (reference/19, the lean rule):
 
 The deadlines are not SPEC keys: every link the factory builds runs on its host's `timing()`.
 A SPEC that still carries one of the six deadline keys #3412 removed is refused with
-`SCHEMA_NOT_FOUND`, never skipped.
+`SCHEMA_NOT_FOUND`, never skipped, and the factory's refusal names the key.
 They are in the units of the `now` the application passes to the node's
 `transport_vertex_t::sweep`, whatever unit that clock counts in; the library never converts it.
 A node with self-heal links passes milliseconds, because their `backoff` key is in milliseconds and
