@@ -33,22 +33,20 @@
  * Diagnostic (no semantics): B's subscriber-slot count is sampled after the departure, so a
  * failure localizes itself (target ignored vs edge evicted with C's session).
  *
- * Event/deadline driven (mailbox + cv), bounded, RAII stop->join->close teardown.
+ * The three nodes' links share one wait module this test's own thread drives (#3489): every
+ * wait is bounded, and drives them.
  */
 
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -59,7 +57,7 @@
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 #include "transport_vertex_test_access.hpp"
 
@@ -75,6 +73,7 @@ using tr::net::conn_role_t;
 using tr::net::fwd_router_t;
 using tr::net::transport_vertex_t;
 using tr::net::ws_server_transport_t;
+using tr::testing::pump;
 using tr::view::view_t;
 using tr::wire::opt_t;
 using tr::wire::tlv_t;
@@ -181,31 +180,20 @@ std::vector<std::byte> conn_spec_bytes(std::string_view name, std::uint16_t port
 }
 
 /**
- * @brief A bounded byte-blob mailbox (cv + deadline; no fixed sleeps): reply frames at C
- *        and delivered values at A both land in one of these.
+ * @brief A byte-blob mailbox, filled on the driving thread: reply frames at C and delivered
+ *        values at A both land in one of these.
  */
 struct mailbox_t {
-    std::mutex m;
-    std::condition_variable cv;
     std::vector<std::vector<std::byte>> q;
 
-    void push(std::vector<std::byte> v) {
-        {
-            const std::lock_guard lock(m);
-            q.push_back(std::move(v));
-        }
-        cv.notify_all();
-    }
-    std::optional<std::vector<std::byte>> wait(std::chrono::milliseconds budget) {
-        std::unique_lock lock(m);
-        if (!cv.wait_for(lock, budget, [&] { return !q.empty(); })) return std::nullopt;
+    void push(std::vector<std::byte> v) { q.push_back(std::move(v)); }
+    /** @brief The oldest blob, the nodes driven on @p io until one lands or @p budget passes. */
+    std::optional<std::vector<std::byte>> wait(tr::net::wait_module_t& io,
+                                               std::chrono::milliseconds budget) {
+        if (!pump(io, [&] { return !q.empty(); }, budget)) return std::nullopt;
         std::vector<std::byte> v = std::move(q.front());
         q.erase(q.begin());
         return v;
-    }
-    std::size_t count() {
-        const std::lock_guard lock(m);
-        return q.size();
     }
 };
 
@@ -247,24 +235,14 @@ constexpr auto kQuietBudget = 300ms;
  * bound port is read back from `local_port()` below and handed to the dialling side. */
 constexpr std::uint16_t kPortEphemeral = 0;
 
-/** @brief Poll @p pred with a deadline (control-plane sync only, never a data assert). */
-template <class Pred>
-bool poll_until(Pred pred, std::chrono::milliseconds budget) {
-    const auto deadline = std::chrono::steady_clock::now() + budget;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (pred()) return true;
-        std::this_thread::sleep_for(10ms);
-    }
-    return pred();
-}
-
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf(
         "#491 third-party orchestration: C wires B(producer) -> A(consumer), departs;\n"
         "delivery must continue after the departure (ADR-0073 Consequences recipe).\n\n");
+
+    tr::net::wait_module_t io;  // every link of the three nodes waits here
 
     // ===== node A: the CONSUMER =====================================================
     // A full production node: its listener is config-constructed from a local SPEC write to
@@ -273,14 +251,13 @@ int main() {
     graph_t graph_a;
     fwd_router_t router_a(graph_a);
     // A's delivery mailbox, declared BEFORE `net_a` and therefore destroyed AFTER it
-    // (#1489). The subscription below hands `&a_rx` to A's graph, and the thread that
-    // pushes into it is `net_a`'s accept/recv thread — `graph_t::unsubscribe` is not a
-    // barrier against an in-flight delivery (see `subscription_t`'s reclamation
-    // section); the only barrier is the PUBLISHER stopping, i.e. `~transport_vertex_t`
-    // joining its worker. Declared after `net_a`, the mailbox's vector/mutex/condvar
-    // would be freed under a live deliverer — the #1484 stack-lifetime shape.
+    // (#1489). The subscription below hands `&a_rx` to A's graph, and what pushes into it
+    // is `net_a`'s links — `graph_t::unsubscribe` is not a barrier against an in-flight
+    // delivery (see `subscription_t`'s reclamation section); the only barrier is the
+    // PUBLISHER stopping, i.e. `~transport_vertex_t`. A deliverer never outlives its sink.
     mailbox_t a_rx;
-    transport_vertex_t net_a(graph_a, router_a);
+    transport_vertex_t net_a(graph_a, router_a, "/net", &tr::mem::net_backend(), nullptr, nullptr,
+                             &io);
     (void)net_a.register_module(std::string(tr::net::kWsServerSuggestedModule), "ws",
                                 conn_role_t::LISTEN);
     {
@@ -309,7 +286,8 @@ int main() {
     // ===== node B: the PRODUCER =====================================================
     graph_t graph_b;
     fwd_router_t router_b(graph_b);
-    transport_vertex_t net_b(graph_b, router_b);
+    transport_vertex_t net_b(graph_b, router_b, "/net", &tr::mem::net_backend(), nullptr, nullptr,
+                             &io);
     (void)net_b.register_module(std::string(tr::net::kWsClientSuggestedModule), "ws",
                                 conn_role_t::DIAL);
     (void)net_b.register_module(std::string(tr::net::kWsServerSuggestedModule), "ws",
@@ -341,10 +319,11 @@ int main() {
         graph_t graph_c;
         fwd_router_t router_c(graph_c);
         // C's reply sink, declared BEFORE `net_c` and therefore destroyed AFTER
-        // it (#1489). It is fed from C's recv thread, which lives inside `net_c`;
-        // `~transport_vertex_t` joining that worker is the only barrier there is.
+        // it (#1489). It is fed by the links `net_c` owns, so `~transport_vertex_t` is the
+        // only barrier there is.
         mailbox_t c_replies;
-        transport_vertex_t net_c(graph_c, router_c);
+        transport_vertex_t net_c(graph_c, router_c, "/net", &tr::mem::net_backend(), nullptr,
+                                 nullptr, &io);
         (void)net_c.register_module(std::string(tr::net::kWsClientSuggestedModule), "ws",
                                     conn_role_t::DIAL);
         router_c.on_reply(
@@ -366,14 +345,14 @@ int main() {
         // drop that kicks the dial (RFC-0014 Amendment 5). Kick it with an empty send, which
         // never reaches the wire, and wait for UP before the recipe sends anything.
         if (!c_to_b->link_up()) c_to_b->send(std::span<const std::byte>{});
-        check(poll_until([&] { return c_to_b->link_up(); }, kBudget), "C: the link to B is UP");
+        check(pump(io, [&] { return c_to_b->link_up(); }, kBudget), "C: the link to B is UP");
 
         // ----- negative control: BEFORE the subscription, nothing reaches A ---------
         std::printf("\nNegative control (before the subscription write):\n");
         (void)graph_b.write(temp_v, owned(b_value_u32(0x00C0FFEE)));
-        // Fan-out is synchronous on the writer thread; a short bounded quiet window
-        // covers the (nonexistent) socket leg.
-        check(!a_rx.wait(kQuietBudget).has_value(),
+        // Fan-out is synchronous on the writer; a short quiet window drives the
+        // (nonexistent) socket leg.
+        check(!a_rx.wait(io, kQuietBudget).has_value(),
               "a producer write reaches A never (no subscription yet)");
 
         // ----- recipe step 1: C creates B's link toward A (name C CHOSE) ------------
@@ -385,7 +364,7 @@ int main() {
                            b_path({"reply-ep"}), {},
                            conn_spec_bytes("a-link", a_port, "ws", "127.0.0.1")));
         {
-            const auto r = c_replies.wait(kBudget);
+            const auto r = c_replies.wait(io, kBudget);
             check(r.has_value(), "C received a REPLY for the creator write");
             check(r && reply_kind(*r) == static_cast<int>(reply_kind_t::RESULT),
                   "creator write answered kind == RESULT");
@@ -400,7 +379,7 @@ int main() {
         c_to_b->send(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}),
                            b_field_append("subscribers"), b_subscriber(target)));
         {
-            const auto r = c_replies.wait(kBudget);
+            const auto r = c_replies.wait(io, kBudget);
             check(r.has_value(), "C received a REPLY for the subscription write");
             check(r && reply_kind(*r) == static_cast<int>(reply_kind_t::RESULT),
                   "subscription write answered kind == RESULT");
@@ -408,7 +387,8 @@ int main() {
 
         // The subscription is a standing binding on B's link toward A, which kicks its dial
         // without waiting; a delivery into it before UP would be a counted drop (Amendment 5).
-        check(poll_until(
+        check(pump(
+                  io,
                   [&] {
                       tr::net::transport_t* const l =
                           tr::testing::link_of(net_b, "net/ws-client/a-link");
@@ -420,7 +400,7 @@ int main() {
         // ----- diagnostic: where does a PRE-departure delivery go? ------------------
         std::printf("\nDiagnostic — a pre-departure producer write:\n");
         (void)graph_b.write(temp_v, owned(b_value_u32(0x0BEF0BEF)));
-        const bool a_got_pre = a_rx.wait(2000ms).has_value();
+        const bool a_got_pre = a_rx.wait(io, 2000ms).has_value();
         check(a_got_pre, "pre-departure delivery reaches A (the composed target routes)");
 
         // ----- recipe step 3: C departs — REAL teardown -----------------------------
@@ -428,8 +408,9 @@ int main() {
         const auto rm = net_c.remove_connection("net/ws-client/b");
         check(rm.has_value(), "C: remove_connection tears down its link to B");
         // Wait until B has SEEN the departure (its ctrl bus serves no peers) — the
-        // departure hooks (link_down/eviction) run on B's recv thread.
-        const bool b_saw_departure = poll_until(
+        // departure hooks (link_down/eviction) run in B's own receive callback.
+        const bool b_saw_departure = pump(
+            io,
             [&] {
                 std::size_t peers = 0;
                 if (auto* bus = srv_b->bus())
@@ -439,14 +420,14 @@ int main() {
             kBudget);
         check(b_saw_departure, "B observed the orchestrator's session depart");
     }  // C's transport_vertex, then its sinks, then its router/graph destruct here —
-       // the node is GONE, and its recv thread was joined while the sinks still lived.
+       // the node is GONE, and its links went while the sinks still lived.
 
     // ----- the proof: delivery continues WITHOUT the orchestrator -------------------
     std::printf("\nAfter departure — B produces, A must receive:\n");
     // Drain anything the pre-departure diagnostic left queued at A.
-    while (a_rx.count() > 0) (void)a_rx.wait(0ms);
+    a_rx.q.clear();
     (void)graph_b.write(temp_v, owned(b_value_u32(kAfter)));
-    const auto delivered = a_rx.wait(kBudget);
+    const auto delivered = a_rx.wait(io, kBudget);
     check(delivered.has_value(),
           "A received the producer's update AFTER the orchestrator departed");
     if (delivered) {
