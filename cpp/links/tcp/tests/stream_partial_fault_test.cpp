@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <thread>
 #include <vector>
 
 #include "libtracer/core/byteorder.hpp"
@@ -46,11 +47,14 @@ using namespace std::chrono_literals;
 
 std::atomic<int> g_pass{0};  /**< @brief Write attempts to let through before the fault. */
 std::atomic<int> g_fired{1}; /**< @brief Faults injected; nonzero keeps the hook inert. */
+/** @brief The thread the fault ran on, written before @ref g_fired counts it. */
+std::atomic<std::thread::id> g_fired_on{};
 
 /** @brief Let @ref g_pass attempts through, then fail exactly one with EINVAL. */
 int fault_after_pass() noexcept {
     if (g_fired.load() != 0) return 0;
     if (g_pass.fetch_sub(1) > 0) return 0;
+    g_fired_on.store(std::this_thread::get_id());
     g_fired.fetch_add(1);
     return EINVAL;
 }
@@ -179,15 +183,17 @@ void test_a_fault_resuming_a_held_record_fails_the_connection() {
     rig_t r;
     check(r.up && r.peer >= 0, "the tcp link connected and the peer accepted");
     const std::vector<std::byte> big(8u * 1024u * 1024u, std::byte{0x44});
-    // Attempt 1 moves what the loopback window takes of 8 MiB, and attempt 2 finds the socket
-    // full (EAGAIN), so the record is held part-sent; attempt 3 is the resume, and is refused.
-    arm(2);
+    // The send returns once the socket is full, however many attempts that took, with the rest of
+    // the 8 MiB held: the fault is armed only then, so the attempt it refuses is a resume,
+    // whatever the kernel moved in between.
     r.link->send(big);
-    check(g_fired.load() == 0 && r.link->link_up(), "the record is held part-sent, link up");
+    check(r.link->link_up() && !r.latch.now(), "the record is held part-sent, link up");
+    arm(0);
     // The peer reads, the socket turns writable, and the driving thread resumes the record.
     bool eof = false;
     const auto got = r.drain(2s, eof);
-    check(g_fired.load() == 1, "instrument live: the resume was refused");
+    check(g_fired.load() == 1 && g_fired_on.load() != std::this_thread::get_id(),
+          "instrument live: the resume was refused, on the driving thread");
     check(r.latch.wait(4s) && !r.link->link_up(), "the link went down, as for a dead peer");
     std::printf("       the peer read %zu of the record's %zu bytes, then %s\n", got.size(),
                 big.size() + 4, eof ? "EOF" : "silence");
