@@ -220,7 +220,7 @@ void run() {
     const std::string s1_name = peers_of(server).front();
     std::printf("  S1 session name: %s\n", s1_name.c_str());
     s1->link->send(b_fwd(fwd_op_t::WRITE, b_path({"b", "ctl", "state"}), b_path({"sink0"}),
-                         b_field_subscribers_append(), b_subscriber(b_path({"sink0"}))));
+                         b_field_subscribers_append(), b_subscriber({})));
     check(wait_until([&] {
               pump(a_to_b, b_to_a);
               return subscribers() == 1;

@@ -971,6 +971,9 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      */
     [[nodiscard]] bool peer_named() const noexcept { return bus_mode(); }
 
+    /** @brief A FLAT listener's sessions share the link's name (RFC-0021 Amendment 2). */
+    [[nodiscard]] bool unnamed_peers() const noexcept final { return !bus_mode(); }
+
     /** @brief Visit the currently-OPEN peers' names, `p<slot>~<gen>` (#426). A session the
      *         application's liveness check has closed is not listed, even before its
      *         teardown runs (#2970). */

@@ -1268,6 +1268,13 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(subscriber_identity_test PRIVATE libtracer)
     libtracer_test_warnings(subscriber_identity_test)
     add_test(NAME subscriber_identity COMMAND subscriber_identity_test)
+
+    # RFC-0021 Amendments 2 and 3 (#3517, #3460): a SUBSCRIBER's PATH is a place on the producer,
+    # one target has one entry, and the record says whether it outlives its connection.
+    add_executable(subscriber_target_test subscriber_target_test.cpp)
+    target_link_libraries(subscriber_target_test PRIVATE libtracer)
+    libtracer_test_warnings(subscriber_target_test)
+    add_test(NAME subscriber_target COMMAND subscriber_target_test)
 endif()
 
 # RFC-0009 §D extended to peer departure — subscriber-edge eviction on link teardown:

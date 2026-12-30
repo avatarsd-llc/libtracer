@@ -1103,7 +1103,7 @@ bool fwd_router_t::remove_child(std::string_view name) {
         const std::string_view peer_name = resolve_peer_name(*ctx->entry, tenant, scratch);
         if (!peer_name.empty()) (void)bus_peer_down(*ctx, tenant, peer_name);
     }
-    link_gone(name, gone);
+    link_gone(name, gone, true);
     return true;
 }
 
@@ -1185,9 +1185,10 @@ std::size_t fwd_router_t::link_down(std::string_view link_name, peer_handle_t pe
     return bus_peer_down(*ctx, peer, name);
 }
 
-std::size_t fwd_router_t::link_gone(std::string_view link_name, graph::link_pair_t link) {
+std::size_t fwd_router_t::link_gone(std::string_view link_name, graph::link_pair_t link,
+                                    bool removed) {
     const frame_scope_t scope;
-    const std::size_t evicted = graph_.evict_link_edges(link_name, link);
+    const std::size_t evicted = graph_.evict_link_edges(link_name, link, std::nullopt, removed);
     // A deferred AWAIT's reply has nowhere to go once its link is down: release its waiter
     // (ADR-0084). The receiver holds no deadline, so this is how an unanswered one ends.
     const std::lock_guard lock(awaits_.m);
@@ -1687,6 +1688,7 @@ graph::carried_link_t fwd_router_t::link_id_of(void* ctx, const graph::inbound_r
     const auto* const rx = static_cast<const child_rx_ctx_t*>(inbound.origin);
     if (rx == nullptr) return {.link = self->inbound_pair(nullptr, inbound.link, {})};
     const std::uint32_t conn = rx->entry->conn_slot;  // the pair's slot (#1941)
+    const std::span<const std::byte> mount = rx->entry->mount_tlv;
     // The BUS tier. `peer_tokens` is non-null exactly when this ctx was registered as a bus
     // mount, so the facet test IS the tier test — no kind check, no branch on the handle.
     if (bus_token_cache_t* const cache = rx->peer_tokens.load(std::memory_order_acquire)) {
@@ -1694,27 +1696,30 @@ graph::carried_link_t fwd_router_t::link_id_of(void* ctx, const graph::inbound_r
         // delivery makes: one that has left, or whose mount was removed, names no pair.
         if (child_registry_t::resolve_peer(*rx->entry, inbound.peer) == nullptr) return {};
         const graph::link_pair_t at{.conn = conn, .peer = inbound.peer};
-        if (const graph::link_id_t hit = cache->peek(inbound.peer); hit.valid()) return {hit, at};
+        if (const graph::link_id_t hit = cache->peek(inbound.peer); hit.valid())
+            return {hit, at, mount, inbound.link};
         // The census-bus fallback, and it is load-bearing (see the header): a bus that never
         // announces arrivals has no eagerly-filled entry to hit, so the mint happens HERE —
         // once per peer, on the subscribe path, never on the frame path.
         const graph::link_id_t fresh = self->graph_.intern_link(inbound.link);
         if (fresh.valid()) cache->put(inbound.peer, fresh);
-        return {fresh, at};
+        return {fresh, at, mount, inbound.link};
     }
     // The FLAT tier: one link, one name, one word — and a pair with the link's epoch in it,
     // never a session's handle. Read on the link's own receive thread, inside the delivery this
     // subscribe arrived in: the connection that is delivering has not departed yet, so the
     // epoch is its own (`terminus_peer` on the binding).
-    const graph::link_pair_t at{.conn = conn, .peer = rx->entry->bound().link->link_epoch()};
+    const transport_t& link = *rx->entry->bound().link;
+    const graph::link_pair_t at{.conn = conn, .peer = link.link_epoch()};
+    const bool unnamed = link.unnamed_peers();
     if (const std::uint64_t bits = rx->link_token.load(std::memory_order_relaxed); bits != 0)
-        return {graph::link_id_t::from_bits(bits), at};
+        return {graph::link_id_t::from_bits(bits), at, mount, {}, unnamed};
     // An empty name mints nothing (`link_index_t`'s #1056 empty-key rule), so neither tier
     // tests for one. A refused mint answers the invalid id, whose bits are this word's own
     // "no token" (0), so it is stored as is: the next subscribe asks again.
     const graph::link_id_t fresh = self->graph_.intern_link(inbound.link);
     rx->link_token.store(fresh.bits(), std::memory_order_relaxed);
-    return {fresh, at};
+    return {fresh, at, mount, {}, unnamed};
 }
 
 std::string_view fwd_router_t::link_name_of(graph::link_pair_t link,
@@ -2546,8 +2551,7 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
     const frame_scope_t scope;
     const mount_hit_t hit = resolve_mount_by(registry_, key_at, key_retain);
     // NO mount at all is the one outcome that is not an error: the target names something
-    // this node terminates, which each door answers for itself (RFC-0021 §4.B.2 / §7 q3: the
-    // wire door keeps its arrival session, a field write binds a local edge). A mount named
+    // this node terminates (RFC-0021 Amendment 2 rule 3). A mount named
     // EXACTLY is a mount: the descent leaves it in `exact`, with no egress.
     if (hit.link == nullptr && !hit.rejected && hit.exact == nullptr) return {};
     // A bus link's own NAME as the next hop (`rejected`, ADR-0073 §3 / RFC-0020), and a target
@@ -2558,19 +2562,19 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
     // no session for it (the default `bus_link_t::peer_route`, as on CAN) is the same answer
     // too: the pair would name no peer, so every delivery would leave by the link's broadcast
     // and the peer's departure would not match the edge. Only a link that delivers to a peer by
-    // the pair it stores (the TCP and WebSocket servers) takes a peer-hop edge.
-    if (hit.link == nullptr || (!hit.peer.empty() && !hit.session.valid()) ||
-        walk.end_of(hit.strip_k) >= key.size())
+    // the pair it stores (the TCP and WebSocket servers) takes a peer-hop edge. A listener whose
+    // peers have no names is the same answer again: the path names none of them.
+    if (hit.link == nullptr || hit.link->unnamed_peers() ||
+        (!hit.peer.empty() && !hit.session.valid()) || walk.end_of(hit.strip_k) >= key.size())
         return graph::wire_target_split_t{.unroutable = true};
     // The residual packed records are reused verbatim: the key suffix IS the route payload.
     // The edge's pair names who it delivers to (#1941): a bus PEER first hop names that peer's
     // session, so `deliver_remote` reaches it alone and the session's departure evicts the edge
     // (#3512: one connection used both ways, the accepting node subscribing toward the
-    // dialer). `peer_hop` tells the graph's door, which binds it only for the producer's owner. A
-    // flat link names its epoch, read on the SUBSCRIBING thread, outside the mount's own delivery:
-    // the epoch now, whether or not anybody is connected. At most one of the two is valid (a
-    // per-session endpoint has no epoch), as on the forward path. Not asked again once the edge is
-    // in: a departure between this read and the append leaves an edge of the passed epoch or
+    // dialer). A flat link names its epoch, read on the SUBSCRIBING thread, outside the mount's own
+    // delivery: the epoch now, whether or not anybody is connected. At most one of the two is valid
+    // (a per-session endpoint has no epoch), as on the forward path. Not asked again once the edge
+    // is in: a departure between this read and the append leaves an edge of the passed epoch or
     // session, whose deliveries are shed, counted, until the next departure takes it. Withdrawing
     // it would need a seam for the graph to ask the link here (the wire door appends inside
     // `graph_t`), one more word per graph, and the graph's map and stripe locks taken a second
@@ -2579,10 +2583,9 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
         .link = hit.link_name,
         .residual = key.subspan(walk.end_of(hit.strip_k)),
         .token = mount_token(graph_, hit),
-        .pair = {.conn = hit.mount->conn_slot,
-                 .peer =
-                     peer_handle_t::from_bits(hit.session.bits() | hit.link->link_epoch().bits())},
-        .peer_hop = !hit.peer.empty()};
+        .pair = {
+            .conn = hit.mount->conn_slot,
+            .peer = peer_handle_t::from_bits(hit.session.bits() | hit.link->link_epoch().bits())}};
 }
 
 void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const graph::value_t& val) {

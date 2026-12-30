@@ -1058,6 +1058,10 @@ tr::view::view_t evict_sentinel() {
            g.write(*v, field->field(), evict_sentinel()).has_value();
 }
 
+/** @brief The producer's own subscription over a link that heals: it stays when a connection
+ *         closes. */
+constexpr tr::graph::delivery_policy_t kPermanent{tr::graph::delivery_policy_t::kPermanent};
+
 /**
  * @brief #1816 — the routing plane drives the refcount: a subscription routed through a
  *        dormant engine link brings it up, keeps it self-healing, and its teardown is the
@@ -1074,7 +1078,8 @@ void test_routed_subscription_holds_the_link() {
     (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", /*backoff_ms=*/1));
     (void)node.register_vertex(path_t("/sensor"), tr::graph::role_t::STORED_VALUE);
 
-    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/display/val")).has_value(),
+    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/display/val"), kPermanent)
+              .has_value(),
           "the owner's subscribe binds an edge through the dormant mount");
     check(script.await_attempts(1), "establishing the subscription kicked a dial");
     script.script(true);
@@ -1345,7 +1350,7 @@ struct loopback_listener_t {
 }
 
 /**
- * @brief RFC-0014 §Teardown, the soft half: a subscriber edge survives a transient loss. A
+ * @brief RFC-0014 §Teardown, the soft half: a permanent subscription survives a transient loss. A
  *        subscription bound over an UP `tcp` link, the connection lost and redialed under its
  *        standing binding, then the producer written: the record arrives on the new connection,
  *        and nothing is dropped.
@@ -1372,7 +1377,8 @@ void test_subscription_is_delivered_after_a_heal() {
     int conn = far.accept_within(10000);
     check(conn >= 0, "the far end accepts the first connection");
     check(await_state(node, "/net/tcp-client/a", link_state_t::UP), "the link comes UP");
-    check(node.subscribe(path_t("/sensor"), path_t("/net/tcp-client/a/display")).has_value(),
+    check(node.subscribe(path_t("/sensor"), path_t("/net/tcp-client/a/display"), kPermanent)
+              .has_value(),
           "a subscription is bound over the UP link");
 
     // The loss: the far end closes its connection; the listener stays up for the redial.
@@ -1408,9 +1414,9 @@ std::vector<std::byte> b_tlv(tr::wire::type_t type, std::span<const std::byte> b
     return out;
 }
 
-/** @brief `FWD{WRITE, dst=/<target>:subscribers[], src=/cli, SUBSCRIBER{/<sink>}}`: the far
- *         side subscribes @p sink to @p target over the link. */
-std::vector<std::byte> b_subscribe(std::string_view target, std::string_view sink) {
+/** @brief `FWD{WRITE, dst=/<target>:subscribers[], src=/cli, SUBSCRIBER{}}`: the far
+ *         side subscribes itself to @p target over the link. */
+std::vector<std::byte> b_subscribe(std::string_view target) {
     constexpr std::string_view kField = "subscribers";
     std::vector<std::byte> field =
         b_tlv(tr::wire::type_t::NAME,
@@ -1419,8 +1425,7 @@ std::vector<std::byte> b_subscribe(std::string_view target, std::string_view sin
     tr::testing::detail::append(field, b_tlv(tr::wire::type_t::VALUE, std::span(&element, 1)));
     return tr::testing::b_fwd(
         tr::graph::fwd_op_t::WRITE, tr::testing::b_path({target}), tr::testing::b_path({"cli"}),
-        b_tlv(tr::wire::type_t::FIELD, field, true),
-        b_tlv(tr::wire::type_t::SUBSCRIBER, tr::testing::b_path({sink}), true));
+        b_tlv(tr::wire::type_t::FIELD, field, true), b_tlv(tr::wire::type_t::SUBSCRIBER, {}, true));
 }
 
 /** @brief `FWD{AWAIT, dst=/sink, src=/cli}` with a 10 s `await_timeout` hint. */
@@ -1465,7 +1470,7 @@ void test_departed_connection_token_is_refused() {
     first->inject(tr::testing::b_fwd(tr::graph::fwd_op_t::READ, tr::testing::b_path({"sink"}),
                                      tr::testing::b_path({"cli"})));
     first->inject(b_await_sink());
-    first->inject(b_subscribe("sink", "ui"));
+    first->inject(b_subscribe("sink"));
     first->on_send = nullptr;
     check(token != 0, "a reply made while connection 1 delivers carries its token");
     check(router.pending_awaits() == 1, "connection 1's AWAIT is pending");
@@ -1583,13 +1588,14 @@ void test_departure_keeps_the_links_own_edges() {
     const auto sensor = node.find(path_t::parse("/sensor")->key());
     const auto sink = node.find(path_t::parse("/sink")->key());
 
-    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/display/val")).has_value(),
+    check(node.subscribe(path_t("/sensor"), path_t("/net/fake-client/a/display/val"), kPermanent)
+              .has_value(),
           "an edge is bound on the link itself");
     check(script.await_attempts(1), "the binding kicked a dial");
     script.script(true);
     check(await_state(node, "/net/fake-client/a", link_state_t::UP), "connection 1 comes UP");
     const int charge_before = ledger.charge;
-    script.built[0]->inject(b_subscribe("sink", "ui"));
+    script.built[0]->inject(b_subscribe("sink"));
     check(sink && node.has_subscribers(*sink), "the far side subscribes over connection 1");
     const int releases_before = ledger.releases;
 

@@ -562,11 +562,97 @@ template <class N>
 }
 
 /**
- * @brief True for the subscribe form specifically — a ":subscribers[]" APPEND (a new edge),
- *        distinct from a ":subscribers[N]" clear (unsubscribe) or the whole-array read.
+ * @brief True for a write that can store a `:subscribers` entry: an append `[]` or a slot `[N]`.
  */
-[[nodiscard]] bool is_subscribe_append(const field_path_t& fp) noexcept {
-    return fp.steps.size() == 1 && fp.steps[0].name == "subscribers" && fp.steps[0].append;
+[[nodiscard]] bool names_subscriber_slot(const field_path_t& fp) noexcept {
+    return fp.steps.size() == 1 && fp.steps[0].name == "subscribers" && fp.steps[0].indexed &&
+           !fp.steps[0].wildcard;
+}
+
+/**
+ * @brief Build what a `SUBSCRIBER` a link carried stores for the entry's life, as ONE segment of
+ *        @p retained, the injected subscription-retained backend (#2875).
+ *
+ * The record first. One with no `PATH` means the writer (RFC-0021 Amendment 2 rule 2), and gets
+ * the `PATH` this node spells it with: the arrival link's mount run, the peer segment on a
+ * peer-named link, then the request's `src` as it arrived. Then, for that record alone, the
+ * route its deliveries take (`src` itself) and the reverse chain, @p own completing the list
+ * the request carried. Each byte is copied once per place it is kept, trailer-sliced, and every
+ * later delivery clones a refcount (ADR-0041 §2).
+ *
+ * @param back Filled with the windows that follow the record; @ref return_address_t::route stays
+ *             empty for a record that names its own target.
+ * @return The record, or an empty view when the source refused.
+ */
+template <class N>
+[[nodiscard]] view::view_t keep_subscriber(const parsed_fwd_t<N>& req, std::string_view inbound,
+                                           const graph::carried_link_t& carried,
+                                           const std::optional<wire::path_ref_element_t>& own,
+                                           bool composed, mem::mem_backend_t& retained,
+                                           graph::return_address_t& back) {
+    const N& record = *req.payload;
+    const std::size_t record_n = record.wire_size();
+    if (!composed) {
+        const view::segment_ptr_t block = view::segment_alloc(retained, record_n);
+        if (!block || !record.copy_wire_into(block->bytes)) return {};
+        block->bytes[1] = struct_opt(block->bytes[1]);
+        return view::view_t{block, 0, record_n};
+    }
+    // A link registered with no mount run is one segment, its name.
+    const std::string_view seg = carried.mount.empty() ? inbound : carried.peer;
+    const std::size_t head_n = carried.mount.size() + (seg.empty() ? 0 : 1 + seg.size());
+    const std::span<const std::byte> src = req.src.body();
+    const std::size_t path_n = head_n + src.size();
+    const opt_t path_opt{.ll = path_n > 0xFFFFu};
+    const std::size_t rest_n = record_n - wire::header_bytes(record.opt());
+    const std::size_t body_n = wire::header_bytes(path_opt) + path_n + rest_n;
+    const opt_t sub_opt{.pl = true, .ll = body_n > 0xFFFFu};
+    const std::size_t sub_n = wire::header_bytes(sub_opt) + body_n;
+    const opt_t route_opt{.ll = src.size() > 0xFFFFu};
+    const std::size_t route_n = wire::header_bytes(route_opt) + src.size();
+    // The responder's COMPLETION of the reverse-direction list (RFC-0029 §7.1): the list arrives
+    // one element short — the hop into this node is the one no peer can issue for it — so
+    // element 0 becomes @p own. A `PATH` body of path elements, stored VERBATIM behind this
+    // node's own record: every delivery consumes element 0 locally and puts the rest on the wire
+    // as its `dst`, so no delivery re-spells anything.
+    const std::span<const std::byte> chain =
+        req.reverse ? req.reverse->body() : std::span<const std::byte>{};
+    const std::size_t chain_n = wire::kPathPairRecordBytes + chain.size();
+    const std::size_t rev_n = own ? 4 + chain_n : 0;
+    const view::segment_ptr_t block = view::segment_alloc(retained, sub_n + route_n + rev_n);
+    if (!block) return {};
+    const std::span<std::byte> out = block->bytes;
+    // The record's own children land behind the path with their header just before them, which
+    // the path then overwrites.
+    if (!record.copy_wire_into(out.subspan(sub_n - record_n, record_n))) return {};
+    wire::store_header(out, type_t::SUBSCRIBER, sub_opt, body_n);
+    std::size_t at = wire::header_bytes(sub_opt);
+    wire::store_header(out.subspan(at), type_t::PATH, path_opt, path_n);
+    at += wire::header_bytes(path_opt);
+    const auto put = [&out, &at](const void* from, std::size_t n) {
+        if (n != 0) std::memcpy(out.data() + at, from, n);
+        at += n;
+    };
+    put(carried.mount.data(), carried.mount.size());
+    if (!seg.empty()) {
+        out[at++] = static_cast<std::byte>(seg.size());
+        put(seg.data(), seg.size());
+    }
+    put(src.data(), src.size());
+    at = sub_n;
+    wire::store_header(out.subspan(at), type_t::PATH, route_opt, src.size());
+    at += wire::header_bytes(route_opt);
+    put(src.data(), src.size());
+    back.route = view::view_t{block, sub_n, route_n};
+    if (own) {
+        wire::store_header(out.subspan(at), type_t::PATH, opt_t{}, chain_n);
+        at += 4;
+        wire::path_pair_store(out.subspan(at).first<wire::kPathPairRecordBytes>(), *own);
+        at += wire::kPathPairRecordBytes;
+        put(chain.data(), chain.size());
+        back.reverse = view::view_t{block, sub_n + route_n, rev_n};
+    }
+    return view::view_t{block, 0, sub_n};
 }
 
 /**
@@ -865,28 +951,12 @@ template <class N, class ReplyError>
         if (!req.payload.has_value()) return reply_error(status_t::TYPE_MISMATCH);
         const N& payload_node = *req.payload;
 
-        // A remote subscribe — a `:subscribers[]` APPEND that arrived over a
-        // transport (inbound_link set) carrying a SUBSCRIBER — binds a REMOTE
-        // subscriber instead of a local fan-out edge (#136); its stored views
-        // (source SUBSCRIBER + return route) are subscription-scoped and keep
-        // the ADR-0041 one-copy behavior unconditionally (ADR-0042 §3 applies
-        // to the value store only). The first two tests are cheap and touch nothing, so they
-        // combine with `&` rather than branch.
-        const bool remote_sub = !inbound_link.empty() & is_subscribe_append(field) &&
-                                payload_node.type() == type_t::SUBSCRIBER;
-
-        // The remote-subscribe binding: what it stores for the life of the subscription (the
-        // source SUBSCRIBER, the accumulated return route and the completed reverse chain) is
-        // ONE segment of @p retained, the injected subscription-retained backend (#2875), and
-        // the edge keeps three windows into it. Each TLV is copied once, trailer-sliced (ADR-0041
-        // §2; ADR-0042 §3 pinning applies to the value store only). A refused block refuses the
-        // subscribe with BACKPRESSURE: there is no second source to fall back to.
-        // The writer's session, asked once for a subscribe or a field write, the two writes
-        // that can store one (a value write asks nothing). The carried link token (#1417) is
-        // asked for HERE and only here — lazily, at the one branch that can use it.
-        // `subject_for` is resolved once per resolve because every op needs a subject; a
-        // token is needed by these writes alone, and a control-plane saving charged to every
-        // terminus frame is the mistake #1290's prototype was killed for.
+        // The writer's session, asked once for a field write, the one write that can store it (a
+        // value write asks nothing). The carried link token (#1417) is asked for HERE and only
+        // here — lazily, at the one branch that can use it. `subject_for` is resolved once per
+        // resolve because every op needs a subject; a token is needed by these writes alone, and
+        // a control-plane saving charged to every terminus frame is the mistake #1290's
+        // prototype was killed for.
         const graph::carried_link_t carried = link_token.ask(!field.empty());
         result_t<void> w{};
         // The result of a write that installs a `:subscribers` entry, an append or an `[N]`
@@ -895,104 +965,70 @@ template <class N, class ReplyError>
         // generation 0, so a 0 here (every other write, a clear, an owner's edge) answers the
         // empty result.
         graph::subscriber_entry_t id{};
-        if (remote_sub) {
-            // A SUBSCRIBE is a standing request for future frames, so "no reply
-            // requested" and "subscribe" are contradictory asks on one frame: the edge
-            // this would bind has the empty route as its `target`, and every delivery
-            // down it would be a `FWD{WRITE, dst=<empty>}` — the unroutable frame this
-            // very amendment exists to stop, emitted forever instead of once. It is
-            // MALFORMED for the same reason an empty-src READ is (RFC-0004 Amendment 2),
-            // and takes the same terminus drop.
-            if (req.no_reply) return std::unexpected(status_t::INVALID_PATH);
-            // The responder's COMPLETION of the reverse-direction list (RFC-0029 §7.1): the
-            // list arrives one element short — the hop into this node is the one no peer can
-            // issue for it — so element 0 becomes this node's own reference to the identity
-            // the subscribe arrived on, supplied by the injected transport-plane seam. A `PATH`
-            // body of path elements, stored VERBATIM behind this node's own record: every
-            // delivery consumes element 0 locally and puts the rest on the wire as its `dst`,
-            // so no delivery re-spells anything. No supplier answer, an empty body, or one a
-            // 16-bit length cannot carry with one more record degrades to the canonical-only
-            // subscription (no reverse window), never to an error. A REFUSED body is not
-            // empty: `parse_fwd` reads it up front, so a refusal is answered BACKPRESSURE by
-            // the guards before anything is installed, and the body here is intact.
-            const std::span<const std::byte> rbody =
-                req.reverse ? req.reverse->body() : std::span<const std::byte>{};
-            // One range test: an empty body wraps to the top of `size_t` and fails it too.
+        // A `SUBSCRIBER` a link carried, whoever's target it names, goes through the field door
+        // every other field write does (RFC-0021 Amendment 2 rule 1). What this end adds is what
+        // only it holds: the bytes the entry keeps, in the retained backend, and the return
+        // address a record with no `PATH` takes its target from.
+        const bool subscribe = !inbound_link.empty() & names_subscriber_slot(field) &&
+                               payload_node.type() == type_t::SUBSCRIBER;
+        // A value write stores what it is handed, by the vertex's copy-or-share hint and the
+        // build's block source (RFC-0022 Amendment 3): copied, ONE inline block holding a
+        // trailer-sliced copy (RFC-0028 §4 — an arriving CRC/TS trailer is NOT stored;
+        // stored TLVs are trailer-less at rest, ADR-0035); shared, an ADR-0042 §3 subrope
+        // of the frame (refcount, zero copy; multi-link on the rope tier). An empty rope is
+        // an allocation failure.
+        //
+        // Any other field write stores no value: the field surface copies what it keeps, so it is
+        // lent the payload's own wire bytes for the call (#3297), with nothing drawn and
+        // nothing copied here. A payload whose opt byte carries trailer bits cannot be
+        // lent, since what a door stores must be trailer-less and the frame's opt byte is
+        // not ours to patch; it takes the copy below, which clears them.
+        typename N::lender_t lent;  // empty on the rope tier
+        stored_tlv_t value;
+        graph::return_address_t back;
+        if (subscribe) {
+            // A SUBSCRIBE is a standing request for future frames, so "no reply requested" and
+            // "subscribe" are contradictory asks on one frame. It is MALFORMED for the same
+            // reason an empty-src READ is (RFC-0004 Amendment 2), and takes the same terminus
+            // drop.
+            if (req.no_reply & field.steps[0].append)
+                return std::unexpected(status_t::INVALID_PATH);
+            // With no return address there is nothing to take a target from, and the door
+            // refuses a record that names none.
+            bool composed = !req.no_reply;
+            auto children = payload_node.children();
+            while (const auto child = children.next()) composed &= child->type() != type_t::PATH;
+            // Element 0 of the reverse chain, asked of the injected transport-plane seam. No
+            // answer, an empty list, or one a 16-bit length cannot carry with one more record
+            // degrades to the canonical-only subscription (no reverse window), never to an
+            // error. A REFUSED body is not empty: `parse_fwd` reads it up front, so a refusal is
+            // answered BACKPRESSURE by the guards before anything is installed. One range test:
+            // an empty body wraps to the top of `size_t` and fails it too.
+            const std::size_t chain = req.reverse ? req.reverse->body().size() : 0;
             const std::optional<wire::path_ref_element_t> own =
-                rbody.size() - 1u < 0xFFFFu - wire::kPathPairRecordBytes
+                composed && chain - 1u < 0xFFFFu - wire::kPathPairRecordBytes
                     ? reverse_ref_fn(reverse_ref_ctx, inbound_link)
                     : std::nullopt;
-            constexpr std::size_t kHead = 4;  // type, opt, u16 LE length
-            const std::size_t body_len = wire::kPathPairRecordBytes + rbody.size();
-            const std::size_t sub_n = payload_node.wire_size();
-            const std::size_t route_n = req.src.wire_size();
-            const std::size_t rev_n = own ? kHead + body_len : 0;
-            // The ONE route copy of the subscription's life (ADR-0041 §2) sits in this segment:
-            // every later delivery clones a refcount on it, never the bytes.
-            const view::segment_ptr_t block =
-                view::segment_alloc(retained, sub_n + route_n + rev_n);
-            if (!block) return error_reply(route, status_t::BACKPRESSURE, egress);
-            const std::span<std::byte> out = block->bytes;
-            if (!payload_node.copy_wire_into(out.first(sub_n)) ||
-                !req.src.copy_wire_into(out.subspan(sub_n, route_n)))
-                return error_reply(route, status_t::BACKPRESSURE, egress);
-            out[1] = struct_opt(out[1]);
-            out[sub_n + 1] = struct_opt(out[sub_n + 1]);
-            view::view_t reverse_route{};
-            if (own) {
-                const std::span<std::byte> rev = out.subspan(sub_n + route_n);
-                wire::store_header(rev, type_t::PATH, wire::opt_t{}, body_len);
-                wire::path_pair_store(rev.subspan<kHead, wire::kPathPairRecordBytes>(), *own);
-                std::memcpy(rev.data() + kHead + wire::kPathPairRecordBytes, rbody.data(),
-                            rbody.size());
-                reverse_route = view::view_t{block, sub_n + route_n, rev_n};
-            }
-            // ADR-0049: the wire append enters the graph's single admission door
-            // (subscribe_wire → admit_subscriber) — the SUBSCRIBER TLV is parsed
-            // ONCE there (delivery policy included), so no parallel parse here.
-            // The link is WHERE this edge delivers; the subject is WHO subscribed
-            // (ADR-0082). They are the same string for every caller that supplied no
-            // peer handle, and differ exactly when the terminus derived a per-writer
-            // subject — which is what makes a FLAT listener's peers distinguishable
-            // without making any of them individually routable. The subject is passed
-            // as it is: `subscribe_wire` already falls back to the link for an empty
-            // one, so blanking a subject equal to the link here only made it rebuild
-            // the same string. A subscribe with no pair is refused there.
-            w = graph.subscribe_wire(
-                v, view::view_t{block, 0, sub_n}, view::view_t{block, sub_n, route_n}, inbound_link,
-                std::move(reverse_route), subject, carried.token, carried.link, &id);
+            back.link = carried.link;
+            back.token = carried.token;
+            back.unnamed_peer = carried.unnamed_peers;
+            value.rope = view::rope_t{
+                keep_subscriber(req, inbound_link, carried, own, composed, retained, back)};
+        } else if (!field.empty() && trailer_less(payload_node)) {
+            value.rope = payload_node.lend_wire(lent);
         } else {
-            // A field write stores no value: the field surface copies what it keeps, so it is
-            // lent the payload's own wire bytes for the call (#3297), with nothing drawn and
-            // nothing copied here. A payload whose opt byte carries trailer bits cannot be
-            // lent, since what a door stores must be trailer-less and the frame's opt byte is
-            // not ours to patch; it takes the copy below, which clears them.
-            //
-            // A value write stores what it is handed, by the vertex's copy-or-share hint and the
-            // build's block source (RFC-0022 Amendment 3): copied, ONE inline block holding a
-            // trailer-sliced copy (RFC-0028 §4 — an arriving CRC/TS trailer is NOT stored;
-            // stored TLVs are trailer-less at rest, ADR-0035); shared, an ADR-0042 §3 subrope
-            // of the frame (refcount, zero copy; multi-link on the rope tier). An empty rope is
-            // an allocation failure.
-            typename N::lender_t lent;  // empty on the rope tier
-            stored_tlv_t value =
-                !field.empty() && trailer_less(payload_node)
-                    ? stored_tlv_t{payload_node.lend_wire(lent), value_ref_t{}}
-                    : share_or_copy_tlv(payload_node, frame_view, graph.share_hint(v),
-                                        graph.value_source(), flat);
-            if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);
-
-            // The arrival link's catalog identity (#1650) rides the token seam the walk already
-            // carries into this frame — no parameter of its own, no lookup, no branch. The
-            // arrival link is the writer's session (#2135): a `:subscribers[N]` replace stores
-            // its PAIR (#1941) so the edge leaves with that session, whatever subject it bound,
-            // and one that names its link with no pair is refused there. (A field write interns
-            // its link's token as a subscribe would; the link's departure releases it.)
-            // The rope is MOVED in: `write` takes it by value, and copying a chain split
-            // across many links would grow it again with no way to refuse.
-            w = graph.write(v, field, std::move(value.rope), subject, link_token.link_kind,
-                            inbound_link, carried.link, &id);
+            value = share_or_copy_tlv(payload_node, frame_view, graph.share_hint(v),
+                                      graph.value_source(), flat);
         }
+        if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);
+
+        // The arrival link's catalog identity (#1650) rides the token seam the walk already
+        // carries into this frame — no parameter of its own, no lookup, no branch. (A field
+        // write interns its link's token as a subscribe would; the link's departure releases it.)
+        // The rope is MOVED in: `write` takes it by value, and copying a chain split
+        // across many links would grow it again with no way to refuse.
+        w = graph.write(v, field, std::move(value.rope), subject, link_token.link_kind,
+                        inbound_link, subscribe ? &back : nullptr, &id);
         std::array<std::byte, 4 + wire::kPairBytes> identity;  // written whole just below
         wire::store_header(identity, type_t::VALUE, wire::opt_t{}, wire::kPairBytes);
         wire::pair_store_le(std::span<std::byte>(identity).subspan(4),
@@ -1000,7 +1036,7 @@ template <class N, class ReplyError>
         const std::span<const std::byte> result_tail =
             std::span<const std::byte>(identity).first(identity.size() * (id.generation != 0));
         // The session is asked again now that the write has landed: a departure that ran while
-        // a subscribe or a `:subscribers[N]` replace was admitted may have found nothing to
+        // a `:subscribers` write was admitted may have found nothing to
         // evict yet, and an edge left behind it would be held for a session that no longer
         // exists. The answer is no pair exactly when that session has left, and the edges it
         // still holds then go the way its departure takes them, this vertex's included. A

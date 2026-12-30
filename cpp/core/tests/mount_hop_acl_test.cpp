@@ -347,7 +347,7 @@ void upgrade_layout() {
     const auto subscribe = [&] {
         const std::size_t before = n.p0->count();
         n.p0->link->send(tr::testing::b_fwd(fwd_op_t::WRITE, sub_dst, reply_ep,
-                                            b_field_subscribers_append(), b_subscriber(reply_ep)));
+                                            b_field_subscribers_append(), b_subscriber({})));
         return wait_until([&] { return n.p0->count() > before; });
     };
     std::uint8_t sample = 0x10;

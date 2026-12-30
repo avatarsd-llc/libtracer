@@ -19,7 +19,10 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <span>
+#include <string_view>
 #include <type_traits>
 
 #include "libtracer/core/pair.hpp"
@@ -115,13 +118,23 @@ struct link_pair_t {
     /** @brief Exact equality, generation included; an invalid pair equals another one,
      *         which is why eviction asks @ref belongs_to. */
     [[nodiscard]] friend constexpr bool operator==(link_pair_t, link_pair_t) noexcept = default;
+    /** @brief True iff this names the link itself, one of its epochs or none, and no bus peer. */
+    [[nodiscard]] constexpr bool whole_link() const noexcept {
+        return !peer.valid() || peer.index == net::link_epoch_t::kIndex;
+    }
+    /** @brief True iff this and @p o name one address: the same slot, and the same bus peer or
+     *         the link itself, whichever epoch each was made in. */
+    [[nodiscard]] constexpr bool same_address(link_pair_t o) const noexcept {
+        return conn == o.conn && (peer == o.peer || (whole_link() && o.whole_link()));
+    }
     /** @brief True iff this, an edge's link, belongs to @p link: the same slot, and the same
-     *         peer (see above). One way only: an edge of any epoch belongs to the link itself,
-     *         an @p link that names no peer; a bus peer's edge only to its peer. */
+     *         peer (see above). An edge of any epoch belongs to the link itself, an @p link that
+     *         names no peer, and an edge made on the link itself, in no epoch, belongs to
+     *         whichever connection departs; a bus peer's edge only to its peer. */
     [[nodiscard]] constexpr bool belongs_to(link_pair_t link) const noexcept {
         return valid() && conn == link.conn &&
-               (peer == link.peer ||
-                (!link.peer.valid() && peer.index == net::link_epoch_t::kIndex));
+               (peer == link.peer || (!link.peer.valid() && whole_link()) ||
+                (!peer.valid() && link.whole_link()));
     }
 };
 
@@ -140,6 +153,13 @@ static_assert(std::is_trivially_copyable_v<link_pair_t>);
 struct carried_link_t {
     link_id_t token{};  /**< @brief The index token; default ⇒ the index interns the name. */
     link_pair_t link{}; /**< @brief The pair the edge delivers over; default ⇒ none. */
+    /** @brief The link's mount path, as packed segment records: the head of the path this node
+     *         spells the arrival with (RFC-0021 Amendment 2 rule 2). Borrowed for the call. */
+    std::span<const std::byte> mount{};
+    /** @brief The segment below @ref mount, for a peer of a peer-named link; else empty. */
+    std::string_view peer{};
+    /** @brief The link is a listener whose peers have no names. */
+    bool unnamed_peers = false;
 };
 
 }  // namespace tr::graph

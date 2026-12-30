@@ -1336,6 +1336,17 @@ class transport_t {
     [[nodiscard]] virtual peer_handle_t inbound_peer() const noexcept { return {}; }
 
     /**
+     * @brief True iff this link carries several sessions under one name, so a path through it
+     *        names none of them: a stream or WebSocket listener built with `peer_named = false`.
+     *
+     * A subscription target spelled through such a link is refused, and a permanent one toward
+     * a peer of it is too (RFC-0021 Amendment 2 "A link whose peers have no names", Amendment 3
+     * rule 6). Asked when a subscription is made, never per frame. The DEFAULT is a link with
+     * one peer.
+     */
+    [[nodiscard]] virtual bool unnamed_peers() const noexcept { return false; }
+
+    /**
      * @brief Where a reply to the frame this link is delivering RIGHT NOW goes back to: an
      *        opaque 64-bit token for @ref send_to (#2911).
      *

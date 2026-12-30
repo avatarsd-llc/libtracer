@@ -66,14 +66,11 @@ std::vector<std::byte> value_tlv(std::string_view text) {
 /** @brief An owned view over @p bytes, ready to hand to `graph_t::write`. */
 tr::view::view_t owned(std::span<const std::byte> bytes) { return *tr::view::over_bytes(bytes); }
 
-/** @brief `SUBSCRIBER{ PATH }` naming the sink at its own node: the append's payload. */
-std::vector<std::byte> subscriber_tlv(std::initializer_list<std::string_view> sink) {
-    std::vector<std::byte> segs;
-    for (const std::string_view s : sink) (void)tr::wire::emit_path_segment(segs, s);
-    std::vector<std::byte> path;
-    tr::wire::emit_tlv(path, type_t::PATH, opt_t{}, segs);
+/** @brief `SUBSCRIBER{}`: the append's payload. It names no target, so its target is the sink
+ *         that sends it. */
+std::vector<std::byte> subscriber_tlv() {
     std::vector<std::byte> out;
-    tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, path);
+    tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, {});
     return out;
 }
 
@@ -175,7 +172,7 @@ int main() {
     check(ok,
           router_a
               .originate(sub, fwd_op_t::WRITE, path_t("/net/mem/b/sensor/temp:subscribers[]"),
-                         subscriber_tlv({"display", "temp"}), &sink_path)
+                         subscriber_tlv(), &sink_path)
               .has_value(),
           "the append was routed toward B");
     check(ok, acks.wait_for(1), "B acknowledged the subscription");

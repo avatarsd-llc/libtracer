@@ -191,13 +191,8 @@ bytes_t b_field_subscribers_append() {
     return out;
 }
 
-/** @brief A SUBSCRIBER TLV whose target route is `/back`. */
-bytes_t b_subscriber() {
-    const bytes_t body = b_path({"back"});
-    bytes_t out;
-    tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, body);
-    return out;
-}
+/** @brief `SUBSCRIBER{}`: its target is the writer. */
+bytes_t b_subscriber() { return {std::byte{0x04}, std::byte{0x40}, {}, {}}; }
 
 /** @brief Register `/sensor/temp` on @p g holding a one-byte value. */
 void seed(graph_t& g) {

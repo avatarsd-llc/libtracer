@@ -549,7 +549,7 @@ the seam: clearing a sink does not stop a dispatch already in flight.
 | `set_identity(kind, key)` / `clear_identity()` | installs the node-scoped record `read <vertex>:identity` serves, byte-identical from every vertex | absent — `:identity` answers `SCHEMA_NOT_FOUND` |
 | `graph_hooks_t::remote_delivery` | where the producer fan-out hands each **remote** subscriber's delivery (the router installs it) | **null — remote subscriber slots are stored but never deliver** |
 | `graph_hooks_t::subject_lookup` | maps a caller context to a subject token, written into the gate's buffer, and supplies the application's `now` for ACE expiry ([RFC-0037](../spec/rfcs/0037-ace-expiry-takes-the-applications-now.md)), enabling ACL evaluation | **none — enforcement is entirely off; every operation is allowed** |
-| `subscribe_wire(v, source, route, link, reverse, caller)` | the inbound `:subscribers[]` append: one parse, the SUBSCRIBE gate, the slot append, the durability latch the subscriber requested. `link` is WHERE the edge delivers; `caller` is WHO subscribed (empty ⇒ the same as `link`, every pre-#375-Part-2 caller) | — (called by the FWD resolver, not a default) |
+| `subscribe_wire(v, source, route, link, reverse, caller)` | a `:subscribers[]` append with its return address given apart: a record with no `PATH` binds to `route` over `link`, and a `PATH` is a place on this node (RFC-0021 Amendment 2). One parse, the READ gate, the append, the durability latch the subscriber requested. `caller` is WHO subscribed (empty ⇒ the same as `link`) | — (for an embedder with its own terminus; the FWD resolver writes the field) |
 
 The two defaults in bold are load-bearing and are the two failure modes a node wired by
 hand hits first. A graph with no remote-delivery sink accepts remote subscribes and
@@ -938,13 +938,15 @@ the memo's 23 bits.
 Compiled in only with `config_t::kSessionAdmission` (off by default); without it,
 `graph_hooks_t::session_admission` is an empty type, and installing a hook does not compile.
 
-The hook is offered every remote subscription as `ADMIT` before the edge exists, and its `false`
-refuses with `BACKPRESSURE`. Every admitted edge is given back exactly once, in one of two ways:
+The hook is offered every subscription a peer writes as `ADMIT` before the edge exists, and its
+`false` refuses with `BACKPRESSURE`. `session` names the connection in the edge's target path; it
+is empty for an edge into a vertex of this node, which no departure ends. Every admitted edge is given back exactly once, in one of two ways:
 
 - `RELEASE`, once per edge, when the edge ends by any route other than its session's departure:
   it failed to land, it was cleared, a `[N]` replace displaced it, a route refusal reclaimed it,
   or its producer retired.
-- `END`, when the session departs (`evict_link_edges`).
+- `END`, when the session departs (`evict_link_edges`). A departure that leaves permanent edges in
+  place sends `RELEASE` for each edge it takes instead, and those stay charged.
 
 `END` fires **at least once** per departure and is safe to repeat: a bus peer's arrival also
 clears its name, and a child link's down notifier and its removal both depart it. No `END` fires
