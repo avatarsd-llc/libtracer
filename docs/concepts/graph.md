@@ -91,9 +91,9 @@ and subscribe; their figures are on the generated performance page.
 
 | Target | Per vertex | Per edge |
 | --- | --- | --- |
-| NARROW | 40 B on 32-bit (`kMaxVertexBytes32`) | inline, `kInlineFanout` slots per vertex |
-| MID | 40 B, the same 32-bit ratchet | same |
-| WIDE | 64 B on 64-bit (`kMaxVertexBytes64`) | same; 48 B each past the inline width |
+| NARROW | 36 B on 32-bit (`kMaxVertexBytes32`) | inline, `kInlineFanout` slots per vertex |
+| MID | 36 B, the same 32-bit ratchet | same |
+| WIDE | 56 B on 64-bit (`kMaxVertexBytes64`) | same; 48 B each past the inline width |
 
 The vertex sizes are ratchets asserted in `vertex.hpp` on every build, pinned to the measured
 size. A STREAM ring, a handler, app fields or an `:acl` add the vertex's cold extension block.

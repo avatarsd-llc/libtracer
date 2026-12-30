@@ -54,7 +54,7 @@ write path was refused as a hot-path tax on the leg ADR-0019/#1431 made branch-f
 stateful "the caller holds a guard" assert was refused because the graph cannot name the guard.
 
 What the graph does owe is that the overlap is **well-defined rather than UB**: every member a
-lock-free reader touches here is atomic — the LKV slot, `edges_`, `ext_` and its value seam, the
+lock-free reader touches here is atomic — the LKV slot, `cold_` and its value seam, the
 subscriber counters, `flags_`, `retire_gen_`, `delivery_mode_` (#895) and, since #1477, `role_`
 (`cpp/core/include/libtracer/core/vertex.hpp:vertex_t::role_`). `write_impl` snapshots the role
 **once** per frame
@@ -112,7 +112,7 @@ a call site switched to a relaxed read is caught by nothing in CI; the host guar
 
 The two-buffer split is the point. `fan_out` chooses the source the overflow buffer draws from
 by the lock-free `own_subs()` count, and makes one call either way,
-`v->snapshot_edges(inline_buf, overflow, drops)` (`graph.cpp:graph_t::fan_out`):
+`v->snapshot_block(edges, inline_buf, overflow, drops)` (`graph.cpp:graph_t::fan_out`):
 
 | shape | overflow buffer draws from |
 | --- | --- |

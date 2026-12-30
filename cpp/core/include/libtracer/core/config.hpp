@@ -351,7 +351,8 @@ struct default_config_t {
      * won after #380 §1 were invisible to the build and free to be spent again by anyone.
      * Pinned to the measurement, every byte reclaimed is kept by construction.
      *
-     * History, newest first: 64 (#2673 — the 4 B own-subscriber count moved into the edge
+     * History, newest first: 56 (#2675 — the edge block and the extension block hang off one
+     * pointer), 64 (#2673 — the 4 B own-subscriber count moved into the edge
      * block, and the 4 B of tail padding it left went with it), 72 (#2672 — the 24 B inline name
      * key became an 8 B pointer into the graph's name block plus one word packing its length and
      * the slot memo: 12 B saved, 8 B of it after alignment), 80 (#2655 — the write sequence is
@@ -372,14 +373,16 @@ struct default_config_t {
      * make a build pass. LOWERING one is the routine half: a change that shrinks `vertex_t`
      * lowers the number in the same commit, or the gain is handed back to the next author.
      */
-    static constexpr std::size_t kMaxVertexBytes64 = 64;
+    static constexpr std::size_t kMaxVertexBytes64 = 56;
 
     /**
      * @brief The RAM-diet RATCHET on `sizeof(vertex_t)`, 32-bit (MCU) targets.
      *
      * Pointer-halved, and pinned to the measurement on the same terms as
-     * @ref kMaxVertexBytes64 — measured 40 B on rv32 (`-Os -fno-exceptions -fno-rtti`,
+     * @ref kMaxVertexBytes64 — measured 36 B on rv32 (`-Os -fno-exceptions -fno-rtti`,
      * `rv32imac_zicsr_zifencei`/`ilp32`; `rv32imc` agrees).
+     *
+     * Lowered 40 -> 36 by #2675: the edge block and the extension block hang off one pointer.
      *
      * Lowered 44 -> 40 by #2673: the own-subscriber count moved into the edge block, which only
      * a subscribed vertex has (x86-64: 72 -> 64, the 4 B taking the alignment tail with it).
@@ -405,7 +408,7 @@ struct default_config_t {
      * struct bytes on 32-bit but deletes a ~32 B heap block per named vertex — and on this
      * target the heap is what is actually scarce.
      */
-    static constexpr std::size_t kMaxVertexBytes32 = 40;
+    static constexpr std::size_t kMaxVertexBytes32 = 36;
 
     /**
      * @brief The copy-or-share hint a vertex that declares none answers (RFC-0022 Amendment 3,
