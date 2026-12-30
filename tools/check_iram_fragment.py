@@ -13,9 +13,11 @@ parameter would quietly send a function back to flash. Three checks, each run by
                   by one of them or has a ``# not placed: <symbol>: <reason>`` line.
 --archive LIB     Every name has its own section in the built ``libtracer.a``. A missing one
                   fails: renamed, or split by the compiler (the clone is then named).
---map MAP         Every name the link kept lies in the IRAM output section, and the bytes of each
-                  group are printed. A name the linker dropped as unreferenced is listed, not
-                  failed; a group with nothing placed fails.
+--map MAP         Every name the link kept lies in the IRAM output section, and so does every clone
+                  the compiler made of one (``<name>.part.0``, ``.constprop.0``, ``.isra.0``): a
+                  fragment places a clone only when an entry names it. The bytes of each group
+                  and function are printed. A name the linker dropped as unreferenced is listed,
+                  not failed; a group with nothing placed fails.
 --off-map MAP     A build with the option off places nothing of libtracer.a in IRAM.
 
 ``--groups`` limits the built checks to the groups that build enables.
@@ -198,19 +200,26 @@ def check_map(groups, placed):
     """Return ``(errors, report)`` of the linked image's placements."""
     errors, report = [], []
     for group, entries in groups.items():
-        total, count, dropped = 0, 0, []
+        sizes, dropped = {}, []
         for key in entries:
+            errors += [f"{group}: {obj}:{name}: a clone of {key[1]}, linked into {section}, not "
+                       "IRAM; name it in the fragment" for (obj, name), (section, _) in
+                       placed.items() if obj == key[0] and name.startswith(key[1] + ".")
+                       and not is_iram(section) and (obj, name) not in entries]
             if key not in placed:
                 dropped.append(key[1])
                 continue
             section, size = placed[key]
             if is_iram(section):
-                total, count = total + size, count + 1
+                sizes[key] = size
             else:
                 errors.append(f"{group}: {key[0]}:{key[1]}: linked into {section}, not IRAM")
-        report.append(f"{group}: {total} bytes of IRAM, {count} of {len(entries)} functions")
+        report.append(f"{group}: {sum(sizes.values())} bytes of IRAM, {len(sizes)} of "
+                      f"{len(entries)} functions")
+        report += [f"  {size:6} {obj}:{name}" for (obj, name), size in
+                   sorted(sizes.items(), key=lambda item: -item[1])]
         report += [f"  unreferenced in this image, so not linked: {s}" for s in dropped]
-        if not count:
+        if not sizes:
             errors.append(f"{group}: no function of the group is in IRAM")
     return errors, report
 
