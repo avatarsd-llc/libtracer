@@ -83,11 +83,9 @@
 # without that fork's code ever executing here.
 #
 # That is also why this file may use `gh` at all: it is present on GitHub's
-# hosted images. A sibling private repository runs the equivalent workflow on a
-# self-hosted pool that has neither `gh` nor `jq`, where a `gh`-based version
-# reported success five times while doing nothing, so it had to be rewritten in
-# `actions/github-script`. If this job is ever moved to a self-hosted runner,
-# that is the same trap waiting.
+# hosted images. A self-hosted pool may have neither `gh` nor `jq`, and there a
+# `gh`-based version reports success while doing nothing. If this job is ever
+# moved to a self-hosted runner, rewrite it in `actions/github-script` first.
 name: reviewable
 
 on:
