@@ -29,7 +29,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <thread>
 
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/sync.hpp"
@@ -37,6 +36,7 @@
 #include "libtracer/platform/sync.hpp"
 #include "libtracer/platform/wait.hpp"
 #include "test_support.hpp"
+#include "test_thread.hpp"
 
 namespace {
 
@@ -66,7 +66,7 @@ void sync_primitives_lock_and_wake() {
     tr::condvar_t cv;
     bool ready = false;
     std::atomic<bool> woke{false};
-    std::thread waiter([&] {
+    tr::testing::test_thread_t waiter([&] {
         std::unique_lock lock(m);
         cv.wait(lock, [&] { return ready; });
         woke.store(true);
@@ -87,7 +87,7 @@ void sync_execution_helpers() {
     tr::nap_thread(std::chrono::microseconds{1});
     check(true, "tr::yield_thread and tr::nap_thread return to the caller");
 
-    std::thread other([] {});
+    tr::testing::test_thread_t other([] {});
     other.join();
     check(!tr::process_single_threaded(),
           "tr::process_single_threaded answers false once a second thread has started");

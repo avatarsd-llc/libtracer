@@ -114,6 +114,7 @@ runs, with its expected output on the page, and each adds one thing to the one b
 | [One link, and its `max_frame`](esp-idf-one-link.md) | ESP-IDF component, `udp` | a SPEC-created link draws its receive blocks from the net sub-pool |
 | [Reading the sub-pools' `:stats`](esp-idf-stats-subpools.md) | ESP-IDF component | `:stats.mem.values`, `.tables`, `.net`, walked in place with `tlv_node_t` |
 | [A request and its reply over Noise](esp-idf-noise-link.md) | ESP-IDF component, `udp`, Noise | two `noise_link_t` over UDP; the application's key store, random source, counter and clock |
+| [A node over TCP and CAN](stm32-freertos-node.md) | stm32-freertos platform, `tcp`, `can` | one graph on lwIP's sockets and the chip's FDCAN or bxCAN controller; compiled, not run |
 
 The toctree below is the order of record; this table adds the layer and the summary.
 Each example's layer column names the module that owns the types it uses — the
@@ -380,4 +381,5 @@ ESP-IDF: one task, no pool locks <esp-idf-single-threaded>
 ESP-IDF: one link, and its max_frame <esp-idf-one-link>
 ESP-IDF: reading the sub-pools' :stats <esp-idf-stats-subpools>
 ESP-IDF: a request and its reply over Noise <esp-idf-noise-link>
+STM32: a node over TCP and CAN <stm32-freertos-node>
 ```
