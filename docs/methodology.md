@@ -614,6 +614,12 @@ Details that make these trustworthy:
   verification) exits 0. A hosted leg records ns only, and its history carries no count. A candidate that prints
   no count for a gated row fails, like a missing row (#1847); a baseline that predates the
   count, or counted a different span, is named and not gated for that run.
+- **A host with no counter can count in software, and that never gates.**
+  `cpp/bench/soft_count.py` runs the single-threaded gated rows under callgrind, which counts
+  the same on any machine, and `soft-count.yml` does it on a hosted runner for every batch. It
+  reports a higher count and never fails on one. Its counts are compared with each other
+  only: valgrind presents its own CPU and runs one thread at a time, so the multi-threaded
+  rows, cycles, cache effects and contention still need the bench host.
 - **What instructions give up.** The count is of user-mode instructions only. A slowdown that
   adds none (kernel work, cache misses, an atomic or fence in place of a plain store,
   mispredicts, a slower `memcpy` per byte) does not fail the gate; it shows in the reported
