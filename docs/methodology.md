@@ -1280,7 +1280,13 @@ it is what the trend charts and the soft alert read from.
 The history is two stores. **bench-local** (`dev/bench-local/data.js`, one pinned
 self-hosted CPU) is the **trend instrument**, and the trend charts open on it: every point
 is the same silicon, and both arms of each libtracer-vs-Zenoh point come from the same
-pass, so the zenoh ÷ libtracer ratio is computed there and only there. The ratchet store
+pass, so the zenoh ÷ libtracer ratio is computed there and only there. Every run that banks
+a libtracer point there also runs the Zenoh control series, best effort: a Zenoh failure
+banks the libtracer point with a warning, and the comparison's default pick prefers one with
+both engines. A tripwire keeps that from thinning the comparison out silently
+(`cpp/bench/zenoh_pairing.py`, #3424): when the newest three banked runs carry no Zenoh
+point, counted off the store itself, the run goes red and one tracking issue with a fixed
+title is opened or updated, and the next paired run closes it. The ratchet store
 (`dev/bench/data.js`) kept the best of three GitHub-hosted runners per series until #2433;
 their consecutive points swing by up to about 50%, bimodally, so a 2× step in one row is
 lost in them. Since #2433 a push records one repeat on the pinned bench host (the nightly

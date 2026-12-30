@@ -314,6 +314,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write # benchmark-action pushes the history to the gh-pages branch
+      issues: write # the Zenoh pairing tripwire's one tracking issue (#3424)
     env:
       BENCH_CPU: "2" # the one pinned logical CPU — every single-threaded measurement runs here
       # The CPUs bench_libtracer's MULTI-threaded families run on, as their own invocation
@@ -921,6 +922,24 @@ jobs:
       - name: Sustained steps over the recent window (soft)
         continue-on-error: true
         run: python3 cpp/bench/step_detect.py --data "$RUNNER_TEMP/data.js" --recent 5 --markdown
+
+      # ZENOH PAIRING TRIPWIRE (#3424). The Zenoh control series is best effort: a failed
+      # fetch, build or run banks the libtracer point with a warning, and the comparison
+      # page has no Zenoh line at that pass. So that this cannot thin the comparison out
+      # silently, the count is read off the banked history itself (no new state): when the
+      # newest three banked runs, this one included, carry no Zenoh point, the run goes red
+      # and ONE tracking issue with a fixed title is opened or commented on; a run that
+      # banks a paired point closes it. This run's own rows come from the emitter's output,
+      # since the store read back above can race the push and be one entry stale.
+      # Issue writing is gated to the self-hosted bench host, as the ratchet's is.
+      - name: Zenoh pairing tripwire (three unpaired banked runs = red, one tracking issue)
+        if: runner.environment == 'self-hosted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POINT_COMMIT: ${{ needs.density.outputs.commit }}
+        run: >-
+          python3 cpp/bench/zenoh_pairing.py --data "$RUNNER_TEMP/data.js"
+          --banked cpp/bench/benchmark_output.json --sha "${POINT_COMMIT:-$GITHUB_SHA}" --file-issue
 
       - name: Publish host.txt next to the store
         run: |

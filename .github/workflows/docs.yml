@@ -576,6 +576,10 @@ jobs:
       # table and the step markers on the trend charts are both drawn from it.
       - name: Sustained-step detector tests
         run: python3 cpp/bench/test_step_detect.py
+      # The Zenoh pairing tripwire perf-local.yml runs after banking (#3424): two unpaired
+      # banked runs pass, three trip, a paired run in between resets the count.
+      - name: Zenoh pairing tripwire tests
+        run: python3 cpp/bench/test_zenoh_pairing.py
       - name: PR preview mode tests
         run: python3 cpp/bench/test_docs_preview.py
       # Before the performance page: ctest runs once, here, and that page's test rollup
