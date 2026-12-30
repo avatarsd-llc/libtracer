@@ -281,6 +281,9 @@ struct ws_server_transport_t::framing_t {
      * `dropped_rx`.
      */
     void hand_up(tr::view::rope_t message) const {
+        // A shut link delivers nothing (#2813): a message behind the one whose callback was in
+        // flight across shut_down is framed by this same pass, and dropped here, counted (#3199).
+        if (link.shut()) return link.drops_.count_dropped_rx();
         // A pending session's messages reach its auth hook, and nothing else (#2152); once it
         // is closing (answered busy, rejected or expired) they reach nothing, counted (#3199).
         if (s.pending.load(std::memory_order_relaxed))
@@ -775,16 +778,14 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     // Every masked frame this link sends is egress store (#1661, #2267): drawn from
     // `memory.io` per send, not from the process heap, and never kept past its write. The
     // egress opens below, with the upgrade request as its first frame.
-    : stream_endpoint_t(config.memory.io != nullptr ? *config.memory.io : mem::net_source(), false,
-                        config.wait),
+    : stream_endpoint_t(config.memory.io_or_default(), false, config.wait),
       backend_(config.memory.rx),
       recv_stack_(config.recv_stack),
       stack_src_(&config.memory.stack_or_default()) {
-    mem::block_source_t* const egress_src = config.memory.io;
     // Wire the BASE's egress store to the same one, before anything can send: the gather
     // temporary of `transport_t::send(iov)` and this class's masked frames are then one
     // store, not two. First statement on purpose, before anything can send.
-    if (egress_src != nullptr) set_egress_source(*egress_src);
+    set_egress_source(config.memory.io_or_default());
     max_frame_ = length_prefix_framer_t::configured_cap(config.max_frame);  // tighten-only (#1035)
     // One home for the resolution, shared with the accept side (#934): a dialled server is
     // no more trusted with our pre-auth memory than a peer that dialled us.
@@ -993,6 +994,10 @@ struct ws_client_transport_t::framing_t {
      *         source. A message no sink took (a refused materialize, #2504) is a
      *         `dropped_rx`. */
     void hand_up(tr::view::rope_t message) const {
+        // A shut link delivers nothing (#2813): a message behind the one whose callback shut
+        // the link down, or was in flight across it, is framed by this same pass, and dropped,
+        // counted (#3199).
+        if (link.shut()) return link.drops_.count_dropped_rx();
         link.drops_.count_dropped_rx(
             static_cast<std::size_t>(!link.rx_.deliver_rope(std::move(message), *link.backend_)));
     }

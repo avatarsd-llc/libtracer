@@ -111,7 +111,8 @@ namespace tr::net {
 
 class fwd_router_t {
     // graph: terminus op resolution. planes: the router's FIVE independent memory planes
-    // (router_planes_t), each defaulting to the net sub-pool on its own:
+    // (router_planes_t), each left null taking the graph's net plane (graph_t::net_source() /
+    // graph_t::net_backend(), #3486): its injected root, else the net sub-pool:
     //   link_src  the NOTHROW block source the router's long-lived link state draws from
     //              (#603 defect 1 / ADR-0065);
     //   rx         the NOTHROW block source the terminus decode arena draws from (ADR-0065);
@@ -139,14 +140,10 @@ class fwd_router_t {
     // 0 for an unknown mount, a foreign handle, or a peer with nothing left to reclaim.
     std::size_t link_down(std::string_view link_name, peer_handle_t peer);
 
-    // Bind a LOCAL producer's subscription toward a MOUNT-PATH target (#739): resolves
-    // `target` through the SAME strip-K cached descent the forward path uses (ADR-0061),
-    // derives (link, return route), and admits through graph_t::subscribe_wire — so a
-    // caller never hand-splits, and an arbitrarily nested /net/A/net/B/x target works.
-    // Bind-time resolution, link-lifetime durability: teardown drops the binding, and
-    // re-binding is the application's job. A bus-PEER first hop answers INVALID_PATH.
-    graph::result_t<void> subscribe_toward(const graph::path_t& producer,
-                                           const graph::path_t& target);
+    // A LOCAL producer's subscription toward a MOUNT-PATH target is the owner's ordinary
+    // graph_t::subscribe(producer, target) (#3447): every `:subscribers[]` door asks the
+    // router's split_subscriber_target, the SAME strip-K descent the forward path uses
+    // (ADR-0061), so a caller never hand-splits and a nested /net/A/net/B/x target works.
 
     // The reply sink: function pointer + opaque context, never std::function (ADR-0047).
     using reply_fn_t            = void (*)(void* ctx, const view::rope_t& reply);
@@ -189,12 +186,11 @@ class child_registry_t {                 // the one NAME -> link demux table (AD
 ```
 
 Signature source:
-`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::fwd_router_t(graph::graph_t& graph`
+`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::fwd_router_t(graph::graph_t& graph, const router_planes_t& planes = {}`
 (constructor; its planes are the `router_planes_t` aggregate at
 `cpp/core/include/libtracer/core/fwd_router.hpp:router_planes_t`),
 `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::add_child`
-(`add_child`), `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::subscribe_toward`
-(`subscribe_toward`), `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::reply_fn_t` (the
+(`add_child`), `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::reply_fn_t` (the
 reply sink's function-pointer type);
 `cpp/core/include/libtracer/core/child_registry.hpp:child_registry_t::add` (`add`),
 `cpp/core/include/libtracer/core/child_registry.hpp:resolve_peer(egress_t eg, std::string_view peer)`

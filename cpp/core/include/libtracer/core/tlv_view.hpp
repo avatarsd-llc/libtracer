@@ -76,6 +76,21 @@ class tlv_view_t {
      */
     [[nodiscard]] static std::expected<tlv_view_t, err_t> over(view::rope_t frame);
 
+    /**
+     * @brief A copy of this view whose wire rope chains from @p src, or `std::nullopt` when
+     *        @p src refuses the chain (@ref view::rope_t::try_copy).
+     *
+     * Every subrope later carved from the copy (@ref body, each child) draws from the same
+     * source, so a receive path that copies the frame's view onto the receiving link's
+     * source makes that link pay for the whole lazy decode of it.
+     * @param src The source the copy's chain spills into; null keeps this view's own.
+     */
+    [[nodiscard]] std::optional<tlv_view_t> try_copy(mem::block_source_t* src) const {
+        std::optional<view::rope_t> w = wire_.try_copy(src);
+        if (!w) return std::nullopt;
+        return tlv_view_t(std::move(*w), hdr_);
+    }
+
     /** @brief The TLV type code. */
     [[nodiscard]] type_t type() const noexcept { return hdr_.type; }
     /** @brief The decoded `opt` bits. */
@@ -100,9 +115,13 @@ class tlv_view_t {
      *
      * Never validated, never copied — a structured payload delivered to a
      * consumer that does not descend stays exactly these bytes ("up to the
-     * consumer to deal with it", ADR-0053 §1).
+     * consumer to deal with it", ADR-0053 §1). A body spread over more links than a rope
+     * holds inline spills its chain into the wire rope's own source.
+     * @return The body, or `std::nullopt` when that source refused the chain.
      */
-    [[nodiscard]] view::rope_t body() const { return wire_.subrope(hdr_.header, hdr_.length); }
+    [[nodiscard]] std::optional<view::rope_t> body() const {
+        return wire_.subrope(hdr_.header, hdr_.length);
+    }
 
     /**
      * @brief Lazy forward iteration over a structured TLV's children (ADR-0053 §1).
@@ -122,6 +141,9 @@ class tlv_view_t {
          * After an error the iterator is poisoned (further calls return the
          * same error): child boundaries beyond a malformed header are
          * unknowable.
+         * @retval err_t::FLOW_BACKPRESSURE The child's chain (or the body's, when this range
+         *         began) could not be drawn from the frame's source: a local, transient
+         *         refusal, not a malformed frame.
          */
         [[nodiscard]] std::expected<std::optional<tlv_view_t>, err_t> next();
 
@@ -133,8 +155,14 @@ class tlv_view_t {
 
        private:
         friend class tlv_view_t;
-        explicit children_t(view::rope_t body)
-            : body_(std::move(body)), len_(body_.total_length()) {}
+        explicit children_t(std::optional<view::rope_t> body) {
+            if (!body) {
+                poisoned_ = err_t::FLOW_BACKPRESSURE;
+                return;
+            }
+            body_ = std::move(*body);
+            len_ = body_.total_length();
+        }
 
         view::rope_t body_;
         std::size_t pos_ = 0; /**< @brief Byte offset of the next child within `body_`. */
@@ -148,9 +176,10 @@ class tlv_view_t {
         std::optional<err_t> poisoned_{};
     };
 
-    /** @brief Begin lazy child iteration (an empty range for an opaque TLV). */
+    /** @brief Begin lazy child iteration (an empty range for an opaque TLV; a range poisoned
+     *         with `FLOW_BACKPRESSURE` when the body's chain was refused). */
     [[nodiscard]] children_t children() const {
-        return children_t(structured() ? body() : view::rope_t{});
+        return children_t(structured() ? body() : std::optional<view::rope_t>(std::in_place));
     }
 
     /**

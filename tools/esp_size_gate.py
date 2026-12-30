@@ -141,7 +141,11 @@ TRANSPORT_ROWS = (
     # 7,832 -> 7,836 B (+4, #2596): the built-in factory refuses a node with no wait module
     # (TYPE_MISMATCH) before it opens a socket, a test compiled in where kLinkThreads is false,
     # as on every chip: code only, no data.
-    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 7836, None),
+    # 7,836 -> 7,894 B (+58, #2951): a shut link delivers nothing more. The client's and the
+    # server's frame hand-up each check the shut mark first and count a frame framed after the
+    # shut-down as dropped_rx (frame_ingress_t::read +32 B, tcp_server_transport_t::on_readable
+    # +26 B). Code only; static RAM unchanged.
+    ("stream (TCP)", ("transport_tcp", "builtin_transport_tcp"), 7894, None),
     # 8,896 -> 9,080 B (#2147): the poll loops give way to turn functions, the write-interest
     # arm and disarm, and the thread-per-link fallback's block.
     # 9,080 -> 9,262 B: #2751 teardown fix; follow-up #2801 buys back
@@ -234,7 +238,11 @@ TRANSPORT_ROWS = (
     # dead with the policy off), which slot_server_t::send_one and egress_t::send pass on;
     # passing it by const reference or pointer instead spilled it to the stack (+32 B here and
     # +32 B on the WebSocket client's rx stack rows). Static RAM unchanged.
-    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11479,
+    # 11,479 -> 11,743 B (+264, #3396): the livelock fix. A flush that finds the writer role held
+    # leaves write interest to the holder (egress_t::waiter_arms, 166 B out of line), and the
+    # liveness check's condemn_held takes the link's arm. Host perf flat, stack flat; static
+    # RAM unchanged.
+    ("socket endpoint (shared by UDP and TCP)", ("posix_endpoint", "socket_send_lwip"), 11743,
      None),
     ("CAN (transport_can + TWAI link)", ("transport_can", "twai_link", "socketcan_link_stub"),
      None, "compiled, not linked: full_node creates no CAN connection, so --gc-sections drops it"),
@@ -394,7 +402,19 @@ FOOTPRINT_PINS = {
     # 20,931 -> 20,955 B (+24, #3353): the direct write takes the send's frame builder (by-value,
     # dead with the policy off), in the WebSocket links' sends and replies; by const reference
     # or pointer it spilled to the stack instead. Static RAM unchanged.
-    "WebSocket (server + client link)": 20955,
+    # 20,955 -> 20,975 B (+20, #3396): the livelock fix; the server's flush and settle hand
+    # write interest to the writer role's holder. Host perf flat, stack flat; static RAM
+    # unchanged.
+    # 20,975 -> 21,031 B (+56, #2951): a shut link delivers nothing more. The client's frame
+    # advance and the server's hand_up each check the shut mark first and count a message framed
+    # after the shut-down as dropped_rx (+32 B and +24 B). Code only; static RAM unchanged.
+    # 21,031 -> 21,035 B (+4, #3093): the WebSocket client always wires its base egress store
+    # to `memory.io_or_default()`, and its null-`io` branch is deleted, so the masked copy and
+    # the gather temporary share the link I/O source. Static RAM of the row unchanged.
+    # 21,035 -> 21,039 B (+4, #3359): the server's constructor sets the base's egress store to
+    # its memory.io (one store), so a send's gather draws from the link's own io. Measured by
+    # esp-idf run 52628024848. Static RAM unchanged.
+    "WebSocket (server + client link)": 21039,
 }
 
 

@@ -19,6 +19,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -277,7 +278,8 @@ void test_register_unconditional() {
             ++*static_cast<std::size_t*>(ctx);
         };
         const bool if_newer =
-            std::bit_cast<tr::graph::vertex_t*>(*h)->delivery_mode() == delivery_mode_t::IF_NEWER;
+            std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(*h)[0]->delivery_mode() ==
+            delivery_mode_t::IF_NEWER;
         const auto sub = g.subscribe(*path_t::parse("/u"), +count, &delivered);
         const bool stored = g.write(*h, make_value({0x01})).has_value();
         delivered = 0;  // the write's own bubbled delivery
@@ -516,7 +518,8 @@ struct policy_state_t {
 
     /** @brief Read every member off @p v. */
     static policy_state_t of(vertex_handle_t v) {
-        const tr::graph::vertex_t* const x = std::bit_cast<tr::graph::vertex_t*>(v);
+        const tr::graph::vertex_t* const x =
+            std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(v)[0];
         return {x->ring_source(),     x->ring_reliable(), x->retention(),
                 x->retention_depth(), x->share_hint(),    x->app_field_slots().size(),
                 x->delivery_mode()};

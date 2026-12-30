@@ -131,7 +131,9 @@ void test_prefix_ties_and_order() {
         if (!found(g, kSorted[i]))
             (void)g.try_register_vertex(path_t(child(kSorted[i])), role_t::STORED_VALUE);
         const auto h = g.find(path_t(child(kSorted[i])).key());
-        in_place = h.has_value() && first[i].has_value() && *h == *first[i] && in_place;
+        // The same vertex, a new registration: the handles name different registrations
+        // (#3428), so the vertex is compared, not the handles.
+        in_place = h.has_value() && first[i].has_value() && same_vertex(*h, *first[i]) && in_place;
     }
     check(in_place, "(c) every sibling revives in place, on the vertex it had");
     check_order(g, "(c) revived siblings list in the same record order");

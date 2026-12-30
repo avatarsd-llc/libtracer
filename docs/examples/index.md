@@ -10,6 +10,21 @@ or [`cpp/platform/esp-idf/examples/concepts/`](https://github.com/avatarsd-llc/l
 — that CI **builds and runs as a smoke test** on every change. The code shown is included
 verbatim from that file, so it cannot drift from what actually compiles.
 
+## Start here
+
+New to libtracer? Read these five in order. Each is one complete program that CI builds and
+runs, with its expected output on the page, and each adds one thing to the one before.
+
+| Step | Page | Adds |
+| ---- | ---- | ---- |
+| 0 | [The first program](first.md) | a vertex, a write, a read, a node's own memory, and a second node over a link |
+| 1 | [In-process publish and subscribe](ladder-pubsub.md) | a callback on a vertex, a vertex as the target, unsubscribe |
+| 2 | [A handler vertex](ladder-handler.md) | a write that runs code, a read that is computed |
+| 3 | [A memory source](ladder-memory.md) | a bounded buffer, its refusal by value, its census |
+| 4 | [Two nodes over a link](ladder-two-nodes.md) | the first program's link swapped for UDP |
+
+## Every example
+
 | Example | Layer | What it shows |
 | ------- | ----- | ------------- |
 | [In-process pub/sub](in-process-pubsub.md) | L4 graph | `read`/`write`/`await`, three delivery styles, zero-copy fan-out |
@@ -17,6 +32,7 @@ verbatim from that file, so it cannot drift from what actually compiles.
 | [Wire codec round-trip](wire-roundtrip.md) | L2/L3 codec | `encode` / `tlv_node_t::over`, the CRC trailer, and zero-copy borrowed payloads |
 | [Wire codec deep-dive & throughput](wire-codec.md) | L2/L3 codec | frame anatomy + encode/decode/round-trip throughput |
 | [Rope scatter-gather](rope-scatter.md) | L1 views | compose a multi-link `rope_t`; `to_iovec` (zero copy) vs `flatten` (one copy) |
+| [Two nodes, one value](two-nodes-one-value.md) | L4 + transport | the task page: mount a remote node, bind a sink to its source (`originate` append, `graph_t::subscribe`), remote write and read |
 | [Two nodes over a wire — FWD delivery](two-node-fwd.md) | L4 + transport | `fwd_router_t` source-routing across a channel; cross-wire latency |
 | [Composition axes](tree-of-ropes.md) | L1 + L4 + transport | why a node is a tree of ropes and not a rope of ropes; rope over two backends; mount = identity, not memory |
 | [Register a vertex, and address it](graph-register.md) | L4 graph | `path_t` parses once; the vertex map is keyed on PATH bytes; `PATH_IN_USE`; placeholders |
@@ -60,7 +76,7 @@ verbatim from that file, so it cannot drift from what actually compiles.
 | [A container that fails by value](mem-block-array.md) | L0 substrate | `block_array_t`: growth returns `false`; `push_slot`; the two static asserts |
 | [The `std::pmr` adapter](mem-source-resource.md) | L0 substrate | ADR-0079 `source_resource_t` — placement and bounding, never failability |
 | [Open by default, and the first ACE is the lock](acl-open-by-default.md) | L4 auth / ACL | enforcement is opt-in twice; presence closes, not a DENY; the trusted local context |
-| [The caller context is not the subject](acl-subject-resolver.md) | L4 auth / ACL | ADR-0018 `subject_lookup_fn_t`; the ERROR arm is a deny; the `{fn, ctx}` shape |
+| [The caller context is not the subject](acl-subject-lookup.md) | L4 auth / ACL | ADR-0018 `subject_lookup_fn_t`; the ERROR arm is a deny; the `{fn, ctx}` shape |
 | [`access_mask` is a bitfield](acl-right-bits.md) | L4 auth / ACL | two single-bit rights, READ and WRITE; `:acl` is the owner's |
 | [`EVERYONE@` is reserved both ways](acl-everyone-reserved.md) | L4 auth / ACL | the wildcard ACE, and why a resolved subject may never spell it (#908) |
 | [Effective ACL = own + inherited](acl-inherit.md) | L4 auth / ACL | `kAceInherit`; a closed parent over an open child |
@@ -88,7 +104,7 @@ verbatim from that file, so it cannot drift from what actually compiles.
 | [Reading a node's `:stats`](rust-fwd-read-stats.md) | Rust binding | one READ, one seam, one SETTINGS block; counters looked up by NAME |
 | [A VALUE frame and its CRC trailer](ts-value-crc.md) | TypeScript binding | the core package alone; the same bytes as the Rust example |
 | [Write a remote vertex, then read it](ts-write-read.md) | TypeScript binding | `LibtracerClient` over an injected transport; last writer wins |
-| [Subscribe to a remote producer](ts-subscribe.md) | TypeScript binding | `subscribe(path, handler)`; deliveries in write order; `unsubscribe()` is local |
+| [Subscribe to a remote producer](ts-subscribe.md) | TypeScript binding | `subscribe(path, handler)`; deliveries in write order; `unsubscribe()` clears the producer's entry |
 | [A remote failure is a typed error](ts-remote-error.md) | TypeScript binding | `FWD{REPLY, kind=ERROR}` surfaces as `FwdError` with the wire code |
 | [Dial a WebSocket link](ts-ws-dial.md) | TypeScript binding, `ws` | `TransportWs` dials a loopback listener; one frame per BINARY message |
 | [The component, and nothing else](esp-idf-minimal.md) | ESP-IDF component | `REQUIRES libtracer`, a `graph_t` with no argument, every byte from the static arena |
@@ -273,6 +289,11 @@ its own job, with the board-only steps named on the page**.
 :hidden:
 :maxdepth: 1
 
+The first program <first>
+Step 1, in-process publish and subscribe <ladder-pubsub>
+Step 2, a handler vertex <ladder-handler>
+Step 3, a memory source <ladder-memory>
+Step 4, two nodes over a link <ladder-two-nodes>
 In-process pub/sub <in-process-pubsub>
 Pub/sub fan-out & dispatch cost <pubsub-fanout>
 Wire codec round-trip <wire-roundtrip>
@@ -321,7 +342,7 @@ Classes do not share <mem-size-classes>
 A container that fails by value <mem-block-array>
 The std::pmr adapter <mem-source-resource>
 Open by default, and the first ACE is the lock <acl-open-by-default>
-The caller context is not the subject <acl-subject-resolver>
+The caller context is not the subject <acl-subject-lookup>
 access_mask is a bitfield <acl-right-bits>
 EVERYONE@ is reserved both ways <acl-everyone-reserved>
 Effective ACL = own + inherited <acl-inherit>

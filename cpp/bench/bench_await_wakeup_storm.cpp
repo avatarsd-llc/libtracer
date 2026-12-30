@@ -11,7 +11,7 @@
  * storm: notify_all plus W threads serially re-acquiring the vertex mutex to
  * re-check the predicate. This is the second half of the 128-core scaling
  * question the architecture review deferred to measurement
- * (docs/research/2026-07-04-architecture-deepening-review.md, "128-core scaling":
+ * (the 2026-07-04 architecture review, in git history, "128-core scaling":
  * "await/cv wakeup scaling ... needs perf data first").
  *
  * The bench runs a steady state — one writer thread storming writes while W waiter
@@ -62,6 +62,7 @@ constexpr auto kWindow = std::chrono::milliseconds(300);
 }  // namespace
 
 int main() {
+    (void)bench::now_ns();  // calibrate the timer before anything is timed
     graph_t g;
     const path_t path = *path_t::parse("/bench/wake");
     const vertex_handle_t v = g.register_vertex(path, role_t::STORED_VALUE);

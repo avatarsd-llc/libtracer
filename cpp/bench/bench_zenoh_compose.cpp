@@ -177,7 +177,7 @@ int run_pub(int argc, char** argv) {
 
         for (std::uint64_t i = 0; i < lat_groups; ++i) {
             bench::compose::put_le(std::as_writable_bytes(std::span<std::uint8_t>(lat_u8[0])),
-                                   bench::compose::kOffTs, bench::now_ns(), 8);
+                                   bench::compose::kOffTs, bench::wire_stamp(), 8);
             for (std::size_t j = 0; j < width; ++j) pub.put(alias_bytes(lat_u8[j]));
             const auto until =
                 bench::Clock::now() + std::chrono::nanoseconds(bench::compose::kPaceNs);
@@ -217,6 +217,9 @@ int run_pub(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Calibrate the timer here, before any socket or receive thread: a lazy calibration on
+    // the receive thread at the first probe would stall it for 120 ms of paced probes.
+    (void)bench::wire_stamp();
     zenoh::init_log_from_env_or("error");
     if (argc >= 8 && std::string_view(argv[1]) == "sub") return run_sub(argc, argv);
     if (argc >= 8 && std::string_view(argv[1]) == "pub") return run_pub(argc, argv);

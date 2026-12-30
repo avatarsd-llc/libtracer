@@ -28,6 +28,8 @@ namespace {
 udp_transport_t::udp_transport_t(std::uint16_t bind_port, std::string_view peer_host,
                                  std::uint16_t peer_port, const udp_config_t& config)
     : posix_endpoint_t(config.wait), backend_(config.memory.rx) {
+    // The link's egress store is `memory.io` (#3359), before anything can send.
+    set_egress_source(config.memory.io_or_default());
     const std::size_t max_frame = config.max_frame;
     const std::size_t recv_stack = config.recv_stack;
     // `:settings max_frame` (0 = unset) sets the accepted-datagram cap; unset is one Ethernet

@@ -234,18 +234,6 @@ struct subscriber_remote_t {
      */
     link_pair_t link{};
     /**
-     * @brief The entry's generation, the second half of its `(slot, generation)` identity
-     *        (RFC-0030 §9.7): minted from the graph's counter when the edge is admitted, never
-     *        0, and never written after.
-     *
-     * An append answers it with the slot, and a `:subscribers[N]` address that carries a
-     * generation names this entry only while the two match, so an address held across a clear
-     * cannot reach an edge that reused the slot. An edge with no cold half has no generation
-     * and answers 0. It rides the padding after @ref link on a 64-bit target (+0 B) and costs
-     * 4 B on ILP32.
-     */
-    std::uint32_t generation = 0;
-    /**
      * @brief The consumer's accumulated return route (a complete PATH TLV's bytes — the FWD
      *        `src` the subscribe arrived with).
      *
@@ -290,7 +278,7 @@ struct subscriber_remote_t {
      * **Rides the padding after @ref source and therefore costs zero bytes.** That is why
      * the shape is an
      * intrusive count and not a `std::shared_ptr`: a 16-byte handle would have widened
-     * @ref subscriber_t (pinned at 80 B) AND @ref pub_edge_t, whose width was measured at
+     * @ref subscriber_t (pinned at 80 B then) AND @ref pub_edge_t, whose width was measured at
      * **+23 %** on the fan-out-1024 publish the last time it grew — the fix would have been
      * paid for out of the delivery path.
      *
@@ -387,10 +375,6 @@ class remote_ptr_t {
 
     /** @brief The shared record, read-only; null when this edge carries no cold half. */
     [[nodiscard]] const subscriber_remote_t* get() const noexcept { return p_; }
-    /** @brief The record's entry generation (RFC-0030 §9.7), 0 with no record. */
-    [[nodiscard]] std::uint32_t generation() const noexcept {
-        return p_ != nullptr ? p_->generation : 0u;
-    }
     /** @brief Member access on the shared record (read-only). */
     [[nodiscard]] const subscriber_remote_t* operator->() const noexcept { return p_; }
     /** @brief True iff this handle names a record. */
@@ -443,14 +427,15 @@ class remote_ptr_t {
  * satisfies it for one count update instead, exactly as @ref edge_view_t::remote does one
  * field over for the same hazard (#1448).
  *
- * The `%remote_ptr_t` shape with the key's length carried in the handle: the count and the
- * owning source head the block and the key bytes follow them, so admission is ONE draw from
- * the source the edge's other state uses, and a refused draw is a value (null), never an
- * abort. Until #1912 this was a `std::shared_ptr` around a `std::vector`: two platform-heap
- * draws per admission, outside the seam. The handle is 16 B on a 64-bit host and 8 B on rv32,
- * the `std::shared_ptr`'s width, so @ref subscriber_t, @ref edge_view_t and @ref pub_edge_t
- * keep their pinned sizes. The count is `%tr::view::detail::ref_count_t`, which skips the
- * locked RMW while the process is single-threaded, as `std::shared_ptr` does.
+ * The `%remote_ptr_t` shape: the count, the key's length and the owning source head the block
+ * and the key bytes follow them, so admission is ONE draw from the source the edge's other
+ * state uses, and a refused draw is a value (null), never an abort. Until #1912 this was a
+ * `std::shared_ptr` around a `std::vector`: two platform-heap draws per admission, outside the
+ * seam. The handle is one pointer (#3429, maintainer decision 2026-12-28): the length lives
+ * in the head, in the padding after the count on a 64-bit host (+0 B there) and as one more
+ * word on rv32 (+4 B per key block, which every edge holding the key shares). That frees the
+ * word @ref pub_edge_t::generation takes. The count is `%tr::view::detail::ref_count_t`, which
+ * skips the locked RMW while the process is single-threaded, as `std::shared_ptr` does.
  *
  * Null ⇒ no local re-dispatch target (the callback-only or remote-only edge). The key is
  * built once at admission and never mutated, so sharing it needs no synchronization beyond
@@ -468,16 +453,14 @@ class target_key_t {
                                             std::span<const std::byte> key) noexcept;
 
     /** @brief Clone — one more reference to the same immutable key. */
-    target_key_t(const target_key_t& other) noexcept : p_(other.p_), size_(other.size_) {
+    target_key_t(const target_key_t& other) noexcept : p_(other.p_) {
         if (p_ != nullptr) p_->refs.inc_relaxed();
     }
     /** @brief Transfer @p other's reference, leaving it empty. */
-    target_key_t(target_key_t&& other) noexcept
-        : p_(std::exchange(other.p_, nullptr)), size_(std::exchange(other.size_, 0)) {}
+    target_key_t(target_key_t&& other) noexcept : p_(std::exchange(other.p_, nullptr)) {}
     /** @brief Copy-and-swap assignment — one operator covers copy- and move-assign. */
     target_key_t& operator=(target_key_t other) noexcept {
         std::swap(p_, other.p_);
-        std::swap(size_, other.size_);
         return *this;
     }
     /** @brief Release this reference; the last one out returns the block. */
@@ -486,15 +469,14 @@ class target_key_t {
     /** @brief Drop this reference and empty the handle. Always inlined for the reason
      *         `%remote_ptr_t::reset` gives: the fan-out runs it once per edge per delivery. */
     [[gnu::always_inline]] void reset() noexcept {
-        if (p_ != nullptr && p_->refs.dec_acq_rel() == 1) free_block(p_, size_);
+        if (p_ != nullptr && p_->refs.dec_acq_rel() == 1) free_block(p_);
         p_ = nullptr;
-        size_ = 0;
     }
 
     /** @brief The key bytes; empty for a null handle. */
     [[nodiscard]] std::span<const std::byte> operator*() const noexcept {
         if (p_ == nullptr) return {};
-        return {reinterpret_cast<const std::byte*>(p_ + 1), size_};
+        return {reinterpret_cast<const std::byte*>(p_ + 1), p_->size};
     }
     /** @brief True iff this handle names a key. */
     [[nodiscard]] explicit operator bool() const noexcept { return p_ != nullptr; }
@@ -502,29 +484,29 @@ class target_key_t {
     [[nodiscard]] friend bool operator==(const target_key_t& h, std::nullptr_t) noexcept {
         return h.p_ == nullptr;
     }
-    /** @brief Do @p a and @p b share one key record? An identity test, not a spelling
-     *         compare: two keys made from the same bytes are different records. */
-    [[nodiscard]] friend bool same_record(const target_key_t& a, const target_key_t& b) noexcept {
-        return a.p_ == b.p_;
-    }
 
    private:
-    /** @brief The block's head: the count and the source the block returns to. */
+    /** @brief The block's head: the count, the key's length (in the padding after the count
+     *         on a 64-bit host) and the source the block returns to. */
     struct head_t {
         view::detail::ref_count_t refs; /**< @brief Holders of this key. */
+        std::uint32_t size;             /**< @brief The key's length in bytes. */
         mem::block_source_t* source;    /**< @brief Where the block came from. */
     };
 
-    /** @brief The last holder's release, out of line and cold (once per key lifetime). */
-    [[gnu::noinline, gnu::cold]] static void free_block(head_t* p, std::uint32_t size) noexcept {
+    /** @brief The last holder's release, out of line and cold (once per key lifetime). The
+     *         length is read from the head before the head is destroyed. */
+    [[gnu::noinline, gnu::cold]] static void free_block(head_t* p) noexcept {
         mem::block_source_t* const src = p->source;
+        const std::size_t bytes = sizeof(head_t) + p->size;
         p->~head_t();
-        src->release(p, sizeof(head_t) + size, alignof(head_t));
+        src->release(p, bytes, alignof(head_t));
     }
 
-    head_t* p_ = nullptr;    /**< @brief The shared block, or null. */
-    std::uint32_t size_ = 0; /**< @brief The key's length in bytes. */
+    head_t* p_ = nullptr; /**< @brief The shared block, or null. */
 };
+
+static_assert(sizeof(target_key_t) == sizeof(void*), "a target key handle is one pointer");
 
 /**
  * @brief The sentinel slot index meaning "this edge carries no binding" (#830).
@@ -575,9 +557,9 @@ struct target_binding_t {
     void* const raw =
         src.try_alloc(sizeof(target_key_t::head_t) + key.size(), alignof(target_key_t::head_t));
     if (raw == nullptr) return h;
-    h.p_ = ::new (raw) target_key_t::head_t{view::detail::ref_count_t{1}, &src};
+    h.p_ = ::new (raw) target_key_t::head_t{view::detail::ref_count_t{1},
+                                            static_cast<std::uint32_t>(key.size()), &src};
     std::memcpy(reinterpret_cast<std::byte*>(h.p_ + 1), key.data(), key.size());
-    h.size_ = static_cast<std::uint32_t>(key.size());
     return h;
 }
 
@@ -627,6 +609,20 @@ struct subscriber_t {
      *         under the same lock hold that appends the slot, and it rides free in the
      *         record's tail padding. */
     delivery_policy_t policy{};
+    /**
+     * @brief The entry's generation, the second half of its `(slot, generation)` identity
+     *        (RFC-0030 §9.7, #3429): minted from the graph's counter when the edge is admitted,
+     *        for every edge, an owner's local one included, never 0, and never written after.
+     *
+     * The admission copies it into the published entry (@ref pub_edge_t::generation), which is
+     * where every check reads it; this record is a door's stack scratch, so here it costs no
+     * stored byte.
+     *
+     * The graph's counter is 32 bits and skips 0, so after 2^32 admissions a value comes round
+     * again: a handle kept across that many admissions could name a later edge in its own slot
+     * that drew the same value. That is the bound a 4 B identity buys.
+     */
+    std::uint32_t generation = 0;
 
     /** @brief A blank edge (a door's scratch record). */
     subscriber_t() = default;
@@ -690,10 +686,13 @@ struct subscriber_t {
  * riding the record's own block: 104 -> 88 B plus the caller. A member that does not fit the
  * remaining 5 B of tail padding costs 8 — that is the growth this pin is here to price. #1932
  * (subscriber entry identity) put the entry's generation in the padding after `link`: +0 B on
- * LP64, 52 -> 56 B on ILP32.
+ * LP64, 52 -> 56 B on ILP32. #3429 moved it to the hot record, so every edge has one: back to
+ * 52 B on ILP32. The same change made @ref target_key_t one pointer, its length moved into the
+ * key block (maintainer decision 2026-12-28, #3429): `subscriber_t` 80 -> 72 B on LP64, the
+ * generation in its tail padding.
  */
-static_assert(sizeof(void*) != 8 || sizeof(subscriber_t) == 80,
-              "the door's edge record is 80 B — see #380 §3; move new members to the cold half");
+static_assert(sizeof(void*) != 8 || sizeof(subscriber_t) == 72,
+              "the door's edge record is 72 B — see #380 §3; move new members to the cold half");
 static_assert(sizeof(void*) != 8 || sizeof(subscriber_remote_t) == 88,
               "the COLD edge half is 88 B plus its caller bytes since the caller rides its tail "
               "(#2737) — price any growth against the per-edge RAM");
@@ -701,9 +700,9 @@ static_assert(sizeof(void*) != 8 || alignof(subscriber_remote_t) == 8,
               "the COLD edge half is 8-aligned; it is refcount-owned off to the side, so its "
               "address is stable across a slot-vector reallocation");
 static_assert(
-    sizeof(void*) != 4 || sizeof(subscriber_remote_t) == 56,
-    "the COLD edge half is 56 B on ILP32 plus its caller bytes (#2737, #1932) — price any "
-    "growth against the per-edge RAM");
+    sizeof(void*) != 4 || sizeof(subscriber_remote_t) == 52,
+    "the COLD edge half is 52 B on ILP32 plus its caller bytes (#2737; #3429 moved the entry "
+    "generation to the hot record) — price any growth against the per-edge RAM");
 static_assert(sizeof(void*) != 8 || sizeof(remote_ptr_t) == 8,
               "the cold-half handle is ONE pointer — a wider one (a std::shared_ptr) is paid "
               "for out of pub_edge_t, on the delivery path");
@@ -770,9 +769,6 @@ struct edge_view_t {
         const subscriber_remote_t* r = remote.get();
         return r != nullptr ? r->caller() : std::string_view{};
     }
-    /** @brief The entry's generation (`subscriber_remote_t::generation`, RFC-0030 §9.7), 0 for
-     *         an edge with no cold half. */
-    [[nodiscard]] std::uint32_t generation() const noexcept { return remote.generation(); }
     /**
      * @brief Does this edge have a REMOTE-delivery leg — i.e. a stored return route?
      *
@@ -801,10 +797,11 @@ struct edge_view_t {
  * them live on the publishing thread's stack, and a wide fan-out streams `F` through the
  * overflow vector. #844's mid ladder exists because that array outgrows L1 somewhere in the
  * 128→1024 gap, so the width is a measured hot-path quantity and not a housekeeping detail.
- * 160 B before #1448 (two `std::string`s and two `view_t`s inline), 48 B after.
+ * 160 B before #1448 (two `std::string`s and two `view_t`s inline), 48 B after, 40 B once
+ * @ref target_key_t became one pointer (#3429).
  */
-static_assert(sizeof(void*) != 8 || sizeof(edge_view_t) == 48,
-              "the dispatch snapshot is 48 B — it is written once per edge per DELIVERY; "
+static_assert(sizeof(void*) != 8 || sizeof(edge_view_t) == 40,
+              "the dispatch snapshot is 40 B — it is written once per edge per DELIVERY; "
               "put new per-edge state in the shared cold half, not here");
 
 /**
@@ -911,8 +908,9 @@ class edge_snapshot_t {
  * skipped entry per write for each suspended edge (the load-and-skip the loop already does).
  * That is why the entry names its slot: the flip finds its entry by @ref slot (entries are in
  * slot order). The index and @ref cleared ride the padding after `active` (32 bits on LP64, 16 on
- * ILP32, see @ref slot_index_t), so the entry's width — the copy loop's bandwidth, 56 B and
- * 32 B — and the loop's own loads are unchanged on both.
+ * ILP32, see @ref slot_index_t). The entry generation (#3429) takes the word @ref target_key_t
+ * gave up when it became one pointer (maintainer decision 2026-12-28, #3429), so the entry stays
+ * 56 B on LP64 and 32 B on ILP32. On ILP32 the length moved into the key block, +4 B per block.
  */
 struct pub_edge_t {
     /**
@@ -955,12 +953,18 @@ struct pub_edge_t {
     /** @brief The slot index this entry mirrors (#1533). Written before publish, never after;
      *         read only by the liveness flip, under the stripe lock. */
     slot_index_t slot = 0;
+    /** @brief The entry's generation (@ref subscriber_t::generation, #3429): the one identity
+     *         every guarded slot verb (an unsubscribe, a `:subscribers[N]` clear or replace, a
+     *         suspend) compares under the stripe lock. Written before publish, never after. */
+    std::uint32_t generation = 0;
 };
 
 static_assert(sizeof(void*) != 8 || sizeof(pub_edge_t) == 56,
-              "a published entry is 56 B on LP64 — the slot index rides the liveness padding");
+              "a published entry is 56 B on LP64 — the slot index rides the liveness padding, "
+              "and the entry generation (#3429) the word the one-pointer target key freed");
 static_assert(sizeof(void*) != 4 || sizeof(pub_edge_t) == 32,
-              "a published entry is 32 B on ILP32 — the slot index rides the liveness padding");
+              "a published entry is 32 B on ILP32 — the slot index rides the liveness padding, "
+              "and the entry generation (#3429) the word the one-pointer target key freed");
 
 /**
  * @brief A vertex's published, immutable-after-publish edge array (#635) — what

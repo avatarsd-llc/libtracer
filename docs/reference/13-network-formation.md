@@ -198,8 +198,7 @@ overridable per node), never a library rule — with names like `ws-client`, `ws
   retiring the connection (`NAME`) and re-creating it (`SPEC`), which does tear down the
   routes under it, because `remove_connection` un-routes and retires the identity vertex.
   Routing that makes `/net/<module>/<name>` addressable is [ADR-0061 — Per-module mount routing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md).
-- **Three of those four keys are consumed today.** (A `keepalive` pair is accepted but
-  ignored.) `backoff` feeds the §4 liveness engine, and `connect_timeout` is kept and handed to the factory, with nothing on the send path waiting on it (#2304 makes it the `:settings` value compared against the app's `now`)
+- **Three of those four keys are consumed today.** `backoff` feeds the §4 liveness engine, and `connect_timeout` is kept and handed to the factory, with nothing on the send path waiting on it (#2304 makes it the `:settings` value compared against the app's `now`)
   ([#492](https://github.com/avatarsd-llc/libtracer/issues/492) S5, `self_heal_link_t`)
   on a kind registered `self_heal_dial` — every built-in
   point-to-point DIAL kind (`udp`, `tcp`, `ws`). On a kind not opted in (a bus kind such as
@@ -307,7 +306,7 @@ remain in the devices — RAM, or NVS where the device persists them.
 target routes through a mount.** A `SUBSCRIBER` whose `PATH` names a path *through* a
 transport mount, spelled in the **producer's** frame
 (`/net/<module>/<link>/<consumer-path>`), binds the edge to that mount's link and the
-residual below it (`graph_t::subscribe_wire`, `cpp/core/src/graph.cpp:delivery_link = split.link;`),
+residual below it (`cpp/core/src/graph.cpp:graph_t::admit_record`, the tail every subscriber door shares),
 so `fwd_router_t::link_down` → `graph_t::evict_link_edges` on the orchestrator's session no
 longer matches it and the producer keeps delivering. That is RFC-0021 §4.B.1/§4.C, and
 it is what makes the departure above real for a third-party wire.
@@ -460,9 +459,14 @@ automatic**:
   `id↔path` map held *inside* the transport — re-establish from **advertise frames**
   (advertise + id-match), so a rejoining node re-announces its own mappings; see
   [14 — CAN transport](14-can-transport.md).
-- **The link layer re-dials itself.** Under §*Link liveness*, a `DIAL` link with a
-  standing binding retries toward `up` with `backoff` and no give-up bound, so a lost
-  socket repairs beneath an unchanged subscriber edge.
+- **The link layer re-dials itself, with the self-heal engine.** Under §*Link liveness*,
+  with the engine on (`kSelfHealLinks`), an engine-managed `DIAL` link with a standing
+  binding retries toward `up` with `backoff` and no give-up bound. The engine is the
+  registered link, so a lost inner socket never reaches the router as a departure and the
+  subscriber edges survive it. **The default build has no engine** (`kSelfHealLinks =
+  false`): there a lost socket reports the link down, the router evicts every
+  mount-routed edge filed under it, and the application re-applies them on the next `UP`
+  ([18](18-composition-over-the-network.md) §Partition: eviction is not parking).
 - **There is no central authority to lose.** Any peer can wear any hat; a departed
   orchestrating peer or a downed forwarding hop costs only the paths through it, and the
   rest of the mesh is unaffected.

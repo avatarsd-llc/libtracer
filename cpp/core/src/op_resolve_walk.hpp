@@ -25,7 +25,6 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -167,8 +166,8 @@ struct arena_node {
      */
     using lender_t = lent_bytes_t;
     /** @brief The trailer-excluded whole TLV lent for the call, through @p lent. One link, so
-     *         no chain to spill: the receiving link's source is not read. */
-    [[nodiscard]] view::rope_t lend_wire(lender_t& lent, mem::block_source_t* /*rx*/) const {
+     *         no chain to spill. */
+    [[nodiscard]] view::rope_t lend_wire(lender_t& lent) const {
         return view::rope_t(lent.lend(node().wire));
     }
 
@@ -388,18 +387,18 @@ template <class N>
         out = std::unexpected(status_t::INVALID_PATH);
         return out;
     }
-    p.dst = *dst;
+    p.dst = std::move(*dst);
 
     std::optional<N> next = ch.next();
     if (next && next->type() == type_t::FIELD) {
-        p.selector = *next;
+        p.selector = std::move(*next);
         next = ch.next();
     }
     if (!next || next->type() != type_t::PATH) {
         out = std::unexpected(status_t::INVALID_PATH);
         return out;
     }
-    p.src = *next;
+    p.src = std::move(*next);
 
     std::optional<N> tail = ch.next();
     if (p.op == fwd_op_t::WRITE) {
@@ -408,15 +407,22 @@ template <class N>
         // (RFC-0029 §7.1). A WRITE's payload is whatever stands here as long as it is not
         // that type.
         if (tail && tail->type() != type_t::PATH_REF_REVERSE) {
-            p.payload = *tail;
+            p.payload = std::move(*tail);
             tail = ch.next();
+        }
+        // Only a WRITE uses the list (the remote-subscribe arm). Its body is read HERE, ahead
+        // of the walk's guards (the rope tier materializes it), so a refused flatten is
+        // answered BACKPRESSURE before anything is installed rather than read later as an
+        // empty list; a READ or AWAIT carrying the child neither keeps nor reads it.
+        if (tail && tail->type() == type_t::PATH_REF_REVERSE) {
+            p.reverse = std::move(*tail);
+            static_cast<void>(p.reverse->body());
         }
     } else if (p.op == fwd_op_t::AWAIT && tail && tail->type() == type_t::VALUE) {
         // The `await_timeout` hint: the deadline is the requester's (RFC-0004 Amendment 3),
         // and a terminus reads no clock to run it (#2579), so it is skipped unread.
         tail = ch.next();
     }
-    if (tail && tail->type() == type_t::PATH_REF_REVERSE) p.reverse = *tail;
     return out;
 }
 
@@ -904,9 +910,11 @@ template <class N, class ReplyError>
             // the subscribe arrived on, supplied by the injected transport-plane seam. A `PATH`
             // body of path elements, stored VERBATIM behind this node's own record: every
             // delivery consumes element 0 locally and puts the rest on the wire as its `dst`,
-            // so no delivery re-spells anything. No supplier answer, an empty (or refused)
-            // body, or one a 16-bit length cannot carry with one more record degrades to the
-            // canonical-only subscription (no reverse window), never to an error.
+            // so no delivery re-spells anything. No supplier answer, an empty body, or one a
+            // 16-bit length cannot carry with one more record degrades to the canonical-only
+            // subscription (no reverse window), never to an error. A REFUSED body is not
+            // empty: `parse_fwd` reads it up front, so a refusal is answered BACKPRESSURE by
+            // the guards before anything is installed, and the body here is intact.
             const std::span<const std::byte> rbody =
                 req.reverse ? req.reverse->body() : std::span<const std::byte>{};
             // One range test: an empty body wraps to the top of `size_t` and fails it too.
@@ -967,10 +975,9 @@ template <class N, class ReplyError>
             // of the frame (refcount, zero copy; multi-link on the rope tier). An empty rope is
             // an allocation failure.
             typename N::lender_t lent;  // empty on the rope tier
-            const stored_tlv_t value =
+            stored_tlv_t value =
                 !field.empty() && trailer_less(payload_node)
-                    ? stored_tlv_t{payload_node.lend_wire(lent, link_token.inbound->walk),
-                                   value_ref_t{}}
+                    ? stored_tlv_t{payload_node.lend_wire(lent), value_ref_t{}}
                     : share_or_copy_tlv(payload_node, frame_view, graph.share_hint(v),
                                         graph.value_source(), flat);
             if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);
@@ -981,8 +988,10 @@ template <class N, class ReplyError>
             // its PAIR (#1941) so the edge leaves with that session, whatever subject it bound,
             // and one that names its link with no pair is refused there. (A field write interns
             // its link's token as a subscribe would; the link's departure releases it.)
-            w = graph.write(v, field, value.rope, subject, link_token.link_kind, inbound_link,
-                            carried.link, &id);
+            // The rope is MOVED in: `write` takes it by value, and copying a chain split
+            // across many links would grow it again with no way to refuse.
+            w = graph.write(v, field, std::move(value.rope), subject, link_token.link_kind,
+                            inbound_link, carried.link, &id);
         }
         std::array<std::byte, 4 + wire::kPairBytes> identity;  // written whole just below
         wire::store_header(identity, type_t::VALUE, wire::opt_t{}, wire::kPairBytes);
