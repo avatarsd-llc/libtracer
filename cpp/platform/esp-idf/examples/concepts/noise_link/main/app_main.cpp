@@ -128,6 +128,15 @@ struct app_host_t {
     }
     /** @brief Strictly increasing across attempts, and across reboots once `boot` persists. */
     std::uint64_t next_counter() { return counter.next(); }
+    /** @brief The links' deadlines, in nanoseconds: retries from 20 ms up to 200 ms, a 2 s
+     *         attempt and handshake. One constant set for every link, folded at build time. */
+    [[nodiscard]] const noise::timing_t& timing() const {
+        static constexpr noise::timing_t kTiming{.retry = 20'000'000,
+                                                 .retry_cap = 200'000'000,
+                                                 .attempt = 2'000'000'000,
+                                                 .pending_expiry = 2'000'000'000};
+        return kTiming;
+    }
 };
 
 /** @brief A Noise link over UDP, on the build's backend (PSA here). */
@@ -143,14 +152,8 @@ std::uint64_t now_ns() {
                                           .count());
 }
 
-/** @brief The links' config: retries from 20 ms up to 200 ms, a 2 s attempt and handshake. */
-tr::net::noise_config_t noise_config() {
-    return tr::net::noise_config_t{.psk_ref = "example-psk",
-                                   .retry = 20'000'000,
-                                   .retry_cap = 200'000'000,
-                                   .attempt = 2'000'000'000,
-                                   .pending_expiry = 2'000'000'000};
-}
+/** @brief The links' config; their deadlines are the host's (`app_host_t::timing`). */
+tr::net::noise_config_t noise_config() { return tr::net::noise_config_t{.psk_ref = "example-psk"}; }
 
 /** @brief The carrier's config: datagrams up to @ref kMaxDatagram , read on @p wait . */
 tr::net::udp_config_t udp_config(tr::net::wait_module_t& wait) {
