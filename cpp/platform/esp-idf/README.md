@@ -129,6 +129,7 @@ A smaller setting is the application's knob for small frames: its Kconfig help s
 | [`examples/host_smoke/`](examples/host_smoke/) | `linux` | the component as a host_test dependency (no FreeRTOS tasks, no esp_log) |
 | [`examples/full_node/`](examples/full_node/) | chips + `linux` | **the origin-firmware shape**: one-slab recipe, sensor vertex, config-created UDP listener via the `/net/udp-server/conn` creator endpoint, remote subscriber fan-out |
 | [`examples/transport_footprint/`](examples/transport_footprint/) | esp32c6 (CI only) | footprint-only: links the CAN (TWAI) transport and the WebSocket server and client that full_node drops, so `tools/esp_size_gate.py --image transport_footprint` can pin their flash rows (#2678); never flashed |
+| [`examples/control_loop/`](examples/control_loop/) | chips | a four-edge control loop with a test signal, on a pass task and a lower-priority capture drain; the loop itself is the host example's header, `cpp/core/examples/control_loop.hpp` ([page](../../../docs/examples/control-loop.md)). CI builds it for esp32c6 and does not run it |
 | [`examples/concepts/`](examples/concepts/) | chips + `linux` | six one-concept apps on the static-arena default: minimal setup, arena sizing, a `tr::no_guard_t` root, one link, the `:stats.mem.*` sub-pools, a request and its reply over two Noise links; each has a page under `docs/examples/esp-idf-*.md` |
 
 ### full_node (the #183 readiness example)

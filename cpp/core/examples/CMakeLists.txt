@@ -502,6 +502,20 @@ if(LIBTRACER_NET_PLANE)
     endif()
 endif()
 
+# The control-loop page (docs/examples/control-loop.md, #3570). The loop itself is
+# control_loop.hpp, which the ESP-IDF app cpp/platform/esp-idf/examples/control_loop also includes.
+# Pure in-process graph, so it needs no net plane; the capture's drain is a second thread.
+add_executable(control_loop control_loop.cpp)
+target_link_libraries(control_loop PRIVATE libtracer Threads::Threads)
+if(MSVC)
+    target_compile_options(control_loop PRIVATE /W4)
+else()
+    target_compile_options(control_loop PRIVATE -Wall -Wextra)
+endif()
+if(LIBTRACER_REGISTER_GRAPH_EXAMPLE_TESTS)
+    add_test(NAME example_control_loop COMMAND control_loop)
+endif()
+
 # #2599: every test above without its own TIMEOUT gets the default (cpp/core/CMakeLists.txt). Keep
 # this the last line, so a test added later picks it up.
 libtracer_default_test_timeouts()
