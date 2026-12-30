@@ -12,7 +12,7 @@ translation-unit cell. A CI check fails if this page drifts from that evidence.
 
 *The **C++ core is the golden reference**; the TypeScript and Rust cores are
 from-scratch native reimplementations kept in lock-step by the same vectors
-([ADR-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)).*
+([ADR-0028](adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)).*
 
 ```{raw} html
 <style>

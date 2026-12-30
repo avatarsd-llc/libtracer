@@ -6,8 +6,8 @@ its own children, and where one of its names matches it strips that name's whole
 and prepends to `src` the mount run of the link the frame arrived on
 ([RFC-0004](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md)
 §B,
-[ADR-0040](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0040-net-plane-is-explicit-source-routed-only.md),
-[ADR-0061](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)).
+[ADR-0040](../adr/0040-net-plane-is-explicit-source-routed-only.md),
+[ADR-0061](../adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)).
 
 `dst` shrinks by exactly what this hop consumed; `src` grows by exactly how to get back here.
 The frame that leaves is a different frame from the one that arrived, and the difference *is*

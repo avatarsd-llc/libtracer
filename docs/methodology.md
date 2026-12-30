@@ -10,7 +10,7 @@ libtracer's central claim is a **sub-microsecond, zero-copy dispatch substrate**
 that stays byte-exact across three independent native cores. A claim like that is
 only worth the harness that keeps it honest, so the harness is treated as a
 first-class artifact: every number on the Performance page is **measured on the CI
-runner, auto-published on each docs build** ([ADR-0032](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0032-continuous-cross-core-perf-conformance-matrix.md)),
+runner, auto-published on each docs build** ([ADR-0032](adr/0032-continuous-cross-core-perf-conformance-matrix.md)),
 and the ones that matter are **gated** — a regression turns a pull request, or
 `main` itself, red.
 
@@ -44,7 +44,7 @@ TypeScript and Rust reimplementations — must agree **byte-for-byte**. A shared
 of versioned conformance vectors (`conformance/vectors/v1`) is decoded and
 re-encoded by every enabled core; the driver diffs the results, and a single
 `DISAGREE` fails CI
-([ADR-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)).
+([ADR-0028](adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)).
 This surface measures **truth, not time** — it is what lets every timed surface below
 trust that a fast C++ number describes the same protocol the other cores speak.
 
@@ -107,7 +107,7 @@ own family for it (`inproc-pool-batch`); the comparison grid, `topics-*`, `inpro
 `inproc-target-*`, `eptype-*`, `mixed` and `inproc-mt*` publish the per-op row alone.
 
 This is the surface that carries the microsecond thesis — the zero-copy substrate
-([ADR-0016](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md))
+([ADR-0016](adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md))
 delivering values as loaned `view_t`s — and the one the per-PR gate watches most
 closely.
 
@@ -176,7 +176,7 @@ stays visible.
 Two invariants sit on this surface, and **the scope of the armed window is part of the
 first one**. The steady-state forward hop's *own* work must touch no heap — the two-plane
 forwarding model
-([ADR-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0038-net-plane-performance-model-two-plane-forwarding-and-buffer-lifetime.md))
+([ADR-0038](adr/0038-net-plane-performance-model-two-plane-forwarding-and-buffer-lifetime.md))
 requires it — so `bench_forward_heap` arms the counting allocator around one hop and CI
 runs it at `ZEROHEAP_MAX=0`: on a **contiguous (single-link)** frame the hop dispatches by
 offset, builds its replacement heads in fixed stack buffers and its gather table in a stack
@@ -192,7 +192,7 @@ because the sub-span count is the sender's choice and is known only at run time 
 so an exhausted heap drops the frame rather than aborting, but not allocation-free. Read
 the two benches together; neither is sufficient alone. A terminus, by contrast, *may*
 allocate
-([ADR-0041](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0041-terminus-arena-decode-span-contract.md))
+([ADR-0041](adr/0041-terminus-arena-decode-span-contract.md))
 and is measured rather than gated. The per-vertex resident figure is the one the
 constrained profile lives or dies by (a ~16 KB RAM budget on the ESP32 target),
 which is why it is a series of its own rather than folded into RSS.

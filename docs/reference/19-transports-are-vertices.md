@@ -11,7 +11,7 @@ A transport is not a side channel bolted onto the graph — it **is** a vertex i
 connection a node holds is an ordinary `/` vertex at `/net/<module>/<name>`: created by an
 in-band write, addressed by path, admitted by the same ACL gate, `await`-able and
 subscribable on its liveness value, and retired by the same retire as any other vertex
-([ADR-0027 — A transport, and each connection within it, is a first-class `/` vertex](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0027-transport-and-connections-are-vertices.md)).
+([ADR-0027 — A transport, and each connection within it, is a first-class `/` vertex](../adr/0027-transport-and-connections-are-vertices.md)).
 That is what lets a third party form a whole network with nothing but vertex writes
 ([13 — Network formation](13-network-formation.md)) and lets a caller address a peer's
 sensor without opening a socket or naming a URI ([07 — Host embedding](07-host-embedding.md)).
@@ -22,7 +22,7 @@ control-plane critical section on a receive thread. The rule that keeps the pric
 **leanness**: the shared `tr::net::conn_settings_t` carries only the keys every transport
 kind means the same thing by, and a kind's private config is parsed by that kind's own
 factory out of the raw config TLV
-([ADR-0043](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0043-quic-webtransport-optional-module-msquic.md) §3, §5).
+([ADR-0043](../adr/0043-quic-webtransport-optional-module-msquic.md) §3, §5).
 ```
 
 This page is the canonical statement of the commitment itself — *what* is a vertex, what it
@@ -55,7 +55,7 @@ Three things are deliberately **not** vertices:
 - **A peer of a bus link.** A bus transport's audible peers are synthesized on every read of
   the connection vertex's `:children[]` from the transport's own live-traffic table; no
   vertex is ever created for a peer, so a node stays O(its own links) rather than O(the
-  network) ([ADR-0044](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md);
+  network) ([ADR-0044](../adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md);
   [07](07-host-embedding.md) §node identity).
 - **A connection's config.** `addr`, `port`, `kind`, `max_frame`, `backoff` and
   `connect_timeout` are creation-time config carried in the `SPEC`, parsed into the
@@ -78,7 +78,7 @@ vertex; scalar config of a thing ⇒ config on that thing.** A connection is cre
 destroyed, has up/down state to observe, and has its own ACL, so it is an identity. A port
 number is not. A connection's scalars
 live on the transport-private record reached through the kind's own config door
-([ADR-0021](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0021-colon-field-plane-is-the-vertex-ioctl.md)
+([ADR-0021](../adr/0021-colon-field-plane-is-the-vertex-ioctl.md)
 §Decision 3, device-private facets).
 
 ---
@@ -99,7 +99,7 @@ the *same string*. Creation composes `net/<module>/<name>` once and registers it
 graph key and as the router's child name — "the routing key IS the mount path"
 (`cpp/links/common/src/transport_vertex.cpp:The routing key IS the mount path (ADR-0061)`,
 `cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`,
-[ADR-0061](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md))
+[ADR-0061](../adr/0061-per-transport-mount-routing-strip-k-l5-demux.md))
 — so a hop's `src` prefix needs no per-hop assembly, and a route through a link cannot name a vertex
 the graph does not have. A design that kept transports outside the tree would have to keep those two
 namespaces in agreement by hand.
@@ -236,7 +236,7 @@ frame, and the graph invokes it outside its own map lock. So the class serialize
 control-plane mutation on its own mutex, and that critical section **constructs sockets** —
 it can block for milliseconds, which is why it is a plain mutex rather than an
 interrupt-disable section or a spinlock
-([ADR-0063](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0063-connection-table-lock-free-reads-trait-serialized-writes.md)
+([ADR-0063](../adr/0063-connection-table-lock-free-reads-trait-serialized-writes.md)
 §3 and its erratum 1). The declared lock order is `transport_vertex_t` → `fwd_router_t` →
 `graph_t` → the vertex stripe, and **nothing on the forward or delivery path takes any of
 them**. A peer's `write` to a creator endpoint can therefore dial a socket; a peer's data
@@ -254,7 +254,7 @@ re-enter it** — a subscriber fan-out or a thread join. Those run in phase 2 of
 `ctl_txn_t`, an RAII transaction that decides under the lock and discharges with it
 released; it is the class's only acquisition of that mutex, so there is no hand-written
 unlock path to forget
-([ADR-0063](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0063-connection-table-lock-free-reads-trait-serialized-writes.md)
+([ADR-0063](../adr/0063-connection-table-lock-free-reads-trait-serialized-writes.md)
 erratum 7). What stays inside the hold — the graph lookups and registrations, the router's
 `add_child` — are structural mutations that dispatch nothing and join nothing.
 
@@ -394,7 +394,7 @@ Where a kind needs something the plane owns, the plane exposes a **seam**, not a
 built-in factories wire into their sockets, so a `quic` or `can` link is bounded by the same
 budget rather than silently falling back to the process heap. How many such stores a node
 wires is its **composition**, and it has three named points
-([ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md),
+([ADR-0079](../adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md),
 Amendment 2026-08-20): **folded** — everything on one store, the single-threaded-MCU recipe;
 **per-plane** — one store per plane, which fences a net-plane flood off from the graph and is
 worth choosing for exactly that (it is measured to collapse under fan-out just as folded does);
@@ -414,7 +414,7 @@ applied to a resource instead of a config key.
 same key; the per-module creator endpoint and its `SPEC`/`NAME` dispatch (RFC-0014 S2b),
 including wire-driven removal; the liveness *value* as the vertex value, `await`-able and
 subscribable; application-declared modules with no library-derived fallback
-([ADR-0073](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0073-naming-authority-the-application-mints-one-predicate-gates.md) §4);
+([ADR-0073](../adr/0073-naming-authority-the-application-mints-one-predicate-gates.md) §4);
 the structural-vertex predicate; the lean factory signature and the runtime kind catalog;
 hiding `conn` from `/net/<module>:children[]` (S4 — the endpoint is not a member connection,
 but stays addressable so the §6 creatability probe still reaches it); and the S5 liveness

@@ -121,9 +121,9 @@ which [v1 §3](../../spec/v1.md#3-wire-format) incorporates.
 ## History
 
 :::{dropdown} How the pools got here
-- [ADR-0067](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md)
+- [ADR-0067](../../adr/0067-bounded-recycling-source-and-per-owner-topology.md)
   (2026-07-28) chose exact-size classes for `pool_source_t`, on the recorded trace.
-- [ADR-0083](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0083-one-allocation-seam.md)
+- [ADR-0083](../../adr/0083-one-allocation-seam.md)
   (2026-10-03) made the slab pool the host default root and removed the 1 KiB cliff, where a
   1,072-byte segment had fallen past the platform heap's fast path at half speed.
 :::

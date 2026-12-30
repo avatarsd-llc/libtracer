@@ -4,7 +4,7 @@ A child's name does not have to be one route segment. It is a mount **path** —
 `"ws-server/up"`, the RFC-0014 shape `"net/<module>/<name>"`, or something deeper — and the
 forward path matches it as a unit: one pass over the registry, each slot tested against the
 prefix of *that slot's own* width, longest match wins
-([ADR-0061](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md),
+([ADR-0061](../adr/0061-per-transport-mount-routing-strip-k-l5-demux.md),
 [RFC-0014](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md)
 S2a). There is no compile-time bound on K to raise; width is bounded only by the path-depth
 budget every address already spends from

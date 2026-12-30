@@ -114,9 +114,9 @@ implementation concern and not normative.
 ## History
 
 :::{dropdown} How reclamation got here
-- [ADR-0069](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md)
+- [ADR-0069](../../adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md)
   made the last-known-value slot a compile-time policy, with a hazard-slot binding for WIDE.
-- [ADR-0080](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md)
+- [ADR-0080](../../adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md)
   made reclamation a build-time policy per target.
 - 2026-10-12: ADR-0080 Amendment 1 made QSBR the one grace mechanism and the default, and
   withdrew `reclaim_local_t`.

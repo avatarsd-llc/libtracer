@@ -18,7 +18,7 @@ and shows which edge survived.
   does not come back.
 - **The allocation is not freed.** A `vertex_handle_t` never dangles — the vertex map is
   pinned and insert-only
-  ([ADR-0057](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0057-graph-composite-vertex-tree.md))
+  ([ADR-0057](../adr/0057-graph-composite-vertex-tree.md))
   — so the vertex is *emptied*, not erased, and a later registration reuses it. The retired
   owner's `vertex_handle_t` names the registration it was minted for, so a write through it
   after the revive answers `NOT_FOUND` and never reaches the new owner (#3428).

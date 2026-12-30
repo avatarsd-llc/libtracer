@@ -7,7 +7,7 @@
 This suite is the libtracer standard, at draft status for v1. It describes what *any* conforming
 implementation must do, independently of how the reference implementation does it. Design rationale
 is recorded in the [architecture decision
-records](https://github.com/avatarsd-llc/libtracer/tree/main/docs/adr/) and in git history.
+records](../adr-rfc-index.md) and in git history.
 
 ---
 

@@ -185,7 +185,7 @@ def render():
     L.append("")
     L.append("*The **C++ core is the golden reference**; the TypeScript and Rust cores are")
     L.append("from-scratch native reimplementations kept in lock-step by the same vectors")
-    L.append("([ADR-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)).*")
+    L.append("([ADR-0028](adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)).*")
     L.append("")
     L.append("```{raw} html")
     L.append(STYLE)

@@ -31,7 +31,7 @@ switches on that tag to a direct call for a linked backend and falls back to the
 backend's virtual `destroy` for any other — the result is identical to
 `seg->backend->destroy(seg)` for every backend
 (`cpp/core/include/libtracer/core/backend.hpp:destroy_dispatch`;
-[ADR-0047 — build-time-closed module sets, compile-time seams](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md) §2).
+[ADR-0047 — build-time-closed module sets, compile-time seams](../adr/0047-build-time-closed-module-sets-compile-time-seams.md) §2).
 There is no separate `release()` step.
 
 The atomic orderings are the canonical intrusive_ptr pattern, specified once in
@@ -165,7 +165,7 @@ sequenceDiagram
   but `space` records that the bytes are not CPU-addressable
   (`segment.hpp:segment_t::space`, `backend.hpp:mem_space_t`); such a segment may back only an opaque
   VALUE payload, with header and trailer kept in `HOST` segments
-  ([ADR-0024 — mem_cuda GPU backend, heterogeneous rope](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)).
+  ([ADR-0024 — mem_cuda GPU backend, heterogeneous rope](../adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md)).
 
 ## History
 

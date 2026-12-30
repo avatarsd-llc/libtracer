@@ -121,7 +121,7 @@ graph.write(*path_t::parse("/net/ws-server/conn"), tr::net::conn_remove("srv"));
 The named setters are exactly the universal keys of the next section; the generic
 `text` / `u8` / `u16` / `u32` / `flag` pairs carry a kind's private vocabulary,
 which the builder deliberately does not know (that coupling is what
-[ADR-0043](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0043-quic-webtransport-optional-module-msquic.md)
+[ADR-0043](../adr/0043-quic-webtransport-optional-module-msquic.md)
 §5 forbids). Their names mirror `config_reader_t`'s accessors, so the encode and
 decode vocabularies cannot drift apart.
 

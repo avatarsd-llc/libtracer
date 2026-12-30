@@ -120,11 +120,11 @@ implementation concern and not normative.
 ## History
 
 :::{dropdown} How the threading model got here
-- [ADR-0051](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0051-delivery-terminates-at-target-no-dispatch-limits.md)
+- [ADR-0051](../../adr/0051-delivery-terminates-at-target-no-dispatch-limits.md)
   made delivery terminate at its target, with no depth cap and no drain queue.
-- [ADR-0063](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0063-connection-table-lock-free-reads-trait-serialized-writes.md)
+- [ADR-0063](../../adr/0063-connection-table-lock-free-reads-trait-serialized-writes.md)
   serialized control-plane writes on the transport vertex's own mutex.
-- [ADR-0075](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)
+- [ADR-0075](../../adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)
   moved the edge read off the stripe mutex and under a pin.
 :::
 

@@ -5,7 +5,7 @@
 > [`../reference/README.md`](../reference/README.md). What lives here is the measured cost of the
 > C++23 reference implementation's own choices, and how cost measurement goes wrong here.
 
-Design rationale that constitutes a *decision* is an ADR ([`../adr/`](https://github.com/avatarsd-llc/libtracer/tree/main/docs/adr/)); a proposed change to the
+Design rationale that constitutes a *decision* is an ADR ([`../adr/`](../adr-rfc-index.md)); a proposed change to the
 normative surface is an RFC ([`../spec/rfcs/`](https://github.com/avatarsd-llc/libtracer/tree/main/docs/spec/rfcs/)). These notes sit between: too long
 for an ADR, too specific to one implementation for the reference suite.
 

@@ -98,11 +98,12 @@ root_doc = "index"
 
 # Publish only the public protocol material (allowlist, relative to the source
 # root): the descriptive reference suite, the module guide, the normative v1 spec,
-# the glossary, and the RFCs with their ADR/RFC index. The RFCs are published as change
-# proposals and history, never as the standard (maintainer ruling 2026-10-07): each RFC
-# page gets a status banner saying so (_rfc_banner below). ADRs (docs/adr) and the
-# governance pages stay unpublished; links into them, and into any other repository
-# file outside this set, become github.com links (_link_unpublished below).
+# the glossary, and the RFCs and ADRs with their index. The RFCs are published as change
+# proposals and history (maintainer ruling 2026-10-07) and the ADRs as the rationale behind
+# the reference implementation (#2374 ruling 3, #2383), never as the standard: each record's
+# page gets a status banner saying so (_record_banner below). The governance pages stay
+# unpublished; links into them, and into any other repository file outside this set, become
+# github.com links (_link_unpublished below).
 include_patterns = [
     "index.md",
     "docs/getting-started.md",
@@ -134,6 +135,7 @@ include_patterns = [
     "docs/plane.md",
     "docs/start-here-mcu.md",
     "docs/spec/rfcs/**",
+    "docs/adr/**",
     "docs/adr-rfc-index.md",
     # The roadmap by branch of work (#3455), hand-kept, under Decisions.
     "docs/roadmap.md",
@@ -147,7 +149,6 @@ exclude_patterns = [
     "_build",
     "**/_build/**",
     "docs/_doxygen/**",  # Breathe consumes this XML; it is not a Sphinx source doc
-    "docs/adr/**",
     "docs/spec/rfcs/0000-template.md",  # a blank form for authors, not a proposal
     # A design program whose measurements are of ONE downstream consumer's firmware —
     # its buffer budget, its release baselines — is that consumer's document, not this
@@ -178,7 +179,7 @@ mermaid_version = "11.12.1"
 mermaid_use_local = f"vendor/mermaid-{mermaid_version}/mermaid.esm.min.mjs"
 
 # No warning category is suppressed. myst.xref_missing used to be, to tolerate a
-# handful of deliberate links into the unpublished trees (ADRs, RFCs, code) — but
+# handful of deliberate links into the then-unpublished trees (ADRs, RFCs, code) — but
 # suppressing the category hid every genuinely broken cross-reference behind them,
 # including several inside the normative spec. Those deliberate links are now
 # github.com URLs, written absolute or rewritten from a relative path by
@@ -238,6 +239,7 @@ html_js_files = ["version-switcher.js"]
 import re as _re
 
 from docutils import nodes as _nodes
+from pygments.lexers.data import JsonLexer
 
 # A Doxygen id that names a FILE compound (`mem__pool_8hpp`, `rope_8hpp_source`) is
 # the second structurally-undefinable class: Breathe prints an `#include` line for
@@ -256,7 +258,7 @@ def _undefinable_doxygen_ref(app, env, node, contnode):
 
 
 # --- Links to repository files the site does not publish --------------------------
-# Pages here, the RFCs above all, link to files that are not part of the site: ADRs,
+# Pages here, the RFCs and ADRs above all, link to files that are not part of the site:
 # GOVERNANCE.md, source files, directories. MyST would warn on each (or, for a source
 # file, publish a stray download copy). Rewrite every such relative link to the file
 # on github.com, keeping its #anchor, so the source keeps relative links that work
@@ -293,13 +295,13 @@ def _link_unpublished(app, doctree):
         node.replace_self(ref)
 
 
-# --- The "not the standard" banner on every RFC page ------------------------------
-# Inserted under each RFC's title at read time, from the same status key that
-# tools/gen_record_index.py turns into docs/adr-rfc-index.md, so the RFC files carry
+# --- The "not the standard" banner on every RFC and ADR page ----------------------
+# Inserted under each record's title at read time, from the same status key that
+# tools/gen_record_index.py turns into docs/adr-rfc-index.md, so the record files carry
 # no site-only text and a status change shows on the site with no extra edit. The
-# index page also gets the hidden toctree that files the RFC pages under it in the
+# index page also gets the hidden toctree that files the record pages under it in the
 # navigation; it is appended here so the generated Markdown stays plain for GitHub.
-_RFC_DIR = "docs/spec/rfcs/"
+_RECORD_DIRS = {"docs/adr/": "ADR", "docs/spec/rfcs/": "RFC"}
 _RFC_STATE = {
     "accepted": "an accepted change proposal, kept as the record of why the "
     "specification reads as it does",
@@ -307,47 +309,56 @@ _RFC_STATE = {
     "rejected": "a rejected change proposal, kept as history; it was never in force",
     "withdrawn": "a withdrawn change proposal, kept as history; it was never in force",
 }
-_rfc_records = None
+_records = None
 
 
-def _rfc_banner(app, docname, source):
-    """Prepend the status banner to an RFC page; append the RFC toctree to the index."""
-    global _rfc_records
+def _record_banner(app, docname, source):
+    """Prepend the status banner to an RFC or ADR page; append their toctree to the index."""
+    global _records
     if docname == "docs/adr-rfc-index":
-        source[0] += "\n```{toctree}\n:hidden:\n:glob:\n\nspec/rfcs/[0-9]*\n```\n"
+        source[0] += "\n```{toctree}\n:hidden:\n:glob:\n\nadr/[0-9]*\nspec/rfcs/[0-9]*\n```\n"
         return
-    if not docname.startswith(_RFC_DIR):
+    here = docname[: docname.rfind("/") + 1]
+    series = _RECORD_DIRS.get(here)
+    if series is None:
         return
-    if _rfc_records is None:
+    if _records is None:
         import sys
 
         sys.path.insert(0, os.path.join(_repo_root, "tools"))
         import gen_record_index
 
-        _rfc_records = gen_record_index.collect()[1]
-    by_id = _rfc_records
-    rec = by_id[f"RFC-{os.path.basename(docname)[:4]}"]
+        _records = gen_record_index.collect()[1]
+    by_id = _records
+    rec = by_id[f"{series}-{os.path.basename(docname)[:4]}"]
 
     def link(ref):
-        rel = os.path.relpath(os.path.join("docs", by_id[ref]["path"]), _RFC_DIR)
+        rel = os.path.relpath(os.path.join("docs", by_id[ref]["path"]), here)
         return f"[{ref}]({rel})"
 
     status = rec["status"]
-    state = _RFC_STATE.get(status, f"a change proposal in `{status}` status, not yet "
-                           "accepted; nothing in it is in force")
+    if series == "ADR":
+        state = ("a dated record of a decision behind the reference implementation, in the "
+                 "words of its day")
+        rule = ("ADRs carry the rationale, not the rule. The normative specification is "
+                "[Protocol v1](../spec/v1.md) and the annexes its "
+                "[§3](../spec/v1.md#3-wire-format) incorporates. All ADRs, with their status, "
+                "are listed in the [ADR and RFC index](../adr-rfc-index.md).")
+    else:
+        state = _RFC_STATE.get(status, f"a change proposal in `{status}` status, not yet "
+                               "accepted; nothing in it is in force")
+        rule = ("RFCs are proposals and history, not the standard. The normative specification "
+                "is [Protocol v1](../v1.md) and the annexes its [§3](../v1.md#3-wire-format) "
+                "incorporates; where an RFC and the specification differ, the specification "
+                "wins. All RFCs, with their status, are listed in the "
+                "[ADR and RFC index](../../adr-rfc-index.md).")
     lines = [f"**Status: {status}.** This page is {state}."]
     if rec["superseded-by"]:
         lines.append("Superseded by " + ", ".join(map(link, rec["superseded-by"])) + ".")
     if rec["superseded-in-part-by"]:
         lines.append("Superseded in part by "
                      + ", ".join(map(link, rec["superseded-in-part-by"])) + ".")
-    lines.append(
-        "RFCs are proposals and history, not the standard. The normative specification "
-        "is [Protocol v1](../v1.md) and the annexes its [§3](../v1.md#3-wire-format) "
-        "incorporates; where an RFC and the specification differ, the specification "
-        "wins. All RFCs, with their status, are listed in the "
-        "[ADR and RFC index](../../adr-rfc-index.md)."
-    )
+    lines.append(rule)
     kind = "note" if status == "accepted" else "warning"
     banner = f"\n```{{{kind}}}\n" + " ".join(lines) + "\n```\n"
     head, sep, rest = source[0].partition("\n# ")
@@ -358,8 +369,11 @@ def _rfc_banner(app, docname, source):
 
 
 def setup(app):
+    # ADR-0033 fences a sample as `jsonc`, a name Pygments does not know. The JSON lexer
+    # reads its comments, and an ADR is a dated record the site does not edit.
+    app.add_lexer("jsonc", JsonLexer)
     app.connect("missing-reference", _undefinable_doxygen_ref)
-    app.connect("source-read", _rfc_banner)
+    app.connect("source-read", _record_banner)
     # Before the environment collectors (priority 500) see a download_reference.
     app.connect("doctree-read", _link_unpublished, priority=100)
     return {"parallel_read_safe": True, "parallel_write_safe": True}

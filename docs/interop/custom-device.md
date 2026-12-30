@@ -140,7 +140,7 @@ none — and remains a conforming node that any forwarder routes and any peer re
 Creation is not a new verb. It is an **append of a `SPEC` TLV to a parent's
 `:children[]` field**, gated by that parent's `CREATE` right
 (`cpp/core/src/graph_fields.cpp:field_surface_t::write_children`;
-[ADR-0020 — NFSv4-style ACEs with inheritance](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0020-acl-nfsv4-style-aces-with-inheritance.md)).
+[ADR-0020 — NFSv4-style ACEs with inheritance](../adr/0020-acl-nfsv4-style-aces-with-inheritance.md)).
 The SPEC's `type` member names one of the device's registered child types and its
 optional `config` SETTINGS carries the instantiation parameters; an unregistered
 `type` answers `SCHEMA_NOT_FOUND`, the `ENOTTY` of an unsupported field
@@ -233,7 +233,7 @@ silently forks the protocol:
 | ---- | ---- |
 | **Semantic wire types outside the user range** | a generic forwarder must route your frames without knowing you; core codes `0x01–0x7F` are registry-owned. User records use `0x80–0xFF` with `opt.PL=1` |
 | **Meaning encoded in framing** | payload semantics belong in data (VALUE bytes, app fields) — never in `opt` bits, lengths, or private trailer contents |
-| **Emitting protocol errors from application logic** | the error boundary is closed ([ADR-0010 — the protocol error namespace is closed](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0010-closed-protocol-error-boundary.md)): app failures are ordinary *data*, self-described by your schema. `tr::*` identities are for the stack only |
+| **Emitting protocol errors from application logic** | the error boundary is closed ([ADR-0010 — the protocol error namespace is closed](../adr/0010-closed-protocol-error-boundary.md)): app failures are ordinary *data*, self-described by your schema. `tr::*` identities are for the stack only |
 | **A per-frame version bit** | v1 carries none, ever; incompatibility is versioned at discovery (`_libtracer-v2._tcp`), not per frame |
 | **Wire-level fragmentation / reassembly metadata** | the wire format has none by design; large payloads address-shift across `ep[0..N]` |
 | **Interpreting payload values in dispatch** | the protocol has no value-based delivery filter; numeric filtering is an application filter-vertex |

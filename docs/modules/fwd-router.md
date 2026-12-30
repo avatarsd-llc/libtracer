@@ -23,7 +23,7 @@ mid-operation and the reply routes regardless. Connections themselves are vertic
 ## What it does
 
 The net plane is **explicit-source-routed `FWD` only**
-([ADR-0040 — the net plane is explicit-source-routed only](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0040-net-plane-is-explicit-source-routed-only.md)).
+([ADR-0040 — the net plane is explicit-source-routed only](../adr/0040-net-plane-is-explicit-source-routed-only.md)).
 A remote endpoint is addressed by its full path through transport vertices; each hop consumes the
 segments that name its own link, so `dst` shrinks toward the target while `src` accumulates the way
 back. That makes a route **loop-free by construction** and needs **no per-hop dedup state**: there
@@ -313,7 +313,7 @@ Signature source: `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::
   delivery** — a subscriber misses a value under exhaustion, which is valid delivery behaviour —
   instead of raising an exception that `-fno-exceptions` would turn into `abort()`.
 - **Per-frame sinks are a function pointer plus a context, not `std::function`**
-  ([ADR-0047 — build-time closed module sets and compile-time seams](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md)).
+  ([ADR-0047 — build-time closed module sets and compile-time seams](../adr/0047-build-time-closed-module-sets-compile-time-seams.md)).
   These fire on the per-frame receive path, where type-erasure machinery — code size, a heap
   capability, exception paths — is the largest avoidable embedded liability. It is the same call
   shape `graph_t`'s `subscriber_fn_t` makes at L4. Passing `nullptr` clears a sink.
@@ -321,12 +321,12 @@ Signature source: `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::
   thread, so a source parked on that child's receiver context is touched by exactly one thread —
   the per-thread shape obtained by ownership rather than by a lock — and a bounded node giving each
   child its own slab makes the bound per-peer, so one noisy link cannot starve another's decode
-  ([ADR-0067 — bounded recycling source and per-owner topology](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md) §3).
+  ([ADR-0067 — bounded recycling source and per-owner topology](../adr/0067-bounded-recycling-source-and-per-owner-topology.md) §3).
 
 ## The /net connection model
 
 A connection is a **vertex**, not a hidden table entry
-([ADR-0027 — transports and connections are vertices](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0027-transport-and-connections-are-vertices.md)),
+([ADR-0027 — transports and connections are vertices](../adr/0027-transport-and-connections-are-vertices.md)),
 so it is addressable, readable, subscribable and removable by the same operations as any other
 vertex.
 
@@ -363,14 +363,14 @@ routes by exactly that path: the routing key *is* the mount path, so the registr
 NAME run is exactly the prefix a hop prepends to `src` and the forward path assembles nothing per
 hop (`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`,
 `cpp/links/common/src/transport_vertex.cpp:Compose the mount key`;
-[ADR-0061 — per-transport mount routing, strip-K L5 demux](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)).
+[ADR-0061 — per-transport mount routing, strip-K L5 demux](../adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)).
 The `/net/<module>` structural vertex is created lazily on first use, with `graph_.find` itself as the
 dedupe rather than a second source of truth
 (`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::make_connection_locked`). Because a
 connection is addressed under `/net/<module>/`, a first-level local vertex cannot shadow one.
 
 **Module naming is declared-only, by the application**
-([ADR-0073](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0073-naming-authority-the-application-mints-one-predicate-gates.md)
+([ADR-0073](../adr/0073-naming-authority-the-application-mints-one-predicate-gates.md)
 §4). There is no derived default and no library-side auto-registration: linking a built-in
 transport registers no module name, and an undeclared `(kind, role)` pair fails creation with
 `SCHEMA_NOT_FOUND` (`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::module_for`). The
@@ -434,7 +434,7 @@ originate the **wires** ([#491]).
 `conn_settings_t` (`cpp/links/common/include/libtracer/common/transport_factory.hpp:conn_settings_t`) and
 `conn_role_t` (`cpp/core/include/libtracer/core/link_kind.hpp:enum class conn_role_t`) are
 a **device-private `:settings` facet** of a connection vertex
-([ADR-0021 — the colon-field plane is the vertex ioctl](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0021-colon-field-plane-is-the-vertex-ioctl.md)
+([ADR-0021 — the colon-field plane is the vertex ioctl](../adr/0021-colon-field-plane-is-the-vertex-ioctl.md)
 draws the standard / device-private line). They live on the `tr::net` leaf record and are **never**
 the L4 vertex `:settings` surface — conflating the two would put `addr`, `port` and `kind` into
 the universal settings surface of every vertex in the graph. (That surface's core namespace is
@@ -575,7 +575,7 @@ An inbound operation carries two claims, not one string: WHERE it arrived (the l
 which a remote subscription's deliveries route back through) and WHO sent it (the opaque
 per-peer handle the transport minted at accept). The ACL subject is derived from the second
 at the terminus, which is what makes a per-writer subject reachable at `peer_named=false`
-— see [ADR-0082 — the auth subject and `peer_named` are decoupled claims](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0082-auth-subject-and-peer-named-are-decoupled-claims-default-stays-false.md).
+— see [ADR-0082 — the auth subject and `peer_named` are decoupled claims](../adr/0082-auth-subject-and-peer-named-are-decoupled-claims-default-stays-false.md).
 
 ```{doxygenstruct} tr::graph::inbound_ref_t
 :project: libtracer
