@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +32,7 @@ struct ws_rx_frame_t {
     bool fin = false;                       /**< @brief Its FIN bit. */
     bool masked = false;                    /**< @brief Its MASK bit. */
     std::array<std::uint8_t, 4> mask_key{}; /**< @brief Its masking key, when masked. */
+    bool shed = false; /**< @brief A sealed end reads its body past (`config_t::kWsSeal`). */
 };
 
 /**
@@ -45,7 +47,8 @@ struct ws_rx_frame_t {
  * CLOSE, carrying the status code that @p bytes starts with) and `hand_up(message)` (its
  * delivery), plus the
  * `frame` (@ref ws_rx_frame_t) and `assembler` (@ref ws_assembler_t) state of the stream being
- * read.
+ * read. In a build with `config_t::kWsSeal` it also answers `sealed_bound()` (the largest
+ * message a sealed end accepts now, 0 on a plain one) and `rx()` (its receive source).
  *
  * @tparam End The receiving end's adapter (see above).
  */
@@ -56,6 +59,9 @@ struct ws_framing_t {
     /** @brief Judge the header bytes read so far; an over-cap length (1009) or a protocol
      *         breach (1002) is counted and closes the stream before anything is drawn. */
     [[nodiscard]] ingress_header_t header(std::span<const std::byte> have) const {
+        if constexpr (kWsSeal)
+            if (const std::size_t bound = end.sealed_bound(); bound != 0)
+                return sealed_header(have, bound);
         const ws::header_t h = ws::decode_header(have, end.cap());
         if (h.status == ws::decode_status_t::NEED_MORE)
             return {ingress_header_t::kind_t::MORE, h.size, 0};
@@ -83,6 +89,7 @@ struct ws_framing_t {
      * two frames off the in-call delivery path's stack.
      */
     [[nodiscard, gnu::always_inline]] bool body(tr::view::rx_block_t& blk, std::size_t len) const {
+        if (kWsSeal && end.frame.shed) return true;  // read past, and counted off its header
         if (len != 0 && !blk.seg) {
             // The receiving link's source refused the body (backpressure): the message is
             // shed and counted, the connection lives and re-syncs at the next BINARY. A
@@ -114,8 +121,7 @@ struct ws_framing_t {
      *        completes. A BINARY mid-assembly drops the stale message (§5.4).
      */
     [[nodiscard, gnu::always_inline]] bool data(tr::view::view_t piece) const {
-        ws_assembler_t::result_t r =
-            end.assembler.on_piece(end.frame.op, end.frame.fin, std::move(piece), end.cap());
+        ws_assembler_t::result_t r = assemble(std::move(piece));
         // Fragments summing past the cap get the answer a single over-cap frame gets, so the
         // fragmented route is not a way around the bound.
         if (r.status == ws_assembler_t::status_t::OVERSIZE) {
@@ -128,6 +134,50 @@ struct ws_framing_t {
         if (r.status == ws_assembler_t::status_t::REFUSED) end.dropped();
         if (r.status == ws_assembler_t::status_t::COMPLETE) end.hand_up(std::move(r.message));
         return true;
+    }
+
+    /** @brief The assembler's step for this end: a sealed end's messages come out in one
+     *         piece, a plain one's as the fragments they arrived in. */
+    [[nodiscard, gnu::always_inline]] ws_assembler_t::result_t assemble(
+        tr::view::view_t piece) const {
+        if constexpr (kWsSeal)
+            if (const std::size_t bound = end.sealed_bound(); bound != 0)
+                return end.assembler.on_sealed_piece(end.frame.op, end.frame.fin, std::move(piece),
+                                                     bound, end.rx());
+        return end.assembler.on_piece(end.frame.op, end.frame.fin, std::move(piece), end.cap());
+    }
+
+    /**
+     * @brief The header rules of a sealed end (reference/23 §13.2), where a message is refused
+     *        and the connection stays open: a text message, one above @p bound, and a
+     *        fragment that takes its message's running total past it are each counted once in
+     *        `malformed_rx`, off the header, and read past with nothing drawn, through the
+     *        message's FIN. A breach of RFC 6455 itself closes the stream as on a plain end.
+     */
+    [[nodiscard]] ingress_header_t sealed_header(std::span<const std::byte> have,
+                                                 std::size_t bound) const {
+        const ws::header_t h = ws::decode_header(have, UINT32_MAX);
+        if (h.status == ws::decode_status_t::NEED_MORE)
+            return {ingress_header_t::kind_t::MORE, h.size, 0};
+        if (h.status != ws::decode_status_t::OK) {
+            end.malformed();
+            close(ws::kCloseProtocolError);
+            return {ingress_header_t::kind_t::CLOSE, 0, 0};
+        }
+        const bool cont = h.op == ws::opcode_t::CONT;
+        // A continuation of no open message belongs to one already refused, and counted.
+        const bool stray = cont && !end.assembler.assembling();
+        const bool refused =
+            h.op == ws::opcode_t::TEXT ||
+            ((cont || h.op == ws::opcode_t::BINARY) && !stray &&
+             h.len > bound - std::min(bound, cont ? end.assembler.charged : std::size_t{0}));
+        if (refused) {
+            end.malformed();
+            end.assembler.reset();
+        }
+        end.frame = {h.op, h.fin, h.masked, h.mask_key, stray || refused};
+        return {end.frame.shed ? ingress_header_t::kind_t::SKIP : ingress_header_t::kind_t::BODY,
+                h.size, h.len};
     }
 
     /** @brief Send the stream's last word, a CLOSE with @p code. The bytes of the refused frame

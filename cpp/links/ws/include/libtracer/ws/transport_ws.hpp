@@ -62,6 +62,7 @@
 #include <string_view>
 
 #include "libtracer/common/length_prefix_framer.hpp"
+#include "libtracer/common/ws_seal.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/transport.hpp"
@@ -233,6 +234,43 @@ struct ws_auth_seam_t {
     void* ctx = nullptr; /**< @brief Passed back to @ref fn. */
 };
 
+namespace detail {
+
+/** @brief An end's seal and its subprotocol, when the build carries the seam. */
+template <bool On>
+struct ws_seal_ref_t {
+    ws_seal_t* seal = nullptr;   /**< @brief The seal; null on a plain end. */
+    std::string_view protocol{}; /**< @brief The subprotocol it requires. */
+    /** @brief The seal, or null. */
+    [[nodiscard]] ws_seal_t* get() const noexcept { return seal; }
+    /** @brief Take the seal a config names, and its subprotocol with it. */
+    void set(ws_seal_t* s, std::string_view p) noexcept {
+        seal = s;
+        if (s != nullptr) protocol = p;
+    }
+};
+/** @brief A build without the seam: no byte, and every branch on it folds. */
+template <>
+struct ws_seal_ref_t<false> {
+    static constexpr std::string_view protocol{}; /**< @brief None. */
+    /** @brief None. */
+    [[nodiscard]] static constexpr ws_seal_t* get() noexcept { return nullptr; }
+    /** @brief Nothing to take. */
+    static constexpr void set(ws_seal_t*, std::string_view) noexcept {}
+};
+/** @brief A connection's @ref ws_seal_slot_t, when the build carries the seam. */
+template <bool On>
+struct ws_seal_state_t {
+    ws_seal_slot_t slot{}; /**< @brief The slot. */
+};
+/** @brief A build without the seam: no byte per connection. */
+template <>
+struct ws_seal_state_t<false> {
+    static inline ws_seal_slot_t slot{}; /**< @brief Named only by branches that fold. */
+};
+
+}  // namespace detail
+
 /**
  * @brief `ws_server_transport_t`'s knobs as one aggregate (#1593), after the bind port.
  *
@@ -323,6 +361,13 @@ struct ws_server_config_t {
     /** @brief The in-band credential check (@ref ws_auth_seam_t); unset serves every
      *         admitted session at its 101. */
     ws_auth_seam_t auth{};
+    /** @brief The binding that seals this server's messages (@ref ws_seal_t), read only in a
+     *         build with `config_t::kWsSeal`; null: a plain server. A server given one serves
+     *         nothing until its owner starts it, and never consults @ref auth. */
+    ws_seal_t* seal = nullptr;
+    /** @brief The subprotocol @ref seal requires, in lower case: a request that does not
+     *         offer it is refused, and the 101 selects it. */
+    std::string_view subprotocol{};
 };
 
 /**
@@ -369,6 +414,12 @@ struct ws_client_config_t {
     /** @brief The path the opening handshake requests, with its query if it has one (#2296).
      *         Empty: `/`. Read during construction only. */
     std::string_view path{};
+    /** @brief The binding that seals this client's messages (@ref ws_seal_t), read only in a
+     *         build with `config_t::kWsSeal`; null: a plain client. */
+    ws_seal_t* seal = nullptr;
+    /** @brief The subprotocol @ref seal requires: the request offers it, and a 101 that does
+     *         not select it, or that carries any extension, fails the dial. */
+    std::string_view subprotocol{};
 
     /** @brief Whether @ref server_name and @ref path can go into a request line and header:
      *         printable ASCII with no space, the path starting with `/` and holding no
@@ -396,9 +447,17 @@ struct ws_client_config_t {
  * slot/poll layer is @ref slot_server_t, shared verbatim with
  * tcp_server_transport_t since #871; what this class adds is the RFC 6455
  * packaging — the opening handshake and the frame codec.
+ *
+ * Not `final` only so that a sealed server (@ref ws_seal_t) can be one of these. Destroyed as the
+ * class it is, never through this base.
  */
-class ws_server_transport_t final : public stream_server_base_t {
+class ws_server_transport_t : public stream_server_base_t {
    public:
+    /** @brief The configuration this link is built from. */
+    using config_t = ws_server_config_t;
+    /** @brief It accepts its connections. */
+    static constexpr bool kDials = false;
+
     /** @brief The largest MESSAGE a peer may announce — the shared
      *         length_prefix_framer_t::kDefaultMaxFrame (16 MiB) unless `:settings max_frame`
      *         tightens it, and further bounded by the injected backend's real capacity.
@@ -594,6 +653,37 @@ class ws_server_transport_t final : public stream_server_base_t {
     [[nodiscard]] std::string_view peer_subject(peer_handle_t peer,
                                                 std::span<char> scratch) const override;
 
+   protected:
+    /** @name What a sealed server (@ref ws_seal_t) does to its connections. */
+    /** @{ */
+    /** @brief Start serving: a server given a seal waits for its owner's constructor to end.
+     *  @return False, with the listener closed, when the wait was refused. */
+    bool serve_sealed(const ws_server_config_t& config);
+    /** @brief Build one message of @p bytes that @p fill writes in place, a handshake's: any
+     *         thread, and a lock of the seal may be held.
+     *  @return The frame for @ref send_message , or null. */
+    [[nodiscard]] egress_frame_t* make_message(std::size_t bytes, ws_fill_t fill);
+    /** @brief Send the connection @p at the message @p f and release it; null is nothing to
+     *         send. No lock of the seal is held. */
+    void send_message(std::uint32_t at, egress_frame_t* f);
+    /** @brief Send the connection @p at an empty frame, sealed as every other one when it is
+     *         written. No lock of the seal is held. */
+    void send_empty(std::uint32_t at);
+    /** @brief The connection @p at proved itself: it may now deliver messages of @p bound
+     *         bytes, and its pending window (`config_t::kWsAuthWindow`) counts anew (driving
+     *         thread). */
+    void prove(std::uint32_t at, std::uint32_t bound);
+    /** @brief Serve the connection @p at under @p subject, announcing its arrival (driving
+     *         thread). False when the subject could not be kept. */
+    bool serve_as(std::uint32_t at, std::string_view subject);
+    /** @brief Close the connection @p at, with the one close code a sealed end uses for every
+     *         reason (any thread; no lock of the end or the seal held). */
+    void close_sealed(std::uint32_t at);
+    /** @brief Run @p fn on every connection's slot, under the server's peer lock, and close,
+     *         as @ref close_sealed does, each one it answers true for (any thread). */
+    void each_sealed(function_ref_t<bool(ws_seal_slot_t&)> fn);
+    /** @} */
+
    private:
     struct session_t;  // one peer slot's connection state (defined in the .cpp)
 
@@ -661,6 +751,17 @@ class ws_server_transport_t final : public stream_server_base_t {
     void send_record(session_base_t* to, std::span<const std::span<const std::byte>> parts,
                      const graph::value_t* value, const graph::delivery_lane_t& lane,
                      std::uint32_t tenancy);
+
+    /** @brief @ref send_record for a server with a seal: one frame per receiver, sealed when it is
+     *         written. */
+    void send_sealed(ws_seal_t& seal, session_base_t* to,
+                     std::span<const std::span<const std::byte>> parts,
+                     const graph::delivery_lane_t& lane, std::uint32_t tenancy);
+    /** @brief Send @p s the frame of @p parts , @p total bytes, sealed when it is written, for as
+     *         long as @p word holds @p want. */
+    void seal_to(session_t& s, std::span<const std::span<const std::byte>> parts, std::size_t total,
+                 const graph::delivery_lane_t& lane, const std::atomic<std::uint32_t>& word,
+                 std::uint32_t want);
 
     /** @brief The slot's directed facade, its own `endpoint` member. */
     transport_t& endpoint_of(session_base_t& s) noexcept override;
@@ -734,6 +835,8 @@ class ws_server_transport_t final : public stream_server_base_t {
     std::atomic<std::uint32_t> error_{0};    /**< @brief @ref stats_t::socket_error. */
     std::uint16_t max_sockets_ = 0; /**< @brief Connections held before busy; 0: no limit. */
     std::uint16_t busy_len_ = 0;    /**< @brief The busy response's length; 0: none. */
+    /** @brief The seal, when the build carries the seam and the config named one. */
+    [[no_unique_address]] detail::ws_seal_ref_t<kWsSeal> seal_{};
 };
 
 /**
@@ -747,9 +850,17 @@ class ws_server_transport_t final : public stream_server_base_t {
  * against ws::accept_key. Per RFC 6455 §5.1 every client→server frame is MASKED
  * (ws::encode_client_frame); inbound server frames are unmasked and decode the
  * same way the server's do. ok() says the dial started; link_up() rises with the 101.
+ *
+ * Not `final` only so that a sealed client (@ref ws_seal_t) can be one of these. Destroyed as the
+ * class it is, never through this base.
  */
-class ws_client_transport_t final : public transport_t, private stream_endpoint_t {
+class ws_client_transport_t : public transport_t, protected stream_endpoint_t {
    public:
+    /** @brief The configuration this link is built from. */
+    using config_t = ws_client_config_t;
+    /** @brief It dials its connection. */
+    static constexpr bool kDials = true;
+
     /**
      * @brief Start dialing @p host:@p port; never waits (#2857).
      *
@@ -887,6 +998,33 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
      *         twin, same name, same tighten-only resolution (#934). */
     [[nodiscard]] std::size_t effective_max_handshake() const noexcept { return max_handshake_; }
 
+   protected:
+    /** @name What a sealed client (@ref ws_seal_t) does to its connection. */
+    /** @{ */
+    /** @brief Build one message of @p bytes that @p fill writes in place, a handshake's: any
+     *         thread, and a lock of the seal may be held.
+     *  @return The frame for @ref send_message , or null. */
+    [[nodiscard]] egress_frame_t* make_message(std::size_t bytes, ws_fill_t fill);
+    /** @brief Send the message @p f and release it; null is nothing to
+     *         send. No lock of the seal is held. */
+    void send_message(std::uint32_t /*at*/, egress_frame_t* f);
+    /** @brief Send an empty frame, sealed as every other one when it is
+     *         written. No lock of the seal is held. */
+    void send_empty(std::uint32_t /*at*/);
+    /** @brief Close the connection, with the one close code a sealed end uses for every
+     *         reason (any thread; no lock of the end or the seal held). False when a write in
+     *         flight held its socket: ask again. */
+    bool close_sealed();
+    /** @brief The connection's slot, for a seal's calls that name none. */
+    [[nodiscard]] ws_seal_slot_t& sealed_slot() noexcept { return seal_state_.slot; }
+    /** @brief The endpoint @p host : @p port in one word, packed as the UDP link's
+     *         `peer_address` packs it: a seal's name for the peer it dials. */
+    [[nodiscard]] static std::uint64_t packed_address(std::string_view host,
+                                                      std::uint16_t port) noexcept;
+    /** @brief @ref sealed_slot of a const link. */
+    [[nodiscard]] const ws_seal_slot_t& sealed_slot() const noexcept { return seal_state_.slot; }
+    /** @} */
+
    private:
     /** @brief One readable turn of the opening handshake: collect the server's reply; once
      *         its header block is whole, verify the 101, end the dial up, and feed what came
@@ -903,6 +1041,10 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
      *         gathered and masked in one pass, in @p lane. */
     void send_masked(std::span<const std::span<const std::byte>> frame,
                      const graph::delivery_lane_t& lane);
+    /** @brief Send the frame of @p parts , @p total bytes, sealed when it is written, for the
+     *         connection of @p epoch . */
+    void seal_to(std::span<const std::span<const std::byte>> parts, std::size_t total,
+                 const graph::delivery_lane_t& lane, std::uint32_t epoch);
 
     // conn_fd_, drops_ and the egress (and their teardown discipline) live in
     // stream_endpoint_t.
@@ -939,6 +1081,10 @@ class ws_client_transport_t final : public transport_t, private stream_endpoint_
     /** @brief One-shot latch making @ref start_receiving idempotent — `start()` may be
      *         called at most once per endpoint. */
     std::atomic<bool> recv_started_{false};
+    /** @brief The seal, when the build carries the seam and the config named one. */
+    [[no_unique_address]] detail::ws_seal_ref_t<kWsSeal> seal_{};
+    /** @brief Its state of the connection. */
+    [[no_unique_address]] detail::ws_seal_state_t<kWsSeal> seal_state_{};
 };
 
 }  // namespace tr::net

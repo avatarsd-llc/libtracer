@@ -54,7 +54,7 @@ PAGES = {
         "rope_decode.hpp", "byteorder.hpp", "crc.hpp", "batch.hpp",
         "packed_path.hpp", "path_element.hpp", "path_ref.hpp", "path_pair.hpp", "pair.hpp",
         "key_view.hpp",
-        "length_prefix_framer.hpp",
+        "length_prefix_framer.hpp", "ws_seal.hpp",
     ],
     "path.md": ["path.hpp"],
     "graph.md": [
@@ -66,6 +66,7 @@ PAGES = {
     "security-acl.md": ["security_acl.hpp", "acl_ace.hpp"],
     "security-noise.md": [
         "security_noise.hpp", "security_noise_crypto.hpp", "transport_noise.hpp",
+        "transport_noise_ws.hpp",
         "identity_key.hpp", "verifier.hpp", "ed25519.hpp",
         "blocks/openssl/crypto.hpp", "blocks/sodium/crypto.hpp", "blocks/psa-crypto/crypto.hpp",
     ],

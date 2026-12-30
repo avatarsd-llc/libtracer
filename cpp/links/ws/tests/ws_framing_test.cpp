@@ -57,6 +57,9 @@ struct end_t {
     int dropped_count = 0;                      /**< @brief Refusals counted. */
 
     [[nodiscard]] std::size_t cap() const { return cap_bytes; }
+    /** @brief A plain end: no seal. */
+    [[nodiscard]] std::size_t sealed_bound() const { return 0; }
+    [[nodiscard]] tr::mem::mem_backend_t& rx() const { return tr::mem::net_backend(); }
     void malformed() { ++malformed_count; }
     void oversize(std::size_t n) { over.push_back(n); }
     void dropped() { ++dropped_count; }

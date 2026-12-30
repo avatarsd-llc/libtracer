@@ -115,6 +115,19 @@ menu "libtracer"
             still gets the busy response. OFF by default: the code is not
             compiled. Binds tr::graph::config_t::kWsBusyUpgrade.
 
+    config LIBTRACER_WS_SEAL
+        bool "WebSocket links: carry the Noise link (reference/23 section 13)"
+        depends on LIBTRACER_WS_SERVER || LIBTRACER_WS_CLIENT
+        default n
+        help
+            Compiles the seam the Noise link over a WebSocket needs
+            (libtracer/noise/transport_noise_ws.hpp) into the WebSocket client
+            and server: they can hand each message to a binding that seals it.
+            The Noise link itself also needs LIBTRACER_NOISE_CRYPTO_PSA, or
+            another crypto backend. OFF by default: a plain WebSocket link
+            carries none of it, no code and no byte per connection. Binds
+            tr::graph::config_t::kWsSeal.
+
     config LIBTRACER_BUS_LINKS
         bool "Carry the bus tier (peer-named links, per-peer addressing)"
         default n
