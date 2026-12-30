@@ -13,7 +13,7 @@ SUBSCRIBER (PL=1) {
 ```
 
 The packed field (§3.A) decodes as `reliability=0` (bits 0–1), `priority=0` (bits 2–4),
-`durability_request=1` (bit 5), reserved (bits 6–15) all zero.
+`durability_request=1` (bit 5), and every other bit zero.
 
 **Behavioural expectation:** a producer holding a last-known value delivers it once,
 immediately, to *this* subscriber at admission — and does **not** deliver it to a sibling
