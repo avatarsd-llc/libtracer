@@ -16,13 +16,18 @@ into the `vertex_t` allocation *when the vertex identity is known at registratio
 saving one allocation per non-default vertex plus locality, at the cost of the lazy
 `ensure_ext` fallback branch.
 
+Since [#2675](https://github.com/avatarsd-llc/libtracer/issues/2675) the block is reached through
+`vertex_t::cold_`, one word it shares with the edge block. It is still its own lazy allocation, and
+a zero word still means a leaf has neither, so the refusal below stands; `ext_` below reads as
+that word.
+
 ## Why this is out of scope
 
 **`ext_` is not merely an allocation — it is a lock-free hot-path synchronisation
 signal.** `vertex_t::ext_` is an `std::atomic<vertex_ext_t*>`, `null` for a plain
 leaf, CAS-published once and never cleared (ADR-0057 insert-only), and **read
 lock-free on the hot path** — `handlers` loads it with no stripe lock
-(`vertex.hpp:vertex_t::ext_`, `vertex.hpp:vertex_t::lkv_`). The `null` value *is* the "no ext" signal. Folding
+(`vertex.hpp:vertex_t::ext_block`, `vertex.hpp:vertex_t::lkv_`). The `null` value *is* the "no ext" signal. Folding
 breaks or taxes this:
 
 - **Unconditional inline** destroys the `null`-means-no-ext signal (a validity flag
