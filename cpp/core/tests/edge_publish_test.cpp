@@ -544,13 +544,14 @@ void test_listing_table_outgrown_while_sized() {
     const auto again = g.read_subscribers(v, out);
     check(again && *again == kEdges && source.allocs == 9, "a table with room is reused");
 
-    // Cleared slots and a suspended edge: the first are gone, the second is listed.
+    // Cleared slots and a suspended edge: the listing is compacted today (positional with
+    // #2092, RFC-0035 §5.2), and a suspended edge is listed.
     for (std::size_t i = 1; i < kEdges; ++i)
         if (i != 7) (void)g.unsubscribe(g.subscription_at(v, i));
     check(g.set_suspended(g.subscription_at(v, 7), true).has_value(), "one edge is suspended");
     tr::mem::block_array_t<view_t> few(tr::mem::heap_source());
     const auto m = g.read_subscribers(v, few);
-    check(m && *m == 2 && few.capacity() == 2, "198 cleared slots cost the table nothing");
+    check(m && *m == 2, "the listing holds the two live edges");
 
     tr::mem::block_array_t<view_t> none(tr::mem::null_source());
     const auto r = g.read_subscribers(v, none);
