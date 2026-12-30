@@ -24,8 +24,15 @@
 # target here without adding it there supports nothing, and adding it there
 # without adding it here claims something untested.
 #
+# PR QUICK SET (2026-12-30). Every other pull request whose diff touches the `paths` below
+# runs ONE job here: `concepts`, cut to concepts/minimal for esp32c6 and named
+# "esp32c6 compile (PR quick set)". It compiles the core with ESP-IDF's GCC and warning
+# flags, which a host compiler does not apply (a -Werror=missing-field-initializers error
+# that only this toolchain reports once reached a landing). It restores a ccache the
+# nightly saves; every other job skips, so a PR never runs this workflow's full set.
+#
 # LANDING VERSUS NIGHTLY (#2451; CI time audit tier B, ruled 2026-11-01). A landing (a
-# `batch/*` pull request, the only pull request these jobs run on) builds esp-build and
+# `batch/*` pull request, the only pull request the other jobs run on) builds esp-build and
 # full-node for one chip per architecture: esp32s3 (Xtensa) and esp32c6 (RISC-V, the
 # required target). The nightly, every release tag and a manual dispatch build all four
 # targets, so esp32c3 and esp32 (the one dual-core, `CONFIG_FREERTOS_UNICORE=n` build) are
@@ -1139,8 +1146,13 @@ jobs:
   # component's public surface, not a second portability check (esp-build and full-node carry
   # that across all four targets). Board-only steps (flash, monitor, a peer on the network) are
   # named on each page and not run.
+  #
+  # On a non-batch pull request this is the PR quick set (header): concepts/minimal alone,
+  # without srcs-drift, which runs on landings only. `!cancelled()` lets it run past that
+  # skipped need; a landing, the nightly and a dispatch still need a clean srcs-drift.
   concepts:
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) && !inputs.base_sha && !inputs.source_sha && !inputs.batch
+    name: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/') && 'esp32c6 compile (PR quick set)' || 'concepts' }}
+    if: "!cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.srcs-drift.result == 'success' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/'))) && !inputs.base_sha && !inputs.source_sha && !inputs.batch"
     needs: srcs-drift
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
@@ -1159,6 +1171,13 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
+      # The PR quick set builds concepts/minimal alone (header, PR QUICK SET).
+      PR_QUICK: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/') && '1' || '' }}
+      # Compiler cache on the hosted route, where no runner keeps one: idf.py launches ccache
+      # (the IDF image ships it), a nightly saves the directory and every run restores it.
+      IDF_CCACHE_ENABLE: "1"
+      CCACHE_DIR: /root/.ccache
+      CCACHE_MAXSIZE: 1G
       CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build cpp/platform/esp-idf/examples/ladder/build
     steps:
       - name: Check the runner workspace has room
@@ -1191,6 +1210,16 @@ jobs:
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
 
+      - name: Restore the compiler cache
+        # Keyed by toolchain image and run; restore-keys pick the newest save on this branch
+        # or on main (the nightly's). Restore only: a pull request never saves, so PR pushes
+        # cannot evict the nightly's entry.
+        if: env.CI_BUILD_ON_DISK == ''
+        uses: actions/cache/restore@v4
+        with:
+          path: /root/.ccache
+          key: esp-idf-v6.0-concepts-esp32c6-ccache-${{ github.run_id }}
+          restore-keys: esp-idf-v6.0-concepts-esp32c6-ccache-
       - name: Build the six concepts examples and the ladder programs for esp32c6
         # Every example is built even after one fails (what fail-fast: false gave the
         # matrix), and the step fails at the end naming each one that did.
@@ -1199,13 +1228,20 @@ jobs:
         run: |
           . "${IDF_PATH}/export.sh"
           failed=""
-          for example in minimal arena_sizing single_threaded one_link stats_subpools noise_link; do
+          # Same relative paths on every runner; the on-disk route has set its own base.
+          export CCACHE_BASEDIR="${CCACHE_BASEDIR:-$GITHUB_WORKSPACE}"
+          [ -n "${CI_BUILD_ON_DISK:-}" ] || export CCACHE_LOGFILE="$RUNNER_TEMP/ccache.log"
+          examples="minimal arena_sizing single_threaded one_link stats_subpools noise_link"
+          steps="first ladder_pubsub ladder_handler ladder_memory"
+          # PR quick set (header): one example, no ladder.
+          if [ -n "$PR_QUICK" ]; then examples=minimal; steps=; fi
+          for example in $examples; do
             echo "::group::concepts/$example"
             ( cd "$example" && idf.py set-target esp32c6 && idf.py build && idf.py size ) || failed="$failed $example"
             echo "::endgroup::"
           done
           # The ladder programs (#3419): one project, the program picked per build directory.
-          for step in first ladder_pubsub ladder_handler ladder_memory; do
+          for step in $steps; do
             echo "::group::ladder/$step"
             idf=(idf.py -C ../ladder -B "../ladder/build/$step" -D "SDKCONFIG=../ladder/build/$step/sdkconfig" -D "LIBTRACER_LADDER_STEP=$step")
             ( "${idf[@]}" set-target esp32c6 && "${idf[@]}" build && "${idf[@]}" size ) || failed="$failed ladder/$step"
@@ -1215,6 +1251,19 @@ jobs:
             echo "::error::concepts examples that failed to build for esp32c6:$failed"
             exit 1
           fi
+      - name: Compiler cache statistics
+        if: always() && env.CI_BUILD_ON_DISK == ''
+        run: |
+          ccache --version | head -n 1 || true
+          ccache --show-stats -v || true
+          [ ! -f "$RUNNER_TEMP/ccache.log" ] || grep -oE 'Failed; falling back to running the real compiler|[Uu]nsupported[^)]*|Compiler produced[^)]*|[A-Za-z ]*not cacheable[^)]*|Result: [a-z_ ]*' "$RUNNER_TEMP/ccache.log" | sort | uniq -c | sort -rn | head -n 20 || true
+      - name: Save the compiler cache
+        # Nightly, tag and dispatch only (see the restore step), before the cleanup below.
+        if: always() && env.CI_BUILD_ON_DISK == '' && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: /root/.ccache
+          key: esp-idf-v6.0-concepts-esp32c6-ccache-${{ github.run_id }}
       - name: Remove this job's build directories from disk
         # #2983: before the workspace cleanup, on every outcome.
         if: always() && env.CI_BUILD_DIR != ''
