@@ -181,8 +181,7 @@ void unset_planes_draw_from_the_root() {
         heap_step("the attach");
 
         before = root_a.draws + root_b.draws;
-        check(router_a.subscribe_toward(sensor, remote).has_value(),
-              "the remote subscription binds");
+        check(node_a.subscribe(sensor, remote).has_value(), "the remote subscription binds");
         check(root_a.draws + root_b.draws > before, "binding it draws from the roots");
         heap_step("the bind");
 
