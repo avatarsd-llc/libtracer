@@ -1016,7 +1016,7 @@ template <class N, class ReplyError>
                     : std::nullopt;
             graph::return_address_t back{.link = carried.link,
                                          .token = carried.token,
-                                         .unnamed_peer = composed & carried.unnamed_peers};
+                                         .unnamed_peer = (composed & carried.unnamed_peers) != 0};
             view::view_t kept =
                 keep_subscriber(req, inbound_link, carried, own, composed, retained, back);
             if (kept.empty()) return reply_error(status_t::BACKPRESSURE);
