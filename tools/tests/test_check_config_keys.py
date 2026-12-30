@@ -113,6 +113,36 @@ class DeriveKeys(unittest.TestCase):
         )
         self.assertEqual(cck.derive_keys(src), {"tls": "name"})
 
+    def test_a_bare_has_is_a_refused_key(self):
+        # A removed key the factory refuses under any value type (#3412): read with `has`.
+        src = """
+            const config_reader_t cfg(c);
+            if (cfg.has("retry")) return refused;
+        """
+        self.assertEqual(cck.derive_keys(src), {"retry": "has"})
+        self.assertEqual(cck.VALUE_SPELLING["has"], "any (refused)")
+
+    def test_a_marked_refused_list_is_read_as_has(self):
+        src = """
+            inline constexpr std::array<std::string_view, 2> kGone = {  // config-keys: refused
+                "retry", "attempt"};
+            inline constexpr std::array<std::string_view, 1> kOther = {"not_a_key"};
+            const config_reader_t cfg(c);
+            (void)cfg.name("psk");
+        """
+        self.assertEqual(cck.derive_keys(src), {"retry": "has", "attempt": "has", "psk": "name"})
+
+    def test_a_typed_read_outranks_has(self):
+        for src in ('cfg.has("ca"); cfg.name("ca");', 'cfg.name("ca"); cfg.has("ca");'):
+            keys = cck.derive_keys("const config_reader_t cfg(c);\n" + src)
+            self.assertEqual(keys, {"ca": "name"}, src)
+    def test_u64_is_an_accessor(self):
+        src = """
+            const config_reader_t cfg(c);
+            if (const auto v = cfg.u64("span")) ...;
+        """
+        self.assertEqual(cck.derive_keys(src), {"span": "u64"})
+
     def test_flag_and_u8_are_distinguishable(self):
         src = """
             const config_reader_t cfg(c);
@@ -384,6 +414,16 @@ class LivePage(unittest.TestCase):
         self.assertEqual(quic.get("tls"), "name")
         self.assertEqual(quic.get("insecure"), "flag")
 
+    def test_the_removed_noise_deadline_keys_are_listed_as_refused(self):
+        # #3412: the six deadline keys left the SPEC; the factory refuses each, and the
+        # page keeps a row for each, so a stale SPEC's author finds why it is refused.
+        blocks, errors = cck.parse_page(cck.PAGE.read_text(encoding="utf-8"))
+        self.assertEqual(errors, [])
+        files = next(k for k in blocks if k[0].endswith("noise/transport_noise.hpp"))
+        for key in ("retry", "retry_cap", "attempt", "pending_expiry", "rekey_after",
+                    "reject_after"):
+            self.assertEqual(blocks[files].get(key), "any (refused)", key)
+
     def test_a_dead_key_on_a_shared_block_is_still_caught(self):
         # The union over a block's files must not hide a row neither file reads.
         page = "\n".join(
@@ -391,12 +431,15 @@ class LivePage(unittest.TestCase):
                 "<!-- config-keys:begin cpp/platform/linux/quic/src/transport_quic.cpp cpp/platform/linux/quic/src/msquic_endpoint.hpp -->",
                 "| `tls` | `NAME` utf-8 | | | |",
                 "| `insecure` | `VALUE` u8 (flag) | | | |",
-                "| `ca` | `NAME` utf-8 | | | |",
+                "| `ca` | any (refused) | | | |",
+                "| `cert` | any (refused) | | | |",
+                "| `key` | any (refused) | | | |",
+                "| `bogus` | `NAME` utf-8 | | | |",
                 "<!-- config-keys:end -->",
             ]
         )
         failures = cck.check(page)
-        self.assertTrue(any("documents key `ca`" in f for f in failures), failures)
+        self.assertTrue(any("documents key `bogus`" in f for f in failures), failures)
         self.assertFalse(any("`tls`" in f or "`insecure`" in f for f in failures), failures)
 
 

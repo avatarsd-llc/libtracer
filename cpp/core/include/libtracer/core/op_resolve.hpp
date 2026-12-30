@@ -125,6 +125,9 @@ struct inbound_ref_t {
      * @brief The receiving link's own source, which a subtree walk's tables draw from (#2872):
      *        the composed read and the `:children[]` listing. Receiver pays, so a peer that
      *        starts large walks exhausts its own link's budget and is answered `BACKPRESSURE`.
+     *        The rope tier's terminus copies the request's view onto it too, so the chains of
+     *        every subrope its walk carves (the body, each child, a pinned or lent payload)
+     *        are that link's, and a refused one drops the request as `BACKPRESSURE`.
      *        Null for a resolution that names none: the graph's table source. The router never
      *        passes null: a frame with no receive context (its by-name `on_frame` door) gets
      *        `rx_for(nullptr)`, the router's shared rx source, the same one its decode uses.

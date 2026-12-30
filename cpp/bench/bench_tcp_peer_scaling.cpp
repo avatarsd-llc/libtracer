@@ -459,6 +459,7 @@ void sweep(bool vary_idle, double seconds) {
 }  // namespace
 
 int main() {
+    (void)bench::now_ns();  // calibrate the timer before anything is timed
     const double seconds = window_seconds();
     std::printf(
         "TCP peer scaling — which of the single-poll-thread's three limits actually binds?\n"

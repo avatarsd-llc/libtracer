@@ -310,8 +310,10 @@ class transport_vertex_t {
      *                   block from — the base `transport_t::send(iov)` temporary and the
      *                   `iov_table_t` overflow, both sized by the SENDING peer. Sizing it
      *                   is what bounds this node's egress allocation; exhaustion drops the
-     *                   frame and counts it, exactly as it already does. Default: the
-     *                   process net sub-pool (#1777). Must outlive every
+     *                   frame and counts it, exactly as it already does. It is also
+     *                   where this vertex's own tables live. `nullptr` (the default):
+     *                   the tables use the process net sub-pool, and each built-in link
+     *                   keeps its own default, `mem::io_source()` (#3093). Must outlive every
      *                   owned transport, so this object AND the graph's next
      *                   `graph_t::collect()` after a removal (or the graph). A kind's own factory
      *                   registered later via @ref register_transport_type reaches the same
@@ -323,12 +325,12 @@ class transport_vertex_t {
      *                   links without writing a factory of its own. Its `rx` is not read:
      *                   @p rx_backend is the receive plane. A null `io` means @p egress_src,
      *                   a null `state` or `stack` that plane's process default. `io` is
-     *                   not null unless written so: its initialiser is the net pool, so
-     *                   `link_memory_t{.state = ..., .stack = ...}` moves those links'
-     *                   egress store from @p egress_src to the net pool, and only
+     *                   not null unless written so: its initialiser is `mem::io_source()`,
+     *                   so `link_memory_t{.state = ..., .stack = ...}` moves those links'
+     *                   egress store from @p egress_src to that source, and only
      *                   `.io = nullptr` keeps @p egress_src (#2612). `nullptr`
-     *                   (the default) changes nothing: those links draw from the net pool, as
-     *                   before. A link built by a factory that names its own memory keeps
+     *                   (the default) changes nothing: those links draw from their own
+     *                   defaults. A link built by a factory that names its own memory keeps
      *                   it. Read through @ref link_memory. The object and every source it
      *                   names must outlive this vertex and the `graph_t::collect()` that
      *                   frees a removed link, as @p egress_src must.
@@ -350,7 +352,7 @@ class transport_vertex_t {
     transport_vertex_t(graph::graph_t& graph, fwd_router_t& router,
                        std::string_view net_root = "/net",
                        mem::mem_backend_t* rx_backend = &mem::net_backend(),
-                       mem::block_source_t* egress_src = &mem::net_source(),
+                       mem::block_source_t* egress_src = nullptr,
                        const link_memory_t* link_memory = nullptr, wait_module_t* wait = nullptr);
 
     /**
@@ -388,7 +390,7 @@ class transport_vertex_t {
      */
     transport_vertex_t(graph::graph_t& graph, fwd_router_t& router, std::string_view net_root,
                        mem::mem_backend_t* rx_backend, slim_net_t,
-                       mem::block_source_t* egress_src = &mem::net_source(),
+                       mem::block_source_t* egress_src = nullptr,
                        const link_memory_t* link_memory = nullptr, wait_module_t* wait = nullptr);
 
     /**
@@ -491,8 +493,9 @@ class transport_vertex_t {
      *
      * Exposed so a factory registered through @ref register_transport_type (the out-of-tree
      * kinds — `quic`, `can`, an embedder's own) can hand the SAME store to the link it
-     * builds, via `tr::net::with_egress_source`, rather than silently leaving that kind's
-     * gather on the process heap while the built-ins are bounded. A deployer fanning the
+     * builds, as its `link_memory_t::io` or through `transport_t::set_egress_source`, rather
+     * than silently leaving that kind's gather on the process heap while the built-ins are
+     * bounded. A deployer fanning the
      * ADR-0079 NARROW shape ignores this and captures its own per-thread source instead.
      */
     [[nodiscard]] mem::block_source_t& egress_source() const noexcept { return *egress_src_; }
@@ -933,16 +936,19 @@ class transport_vertex_t {
         void destroy_link(transport_ptr_t link, mem::bytes_t config);
 
         /**
-         * @brief `graph_t::retire(vertex, reserved)`, run at once with `ctl_m_` down for the
-         *        call and taken again after it: the connection's identity goes.
+         * @brief `graph_t::retire(vertex, reserved, room)`, run at once with `ctl_m_` down for
+         *        the call and taken again after it: the connection's identity goes.
          *
          * A teardown's first step, and the only one that can be refused, so a refusal is
          * known while everything else about the connection is still in place. `ctl_m_` is
          * down because a retirement gives back link holds through the `LOOKUP` doors;
-         * `ops_m_` stays held, so no other operation changes `conns_` meanwhile.
+         * `ops_m_` stays held, so no other operation changes `conns_` meanwhile. A creation's
+         * rollback passes the @p room it drew before registering the vertex, so its retire
+         * draws nothing; a removal passes none.
          */
         [[nodiscard]] graph::result_t<void> retire(graph::vertex_handle_t vertex,
-                                                   std::size_t reserved);
+                                                   std::size_t reserved,
+                                                   graph::graph_t::retire_room_t* room = nullptr);
 
         /** @brief Collect @p park: the collected link is shut down into it and it is handed
          *         to the graph to free, instead of the link being destroyed. @p retired says
@@ -981,8 +987,8 @@ class transport_vertex_t {
         /** @brief The destroyed connection's config bytes; released after `destroy_`. */
         mem::bytes_t destroy_config_{mem::null_source()};
         // Engaged = collected. `vertex_handle_t` has no default state to spell (ADR-0056 —
-        // it is exactly a pointer, constructible only by the graph), so the optional IS the
-        // armed flag rather than riding beside a synthetic null handle.
+        // constructible only by the graph), so the optional IS the armed flag rather than
+        // riding beside a synthetic null handle.
         std::optional<graph::vertex_handle_t> publish_; /**< @brief The vertex to write. */
         conn_park_t* park_ = nullptr;  /**< @brief Null = destroy the link here instead. */
         bool park_retired_ = false;    /**< @brief `park_`'s identity vertex was retired. */
@@ -1039,11 +1045,14 @@ class transport_vertex_t {
      *        put off: the plane's destructor on its second try, a creation's rollback): the
      *        connection is taken down anyway, its park block kept for the graph's lifetime,
      *        and the `:children[]` listing of the vertex that stays names no link.
+     * @param room  The room a creation's rollback drew for the retire (see
+     *        @ref graph::graph_t::register_vertex_key), so the retire draws nothing; null for
+     *        an ordinary removal.
      * @retval BACKPRESSURE (`forced = false`) the retire was refused; nothing changed.
      */
-    [[nodiscard]] graph::result_t<void> remove_connection_locked(ctl_txn_t& txn,
-                                                                 std::string_view name,
-                                                                 bool forced = false);
+    [[nodiscard]] graph::result_t<void> remove_connection_locked(
+        ctl_txn_t& txn, std::string_view name, bool forced = false,
+        graph::graph_t::retire_room_t* room = nullptr);
 
     /**
      * @brief Register `<net_root>/<module>` and its `conn` creator endpoint, idempotently.

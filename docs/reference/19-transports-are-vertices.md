@@ -346,10 +346,12 @@ the binding's §10: the RFC-0014 liveness byte with no new state, `up` on a DIAL
 the responder has acknowledged the session, and `listening` on a LISTEN link. The pre-shared key
 follows the same rule as a TLS profile: the creating `SPEC` names it by **reference**, a
 key-store name the application resolves locally, and the key bytes never travel in a `SPEC`,
-a `SETTINGS` record or a `:` field. That reference and the binding's deadlines are kind-private
-config, parsed by the kind's factory under the lean rule; none of them is a field of the shared
-record. The node's static key, the peer key an IKpsk2 link-up uses and the verifier policy are not
-config at all: they are the application's host seams, compiled into the kind.
+a `SETTINGS` record or a `:` field. That reference is kind-private config, parsed by the kind's
+factory under the lean rule, and is not a field of the shared record. The binding's deadlines are
+not config: they are the host's `timing()` seam, one immutable set for every link the factory
+builds, and the factory refuses a `SPEC` that still carries one of the removed deadline keys with
+`SCHEMA_NOT_FOUND` (#3412). The node's static key, the peer key an IKpsk2 link-up uses and the
+verifier policy are host seams too, compiled into the kind.
 
 ### Why the rule exists
 

@@ -1349,7 +1349,12 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
           kind_(&kind),
           max_peers_(static_cast<std::uint32_t>(
               std::min<std::size_t>(max_peers != 0 ? max_peers : kDefaultMaxPeers, UINT32_MAX))),
-          peer_named_(peer_named) {}
+          peer_named_(peer_named) {
+        // The base's egress store is @p src too (#3359): a send's gather temporary draws from
+        // the store the frames and rings do, on a server built directly as on one a factory
+        // built. First, before anything can send.
+        set_egress_source(src);
+    }
 
     /**
      * @brief Closes the listen socket and sweeps every slot's fd.

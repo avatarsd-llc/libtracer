@@ -75,7 +75,7 @@ receives, in the same call. A real link (UDP, TCP, WebSocket, CAN) has the same 
 ```
 
 **7. Use the link.** Node B is now reachable from node A under `/b`, so B's `/mirror/temp` is
-`/b/mirror/temp` to A. `subscribe_toward` binds A's vertex to that address: every later write
+`/b/mirror/temp` to A. `graph_t::subscribe` binds A's vertex to that address: every later write
 of `/sensor/temp` is delivered to B and stored there. No frame is built by hand; the router
 encodes the delivery.
 
@@ -99,9 +99,9 @@ The program returns 0 only if node B read 22.
 
 ## Two things to know
 
-- **The router is not in node A's 16 KiB.** A router's link state and receive scratch come
-  from the process-wide net pool unless the application passes its own sources in
-  `router_planes_t`. [Step 3](ladder-memory.md) covers sources.
+- **The router is in node A's 16 KiB too.** A router's link state, receive scratch and egress
+  come from the source of the graph it is bound to unless the application passes other sources
+  in `router_planes_t`. [Step 3](ladder-memory.md) covers sources.
 - **The two path literals are parsed into the process's table source.** To keep a path's
   block in the node's own buffer, parse it with `path_t::parse(text, node_a.table_source())`,
   as [step 3](ladder-memory.md) does.

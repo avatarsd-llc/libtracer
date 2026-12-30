@@ -56,7 +56,12 @@ int main() {
     check(ok, frame.link_count() == 3 && frame.total_length() == 12, "three 4-byte links");
 
     // [2, 9): starts two bytes into link 0 and stops one byte into link 2.
-    const tr::view::rope_t region = frame.subrope(2, 7);
+    // Three links fit no inline chain, so the window's chain draws one block from the frame's
+    // source; a source that refuses it answers std::nullopt, never a shorter rope.
+    const std::optional<tr::view::rope_t> carved = frame.subrope(2, 7);
+    check(ok, carved.has_value(), "the window's chain was drawn");
+    if (!carved) return 1;
+    const tr::view::rope_t& region = *carved;
     std::printf("subrope(2,7): %zu links, %zu bytes, no memcpy\n", region.link_count(),
                 region.total_length());
     check(ok, region.total_length() == 7, "the window is exactly the bytes asked for");

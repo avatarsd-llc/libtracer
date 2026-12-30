@@ -11,7 +11,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { LibtracerClient, encodeValue, entryLevel } from '@avatarsd-llc/libtracer-client';
+import { LibtracerClient, encodeValue } from '@avatarsd-llc/libtracer-client';
 import { standInNode } from './stand-in-node.mjs';
 
 const node = standInNode();
@@ -29,15 +29,12 @@ await producer.write('/sensor/temp', encodeValue(Uint8Array.of(21)));
 assert.deepEqual(seen, [20, 21]);
 console.log(`delivered: ${seen.join(', ')}`);
 
-// unsubscribe() is a local detach: the handler stops firing.
-unsubscribe();
+// unsubscribe() clears the producer's entry, named by its generation, then detaches the handler.
+await unsubscribe();
 await producer.write('/sensor/temp', encodeValue(Uint8Array.of(22)));
 assert.deepEqual(seen, [20, 21]);
-console.log('after unsubscribe: nothing more delivered');
+console.log(`cleared entry ${entry.slot}: nothing more delivered`);
 
-// The producer still holds the entry. Clearing it writes the empty STATUS to the level that
-// names it by its identity; a second clear names nothing, so it answers NOT_FOUND.
-const emptyStatus = Uint8Array.of(0x09, 0x00, 0x00, 0x00);
-await consumer.writeField('/sensor/temp', [entryLevel(entry)], emptyStatus);
-await assert.rejects(consumer.writeField('/sensor/temp', [entryLevel(entry)], emptyStatus), { codeName: 'NOT_FOUND' });
-console.log(`cleared entry ${entry.slot}; clearing it again: NOT_FOUND`);
+// A second unsubscribe names an entry that is gone, so it clears nothing and answers NOT_FOUND.
+await assert.rejects(unsubscribe(), { codeName: 'NOT_FOUND' });
+console.log('unsubscribing again: NOT_FOUND');

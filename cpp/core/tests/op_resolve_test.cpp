@@ -1415,7 +1415,7 @@ std::vector<std::byte> b_evict_sentinel() {
 }
 
 void test_subscription_observer() {
-    std::printf("subscription observer — EXTERNAL :subscribers[] mutations only:\n");
+    std::printf("subscription observer — every door's :subscribers[] mutations (#3447):\n");
     graph_t g;
     op_resolver_t resolver(g);
     tr::testing::carry_test_links(resolver);  // a remote subscribe needs its link's pairs (#1941)
@@ -1430,24 +1430,28 @@ void test_subscription_observer() {
         g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
     (void)g.register_vertex(*path_t::parse("/ui/panel"), role_t::STORED_VALUE);
 
-    // --- silence: the local doors ------------------------------------------------------
+    // --- the local doors report too (#3447, ADR-0076 Amendment 1) ---------------------
     (void)g.subscribe(*path_t::parse("/sensor/temp"), *path_t::parse("/ui/panel"));
-    check(seen.empty(), "a DIRECT graph_t::subscribe(src, target) does NOT fire the observer");
+    check(seen.size() == 1 && seen.back().kind == tr::graph::sub_event_t::kind_t::ADDED &&
+              seen.back().link.empty(),
+          "a DIRECT graph_t::subscribe(src, target) fires ADDED, naming no link");
     auto sink = [](const tr::graph::value_t&) {};
     const auto sub = g.subscribe(*path_t::parse("/sensor/temp"), sink);
-    check(seen.empty(), "the callback-form subscribe sugar does NOT fire it either");
+    check(seen.size() == 2 && seen.back().kind == tr::graph::sub_event_t::kind_t::ADDED,
+          "the callback-form subscribe sugar fires ADDED too");
     if (sub)
-        check(g.unsubscribe(*sub).has_value() && seen.empty(),
-              "the local unsubscribe() does NOT fire it");
+        check(g.unsubscribe(*sub).has_value() && seen.size() == 3 &&
+                  seen.back().kind == tr::graph::sub_event_t::kind_t::REMOVED,
+              "the local unsubscribe() fires REMOVED");
 
-    // An op through the RESOLVER but with an EMPTY inbound link is a LOCAL op by definition
-    // (the ADR-0018 caller context) — still silent.
+    // An op through the RESOLVER with an EMPTY inbound link is the owner's: the same record as
+    // slot 0 is a duplicate, which installs nothing and so reports nothing (RFC-0030 §9.7).
     {
         const auto fwd = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}),
                                b_field_subs_append(), b_subscriber({"ui", "panel"}));
         (void)resolve_bytes(resolver, fwd);
     }
-    check(seen.empty(), "a resolver WRITE with an EMPTY inbound_link is local — still silent");
+    const std::size_t local_events = seen.size();
 
     // --- the external append ------------------------------------------------------------
     {
@@ -1458,7 +1462,7 @@ void test_subscription_observer() {
         check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
               "the external subscribe resolved to RESULT");
     }
-    check(seen.size() == 1, "an external :subscribers[] append fires exactly once");
+    check(seen.size() == local_events + 1, "an external :subscribers[] append fires exactly once");
     const std::string added = seen.empty() ? std::string{} : render(seen.back());
     // A wire append binds a REMOTE subscriber (op_resolve_walk's remote_sub branch =>
     // subscribe_wire), which DROPS target_key — the event still reports the PATH the peer

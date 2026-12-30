@@ -25,12 +25,13 @@
 #  2. PR gate (`gate-pr`) — main's bench_libtracer and the PR's bench_libtracer are BOTH
 #     built on the SAME runner and then timed INTERLEAVED, family by family (A B / B A / …,
 #     8 ABBA pairs each), in one job, so a drift window in the machine is shared by the two
-#     arms instead of landing on whichever one happened to be running (#763). A fail needs
-#     the median per-pair ratio past the row's threshold — 3x its banked A/A-null spread,
-#     floor 3%, capped at the flat +15% / +12% / -12% (cpp/bench/aa_null.json; flat for a row
-#     the null lacks) — AND
-#     a bootstrap 95% interval on that median that excludes 1 (#1807) — AND the arms'
-#     second-best samples past it too, so a bimodal row's slow mode cannot fail it (#2168).
+#     arms instead of landing on whichever one happened to be running (#763). Each row is
+#     DECIDED on user-mode instructions per operation (#3559), counted by perf_event_open in
+#     the bench: a fail needs the median per-pair instruction ratio past the row's threshold
+#     (3x its spread in an A/A run of main against main, floor 0.5%, cpp/bench/instr_null.json)
+#     AND a bootstrap 95% interval on that median that excludes 1 AND the arms' second-best
+#     samples past it too. Core cycles and ns are printed beside every row and never decide;
+#     a counter that cannot be opened makes the verdict INCONCLUSIVE, never a time fallback.
 #     No Actions cache feeds the gate.
 #  3. Ratchet (`ratchet`) — re-runs the same gate, HEAD against the LAST BENCHED main commit
 #     (cpp/bench/ratchet_baseline.py, #2466; HEAD's parent only when the lookup fails), on the
@@ -229,6 +230,11 @@ jobs:
           # The baseline may predate the cpp/ move (#3250): find its bench tree in either layout.
           bb=../main-baseline/cpp/bench; [ -d "$bb" ] || bb=../main-baseline/bench
           echo "BASE_BENCH=$bb" >>"$GITHUB_ENV"
+          # Both arms are timed by ONE instrument: the candidate's timer and estimators
+          # (bench_common.hpp). An arm on a different timer would turn a timer change into a
+          # verdict on the library, and a baseline whose timer reads the kernel clocksource
+          # cannot time a batch row on a host that fell back to acpi_pm.
+          cp cpp/bench/bench_common.hpp "$bb/"
           # A baseline that predates bench_chain_delivery (#1951) gets the candidate's copy: it
           # builds against that baseline's library unchanged, so the stream-delivery pair is
           # A/B-gated from its first run instead of reading "absent from one arm".
@@ -329,11 +335,23 @@ jobs:
           cmake --build cpp/bench/build --target test_delivery_count --parallel "$BUILD_JOBS"
           ./cpp/bench/build/test_delivery_count
       # The batch-row estimator (#1804): picosecond figures, every window over the 20 µs
-      # floor, the sample floor, and the clock floor every run records.
+      # floor, the sample floor, and the clock floor every run records. Its timer is the TSC,
+      # verified first (synchronised across the CPUs, one constant rate against the kernel
+      # clock); a host whose TSC fails that refuses here with BENCH_CLOCK_REFUSED.
       - name: Batch-timing estimator test
         run: |
           cmake --build cpp/bench/build --target test_batch_timing --parallel "$BUILD_JOBS"
-          ./cpp/bench/build/test_batch_timing
+          rc=0; ./cpp/bench/build/test_batch_timing || rc=$?
+          # A refused timer (exit 4) is no verdict on the code: it reads INCONCLUSIVE, by the
+          # gate's own rule for this tier (blocking: exit 3, re-run on a host whose TSC
+          # verifies), and the summary names the refusal. Any other failure is the estimator's.
+          if [ "$rc" -eq 4 ]; then
+            echo "PERF: INCONCLUSIVE  [tier=blocking] — test_batch_timing refused its timer (BENCH_CLOCK_REFUSED, above); no timing gate can run on this host. Re-run the job."
+            echo "::error::perf gate INCONCLUSIVE — the bench timer was refused (BENCH_CLOCK_REFUSED); this is not a verdict on the code"
+            echo "**PERF: INCONCLUSIVE** — the bench timer was refused (BENCH_CLOCK_REFUSED); not a verdict on the code" >>"$GITHUB_STEP_SUMMARY"
+            exit 3
+          fi
+          exit "$rc"
       # TIER: blocking. This is the repo's only PRE-MERGE perf verdict, and it is the one
       # shape hardened against runner noise from the inside — same runner, interleaved
       # A/B, and a fail that needs effect + disjoint ranges + a majority of pairs (#763).
@@ -357,16 +375,28 @@ jobs:
               taskset -a -p -c 2 "$pid"
             fi
           done
-      - name: Performance gate (INTERLEAVED same-runner A/B vs main) — BLOCKING tier
-        # The self-hosted bench runner has the instruction counter and must keep it: the
-        # layout-bound allocator rows have no other 10% guard (#2030). A hosted fallback runner
-        # may lack it and keeps print-and-pass.
+      - name: Performance gate (INTERLEAVED same-runner A/B vs main) — BLOCKING tier on the bench host
+        # Decides on instructions per operation (#3559). Only the self-hosted bench host has
+        # the counters, so only there is the tier blocking. A hosted ubuntu-24.04 VM has no
+        # PMU at all; there the gate runs at the advisory tier, says INCONCLUSIVE (no counter,
+        # or a TSC that failed verification) and exits 0, never a time verdict and never red.
+        # Every pair's figures go to the artifact below: an A/A run's file is what
+        # `perf_gate.py bank-null` banks into cpp/bench/instr_null.json.
         env:
-          PERF_GATE_REQUIRE_INSTR: ${{ runner.environment == 'self-hosted' && '1' || '' }}
+          GATE_TIER: ${{ runner.environment == 'self-hosted' && 'blocking' || 'advisory' }}
         run: |
-          python3 cpp/bench/perf_gate.py --tier blocking \
+          python3 cpp/bench/perf_gate.py --tier "$GATE_TIER" \
             --baseline-bench "$BASE_BENCH/build/bench_libtracer" \
-            --baseline-bench-fwd "$BASE_BENCH/build/bench_forward_heap"
+            --baseline-bench-fwd "$BASE_BENCH/build/bench_forward_heap" \
+            --samples-out "$RUNNER_TEMP/gate-samples.json"
+      - name: Upload every pair's figures (instructions, cycles, ns)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-samples-${{ github.run_id }}
+          path: ${{ runner.temp }}/gate-samples.json
+          if-no-files-found: warn
+          retention-days: 30
       # Put the runner's processes back where the move above found them (#1890), whatever
       # the gate did. Runner.Listener outlives this job: left on CPU 2, every later job's
       # Runner.Worker inherited CPU 2, which is the one CPU perf-local measures on, and from
@@ -396,11 +426,13 @@ jobs:
   # starts a process, opens a socket, or counts a delivery, so a refactor could break any of
   # the harness's three load-bearing properties with every check still green.
   #
-  # This leg runs the harness's AUDIT pass and nothing else. No rate is taken and none is
-  # published: shared runners vary ~2x in absolute speed, and the audit pass runs the
-  # publisher under strace, where a timing would mean nothing anyway. What it asserts is
-  # deterministic — the publisher reached the wire, the values arrived intact, and
-  # values/message == K, which is the composite send itself.
+  # This leg runs the harness's AUDIT pass and nothing else. No rate is taken here: the
+  # audit pass runs the publisher under strace, where a timing would mean nothing. The
+  # published rate is taken by docs.yml's comparison step, which runs the whole harness
+  # (audit, then the measured pass) on the same runner and in the same step as the other
+  # libtracer-vs-Zenoh rows (#3424). What this leg asserts is deterministic — the publisher
+  # reached the wire, the values arrived intact, and values/message == K, which is the
+  # composite send itself — so it gates a landing batch, which the page does not.
   #
   # The Zenoh arm is optional (cpp/bench/fetch_zenoh.sh vendors it) and is not fetched here,
   # matching how the ratchet job treats the Zenoh control series: absent is not a failure.
@@ -457,6 +489,29 @@ jobs:
               echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
             } >> "$GITHUB_ENV"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -504,6 +559,12 @@ jobs:
           ./cpp/bench/run_compose.sh ./cpp/bench/build 2>&1 | tee compose-audit.log
       - name: Assert the audit (SYSCALL_AUDIT PASS, bad=0, values/message == K)
         run: python3 cpp/bench/check_compose_audit.py --widths 1 4 --log compose-audit.log
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -553,10 +614,13 @@ jobs:
     # after another (~66 min) and each still fits; a push costs one (~22 min). Advisory tier, so a false trip is cheap to ignore and therefore
     # especially corrosive — set loose on purpose.
     timeout-minutes: 45
-    # The baseline lookup reads this workflow's runs and compares commits (#2466).
+    # The baseline lookup reads this workflow's runs and compares commits (#2466). An
+    # instruction regression is tracked in one issue per row (#3559): this job alone may write
+    # issues, with its own GITHUB_TOKEN.
     permissions:
       actions: read
       contents: read
+      issues: write
     strategy:
       fail-fast: false
       # One replica at a time: the nightly's three are repeats on one host by construction,
@@ -602,6 +666,8 @@ jobs:
             base="$(git cat-file -p HEAD | sed -n 's/^parent //p' | head -n 1)"
             [ -z "$base" ] || echo "::warning::no benched ancestor found; the ratchet falls back to HEAD's first parent ${base:0:8}, and a superseded batch member before it is compared nowhere"
             [ -z "$base" ] || echo "> **Fallback:** no benched ancestor found; batch members before \`${base:0:8}\` are compared nowhere." >>"$GITHUB_STEP_SUMMARY"
+            # A PASS against this baseline closes no tracking issue (ratchet_issue.py, #3559).
+            echo "RATCHET_FALLBACK=1" >>"$GITHUB_ENV"
           fi
           if [ -n "$base" ]; then
             echo "ratchet baseline: $base"
@@ -614,6 +680,8 @@ jobs:
             # The baseline may predate the cpp/ move (#3250): find its bench tree in either layout.
             rb=../ratchet-baseline/cpp/bench; [ -d "$rb" ] || rb=../ratchet-baseline/bench
             echo "RATCHET_BENCH=$rb" >>"$GITHUB_ENV"
+            # One instrument for both arms, as the gate's baseline build does.
+            cp cpp/bench/bench_common.hpp "$rb/"
             # A baseline that predates bench_chain_delivery (#1951) gets this commit's copy, as
             # the gate's baseline build does.
             if ! grep -q bench_chain_delivery "$rb/CMakeLists.txt"; then
@@ -687,7 +755,9 @@ jobs:
           done
       # NIGHTLY ONLY, first replica only (#2466): 3-6 min of bench host per run, and a control
       # needs no point per push. A push records no Zenoh row; the nightly records no history
-      # point either (see `history`), so its transcript is this run's artifact.
+      # point either (see `history`), so its transcript is this run's artifact. The page's
+      # comparison history reads bench-local only (render_compare.history), where every
+      # banked run also runs the Zenoh control series, best effort (perf-local.yml, #3424).
       # Zenoh, on the SAME runner and in the same pass. Its version is pinned, so its line
       # is expected to be FLAT — which is the point: it is a control. A libtracer series
       # that moves while Zenoh's stays put is the code changing; both moving together is
@@ -724,10 +794,11 @@ jobs:
             echo "== gate HEAD against the last benched commit, interleaved on this runner =="
             python3 cpp/bench/perf_gate.py --tier advisory \
               --baseline-bench "$RATCHET_BENCH/build/bench_libtracer" \
-              --baseline-bench-fwd "$RATCHET_BENCH/build/bench_forward_heap"
+              --baseline-bench-fwd "$RATCHET_BENCH/build/bench_forward_heap" \
+              --regressions-out "$RUNNER_TEMP/ratchet-regressions.json"
           else
-            echo "== no baseline build — absolute floors only =="
-            python3 cpp/bench/perf_gate.py --tier advisory --update-baseline
+            # The gate compares two builds; with no baseline there is nothing to compare.
+            echo "::warning::no baseline build (a root commit): the ratchet compares nothing this run"
           fi
       # if: always() is load-bearing, not defensive. Under the ADVISORY tier the ratchet
       # step above no longer exits non-zero on a regression — but it still can on a
@@ -738,6 +809,22 @@ jobs:
       # nothing to download. That is how #385's merge produced a chart that jumps
       # straight from its parent to the next commit, and why the regression was
       # misattributed to a later PR.
+      # The verdict stays advisory (a wiring error aside, the step above exits 0), but a row
+      # that regressed on instructions per op turns this run red and is tracked (#3559):
+      # one issue per row, titled exactly `perf ratchet: <row> instructions`;
+      # a later run that sees it again comments on that issue instead of opening another.
+      # Filed on a FAIL only. An INCONCLUSIVE run files and closes nothing, says so in the
+      # summary, and is red, so ratchet_baseline.py (successful runs only) never takes it as
+      # the next baseline. The first PASS closes the open tracking issues (the fix, or a
+      # re-pin, has landed), unless the baseline was the first-parent fallback.
+      # gh is installed on the bench host (/usr/bin/gh).
+      - name: Track each instruction regression in one issue per row
+        if: always() && runner.environment == 'self-hosted'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -s "$RUNNER_TEMP/ratchet-regressions.json" ] || exit 0
+          python3 cpp/bench/ratchet_issue.py "$RUNNER_TEMP/ratchet-regressions.json"
       # Put the runner's processes back (#1890), whatever the ratchet did: see gate-pr.
       - name: Restore the runner's own processes' CPU affinity
         if: always() && runner.environment == 'self-hosted'

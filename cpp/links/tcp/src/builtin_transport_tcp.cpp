@@ -73,7 +73,7 @@ void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
                     return graph::result_t<transport_ptr_t>(
                         std::unexpected(graph::status_t::TYPE_MISMATCH));
             const auto max_peers = static_cast<std::size_t>(cfg.u32("max_peers").value_or(0));
-            auto link = dial_or_listen(
+            return dial_or_listen(
                 s, wait,
                 [&] {
                     // DEFERRED recv thread (#1045, the `ws` factory's shape): the connection is
@@ -99,8 +99,6 @@ void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
                                             .peer_named = peer_named,
                                             .wait = wait});
                 });
-            // The ADR-0079 egress store, wired before the link is handed to the router (#873).
-            return with_egress_source(std::move(link), egress);
         },
         kBuiltinPointToPointTraits);
 }

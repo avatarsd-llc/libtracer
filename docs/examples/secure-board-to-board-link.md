@@ -36,8 +36,10 @@ The mechanism is on [Noise links](../concepts/security/noise-link.md); the rules
 
 ## 3. Choose a policy
 
-Every Noise link asks the application's verifier policy who a proven key is. The library ships
-the seam and no policy, so a host without `verify` does not compile. Pick one row:
+Every Noise link asks the application's verifier policy who a proven key is. There is no default
+policy, so a host without `verify` does not compile. The first two rows are a few lines of your
+own code; the third is the optional [CWT verifier](../modules/cwt-verifier.md) module, built with
+`LIBTRACER_CWT_VERIFIER=ON`. Pick one row:
 
 | Policy | The app stores | A stolen board can | Revoke one device |
 | --- | --- | --- | --- |
@@ -64,6 +66,7 @@ no virtual call. Each seam has a failure that matters:
 | `link_list()` | the one `noise::link_list_t` that `revoke` walks | none: one list per module instance |
 | `ephemeral(key)` | a fresh random private key per call | a predictable source breaks forward secrecy |
 | `next_counter()` | a counter strictly increasing across attempts and reboots | a counter that restarts is refused as a replay |
+| `timing()` | the one `noise::timing_t` of deadlines every link of this host runs on | a deadline left 0 is never due: nothing retries, expires or rekeys on it |
 | `restore_mark`, `persist_mark` (optional) | the responder's mark across reboots | without them, a reboot admits each recorded first message once |
 
 `noise::boot_counter_t` builds `next_counter()` from a boot count the app persists once per boot.
@@ -79,20 +82,24 @@ struct host_t {
     tr::net::noise::link_list_t& link_list();
     bool ephemeral(tr::net::noise::key32_t& out);                 // platform entropy
     std::uint64_t next_counter();                                 // boot_counter_t::next()
+    const tr::net::noise::timing_t& timing() const {              // in the unit of step 8's now
+        static constexpr tr::net::noise::timing_t kTiming{
+            .retry = 20'000'000, .retry_cap = 200'000'000,
+            .attempt = 2'000'000'000, .pending_expiry = 2'000'000'000};
+        return kTiming;
+    }
 };
 ```
 
 ## 5. Build the link and mount it
 
 The link is an ordinary `transport_t` to the router, over a datagram carrier, `udp_transport_t`
-on a host. Its deadlines are in the unit of the `now` the application passes (step 8).
+on a host. Its deadlines are the host's `timing()`, not the link's configuration.
 
 ```cpp
 using link_t = tr::net::noise_link_t<tr::net::noise::default_crypto_t, host_t,
                                      tr::net::udp_transport_t>;
-const tr::net::noise_config_t config{.psk_ref = "fleet-psk",
-                                     .retry = 20'000'000, .retry_cap = 200'000'000,
-                                     .attempt = 2'000'000'000, .pending_expiry = 2'000'000'000};
+const tr::net::noise_config_t config{.psk_ref = "fleet-psk"};
 
 // On B: listen.                           On A: dial B's address.
 link_t link_b(tr::net::conn_role_t::LISTEN, host_b, config, std::uint16_t{47400},
@@ -216,20 +223,23 @@ outside the policy gets no session to send it on.
   plus two HMAC-SHA-256 for the first-message MAC; a first message refused at its MAC costs no
   X25519 at all. The CWT policy adds one Ed25519 verification per accepted handshake.
 - **RAM per link:** a block at rest of one session, the remote key and the subject, plus a
-  handshake slot drawn only while a handshake runs. The whole link on an ESP32-C6 is above the
-  256 B NARROW budget today; #3412 (Noise per-link RAM toward 256 B) tracks it.
+  handshake slot drawn only while a handshake runs. Between handshakes that is
+  252 B a link on a single-executor ESP32-C6 build with PSA, and 332 B on one with blocking
+  locks ([memory](../modules/security-noise.md)).
 - **Flash:** the backend's; see [choosing a backend](../modules/security-noise.md).
 
 ## 13. Platform notes
 
 On ESP-IDF, `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` turns the module on, the PSA key-slot table must
-be sized (six slots per link), and the
+be sized ([the rule](../modules/security-noise.md): one slot per node key, two per link, two per
+handshake that may run at once), and the
 [noise_link example](esp-idf-noise-link.md) runs a first contact and a link-up on one board. On
 another platform, the carrier is any datagram link that meets `noise::datagram_carrier`.
 
 ## What the library does not do
 
-- It ships no verifier policy and no trust on first use: both are application code.
+- It picks no verifier policy for you and trusts no key on first use: the CWT module is opt-in,
+  and the other two policies are application code.
 - It holds no key, no entropy and no clock.
 - It does not gate anything until the subject hook is installed.
 

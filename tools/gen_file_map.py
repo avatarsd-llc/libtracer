@@ -66,7 +66,7 @@ PAGES = {
     "security-acl.md": ["security_acl.hpp", "acl_ace.hpp"],
     "security-noise.md": [
         "security_noise.hpp", "security_noise_crypto.hpp", "transport_noise.hpp",
-        "identity_key.hpp", "verifier.hpp",
+        "identity_key.hpp", "verifier.hpp", "ed25519.hpp",
         "blocks/openssl/crypto.hpp", "blocks/sodium/crypto.hpp", "blocks/psa-crypto/crypto.hpp",
     ],
     "fwd-router.md": [
