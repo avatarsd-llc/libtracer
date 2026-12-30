@@ -26,7 +26,7 @@ The configuration space therefore has exactly three kinds of axis, and no fourth
 | **policy types** | which implementation of a named seam is bound | `using` alias in the same header |
 
 All three are **plain C++ or build-system state — never a preprocessor feature macro**
-([ADR-0068 — build configuration is plain C++](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cpp-config-header.md)).
+([ADR-0068 — build configuration is plain C++](../../adr/0068-build-configuration-is-plain-cpp-config-header.md)).
 A knob is a constant or an alias, so a wrong value is a compile error in the build that set it
 rather than a silent behavioural fork between translation units.
 
@@ -47,7 +47,7 @@ below the traits type (`cpp/core/include/libtracer/core/config.hpp:config_t`), e
 `config_t` moved no call site.
 
 It is **bound once, not threaded as a template parameter**, and
-[ADR-0070 — configuration is a named traits type](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0070-configuration-is-a-named-traits-type.md)
+[ADR-0070 — configuration is a named traits type](../../adr/0070-configuration-is-a-named-traits-type.md)
 records why with measurements: a parameter produces byte-identical machine code, so it buys no
 latency; its one unique capability — two configurations in one binary — would fork the
 process-global stripe and hazard tables and so cost the RAM the configuration exists to save;
@@ -82,7 +82,7 @@ That inheritance is why there is no drift gate any more: a knob added to `config
 every override with its new default, because no override restates the knobs it does not change.
 Earlier revisions generated the whole header from a CMake template and byte-compared a default
 render against the checked-in copy — a gate that existed only because the defaults were spelled
-twice ([ADR-0068 §Erratum 1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cpp-config-header.md)).
+twice ([ADR-0068 §Erratum 1](../../adr/0068-build-configuration-is-plain-cpp-config-header.md)).
 
 The consequence worth stating plainly: **the values are chosen by whoever builds libtracer's
 sources.** For every real integration path that is the application's own build — the ESP-IDF
@@ -208,7 +208,7 @@ NARROW choice, and the node measures under the budget; the library default stays
 attribution that found it is in the pull request that flipped the gate; the run-to-run record is
 the `footprint-cortexm0` artifact series. The gate is a referee for
 the compile-time doctrine
-([ADR-0047 — build-time closed module sets](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md) §5):
+([ADR-0047 — build-time closed module sets](../../adr/0047-build-time-closed-module-sets-compile-time-seams.md) §5):
 templating techniques are admissible exactly as far as it stays green, because it catches
 type-erasure bloat and template-instantiation bloat alike.
 
@@ -411,7 +411,7 @@ and neither supersedes the other. The refcount
 slot that used to be the default, `std::atomic<std::shared_ptr<T>>`, was removed because
 libstdc++ spin-locks both its load and its store, and on a priority-preemptive core that spin
 can hang the target (#1618;
-[ADR-0069 — the LKV slot is a compile-time policy](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md)).
+[ADR-0069 — the LKV slot is a compile-time policy](../../adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md)).
 
 ### Per-target nuances
 

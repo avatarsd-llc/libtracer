@@ -132,7 +132,7 @@ authentication frame is the right place to *capture* an identity because it is t
 one is known; it is not the right place to decide the whole authorization model.
 
 A subject is **not** the same claim as a peer *name*, and the two are deliberately kept
-apart ([ADR-0082](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0082-auth-subject-and-peer-named-are-decoupled-claims-default-stays-false.md)):
+apart ([ADR-0082](../adr/0082-auth-subject-and-peer-named-are-decoupled-claims-default-stays-false.md)):
 the subject answers *who wrote this*, while a listener's `peer_named` flag answers *where in
 the graph this peer appears*. A name is assigned locally by the transport at accept and
 attests nothing about the far end; only a subject bound by a check like the one above carries

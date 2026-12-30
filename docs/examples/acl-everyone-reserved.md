@@ -3,7 +3,7 @@
 The subject-token space is opaque bytes with exactly one spelling the evaluators know:
 `kEveryoneSubject` — `"EVERYONE@"`. An ACE carrying it applies to every resolved subject, which
 is how a vertex is opened to all comers for one right without enumerating anybody
-([ADR-0020](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0020-acl-nfsv4-style-aces-with-inheritance.md)).
+([ADR-0020](../adr/0020-acl-nfsv4-style-aces-with-inheritance.md)).
 
 The half that is easy to miss is the other direction, and it is the reason this gets its own
 example.

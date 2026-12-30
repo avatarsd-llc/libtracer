@@ -4,7 +4,7 @@
 the `kAceInherit` flag and applies to that composite's whole subtree, so an owner grants an
 orchestrator admin over `/dev` once instead of over every endpoint below it — NFSv4 inheritance
 riding the address composition
-([ADR-0020](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0020-acl-nfsv4-style-aces-with-inheritance.md)).
+([ADR-0020](../adr/0020-acl-nfsv4-style-aces-with-inheritance.md)).
 
 ## What to notice
 
@@ -19,7 +19,7 @@ riding the address composition
   not shadow what it inherits — the example's `app` gains `WRITE` while `fleet` keeps its
   inherited `READ`. Ordering (own before ancestors) only *matters* under the full policy, but the
   merge is built that way regardless
-  ([ADR-0050](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0050-acl-pure-policy-cached-effective-ace-merge.md)).
+  ([ADR-0050](../adr/0050-acl-pure-policy-cached-effective-ace-merge.md)).
 - **The result worth internalising: a closed parent can sit over an open child.** A descendant
   whose only candidate ACE is an ancestor's *unflagged* one has an **empty** effective ACL, and
   an empty effective ACL is open. The example writes an unflagged ACE on `/site`, watches a

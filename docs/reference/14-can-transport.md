@@ -6,7 +6,7 @@
 
 ```{admonition} In one paragraph
 :class: tip
-CAN is a **header-elided** transport ([ADR-0022 — transport framing modes: full-TLV, header-elided, advertise+id-match](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0022-transport-framing-modes-elided-full-tlv-advertise.md)):
+CAN is a **header-elided** transport ([ADR-0022 — transport framing modes: full-TLV, header-elided, advertise+id-match](../adr/0022-transport-framing-modes-elided-full-tlv-advertise.md)):
 the CAN frame's **native identity — its 29-bit ID — *is* the path**, so the 4-byte
 TLV header never rides the constrained bus and the existing CAN frames are
 byte-unchanged (zero added overhead — the constraint that makes 100 ksps-over-CAN
@@ -18,7 +18,7 @@ advertise+id-match** keyed by `(origin, ts) + index → rope`, **not** ISO-TP
 (`origin` is receiver-derived — on this transport, the peer identity in the frame id).
 The `identity↔path` map lives **inside `transport_can`**, is **dynamic**, and
 **self-establishes decentrally** from in-band **advertise** frames on (re)connect —
-there is no gateway or orchestrator role ([ADR-0030 — CAN transport: a dynamic in-transport map, a structured 29-bit ID, advertise+id-match reassembly](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0030-can-transport-dynamic-in-transport-map-advertise-reassembly.md),
+there is no gateway or orchestrator role ([ADR-0030 — CAN transport: a dynamic in-transport map, a structured 29-bit ID, advertise+id-match reassembly](../adr/0030-can-transport-dynamic-in-transport-map-advertise-reassembly.md),
 [13-network-formation](13-network-formation.md) §self-healing).
 ```
 
@@ -63,7 +63,7 @@ own, so two protocol generations share one wire without interpreting each other.
 
 ```{admonition} Bit widths are a reference-impl modeling choice
 :class: note
-[ADR-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0030-can-transport-dynamic-in-transport-map-advertise-reassembly.md)
+[ADR-0030](../adr/0030-can-transport-dynamic-in-transport-map-advertise-reassembly.md)
 pins the *layout* (`version | node | endpoint`) and the priority semantics but not
 the exact widths. The `4 / 13 / 12` split is the reference implementation's choice:
 4 version bits cover protocol generations comfortably, while 13/12 balance node
@@ -86,7 +86,7 @@ The 29-bit ID deliberately carries **no bus field** — the bus is implicit (it 
 wire the frame arrived on). A node with several CAN controllers (e.g. `can0`, `can1`)
 therefore distinguishes them **in the path, not in the ID**: under the path-as-route
 model ([RFC-0004 — remote operation addressing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md),
-[ADR-0027 — a transport and each connection within it is a first-class `/` vertex](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0027-transport-and-connections-are-vertices.md))
+[ADR-0027 — a transport and each connection within it is a first-class `/` vertex](../adr/0027-transport-and-connections-are-vertices.md))
 **each bus is its own connection vertex under the CAN module**:
 
 ```
@@ -138,7 +138,7 @@ A multi-frame payload is spread across **consecutive endpoint slots** of the sam
 node — `endpoint[0..N]` — so slice *index* simply **shifts the endpoint sub-field**
 (`slice_can_id(base, index)`). The whole group therefore stays in one
 `version|node` band and keeps a single arbitration-priority class. This is exactly
-[ADR-0011 — address-shift totality is opt-in](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0011-address-shift-totality-opt-in.md)
+[ADR-0011 — address-shift totality is opt-in](../adr/0011-address-shift-totality-opt-in.md)
 address-shift slicing applied to the CAN ID. A group whose base slot plus its slice
 count would overrun the endpoint field is not representable on that node; the
 allocator wraps back to the first data slot, leaving the control slot free.
@@ -190,7 +190,7 @@ up owning, trimmed to the total: one allocation, one copy and a one-link value p
 whatever the slice count (#2258).
 
 This deliberately reuses libtracer's **one reassembly model** rather than bolting
-on **ISO-TP** ([ADR-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0030-can-transport-dynamic-in-transport-map-advertise-reassembly.md)):
+on **ISO-TP** ([ADR-0030](../adr/0030-can-transport-dynamic-in-transport-map-advertise-reassembly.md)):
 the same mechanism that "spans a 9-byte elided CAN sample → a GB advertised rope
 group" serves CAN, UDP scatter-gather, and QUIC alike.
 
@@ -202,7 +202,7 @@ group" serves CAN, UDP scatter-gather, and QUIC alike.
   by `has_interior_gap()` even before the count is known.
 - **Totality comes from the advertise.** The manifest's slice count makes the group
   `is_complete()` only when every index `0..count-1` is present, so a dropped
-  **trailing** slice is detectable too ([ADR-0011](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0011-address-shift-totality-opt-in.md)
+  **trailing** slice is detectable too ([ADR-0011](../adr/0011-address-shift-totality-opt-in.md)
   totality-opt-in, opted in by every group). `take()` returns the value only once the
   group is complete.
 - **The receiver pays for what its peer announces.** The total is peer-supplied, so it
@@ -227,7 +227,7 @@ group" serves CAN, UDP scatter-gather, and QUIC alike.
 A multi-frame reassembly buffer is a **transport-plane** concern, not an L0 one,
 because it composes L1 views into a rope exactly as any transport does. Placing it
 at L0 would make an L0 type reference the L1 `rope_t` it assembles, which the layer
-model forbids ([ADR-0048 — one wire-grammar core behind a chunk cursor](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md)).
+model forbids ([ADR-0048 — one wire-grammar core behind a chunk cursor](../adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md)).
 Its bounding behaviour follows the same discipline as every other libtracer
 resource: structure is drawn from an injected resource, the live group count is
 bounded by configuration, and overflow evicts the oldest group and increments a
@@ -262,10 +262,10 @@ bindings" split, [CONTEXT.md](../../CONTEXT.md) *Framing modes*).
   carries the slice count and total length, and the lean id-matched **slice** frames
   that follow are chained into a rope by id+index. This is the advertise+id-match
   generalization ([CONTEXT.md](../../CONTEXT.md) *Advertise + id-match*), the
-  manifest [ADR-0011](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0011-address-shift-totality-opt-in.md)
+  manifest [ADR-0011](../adr/0011-address-shift-totality-opt-in.md)
   otherwise carries statically.
 
-Two further forms serve the [ADR-0044 — transport-peer enumeration is stateless and synthesized from live traffic](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)
+Two further forms serve the [ADR-0044 — transport-peer enumeration is stateless and synthesized from live traffic](../adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)
 peer plane (both transport-internal framing in the same advertise family):
 
 - **Hello / presence** — `slice_count == 0`: binds nothing and precedes no data;
@@ -556,7 +556,7 @@ data slice; no lookup, no clock, no allocation. What it costs a *sender*: a grou
 advertise is lost on slots a prior-lap binding still holds is refused rather than
 delivered corrupt — a delivery traded for a counted drop.
 
-[ADR-0077](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0077-can-advertise-carries-a-producer-generation-keying-reassembly.md)
+[ADR-0077](../adr/0077-can-advertise-carries-a-producer-generation-keying-reassembly.md)
 records why the alternative — binding group identity into the *data* frames — stayed
 declined: the 29 bits are fully spent by `version|node|endpoint`, so it costs endpoint bits,
 an advertise format-version bump, and a mixed-version decode matrix. The lap is inferred
@@ -568,7 +568,7 @@ no compatibility rule at all.
 Aging and eviction bound *memory*; they do not make a stale binding safe to reuse. The
 deterministic property is the invariant above — a binding, and the group it feeds, are
 retired at the moment their run is re-issued, not whenever a timer happens to fire.
-[ADR-0077](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0077-can-advertise-carries-a-producer-generation-keying-reassembly.md)
+[ADR-0077](../adr/0077-can-advertise-carries-a-producer-generation-keying-reassembly.md)
 records the decision and, in its implementation-status section, why the producer
 **generation** it also proposes has not been implemented: it is redundant against this
 invariant and cannot reach the parked-slice residue either.
@@ -577,7 +577,7 @@ invariant and cannot reach the parked-slice residue either.
 ### Peer enumeration and transparent per-peer forwarding
 
 > **Two forms do not route, and both are easy to write by mistake**
-> (RFC-0014 S2a, [ADR-0061](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)):
+> (RFC-0014 S2a, [ADR-0061](../adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)):
 >
 > 1. **A bare peer `dst` (`/n5/a/b`).** A peer segment is reachable only *through* its
 >    connection's mount run — `resolve_mount_segs` matches `net/<module>/<name>` first and
@@ -594,7 +594,7 @@ A CAN bus reaches many peers over one wire, so `transport_can` also implements
 the kind-neutral `tr::net::bus_link_t` capability (`transport_t::bus()`), which is
 how a client of the node holding the bus **enumerates** the currently-reachable
 peers and **forwards through** to them — with hard statelessness guarantees
-([ADR-0044](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)):
+([ADR-0044](../adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md)):
 
 - **No peer ever creates a vertex** — on this node or any other. The listing is
   synthesized per read; nothing persists in the graph; a peer's reboot mutates

@@ -5,7 +5,7 @@ router registered for the link already addresses it. A CAN bus breaks that — o
 every node on the wire — and the routing plane still needs a hop segment per peer.
 
 `tr::net::bus_link_t` is how a kind answers that **without the graph growing per peer**
-([ADR-0044](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md) §1:
+([ADR-0044](../adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md) §1:
 no vertex is ever created for a peer).
 
 ## What to notice

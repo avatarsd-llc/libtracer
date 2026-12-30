@@ -141,9 +141,9 @@ if (got) {
 the hot path — `write(v, …)` / `read(v)` — takes that handle. No string formatting, no
 parse, no map lookup per call ([Reference 03 — addressing](reference/03-addressing.md)
 §static path handles). The `path_t("…")` constructor parses the literal once
-([ADR-0054](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0054-path-t-parse-once-constructor.md));
+([ADR-0054](adr/0054-path-t-parse-once-constructor.md));
 a runtime string uses the fallible `path_t::parse`. The infallible-register rule is
-[ADR-0056](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0056-vertex-handle-infallible-register.md);
+[ADR-0056](adr/0056-vertex-handle-infallible-register.md);
 a path whose collision is a genuine runtime outcome uses `try_register_vertex` instead.
 
 `tr::view::over_bytes`
@@ -220,7 +220,7 @@ carries its own route: `dst` is the explicit source route to the target (one NAM
 hop), and each hop **strips the segment it consumed** and **prepends its name for the
 inbound link to `src`** — so when the frame lands, the accumulated `src` is the exact
 way back for the reply. No per-request state lives on any hop
-([ADR-0040](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0040-net-plane-is-explicit-source-routed-only.md),
+([ADR-0040](adr/0040-net-plane-is-explicit-source-routed-only.md),
 [RFC-0004 §D](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md)).
 
 ```{mermaid}

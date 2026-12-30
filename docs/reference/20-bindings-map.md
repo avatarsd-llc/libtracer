@@ -19,7 +19,7 @@ Three kinds of artifact live under those two trees, and the difference is which 
 | **Port** | A packaging of the C++ reference implementation for a platform's build system, plus whatever platform-native code that platform's transports need. | It cannot disagree about the wire format — it *is* the C++ codec. Its risk surface is build configuration and platform I/O, not encoding. |
 | **Adapter** | A translation of a foreign API or protocol onto the C++ graph runtime. | Same wire risk as a port. Its risk surface is the concept mapping. |
 
-Native cores are the deliberate choice of [ADR-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0028-native-cores-kept-consistent-by-conformance-vectors.md): rather than one C core reached through FFI everywhere, each language gets an idiomatic implementation and the *contract* — a shared vector set, not a shared binary — is what keeps them from drifting. That ADR explicitly supersedes the earlier two-crate `libtracer-sys` FFI plan for Rust.
+Native cores are the deliberate choice of [ADR-0028](../adr/0028-native-cores-kept-consistent-by-conformance-vectors.md): rather than one C core reached through FFI everywhere, each language gets an idiomatic implementation and the *contract* — a shared vector set, not a shared binary — is what keeps them from drifting. That ADR explicitly supersedes the earlier two-crate `libtracer-sys` FFI plan for Rust.
 
 **The top-level folder names the implementation, not the kind.** Each native core has its own top-level folder: `cpp/`, `rust/` and `typescript/`. `cpp/integrations/` holds the ports, and the linux platform holds one adapter ([`cpp/platform/linux/ros2`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/platform/linux/ros2/), the `rmw_tracer` RMW implementation, which compiles against the C++ core); neither holds a native core. Read the kind column below, not the path.
 
@@ -54,7 +54,7 @@ There are no in-tree *bridges* — the `cpp/integrations/bridges/<protocol>/` sl
 
 [`cpp/core/`](https://github.com/avatarsd-llc/libtracer/tree/main/cpp/core/) is the only implementation that is a *node* rather than a *codec*. It carries the memory substrate (L0), the refcounted view layer (L1), the frame and TLV codec (L2/L3), the graph runtime (L4) and the transport plane — the split is spelled out in [cpp/core/STYLE.md](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/STYLE.md)'s namespace table and catalogued in [10-module-catalog.md](10-module-catalog.md).
 
-It is **golden**: when the wire changes, the C++ core blesses the new or updated vectors and every other core must then match them ([ADR-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)). That is an asymmetry with teeth — a disagreement between two cores is resolved in the C++ core's favour by construction, so the other cores are validated *against* it rather than merely alongside it.
+It is **golden**: when the wire changes, the C++ core blesses the new or updated vectors and every other core must then match them ([ADR-0028](../adr/0028-native-cores-kept-consistent-by-conformance-vectors.md)). That is an asymmetry with teeth — a disagreement between two cores is resolved in the C++ core's favour by construction, so the other cores are validated *against* it rather than merely alongside it.
 
 It also spans the whole target spectrum. It is the only core with a **NARROW** footprint gate — the Cortex-M0 sentinel, a workflow of its own driving a measuring script in [`tools/`](https://github.com/avatarsd-llc/libtracer/tree/main/tools/) — and the only one that runs on a **WIDE** many-core host under the concurrency guarantees of [15-concurrency-and-scaling.md](15-concurrency-and-scaling.md). (A RISC-V footprint script sits beside the Cortex-M0 one in `tools/`, but no workflow runs it, so RV32 footprint is measurable on demand rather than gated.)
 
@@ -74,12 +74,12 @@ What it contains, module by module, is more than the phrase "wire codec" suggest
 
 ### TypeScript — a codec package, plus a client and two transports beside it
 
-[`typescript/`](https://github.com/avatarsd-llc/libtracer/tree/main/typescript/) is an npm workspace, not a single package; the layout is decided by [ADR-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0033-npm-subpackage-monorepo.md). Four packages publish:
+[`typescript/`](https://github.com/avatarsd-llc/libtracer/tree/main/typescript/) is an npm workspace, not a single package; the layout is decided by [ADR-0033](../adr/0033-npm-subpackage-monorepo.md). Four packages publish:
 
 | Package | Directory | What it is |
 | --- | --- | --- |
 | `@avatarsd-llc/libtracer` | `packages/core` | the native TS wire codec — the cross-validated part |
-| `@avatarsd-llc/libtracer-client` | `packages/client` | the remote-operation SDK over `FWD`/`FIELD` ([ADR-0034](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0034-typescript-client-sdk.md), [ADR-0035](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0035-implementing-rfc-0004-remote-operation-addressing.md)) |
+| `@avatarsd-llc/libtracer-client` | `packages/client` | the remote-operation SDK over `FWD`/`FIELD` ([ADR-0034](../adr/0034-typescript-client-sdk.md), [ADR-0035](../adr/0035-implementing-rfc-0004-remote-operation-addressing.md)) |
 | `@avatarsd-llc/libtracer-ws` | `packages/transport-ws` | a WebSocket transport |
 | `@avatarsd-llc/libtracer-webtransport` | `packages/transport-webtransport` | a WebTransport transport |
 
@@ -139,7 +139,7 @@ One empty Python module under `components/libtracer/`. The README documents an i
 
 ### `rmw_tracer` — an adapter with a plan and one translation unit
 
-Selecting `RMW_IMPLEMENTATION=rmw_tracer` is intended to put any ROS 2 node — `rclcpp`, `rclpy`, `rclc`/micro-ROS — on a libtracer graph with no node code changes ([ADR-0023](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0023-ros2-binding-via-rmw-tracer.md)). Today it is an early stub: one real translation unit (the implementation-identifier entry points, eighteen lines), a package manifest and a CMake file. It is build-verified in a `ros:jazzy` container by a helper script, never in CI, because the runners carry no ROS toolchain. The full RMW C ABI is roughly 198 entry points and the package README carries the phased plan for them.
+Selecting `RMW_IMPLEMENTATION=rmw_tracer` is intended to put any ROS 2 node — `rclcpp`, `rclpy`, `rclc`/micro-ROS — on a libtracer graph with no node code changes ([ADR-0023](../adr/0023-ros2-binding-via-rmw-tracer.md)). Today it is an early stub: one real translation unit (the implementation-identifier entry points, eighteen lines), a package manifest and a CMake file. It is build-verified in a `ros:jazzy` container by a helper script, never in CI, because the runners carry no ROS toolchain. The full RMW C ABI is roughly 198 entry points and the package README carries the phased plan for them.
 
 The mapping question a reader should know about before relying on it: **ROS QoS has no single carrier in libtracer.** Reliability and durability ride the *subscription's* packed delivery policy; history depth is owner-side and a remote subscriber cannot set it; deadline, liveliness and lifespan map to nothing at all. Reference 12's rung 4 describes the composition an `rmw_tracer` node would sit in ([12-deployment-profiles.md](12-deployment-profiles.md)); the QoS carriers and the retraction are set out in the package's own README, which is canonical for them until a reference article on the ROS 2 integration exists ([#1382](https://github.com/avatarsd-llc/libtracer/issues/1382) article 4).
 

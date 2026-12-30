@@ -602,7 +602,7 @@ The encoded PATH TLV, verbatim, as it sits in `.rodata`:
 [RFC-0018](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0018-packed-path-segments.md) packed the body —
 a pre-encoded PATH shrinks by 3 bytes per segment.)*
 
-The parse-once constructor and its validation contract are recorded in [ADR-0054, `path_t` parse-once constructor](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0054-path-t-parse-once-constructor.md).
+The parse-once constructor and its validation contract are recorded in [ADR-0054, `path_t` parse-once constructor](../adr/0054-path-t-parse-once-constructor.md).
 
 ### Recipe — N indexed slots, init-time registration
 

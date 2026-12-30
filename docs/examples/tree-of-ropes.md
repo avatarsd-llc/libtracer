@@ -63,4 +63,4 @@ net plane enabled (`LIBTRACER_NET_PLANE`).
 
 See also: [views module](../modules/views.md) ·
 [graph model reference](../reference/02-graph-model.md) ·
-[transports & connections as vertices (ADR-0027)](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0027-transport-and-connections-are-vertices.md).
+[transports & connections as vertices (ADR-0027)](../adr/0027-transport-and-connections-are-vertices.md).
