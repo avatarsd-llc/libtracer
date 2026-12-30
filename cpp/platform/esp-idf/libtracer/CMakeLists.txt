@@ -496,6 +496,21 @@ if(LIBTRACER_FRAME_OBSERVER_HEADER OR LIBTRACER_FRAME_OBSERVER_TYPE)
     set(LIBTRACER_FRAME_OBSERVER_BINDING
         "    using frame_observer_t = ${LIBTRACER_FRAME_OBSERVER_TYPE};\n")
 endif()
+# The hot path in IRAM (#3288): one linker fragment per group the build places, and the knob that
+# gives the QSBR entry the one definition a fragment needs. All off by default: no fragment is
+# registered and the generated configuration is byte for byte the one without the option.
+set(LIBTRACER_IRAM_BINDING "")
+set(LIBTRACER_LDFRAGMENTS "")
+if(CONFIG_LIBTRACER_IRAM_DELIVERY)
+    list(APPEND LIBTRACER_LDFRAGMENTS "iram/delivery.lf")
+    set(LIBTRACER_IRAM_BINDING "    static constexpr bool kHotPathIram = true;\n")
+endif()
+if(CONFIG_LIBTRACER_IRAM_ROUTER)
+    list(APPEND LIBTRACER_LDFRAGMENTS "iram/router.lf")
+endif()
+if(CONFIG_LIBTRACER_IRAM_UDP)
+    list(APPEND LIBTRACER_LDFRAGMENTS "iram/udp.lf")
+endif()
 set(LIBTRACER_CONFIG_OVERRIDE_PATH
     "${CMAKE_CURRENT_BINARY_DIR}/generated/include/libtracer/config_override.hpp")
 set(LIBTRACER_CONFIG_OVERRIDE_TEXT
@@ -541,7 +556,7 @@ struct esp_config_t : default_config_t {
     static constexpr std::size_t kThreadStackArenaBytes = ${LIBTRACER_THREAD_STACK_ARENA_BYTES};
     static constexpr std::size_t kLinkIoBytes = ${LIBTRACER_LINK_IO_BYTES};
     static constexpr share_hint_t kDefaultShareHint = share_hint_t::${LIBTRACER_DEFAULT_SHARE_HINT};
-${LIBTRACER_SLOT_BINDING}${LIBTRACER_SYNC_BINDING}${LIBTRACER_FRAME_OBSERVER_BINDING}};
+${LIBTRACER_IRAM_BINDING}${LIBTRACER_SLOT_BINDING}${LIBTRACER_SYNC_BINDING}${LIBTRACER_FRAME_OBSERVER_BINDING}};
 
 using config_t = esp_config_t;
 
@@ -597,6 +612,7 @@ idf_component_register(
     PRIV_INCLUDE_DIRS ${LIBTRACER_PRIV_INCLUDE_DIRS}
     REQUIRES ${LIBTRACER_REQUIRES}
     PRIV_REQUIRES ${LIBTRACER_PRIV_REQUIRES}
+    LDFRAGMENTS ${LIBTRACER_LDFRAGMENTS}
 )
 
 # pthread is a PRIVATE requirement, not a public (REQUIRES) one. CORE's public
