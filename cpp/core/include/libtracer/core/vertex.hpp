@@ -2802,39 +2802,41 @@ class vertex_t {
         return b == nullptr ? 0 : b->slot_count;
     }
 
-    /** @brief Every active slot's stored SUBSCRIBER view, in slot order (the
-     *         `:subscribers[]` array read) — each a refcount clone. */
-    [[nodiscard]] std::vector<view::view_t> edge_sources() {
-        const std::lock_guard lock(vertex_stripe_of(this).m);
-        std::vector<view::view_t> out;
-        const edge_block_t* b = edges_locked();
-        if (b == nullptr) return out;
-        const std::span<pub_edge_t> all = b->published();
-        out.reserve(all.size());
-        const view::view_t* const views = b->published_views();
-        for (std::size_t i = 0; i < all.size(); ++i) {
-            const view::view_t& v = views[i];
-            if (!all[i].cleared && v.owner) out.push_back(v);
-        }
-        return out;
-    }
-
-    /** @brief @ref edge_sources into a core array (#1781): @p out is replaced by every active
-     *         slot's SUBSCRIBER view, in slot order.
-     *  @retval false The array's source refused the table; @p out is left empty. */
+    /**
+     * @brief Every active slot's stored SUBSCRIBER view, in slot order (the `:subscribers[]`
+     *        array read) — @p out is replaced, each view a refcount clone (#1781).
+     *
+     * Never allocates under the vertex's stripe lock (#3552): one short hold reads the size,
+     * the table is reserved with the lock released, and a second hold copies. A table that
+     * subscribes outgrew in between is re-sized, again with the lock released. That re-size at
+     * least doubles it, so the rounds are bounded by the logarithm of the slot count, and a
+     * listing is never cut short. An @p out that already has the room takes one hold.
+     *
+     * The copy walks the published array, which holds one entry per occupied slot: a cleared
+     * slot costs nothing, except one skipped entry while the compaction behind its clear waits
+     * for memory. It needs the lock because a clear releases its entry's view IN PLACE, so
+     * the views, unlike the entries, may not be read under an edge pin alone.
+     * @retval false The array's source refused the table; @p out is left empty.
+     */
     [[nodiscard]] bool edge_sources(tr::mem::block_array_t<view::view_t>& out) {
         out.clear();
-        const std::lock_guard lock(vertex_stripe_of(this).m);
-        const edge_block_t* b = edges_locked();
-        if (b == nullptr) return true;
-        const std::span<pub_edge_t> all = b->published();
-        if (!out.reserve(all.size())) return false;
-        const view::view_t* const views = b->published_views();
-        for (std::size_t i = 0; i < all.size(); ++i) {
-            const view::view_t& v = views[i];
-            if (!all[i].cleared && v.owner) (void)out.push_back(v);  // reserved
+        // The first round only sizes the table, unless @p out came with room enough.
+        std::size_t room = 0;
+        while (out.reserve(room)) {
+            const std::lock_guard lock(vertex_stripe_of(this).m);
+            const edge_block_t* b = edges_locked();
+            if (b == nullptr) return true;
+            const std::span<pub_edge_t> all = b->published();
+            room = std::max(all.size(), 2 * out.capacity());
+            if (all.size() > out.capacity()) continue;
+            const view::view_t* const views = b->published_views();
+            for (std::size_t i = 0; i < all.size(); ++i) {
+                const view::view_t& v = views[i];
+                if (!all[i].cleared && v.owner) (void)out.push_back(v);  // the room is there
+            }
+            return true;
         }
-        return true;
+        return false;
     }
 
     // -- ACL state (#81, ADR-0018/0020) -------------------------------------------------

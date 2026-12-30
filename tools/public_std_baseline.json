@@ -75,7 +75,7 @@
   "cpp/core/include/libtracer/core/vertex.hpp": {
     "owner": "#1781 step 2: ACE storage, app-field snapshot and edge_sources move onto core tables; #1885: the snapshot_edges overflow buffer",
     "counts": {
-      "vector": 4
+      "vector": 2
     }
   },
   "cpp/links/common/include/libtracer/common/conn_spec.hpp": {

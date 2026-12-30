@@ -4818,7 +4818,7 @@ result_t<std::size_t> graph_t::read_subscribers(vertex_handle_t vh,
                                                 std::string_view caller) const {
     vertex_t* v = vh.get();
     if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
-    reg_read_t reg;
+    reg_read_t reg{};
     if (!acl_allows(v, caller, acl_right_t::READ, reg))  // control-surface read, like ":schema"
         return std::unexpected(status_t::PERMISSION_DENIED);
     if (!v->edge_sources(out)) return std::unexpected(status_t::BACKPRESSURE);
