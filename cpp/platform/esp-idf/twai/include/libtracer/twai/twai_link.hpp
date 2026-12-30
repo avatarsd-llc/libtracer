@@ -106,6 +106,12 @@ struct twai_link_config_t {
  * bound is one frame's, never the sum of the frames queued ahead of it
  * (#962); the lock covers the submission — the node handle and the pool's
  * serialized acquire — and nothing that blocks.
+ *
+ * **Not on a build bound to `reclaim_strict_t`** (#3384): that policy rules out a second
+ * thread inside a dispatch frame, and the dispatch thread is one, so a plane torn down while
+ * it delivers would free the receiver under it. Such a build refuses the link at construction
+ * (@ref ok false: no controller, no queue, no thread). The policy's own precondition (no
+ * preemption) already excludes FreeRTOS, and the component binds `reclaim_qsbr_t`.
  */
 class twai_link_t final : public can_link_t {
    public:
@@ -113,7 +119,8 @@ class twai_link_t final : public can_link_t {
      * @brief Bring the on-chip TWAI controller up on @p config's pins/bitrate.
      *
      * Does not begin delivering: the dispatch thread is spawned by @ref start,
-     * after the owner has registered its sink (#1186).
+     * after the owner has registered its sink (#1186). On a build bound to
+     * `reclaim_strict_t` it brings nothing up and @ref ok is false (#3384).
      * @param config Pins, bitrate, queue depths, and the TX FULL-policy window.
      */
     explicit twai_link_t(const twai_link_config_t& config);
