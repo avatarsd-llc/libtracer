@@ -433,8 +433,9 @@ The memory model, stated normatively so the MCU cost is explicit:
 
   > **Erratum (2026-12-30), [#3532](https://github.com/avatarsd-llc/libtracer/issues/3532), at the end
   > of this document:** the ≈ 900 B and the "~10×" drawn from it describe the 2026-07-09
-  > implementation. Computed from today's layout, a plain child is about 65 B at rest and about
-  > 121 B with one 4-byte value. The rule this contrast supports is unchanged.
+  > implementation. Computed from today's layout, a plain child is about 62 to 66 B at rest and
+  > about 118 to 130 B with one 4-byte value, depending on the memory root. The rule this contrast
+  > supports is unchanged.
 
 - Reference-implementation seam (informative): app-field storage and the
   descriptor table slot behind the **`vertex_t` verb interface** (#338) as
@@ -1576,27 +1577,34 @@ in child vertices"). Conformance sketch 6 and
 **What is true.** The figure was measured on 2026-07-09, on one integration's schema-bearing
 child vertices, and is correct for that day. In the current reference implementation a plain
 child, one with no handlers, ACL, ring, app fields or subscribers, takes roughly this on a 32-bit
-RISC-V target:
+RISC-V target. The cost depends on which memory root serves the blocks, so the table prices both:
 
-| Part | Bytes | Drawn |
-| --- | ---: | --- |
-| vertex | 40 | at registration |
-| name record, for the name `meta` | 8 | at registration |
-| entry in the parent's child list, with growth slack | about 9 | at registration |
-| vertex index slot | 4 | at registration |
-| allocator header on the vertex block | 4 | at registration |
-| **at rest** | **about 65** | |
-| value block for a 4-byte value (44 + an 8-byte TLV) | 52 | on the first write |
-| allocator header on the value block | 4 | on the first write |
-| **with one 4-byte value** | **about 121** | |
+- **Static arena** is the default root of the ESP-IDF component. A block has no header, and its
+  size is rounded up to a size class, a multiple of 16 B.
+- **Platform heap** is the component's opt-out (`CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP`). A block
+  keeps its own size and gets the 4 B header of ESP-IDF's TLSF allocator.
+
+| Part | Block size | Static arena | Platform heap | Drawn |
+| --- | ---: | ---: | ---: | --- |
+| vertex | 40 | 48 | 44 | at registration |
+| name record for `meta`, one length byte and the name, in a shared chunk | | 5 | 5 | at registration |
+| entry in the parent's child list, with growth slack | | about 9 | about 9 | at registration |
+| vertex index slot, in a shared chunk | | 4 | 4 | at registration |
+| **at rest** | | **about 66** | **about 62** | |
+| value block for a 4-byte value (44 + an 8-byte TLV) | 52 | 64 | 56 | on the first write |
+| **with one 4-byte value** | | **about 130** | **about 118** | |
+
+All figures are bytes. The parent's child list outgrows its block as children are added. On the
+heap the old block is freed; on the arena it stays on its class's free list for a later block of
+that class, and the table does not count it.
 
 **These are computed, not measured.** The type sizes come from the static layout for `rv32imac`,
-`ilp32`; the 4-byte header is ESP-IDF's TLSF block header. No ESP32-C6 run has confirmed the
-totals. #3532 stays open for that measurement: a bare leaf, the same leaf after one 4-byte write,
-and a handler-bearing leaf.
+`ilp32`. No ESP32-C6 run has confirmed the totals. #3532 stays open for that measurement: a bare
+leaf, the same leaf after one 4-byte write, and a handler-bearing leaf.
 
-By the same arithmetic, the 40 to 120 bytes of descriptor TLV that §D discusses cost about 153 to
-233 B as a child vertex, so about 2 to 4 times their size and not 10.
+By the same arithmetic, the 40 to 120 bytes of descriptor TLV that §D discusses cost about 162 to
+242 B as a child vertex on the arena and about 150 to 230 B on the heap, so about 2 to 4 times
+their size and not 10.
 
 **Which change made them diverge.** Not one change but the reduction of the reference
 implementation's vertex since that date. The vertex's cold state moved into blocks drawn only
