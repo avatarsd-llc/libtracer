@@ -7,6 +7,29 @@ versioning/publish strategy.
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-30
+
+### Changed (breaking)
+
+- **`unsubscribe()` clears the producer's entry, not just the local handler (#3515, guarded
+  unsubscribe).** The `unsubscribe` a `subscribe` resolves with now writes the guarded clear,
+  the empty `STATUS` to `:subscribers[N]` carrying the entry's generation, over the client's
+  transport, and detaches the handler once the producer replies. Before, it only detached the
+  handler and the producer kept the edge until the connection closed. `Unsubscribe` is now
+  `() => Promise<void>`: await it. It rejects with the producer's `FwdError` when the clear is
+  refused, `NOT_FOUND` when the entry is already gone or its slot holds another, in which case
+  nothing is cleared and the handler is still detached. With no reply (a deadline or a closed
+  transport) it rejects and the handler stays attached; on a closed transport it rejects at
+  once, so await or catch the promise in teardown paths. Code that cleared the entry itself
+  with `writeField(path, [entryLevel(entry)], …)` after a local `unsubscribe()` calls
+  `await unsubscribe()` instead.
+- **`LibtracerClient` delivers only a `FWD{WRITE}` to its subscription (#3516, dead inbound
+  forms).** `onValue` is removed: a delivery reaches the one `subscribe` handler its `dst`
+  names, and one that names no live subscription is dropped. A bare `VALUE` frame and a
+  `ROUTER` envelope are dropped too instead of being delivered: both were the inbound forms of
+  the bridge retired by ADR-0040, and no node sends either. Code that registered an `onValue`
+  handler subscribes instead.
+
 ## [0.24.1] — 2026-12-21
 
 ### Changed (breaking)

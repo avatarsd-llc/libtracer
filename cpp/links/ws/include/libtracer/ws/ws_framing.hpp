@@ -72,12 +72,7 @@ struct ws_framing_t {
             // An over-cap length, or a §5.5 control breach or a §5.2 reserved opcode: a stream
             // we refuse to keep reading. Count it, say why, and the stream is torn down
             // (§7.1.7).
-            const bool over = h.status == ws::decode_status_t::OVER_CAP;
-            if (over)
-                end.oversize(h.len);
-            else
-                end.malformed();
-            close(over ? ws::kCloseMessageTooBig : ws::kCloseProtocolError);
+            refuse(h.status == ws::decode_status_t::OVER_CAP, h.len);
             return {ingress_header_t::kind_t::CLOSE, 0, 0};
         }
         end.frame = {h.op, h.fin, h.masked, h.mask_key};
@@ -129,8 +124,7 @@ struct ws_framing_t {
         // Fragments summing past the cap get the answer a single over-cap frame gets, so the
         // fragmented route is not a way around the bound.
         if (r.status == ws_assembler_t::status_t::OVERSIZE) {
-            end.oversize(end.assembler.charged);
-            close(ws::kCloseMessageTooBig);
+            refuse(true, end.assembler.charged);
             return false;
         }
         // A refused chain is a refused body by another name: shed, counted, and the
@@ -164,8 +158,7 @@ struct ws_framing_t {
         if (h.status == ws::decode_status_t::NEED_MORE)
             return {ingress_header_t::kind_t::MORE, h.size, 0};
         if (h.status != ws::decode_status_t::OK) {
-            end.malformed();
-            close(ws::kCloseProtocolError);
+            refuse(false, 0);
             return {ingress_header_t::kind_t::CLOSE, 0, 0};
         }
         const bool cont = h.op == ws::opcode_t::CONT;
@@ -185,12 +178,18 @@ struct ws_framing_t {
                 h.len};
     }
 
-    /** @brief Send the stream's last word, a CLOSE with @p code. The bytes of the refused frame
-     *         are not read, so a stack that answers a close with unread bytes with a reset may
-     *         still cost the peer the code. */
-    void close(std::uint16_t code) const {
-        const std::array<std::byte, 2> bytes{std::byte(code >> 8), std::byte(code & 0xFFU)};
-        end.closing(bytes);
+    /** @brief Count why the stream is refused, @p bytes past the cap when @p over and a breach of
+     *         the protocol otherwise, and send its last word, a CLOSE with the code that says so.
+     *         The bytes of the refused frame are not read, so a stack that answers a close with
+     *         unread bytes with a reset may still cost the peer the code. */
+    [[gnu::cold, gnu::noinline]] void refuse(bool over, std::size_t bytes) const {
+        const std::uint16_t code = over ? ws::kCloseMessageTooBig : ws::kCloseProtocolError;
+        if (over)
+            end.oversize(bytes);
+        else
+            end.malformed();
+        const std::array<std::byte, 2> word{std::byte(code >> 8), std::byte(code & 0xFFU)};
+        end.closing(word);
     }
 };
 

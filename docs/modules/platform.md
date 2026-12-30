@@ -188,6 +188,8 @@ participant.
   a task it did not create (#1532, task identity on a bare RTOS task).
 - `random` is not part of `crypto`: that seam is a Noise backend a build may leave out, and the
   WebSocket client needs varying bytes for its masking keys in every build.
+  It is not a cryptographic source and is never used for key material: Noise takes its entropy
+  from what the application injects ([reference/23](../reference/23-noise-link-binding.md) §2).
 - Two blocks declare `tr::static_thread_t`, each with its own layout, so one build includes one
   `sync` header: a platform never puts both the `std` and the `freertos` block's include folder on
   the path.
