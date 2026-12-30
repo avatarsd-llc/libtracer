@@ -578,6 +578,24 @@ void refusals() {
         check(!m.g.find(path_t("/sensor/gone").key()).has_value(), "…and creates nothing");
     }
 
+    // The door itself is retired and registered again (#3629: a hop checks its element once):
+    // the element minted before the retire is refused, though its slot names a live door again.
+    {
+        node_t m;
+        const path_pair_t old = m.pair_of("/net/uplink/b");
+        m.retire("/net/uplink/b");
+        (void)m.g.register_vertex(path_t("/net/uplink/b"), role_t::STORED_VALUE);
+        const path_pair_t now = m.pair_of("/net/uplink/b");
+        check(now.index == old.index && now.generation != old.generation,
+              "the door keeps its slot under a new generation");
+        m.in(b_fwd_raw_op(kWrite, b_chain({pr(old), nm("x")}), reply_ep(), {}, b_value_u32(6)));
+        check(m.b.sent.empty() && m.cli.sent.size() == 1 &&
+                  frame_is_error(m.cli.sent.back(), kNotFound),
+              "a hop through the retired door's element answers NOT_FOUND and forwards nothing");
+        m.in(b_fwd_raw_op(kWrite, b_chain({pr(now), nm("x")}), reply_ep(), {}, b_value_u32(6)));
+        check(m.b.sent.size() == 1, "the element minted after it forwards");
+    }
+
     std::printf(
         "\n7) §5.1 / §5.3: malformed element and the retired PATH_REF refuse the address\n");
     {
