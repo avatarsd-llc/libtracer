@@ -3,8 +3,9 @@
 #
 # The platform selection (#3253): one setting, LIBTRACER_PLATFORM, picks the folder under
 # cpp/platform/ whose platform.cmake composes the build's seams from cpp/platform/blocks/:
-# `linux` (core's CMake build) or `esp-idf` (built through ESP-IDF, whose component
-# cpp/platform/esp-idf/libtracer selects it, #3256).
+# `linux` (core's CMake build), `esp-idf` (built through ESP-IDF, whose component
+# cpp/platform/esp-idf/libtracer selects it, #3256) or `stm32-freertos` (core's CMake build, added
+# to an STM32CubeMX project, #3262).
 #
 # The seam contract: every platform provides the same seams, by the same header names under
 # `libtracer/platform/`, all in the `tr::` namespace:
@@ -29,6 +30,8 @@
 #   LIBTRACER_PLATFORM_SOCKET_SOURCES, LIBTRACER_PLATFORM_BUS_SOURCES
 #                                    the adapter sources of the sync (its static thread), wait,
 #                                    socket and bus seams;
+#   LIBTRACER_PLATFORM_CORE_LIBRARIES  the targets core itself links: what the header seams need
+#                                    (the std threads on linux, the project's headers on an STM32);
 #   LIBTRACER_PLATFORM_LINK_LIBRARIES  the targets its adapters link (lwIP's Unix port, for
 #                                    linux with LIBTRACER_LINUX_LWIP), in the build tree only;
 #   LIBTRACER_PLATFORM_CRYPTO_DIR_<backend>  each crypto backend's include folder;
@@ -73,14 +76,14 @@ endfunction()
 
 # A script-mode caller (the seam contract suite's refusal checks) takes the functions alone.
 if(NOT CMAKE_SCRIPT_MODE_FILE)
-    set(LIBTRACER_PLATFORM "linux" CACHE STRING "The platform libtracer is built for (linux, esp-idf)")
-    set_property(CACHE LIBTRACER_PLATFORM PROPERTY STRINGS linux esp-idf)
+    set(LIBTRACER_PLATFORM "linux" CACHE STRING "The platform libtracer is built for (linux, esp-idf, stm32-freertos)")
+    set_property(CACHE LIBTRACER_PLATFORM PROPERTY STRINGS linux esp-idf stm32-freertos)
     get_filename_component(LIBTRACER_PLATFORM_ROOT "${CMAKE_CURRENT_LIST_DIR}" ABSOLUTE)
     set(LIBTRACER_BLOCKS_DIR "${LIBTRACER_PLATFORM_ROOT}/blocks")
     set(LIBTRACER_PLATFORM_DIR "${LIBTRACER_PLATFORM_ROOT}/${LIBTRACER_PLATFORM}")
     if(NOT EXISTS "${LIBTRACER_PLATFORM_ROOT}/${LIBTRACER_PLATFORM}/platform.cmake")
         message(FATAL_ERROR "libtracer: LIBTRACER_PLATFORM='${LIBTRACER_PLATFORM}' names no "
-                            "platform (expected one of: linux, esp-idf).")
+                            "platform (expected one of: linux, esp-idf, stm32-freertos).")
     endif()
     include("${LIBTRACER_PLATFORM_ROOT}/${LIBTRACER_PLATFORM}/platform.cmake")
 endif()

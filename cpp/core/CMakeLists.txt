@@ -299,8 +299,7 @@ endif()
 # the SAME `libtracer::libtracer` name that `find_package(libtracer)` provides from
 # the installed package — one target spelling regardless of how libtracer was pulled in.
 add_library(libtracer::libtracer ALIAS libtracer)
-find_package(Threads REQUIRED)
-target_link_libraries(libtracer_core PUBLIC Threads::Threads)
+target_link_libraries(libtracer_core PUBLIC ${LIBTRACER_PLATFORM_CORE_LIBRARIES})
 target_include_directories(libtracer_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     "$<BUILD_INTERFACE:${LIBTRACER_PLATFORM_INCLUDE_DIRS}>"

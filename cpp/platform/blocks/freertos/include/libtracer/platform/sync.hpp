@@ -1,7 +1,7 @@
 /**
  * @file
  * @brief The `sync` seam as the FreeRTOS block provides it (#3253, #3256): the static blocking
- *        primitives an ESP-IDF chip binds as `config_t::sync_t` (`tr::static_sync_t`, #2454),
+ *        primitives a FreeRTOS chip binds as `config_t::sync_t` (`tr::static_sync_t`, #2454),
  *        the standard ones as the default, the yield and nap a spinner takes, the single-thread
  *        probe, the reclamation fence, and the static FreeRTOS task a link runs on
  *        (`tr::static_thread_t`, #2288).
@@ -11,8 +11,10 @@
  *
  * Core and the link modules include this header by its seam name, `libtracer/platform/sync.hpp`;
  * the esp-idf platform puts this block's folder on the path for a chip target, and the std
- * block's for its `linux` target (`cpp/platform/esp-idf/platform.cmake`). It is written against
- * FreeRTOS as ESP-IDF ships it: the `freertos/` header path and the portMUX critical section.
+ * block's for its `linux` target (`cpp/platform/esp-idf/platform.cmake`); the stm32-freertos
+ * platform always does. It is written against FreeRTOS as ESP-IDF spells it: the `freertos/`
+ * header path and the portMUX critical section. A platform on the plain kernel answers those
+ * names with its own `freertos/` headers (`cpp/platform/stm32-freertos/include/freertos/`).
  *
  * On ESP-IDF `std::mutex`, `std::condition_variable` and `std::shared_mutex` are pthread
  * objects. The IDF pthread layer gives each one a record drawn from the platform heap
@@ -264,13 +266,16 @@ class static_shared_mutex_t {
     static_condvar_t cv_;       /**< @brief Where a blocked reader or writer sleeps. */
 };
 
-/** @brief The ESP-IDF chip binding of `config_t::sync_t`: the three types above. */
+/** @brief A FreeRTOS chip's binding of `config_t::sync_t`: the three types above. */
 struct static_sync_t {
     using mutex_t = static_mutex_t;               /**< @brief The blocking lock. */
     using shared_mutex_t = static_shared_mutex_t; /**< @brief Shared readers, one writer. */
     using condvar_t = static_condvar_t;           /**< @brief Waits on a `unique_lock<mutex_t>`. */
 };
 
+// Discovery, not a knob, as in the std block: a standard library built without threads (newlib's
+// libstdc++ for `arm-none-eabi`) has the lock templates but no mutex to bind.
+#if !defined(__GLIBCXX__) || defined(_GLIBCXX_HAS_GTHREADS)
 /** @brief The toolchain's blocking primitives, `config_t::sync_t`'s default: on ESP-IDF they are
  *         the pthread objects described above, so a build that keeps the heap out binds
  *         @ref static_sync_t instead (the ESP-IDF component does). */
@@ -294,6 +299,25 @@ template <class Rep, class Period>
 inline void nap_thread(const std::chrono::duration<Rep, Period>& d) noexcept {
     std::this_thread::sleep_for(d);
 }
+#else
+/** @brief Let another ready task run: what a spinner does while it waits on a publisher a
+ *         preemption left half way. The kernel's own yield: this toolchain's
+ *         `std::this_thread::yield` does nothing. */
+inline void yield_thread() noexcept { taskYIELD(); }
+
+/**
+ * @brief Sleep the calling task for about @p d, at least one tick: the one sanctioned sleep in
+ *        core, a contender that spun out on a host lock (`guard_mutex.hpp`).
+ * @tparam Rep    The duration's tick count type.
+ * @tparam Period The duration's tick length.
+ */
+template <class Rep, class Period>
+inline void nap_thread(const std::chrono::duration<Rep, Period>& d) noexcept {
+    const auto us = std::chrono::ceil<std::chrono::microseconds>(d).count();
+    const auto ticks = static_cast<TickType_t>(us * configTICK_RATE_HZ / 1000000);
+    vTaskDelay(ticks != 0 ? ticks : 1);
+}
+#endif
 
 /** @brief Whether the process has never started a second thread (#1912): always false here, so
  *         every count update stays atomic (newlib publishes no such flag). */
@@ -316,7 +340,7 @@ inline constexpr bool kHaveMembarrier = false;
  * its pthread record from the platform heap, which is what the zero-heap gate refuses in the
  * archive. A FreeRTOS task created static allocates nothing, so the block a link's own source
  * serves is the whole cost, and a starved source refuses the spawn with an error code instead of
- * an abort. The esp-idf platform compiles it (`cpp/platform/esp-idf/src/static_thread.cpp`).
+ * an abort. The platform compiles this block's `src/static_thread.cpp`.
  *
  * The thread runs a plain function pointer with one argument. It is not a pthread:
  * `std::mutex`, `std::condition_variable` and `thread_local` all work from a FreeRTOS task
@@ -343,7 +367,8 @@ class static_thread_t {
      *
      * @param fn    The body; it runs once and the thread ends when it returns.
      * @param arg   Passed to @p fn unchanged.
-     * @param stack Stack bytes, or 0 for `CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT`.
+     * @param stack Stack bytes, or 0 for the default: `CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT` on
+     *              ESP-IDF, 3072 elsewhere.
      * @param name  The task name; must outlive the thread (a literal).
      * @param src   Where the control record, task block and stack come from; it MUST outlive
      *              the thread (until @ref join returns, or, for a thread that may be detached,

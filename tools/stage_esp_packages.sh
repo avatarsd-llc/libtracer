@@ -46,7 +46,7 @@ stage_sources() {  # stage_sources <dest root> <cpp prefix, "" or "cpp/">
     copy "$root/cpp/platform/blocks" "$dest/${pre}platform/blocks"
     rm -rf "$dest/${pre}platform/blocks/contract"
     copy "$root/cpp/platform/linux/include" "$dest/${pre}platform/linux/include"
-    for part in include src twai/include twai/src; do
+    for part in src twai/include twai/src; do
         copy "$esp/$part" "$dest/${pre}platform/esp-idf/$part"
     done
     # The CWT verifier policy module's headers (#1995): the component names their folder.

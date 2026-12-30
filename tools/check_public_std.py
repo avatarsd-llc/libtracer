@@ -7,8 +7,8 @@ ADR-0083 Decision 11: no owning std type crosses core's public API. Inputs are v
 outputs go into caller buffers or core containers (``tr::mem::bytes_t``,
 ``tr::mem::block_array_t``, ``tr::mem::string_t``). Every header under
 ``cpp/core/include/libtracer``, a link module's ``cpp/links/<module>/include/libtracer``, a
-platform's or a platform block's ``include/libtracer`` (#3253) and an esp-idf platform module's
-(#3256) is installed, so this scans all of their code:
+platform's or a platform block's ``include/libtracer`` (#3253) and a module's of the
+esp-idf (#3256) or stm32-freertos (#3262) platform is installed, so this scans all of their code:
 signatures,
 public and private members, and inline bodies. A header's inline body is compiled into
 the embedder's translation unit, so an owning std type there reaches the embedder's heap
@@ -65,7 +65,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BASELINE = ROOT / "tools" / "public_std_baseline.json"
 SCAN_ROOTS = ("cpp/core/include/libtracer", "cpp/links/*/include/libtracer",
               "cpp/platform/*/include/libtracer", "cpp/platform/blocks/*/include/libtracer",
-              "cpp/platform/esp-idf/*/include/libtracer")
+              "cpp/platform/esp-idf/*/include/libtracer",
+              "cpp/platform/stm32-freertos/*/include/libtracer")
 SOURCE_LIST = "cpp/core/cmake/libtracer_sources.cmake"
 
 

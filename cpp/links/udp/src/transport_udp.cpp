@@ -93,9 +93,10 @@ void udp_transport_t::shut_down() {
     // `send` reads `fd_` without a lock, so the descriptor NUMBER must stay occupied until the
     // object goes; only the socket behind it is released here.
     if (fd_ < 0) return;
-#if defined(ESP_PLATFORM)
-    // lwIP has no `dup2`, and `shutdown` of a UDP socket is EOPNOTSUPP there: the socket, and
-    // its port, stay until the object is destroyed, and a send that reaches it still leaves.
+#if defined(ESP_PLATFORM) || !defined(AF_UNIX)
+    // lwIP (ESP-IDF's, and an STM32's, which names no AF_UNIX) has no `dup2`, and `shutdown` of a
+    // UDP socket is EOPNOTSUPP there: the socket, and its port, stay until the object is destroyed,
+    // and a send that reaches it still leaves.
     (void)::shutdown(fd_, SHUT_RDWR);
 #else
     // `dup2` swaps a socket that can send nothing (an unbound AF_UNIX datagram socket, which

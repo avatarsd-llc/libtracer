@@ -36,15 +36,15 @@ The blocks, and the platform that composes them:
 | Block | Answers | Used by |
 | --- | --- | --- |
 | `std` | `sync` with the standard library, and its static thread with `pthread_create` | linux, esp-idf's `linux` target, the footprint builds |
-| `inline` | `tr::inline_sync_t`, the single-executor policy a fragment binds as `config_t::sync_t` (not yet a whole `sync` seam) | on the include path of linux, esp-idf and the footprint builds, whose fragment binds it |
-| `freertos` | `sync` with static FreeRTOS primitives (`tr::static_sync_t`) and the static task's declaration, `thread_id` with the running task's handle | esp-idf on a chip |
-| `posix-sockets` | `socket`, `wait` (the descriptor wait), the socket endpoint and the C library's socket write | linux, esp-idf |
-| `lwip-sockets` | the wait adapter on lwIP's socket callbacks and lwIP's socket write | esp-idf on a chip, a host test |
+| `inline` | `tr::inline_sync_t`, the single-executor policy a fragment binds as `config_t::sync_t` (not yet a whole `sync` seam) | on the include path of linux, esp-idf, stm32-freertos and the footprint builds, whose fragment binds it |
+| `freertos` | `sync` with static FreeRTOS primitives (`tr::static_sync_t`) and its static task, `thread_id` with the running task's handle, and the interrupt-masked guard and pool (`tr::critical_guard_t`, `tr::mem::critical_pool_t`) | esp-idf on a chip, stm32-freertos |
+| `posix-sockets` | `socket`, `wait` (the descriptor wait), the socket endpoint and the C library's socket write | linux, esp-idf, stm32-freertos (not its socket write) |
+| `lwip-sockets` | the wait adapter on lwIP's socket callbacks and lwIP's socket write | esp-idf on a chip, stm32-freertos, a host test |
 | `lwip-raw` | `socket` and `wait` over lwIP's raw pcbs with `NO_SYS` 1: a descriptor table the BSD calls reach, a wait adapter that is one pass on the application's main loop, and its socket write | linux with `LIBTRACER_LINUX_LWIP_RAW` (a host test), and the bare-metal platform to come (#3260) |
 | `epoll` | the `epoll` wait adapter | linux, esp-idf's `linux` target |
 | `socketcan` | `bus` with SocketCAN | linux, esp-idf's `linux` target |
-| `socketcan-stub` | the always-off SocketCAN link the CAN module's config factory names where there is no SocketCAN | esp-idf on a chip, the PlatformIO package |
-| `openssl`, `sodium`, `psa-crypto` | `crypto` | linux; `psa-crypto` also esp-idf |
+| `socketcan-stub` | the always-off SocketCAN link the CAN module's config factory names where there is no SocketCAN | esp-idf on a chip, stm32-freertos, the PlatformIO package |
+| `openssl`, `sodium`, `psa-crypto` | `crypto` | linux; `psa-crypto` also esp-idf and stm32-freertos |
 
 The linux platform (`cpp/platform/linux/platform.cmake`) composes `std`, `posix-sockets`,
 `epoll`, `socketcan` and the three crypto blocks, plus its own `thread_id` header
@@ -68,15 +68,23 @@ None of them is selectable for a microcontroller platform: an option or project 
 on a platform that does not carry it fails the configure, naming the module.
 
 The esp-idf platform (`cpp/platform/esp-idf/platform.cmake`, #3256) composes, on a chip, the
-`freertos` block's `sync` and `thread_id`, `posix-sockets` and `lwip-sockets` for the sockets and
-the wait, `psa-crypto`, and its own pieces: the static FreeRTOS task (`src/static_thread.cpp`),
-the interrupt-masked guard and pool (`tr::critical_guard_t`, `tr::mem::critical_pool_t`) the
-component's generated configuration binds, and the twai module, `tr::net::twai_link_t`, for
-`bus`. Its `linux` target is a Linux host and takes the linux platform's execution seams, `epoll`
-and `socketcan`. The `freertos` block is written against FreeRTOS as ESP-IDF ships it (the
+`freertos` block's `sync` and `thread_id`, with the guard and pool the component's generated
+configuration binds, `posix-sockets` and `lwip-sockets` for the sockets and the wait,
+`psa-crypto`, and its own twai module, `tr::net::twai_link_t`, for `bus`. Its
+`linux` target is a Linux host and takes the linux platform's execution seams, `epoll` and
+`socketcan`. The `freertos` block is written against FreeRTOS as ESP-IDF ships it (the
 `freertos/` header path and the portMUX critical section). The platform also owns its package
 manifests: the ESP registry component (`libtracer/`) and the PlatformIO package (`platformio/`),
 both staged and published from its folder.
+
+The stm32-freertos platform (`cpp/platform/stm32-freertos/platform.cmake`, #3262) composes the same
+`freertos`, `posix-sockets`, `lwip-sockets` and `psa-crypto` blocks on the plain kernel. Its own
+pieces are the headers that give that kernel and lwIP the names the blocks use, per-task
+`thread_local` storage and 64-bit atomics, which the bare `arm-none-eabi` toolchain leaves to the
+platform, and the CAN module, `tr::net::stm32_can_link_t`, for `bus` on an FDCAN or a bxCAN
+controller. CI compiles and links it for two chips and runs neither image: it has not run on a
+board. `cpp/platform/stm32-freertos/README.md` lists what an application's project provides, and
+[a node over TCP and CAN](../examples/stm32-freertos-node.md) is one.
 
 ## Selecting a platform
 
@@ -84,8 +92,9 @@ both staged and published from its folder.
 cmake -S cpp/core -B build -DLIBTRACER_PLATFORM=linux
 ```
 
-`linux` is the default, and the one core's CMake builds. `esp-idf` builds through ESP-IDF: its
-component, `cpp/platform/esp-idf/libtracer`, selects it, and Kconfig selects the links. A link
+`linux` is the default. `esp-idf` builds through ESP-IDF: its
+component, `cpp/platform/esp-idf/libtracer`, selects it, and Kconfig selects the links.
+`stm32-freertos` is core's CMake build added to an STM32CubeMX project. A link
 whose seam the platform does not provide fails the configure with a message naming the seam, for
 example:
 
@@ -115,6 +124,8 @@ ctest --test-dir build -L seam_contract
 
 On esp-idf the same two suites are an IDF project, `cpp/platform/esp-idf/tests/seam_contract/`,
 built for the chips and built and run on the `linux` target, whose exit code is their verdict.
+On stm32-freertos they are the `seam_contract` image of
+`cpp/platform/stm32-freertos/tests/cubemx/`, which CI links and does not run.
 
 ## The main loop, with no OS
 

@@ -33,11 +33,10 @@ void vTaskDelay(TickType_t ticks_to_delay);
 
 // --- Static task creation (#2416) --------------------------------------------------
 // The FreeRTOS facilities the ESP-IDF `tr::static_thread_t`
-// (cpp/platform/esp-idf/src/static_thread.cpp) rests on, declared here and defined by the one
-// suite that compiles it
-// (static_thread_freertos_test.cpp). Only the STATIC creator is declared: a TU that reached
-// for a heap-allocating one (`xTaskCreate`, `xTaskCreatePinnedToCore`) would not compile
-// against this fake.
+// (cpp/platform/blocks/freertos/src/static_thread.cpp) rests on, declared here and defined by the
+// one suite that compiles it (static_thread_freertos_test.cpp). Only the STATIC creator is
+// declared: a TU that reached for a heap-allocating one (`xTaskCreate`, `xTaskCreatePinnedToCore`)
+// would not compile against this fake.
 
 /** @brief One stack word, as the port defines it (IDF's RISC-V and Xtensa ports: a byte). */
 typedef uint8_t StackType_t;
