@@ -1011,7 +1011,7 @@ template <class N, class ReplyError>
                     : std::nullopt;
             back.link = carried.link;
             back.token = carried.token;
-            back.unnamed_peer = carried.unnamed_peers;
+            back.unnamed_peer = composed & carried.unnamed_peers;
             value.rope = view::rope_t{
                 keep_subscriber(req, inbound_link, carried, own, composed, retained, back)};
         } else if (!field.empty() && trailer_less(payload_node)) {

@@ -2355,15 +2355,17 @@ class vertex_t {
         return true;
     }
 
-    /** @brief Outcome of @ref replace_edge — tells the caller which bookkeeping it owes. The three
-     *         refusals come first, in this order: `graph_t::admit_subscriber` tests them with
-     *         one comparison and indexes its status table by them. */
+    /** @brief Outcome of @ref replace_edge — tells the caller which bookkeeping it owes. The
+     *         outcomes that wrote nothing come first, in this order: `graph_t::admit_subscriber`
+     *         tests them with one comparison and indexes its answers by them. */
     enum class edge_replace_t {
         OUT_OF_RANGE,    /**< @brief No slot @p idx exists; nothing was written. */
         REFUSED,         /**< @brief The array carrying the replacement could not be published; the
                           *   slot and its edge are exactly as they were (#1622). */
         EDGE_CHANGED,    /**< @brief The slot no longer carries the edge the write was checked
                           *   against (RFC-0036 §3.4, Amendment 1); nothing was written. */
+        DUPLICATE,       /**< @brief An append's alone: a live entry is already this one, and
+                          *   nothing was written. */
         FILLED_EMPTY,    /**< @brief The slot existed but was cleared — this is an ADD. */
         REPLACED_ACTIVE, /**< @brief A live edge was swapped out; the listener count is unchanged.
                           */
@@ -2415,7 +2417,7 @@ class vertex_t {
     [[gnu::always_inline]] edge_replace_t replace_edge(std::size_t idx, subscriber_t s,
                                                        std::uint32_t expect,
                                                        edge_latch_t* latch = nullptr,
-                                                       remote_ptr_t* displaced_remote = nullptr) {
+                                                       edge_match_t* displaced = nullptr) {
         edge_block_t* b = nullptr;
         edge_replace_t result = edge_replace_t::OUT_OF_RANGE;
         {
@@ -2428,17 +2430,18 @@ class vertex_t {
             // Read the displaced entry BEFORE the republish retires its array: once retired,
             // another mutator's scan may free it.
             bool was_suspended = false;
-            remote_ptr_t displaced;
+            edge_match_t old_edge;
             // A cleared slot holds generation 0, the one no edge is minted with.
             if ((was_active ? b->published()[at].generation : 0U) != expect)
                 return edge_replace_t::EDGE_CHANGED;
             if (was_active) {
                 const pub_edge_t& old = b->published()[at];
                 was_suspended = !old.active.load(std::memory_order_relaxed);
-                displaced = old.remote;
+                old_edge = {
+                    .generation = expect, .remote = old.remote, .record = b->published_views()[at]};
             }
             if (!try_publish_edges(*b, &s, idx)) return edge_replace_t::REFUSED;
-            if (displaced_remote != nullptr) *displaced_remote = std::move(displaced);
+            if (displaced != nullptr) *displaced = std::move(old_edge);
             if (latch != nullptr && s.policy.durability_request()) {
                 if (value_ref_t lkv = lkv_.load()) {
                     latch->value = std::move(lkv);
@@ -2609,7 +2612,7 @@ class vertex_t {
      */
     std::size_t evict_route_edges(link_pair_t link, std::span<const std::byte> route,
                                   bool bound_echo, std::size_t& suspended) {
-        if (!link.valid() || route.empty()) return 0;
+        if (route.empty()) return 0;
         edge_block_t* b = nullptr;
         std::size_t n = 0;
         {
@@ -2619,8 +2622,9 @@ class vertex_t {
             edge_pub_t* const p = b->pub.load(std::memory_order_relaxed);
             for (pub_edge_t& e : b->published()) {
                 if (e.cleared || e.remote == nullptr) continue;
-                // A permanent edge is ended by no refusal: the hop that answered may only have
-                // lost its own next connection (RFC-0021 Amendment 3 rule 4).
+                // `belongs_to` is false for a pair that names no link (#1056). A permanent edge is
+                // ended by no refusal: the hop that answered may only have lost its own next
+                // connection (RFC-0021 Amendment 3 rule 4).
                 if (e.remote->permanent || !e.remote->link.belongs_to(link)) continue;
                 bool hit = false;
                 if (!bound_echo) {
@@ -3996,31 +4000,20 @@ class vertex_t {
     [[nodiscard, gnu::noinline, gnu::cold]] static std::size_t live_duplicate(
         const edge_block_t* b, const subscriber_t& s, same_subscription_fn_t same,
         edge_match_t* match) noexcept {
-        const subscriber_remote_t* const ours = s.remote.get();
-        const bool routed = ours != nullptr && ours->link.valid();
-        if (b == nullptr || same == nullptr || (!routed && !s.target_key)) return kNoSlot;
+        if (b == nullptr || same == nullptr || s.callback != nullptr) return kNoSlot;
         const std::span<const pub_edge_t> live = b->published();
-        for (std::size_t i = 0; i < live.size(); ++i) {
-            const pub_edge_t& e = live[i];
-            if (e.cleared || e.callback != nullptr) continue;
-            const subscriber_remote_t* const theirs = e.remote.get();
-            if (routed) {
-                if (theirs == nullptr || !ours->link.same_address(theirs->link) ||
-                    (ours->unnamed_peer && ours->caller() != theirs->caller()) ||
-                    !std::ranges::equal(ours->return_route.bytes(), theirs->return_route.bytes()))
-                    continue;
-            } else if (!e.target_key || !std::ranges::equal(*e.target_key, *s.target_key)) {
-                continue;
-            }
-            match->found = true;
-            match->generation = e.generation;
-            // An edge made on the link itself, in no epoch, is of every connection.
-            match->same = (!routed || ours->link == theirs->link || !ours->link.peer.valid() ||
-                           !theirs->link.peer.valid()) &&
-                          same(b->published_views()[i], s.source_view);
-            return e.slot;
-        }
-        return kNoSlot;
+        const auto at = std::ranges::find_if(live, [&s](const pub_edge_t& e) {
+            if (s.target_key)
+                return !e.cleared && e.target_key &&
+                       std::ranges::equal(*e.target_key, *s.target_key);
+            return !e.cleared && e.remote != nullptr && s.remote->same_target(*e.remote.get());
+        });
+        if (at == live.end()) return kNoSlot;
+        match->found = true;
+        match->generation = at->generation;
+        match->same = (s.target_key || at->remote->link.belongs_to(s.remote->link)) &&
+                      same(b->published_views()[at - live.begin()], s.source_view);
+        return at->slot;
     }
 
     /**

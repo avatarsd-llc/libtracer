@@ -3,7 +3,7 @@
   "functions": {
     "tr::graph::apply_op": {
       "ccn": [
-        32
+        30
       ],
       "file": "cpp/core/src/op_resolve_walk.hpp"
     },
@@ -23,15 +23,13 @@
       "ccn": [
         18
       ],
-      "file": "cpp/core/src/graph.cpp",
-      "note": "Raised 13 -> 18 (#3486): +5: the sealed descent and the rollback room are decided here, under the lock that publishes the vertex (+1 the seal test per level of the existing descent, +4 the optional room: key, subtree tables and park entries for seams below). The seal itself is branch-free."
+      "file": "cpp/core/src/graph.cpp"
     },
     "tr::graph::graph_t::write_branch": {
       "ccn": [
         30
       ],
-      "file": "cpp/core/src/graph.cpp",
-      "note": "Raised 27 -> 29 by ruling (#2879): +1 for mapping a refused table-source draw to a counted BACKPRESSURE, +1 for the root-NAME check guard that scoping the decode arena needs (the scoping cut 96 B of esp32c6 stack). graph.cpp total 788 -> 790. Raised 29 -> 30: a correctness branch at the branch landing site (a store a retire overtook notifies nothing, RFC-0009 §B.6.1). graph.cpp total 789 -> 793."
+      "file": "cpp/core/src/graph.cpp"
     },
     "tr::graph::parse_branch_node": {
       "ccn": [
@@ -79,8 +77,7 @@
       "ccn": [
         18
       ],
-      "file": "cpp/core/src/fwd_router.cpp",
-      "note": "17: the rope receiver's one-link host test (#2342) keeps the rope tier's frame off the single-piece receive stack (owning 7,664 / one-piece 6,400 B on esp32c6); no branch is deletable, since installing both receivers would move has_rope()-keyed links to the owning tier. Lizard counts the receiver lambdas inside add_child, which is where the test sits. Pinned by maintainer decision (2026-12-26, #2342). 18: the session-down receiver routes a departing connection's epoch to link_gone for that connection only; calling link_gone for every handle would walk the departure index on each flat-server session (#1071). Pinned by maintainer decision (2026-12-27, #3496)."
+      "file": "cpp/core/src/fwd_router.cpp"
     },
     "tr::net::fwd_router_t::route_fwd_forward": {
       "ccn": [

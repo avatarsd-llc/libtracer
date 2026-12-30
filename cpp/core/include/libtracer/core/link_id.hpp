@@ -122,6 +122,11 @@ struct link_pair_t {
     [[nodiscard]] constexpr bool whole_link() const noexcept {
         return !peer.valid() || peer.index == net::link_epoch_t::kIndex;
     }
+    /** @brief This link in no one of its connections: a flat link's epoch dropped, a bus peer's
+     *         handle kept. */
+    [[nodiscard]] constexpr link_pair_t without_epoch() const noexcept {
+        return whole_link() ? link_pair_t{.conn = conn} : *this;
+    }
     /** @brief True iff this and @p o name one address: the same slot, and the same bus peer or
      *         the link itself, whichever epoch each was made in. */
     [[nodiscard]] constexpr bool same_address(link_pair_t o) const noexcept {

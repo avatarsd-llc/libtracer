@@ -324,6 +324,14 @@ struct subscriber_remote_t {
     /** @brief The edge was made on a listener whose peers have no names, so its target path
      *         does not tell them apart and @ref caller is part of its identity. */
     bool unnamed_peer = false;
+
+    /** @brief True iff this and @p o deliver to one target (RFC-0021 Amendment 3 rule 7): one
+     *         link address and one route below it. On a listener whose peers have no names those
+     *         do not tell the peers apart, so there the callers are compared as well. */
+    [[nodiscard]] bool same_target(const subscriber_remote_t& o) const noexcept {
+        return link.same_address(o.link) && (!unnamed_peer || caller() == o.caller()) &&
+               std::ranges::equal(return_route.bytes(), o.return_route.bytes());
+    }
 };
 
 /**

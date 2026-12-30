@@ -1221,7 +1221,7 @@ result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_v
     // A record that names its target is not the writer's own (RFC-0021 Amendment 2 rule 1). An
     // illegally spelled one names a target too, and is refused rather than read as none.
     for (const tlv_node_t child : wire::tlv_node_t::over(source_view)->children())
-        if (child.type() == type_t::PATH) return_route = {};
+        if (child.type() == type_t::PATH) return_route = reverse_route = {};
     subscriber_entry_t unasked;
     // The subject the subscribe (READ) gate and every delivery run under (#81, ADR-0026, RFC-0021
     // §E): the WRITER's, and the link's own name for a caller that supplied none (ADR-0082).
@@ -1241,53 +1241,48 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
     // What the target resolves to decides the delivery, and nothing else does (RFC-0021
     // Amendment 2 rule 3). Either way it is a PATH in THIS (the producer's) frame, the frame a
     // `FWD`'s `dst` is resolved in, because a delivery IS a write (RFC-0004 §D).
+    //
+    // With a return address the target is the writer itself, over the link that carried the
+    // request. A request whose session has left names no pair, and an edge for it would hold a
+    // name no departure evicts: it is refused as a mount nothing can be delivered through.
+    wire_target_split_t split{
+        .link = session, .token = back.token, .pair = back.link, .unroutable = !back.link.valid()};
     view::view_t route = back.route;
-    link_pair_t pair = back.link;
-    link_id_t token = back.token;
     // A mount's split may name its session by a segment of the key: the key is held to the end
     // of this call. The copy shares the key's refcounted block, so the hold costs a count.
     const target_key_t key_hold = s.target_key;
-    mem::bytes_t mount_route_tlv(*tables_);  // outlives the route view below
-    if (!route.empty()) {
-        // The writer itself, over the link that carried the request. A request whose session has
-        // left names no pair, and an edge for it would hold a name no departure evicts.
-        if (!pair.valid()) return std::unexpected(status_t::INVALID_PATH);
-    } else if (!s.target_key) {
-        return std::unexpected(status_t::TYPE_MISMATCH);
-    } else {
-        const auto hook = wire_target_.get();
-        const wire_target_split_t split =
-            hook.fn != nullptr ? hook.fn(hook.ctx, *s.target_key) : wire_target_split_t{};
-        // §F: a target that names a mount it cannot deliver through is an error, never a silent
-        // degrade.
-        if (split.unroutable) return std::unexpected(status_t::INVALID_PATH);
-        session = split.link;
-        pair = split.pair;
-        token = split.token;
+    if (route.empty()) {
+        if (!s.target_key) return std::unexpected(status_t::TYPE_MISMATCH);
+        split = {};
+        if (const auto hook = wire_target_.get(); hook.fn != nullptr)
+            split = hook.fn(hook.ctx, *s.target_key);
         if (!split.link.empty()) {
             // The residual as ONE owned PATH TLV — the single copy of the route every later
             // delivery clones by refcount (ADR-0041 §2), the shape the accumulated `src`
             // arrives in. An empty residual never reaches here: the descent reports a mount
             // named exactly as `unroutable`.
-            if (!wire::emit_tlv(mount_route_tlv, type_t::PATH, opt_t{}, split.residual))
+            mem::bytes_t tlv(*tables_);
+            if (!wire::emit_tlv(tlv, type_t::PATH, opt_t{}, split.residual))
                 return std::unexpected(status_t::BACKPRESSURE);
             std::optional<view::view_t> residual =
-                view::over_bytes(mem::as_span(mount_route_tlv), *value_backend_);
+                view::over_bytes(mem::as_span(tlv), *value_backend_);
             if (!residual) return std::unexpected(status_t::BACKPRESSURE);
             route = *std::move(residual);
         }
     }
+    // RFC-0021 Amendment 3 rule 6: a permanent entry needs a target that can come back. A peer
+    // of a nameless listener cannot, nor one whose name the listener made up for this one
+    // connection: those carry the `~` no lasting name has (ADR-0073).
+    const bool permanent = s.policy.permanent();
+    const bool fleeting = back.unnamed_peer |
+                          (!split.pair.whole_link() & split.link.contains(net::kTenancySeparator));
+    // §F: a target that names a mount it cannot deliver through is an error, never a silent
+    // degrade.
+    if (split.unroutable | (permanent & fleeting)) return std::unexpected(status_t::INVALID_PATH);
     // A routed edge delivers over its route alone (RFC-0004 §D), never through a local
     // re-dispatch. The record keeps the PATH, so `:subscribers[]` reads it back.
     const bool routed = !route.empty();
     if (routed) s.target_key.reset();
-    const bool permanent = routed && s.policy.permanent();
-    const bool unnamed = !back.route.empty() && back.unnamed_peer;
-    // RFC-0021 Amendment 3 rule 6: a permanent entry needs a target that can come back. A peer
-    // of a nameless listener cannot, nor one whose name the listener made up for this one
-    // connection: those carry the `~` no other name may (ADR-0073).
-    if (permanent && (unnamed || (!pair.whole_link() && session.contains('~'))))
-        return std::unexpected(status_t::INVALID_PATH);
     // The cold half: every routed edge, and a local one a subject made, whose deliveries run
     // under that subject's fan-in gate (#81). An owner's local edge has none. It and the caller
     // name draw from the table source (#1885), and a refusal there is BACKPRESSURE before
@@ -1295,19 +1290,20 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
     if (routed || !gate.empty()) {
         subscriber_remote_t* const r = s.make_remote(*tables_, gate);
         if (r == nullptr) return std::unexpected(status_t::BACKPRESSURE);
-        r->link = pair;
+        r->link = split.pair;
         r->return_route = std::move(route);
         r->permanent = permanent;
-        r->unnamed_peer = unnamed;
+        r->unnamed_peer = back.unnamed_peer;
         // A permanent edge is of no one connection: it names the link itself, so whichever
         // connection is up carries it, and it keeps no reverse chain (Amendment 3 rule 4), whose
-        // references a reconnect would outlive.
-        if (permanent && pair.whole_link()) r->link.peer = {};
-        // The completed reverse bound route (RFC-0024 §7.1 amendment 1), of the writer's own
-        // edge alone: it is the way back over the arrival link. Stored WITHOUT validation beyond
-        // what the resolver already did: element 0 is this node's own mint, re-validated on
-        // every delivery.
-        if (!back.route.empty() && !permanent) r->reverse_route = back.reverse;
+        // references a reconnect would outlive. Any other keeps the completed reverse bound
+        // route of its writer (RFC-0024 §7.1 amendment 1), stored WITHOUT validation beyond what
+        // the resolver already did: element 0 is this node's own mint, re-validated on every
+        // delivery.
+        if (permanent)
+            r->link = split.pair.without_epoch();
+        else
+            r->reverse_route = back.reverse;
         // The shape of the per-peer ring a routed edge's deliveries wait in (ADR-0087 §2): the
         // local vertex's own declaration, read once here so the delivery leg reads nothing new.
         // A vertex that never declared a depth reads 1, a SAMPLE.
@@ -1318,10 +1314,8 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
     // The single admission step (ADR-0049): READ gate → append (or replace at `slot`) → latch.
     // It answers the entry's identity, the generation it minted (#3429), or the live entry's
     // when the append changed nothing.
-    const auto r = admit_subscriber(v, gen, std::move(s), gate, slot, token, expect, session, link);
-    if (!r) return std::unexpected(r.error());
-    entry = r->entry();
-    return {};
+    return admit_subscriber(v, gen, std::move(s), gate, slot, split.token, expect, split.link, link)
+        .transform([&entry](const subscription_t& made) { entry = made.entry(); });
 }
 
 result_t<value_ref_t> graph_t::read_field_composed(vertex_handle_t vh, const field_path_t& field,

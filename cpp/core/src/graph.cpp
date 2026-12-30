@@ -3562,12 +3562,6 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     // The landing is held to the registration the door resolved (#3428): a gate that judged a
     // later one cannot carry the edge onto it.
     const std::uint32_t generation = gen;
-    // A target on this node must exist for any writer but the owner, whose firmware may wire
-    // its graph in any order (RFC-0021 Amendment 2 rule 3). Below the gate, so a caller without
-    // READ on `v` learns nothing about which vertices exist.
-    vertex_t* const target = s.target_key ? find_ptr(*s.target_key) : nullptr;
-    if (target == nullptr && s.target_key && !caller.empty())
-        return std::unexpected(status_t::NOT_FOUND);
     // The edge's identity (RFC-0030 §9.7, #3429), minted here for every admitted edge, an
     // owner's local one included, and carried into its published entry by the slot verb.
     s.generation = mint_entry_generation();
@@ -3576,12 +3570,17 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     // Mint the local target's binding ONCE, here (#830), after the door decided what the
     // target resolves to (a routed edge has no `s.target_key` left). The canonical
     // walk this replaces is `find_ptr` per delivery, linear in the target's address depth;
-    // the deref that replaces it is flat. Failure here is not an error: an unbound edge
-    // simply keeps the canonical spelling, which is what a target that does not exist yet,
-    // one that is a placeholder, and one whose generation has saturated all get.
-    if (target != nullptr) {
-        if (const auto slot = vertex_slot(handle_of(target)))
-            s.binding = target_binding_t{.index = slot->index, .generation = slot->generation};
+    // the deref that replaces it is flat. For the owner, whose firmware may wire its graph in any
+    // order, failure here is not an error: an unbound edge keeps the canonical spelling, which is
+    // what a target that does not exist yet, one that is a placeholder, and one whose generation
+    // has saturated all get. Any other writer's target must be there (RFC-0021 Amendment 2
+    // rule 3): below the gate, so a caller without READ on `v` learns nothing about which
+    // vertices exist.
+    if (s.target_key) {
+        const auto at = vertex_slot(handle_of(find_ptr(*s.target_key)));
+        if (!at && !caller.empty()) return std::unexpected(status_t::NOT_FOUND);
+        const vertex_slot_t bound = at.value_or(vertex_slot_t{.index = kUnboundTargetSlot});
+        s.binding = target_binding_t{.index = bound.index, .generation = bound.generation};
     }
 
     // Latch the current value to the new subscriber iff THIS SUBSCRIBER asked for it
@@ -3594,27 +3593,16 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     // lock; delivery runs OUTSIDE it (the remote sink does transport I/O; a callback /
     // target re-dispatch may re-enter the graph) through the SAME dispatch_edge legs a
     // write fans out with.
-    // The observer's inputs, captured BEFORE `s` is moved into the slot verb below and before
-    // a replace overwrites the slot it displaces. Both are refcount clones of already-owned
-    // segments, so this costs no byte copy — and it is skipped outright unless an observer is
-    // installed. Both are built in the one expression that tests it, so each view is
-    // constructed once.
-    struct observed_t {
-        view::view_t admitted;   // the record this admission lands
-        view::view_t displaced;  // an append names no slot: `edge_source(kNoSlot)` is empty
-    };
-    const observed_t observed =
-        observing_subscriptions()
-            ? observed_t{s.source_view,
-                         v->edge_source(slot.value_or(vertex_t::kNoSlot)).value_or(view::view_t{})}
-            : observed_t{};
-    // An append looks for the live entry with its target under the slot verb's lock (RFC-0021
-    // Amendment 3 rule 7); a replace names its slot and never does.
+    // The observer's input, captured BEFORE `s` is moved into the slot verb below: a refcount
+    // clone of an already-owned segment.
+    const view::view_t admitted_record = s.source_view;
+    // What the slot verb found there: an append looks for the live entry with its target under
+    // the verb's lock (RFC-0021 Amendment 3 rule 7), a replace names its slot. Either way it
+    // hands back the edge it displaced.
     vertex_t::edge_match_t match;
     // The link hold (#1816): a clone of the admitted edge's cold half, so its delivery link
-    // can be named after `s` is moved into the slot, and the cold half a replace displaces.
+    // can be named after `s` is moved into the slot.
     const remote_ptr_t admitted = s.remote;
-    remote_ptr_t displaced;
 
     edge_latch_t latch;
     std::size_t idx = 0;
@@ -3698,7 +3686,8 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     // target is that swap (RFC-0021 Amendment 3 rule 7).
     constexpr vertex_t::edge_replace_t kAppended[] = {
         vertex_t::edge_replace_t::FILLED_EMPTY, vertex_t::edge_replace_t::REFUSED,
-        vertex_t::edge_replace_t::REPLACED_ACTIVE, vertex_t::edge_replace_t::REPLACED_SUSPENDED};
+        vertex_t::edge_replace_t::REPLACED_ACTIVE, vertex_t::edge_replace_t::REPLACED_SUSPENDED,
+        vertex_t::edge_replace_t::DUPLICATE};
     // What each outcome gives back of the speculative count, indexed by `edge_replace_t`. Only
     // filling a CLEARED slot is genuinely a new listener, and a displaced SUSPENDED edge was
     // never counted (#1533), so it is an add too. Swapping a live one leaves the count be, and
@@ -3708,7 +3697,7 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     // delivery. A REFUSED replace changed nothing (#1622): the displaced edge still delivers,
     // so the raise and hold go back exactly as for an index no slot answers to, and an
     // unpublished append would be a subscription that never receives.
-    constexpr std::int32_t kGiveBack[] = {1, 1, 1, 0, 1, 0};
+    constexpr std::int32_t kGiveBack[] = {1, 1, 1, 1, 0, 1, 0};
     // A registration retired since the gate lands nothing, whether or not the address has been
     // registered again since: the verdict was about the vertex that left, and a retired vertex
     // carries no edge into a later registration. It answers NOT_FOUND, as an unsubscribe and
@@ -3734,46 +3723,42 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
                 // An index no slot answers to is a malformed address, not a silent no-op — and
                 // refusing it is what stops a wire-supplied `:subscribers[65535]` from growing
                 // the slot vector.
-                r = v->replace_edge(*slot, std::move(s), expect, &latch, &displaced);
+                r = v->replace_edge(*slot, std::move(s), expect, &latch, &match);
                 idx = *slot;
             } else {
                 idx = v->add_edge(std::move(s), &latch, *tables_, &same_subscription, &match);
                 const bool refused = idx == vertex_t::kNoSlot;
-                r = kAppended[refused + !refused * (2u * match.found + match.was_suspended)];
+                r = kAppended[refused +
+                              !refused * (2u * (match.found + match.same) + match.was_suspended)];
             }
             refusal = std::to_underlying(r);
             note_subscribers(v, -kGiveBack[refusal]);
         }
     }
-    // The refusals lead the enumeration, so one test takes them all and the table names the
-    // status.
-    if (r <= vertex_t::edge_replace_t::EDGE_CHANGED) {
+    // The outcomes that wrote nothing lead the enumeration, so one test takes them all: the
+    // admission's record goes back whole. A refusal answers its status from the table. A
+    // duplicate answers the live entry it matched, which changed in no way an observer could see.
+    if (r <= vertex_t::edge_replace_t::DUPLICATE) {
         release_admission(admitted, v);
-        return std::unexpected(kRefusal[refusal]);
+        const result_t<subscription_t> answer[] = {
+            std::unexpected(kRefusal[refusal]),
+            subscription_t{v, {static_cast<std::uint32_t>(idx), match.generation}}};
+        return answer[match.same];
     }
-    // A duplicate landed nothing: its record goes back whole, as a refusal's does, and it
-    // answers the live entry it matched, which changed in no way an observer could see.
-    if (match.same) {
-        release_admission(admitted, v);
-        return subscription_t{v, {static_cast<std::uint32_t>(idx), match.generation}};
-    }
-    // What an append replaced is what a `[N]` replace of that slot would have displaced.
-    const view::view_t& displaced_record = match.found ? match.record : observed.displaced;
-    if (match.found) displaced = std::move(match.remote);
     // The displaced edge's record goes back next, right behind the slot verb as a clear's does,
     // so a replace is net zero on every charge before the observer's two calls or the latched
     // replay below; its count already went back inside the hold. Its hold and its charge trail
     // the admitted edge's, taken above, so a replace over the same link or session never lets
     // either touch zero between the two (#1816, #1841).
-    release_admission(displaced, v);
+    release_admission(match.remote, v);
     // A replace that displaced an edge — delivering or suspended — is two events, in
     // causal order: the old subscription ended and a new one began. Reporting only the
     // ADDED would leave an observer's inventory holding an edge that no longer exists. The
     // REMOVED names the session the displaced edge was charged to, not the replacer's, and its
     // generation: a `[N]` replace landed only on the edge `expect` names.
     if (r != vertex_t::edge_replace_t::FILLED_EMPTY)
-        notify_subscription(sub_event_t::kind_t::REMOVED, v, caller, link, displaced,
-                            displaced_record, idx, match.found ? match.generation : expect);
+        notify_subscription(sub_event_t::kind_t::REMOVED, v, caller, link, match.remote,
+                            match.record, idx, match.generation);
 
     // The ADR-0049 durability latch is the one dispatch that does NOT come through `fan_out`,
     // so it brackets itself: a latched replay invokes the same user callback a publish does,
@@ -3787,8 +3772,8 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     // landed. No graph lock is held here — the slot verb released the vertex stripe lock and
     // its block released the map hold — and the durability latch has already been
     // dispatched, so the observer never runs interleaved with this subscription's own replay.
-    notify_subscription(sub_event_t::kind_t::ADDED, v, caller, link, admitted, observed.admitted,
-                        idx, minted);
+    notify_subscription(sub_event_t::kind_t::ADDED, v, caller, link, admitted, admitted_record, idx,
+                        minted);
     return subscription_t{v, {static_cast<std::uint32_t>(idx), minted}};
 }
 
