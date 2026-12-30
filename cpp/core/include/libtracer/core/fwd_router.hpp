@@ -711,44 +711,11 @@ class fwd_router_t {
     }
 
     /**
-     * @brief Bind a local producer's subscription toward a MOUNT-PATH target — the
-     *        locally-initiated dual of the wire `:subscribers[]` append (#739).
-     *
-     * @p target is one ordinary path that routes through a transport mount (e.g.
-     * `/net/ws-client/b/display/val`, arbitrarily nested `/net/A/net/B/x`). It is
-     * resolved through the SAME strip-K cached descent the forward path uses
-     * (ADR-0061), so the caller never hand-splits `(link, return route)` — the split
-     * that bakes in a single-hop assumption and the `net/<module>/<name>` string
-     * shape. The residual below the matched mount becomes the delivery route the
-     * first hop forwards, exactly as an inbound `FWD` would carry it.
-     *
-     * **Bind-time resolution, link-lifetime durability.** The `(link, route)` split is
-     * computed ONCE, here. If the link later tears down, the binding is evicted with it
-     * (@ref link_down) and re-binding is the application's job — this helper does not
-     * track topology churn (re-establishment is #716's question, not this API's).
-     *
-     * A target whose first hop lands on a bus PEER (`/net/ws-server/mesh/p0/...`) is
-     * rejected with `INVALID_PATH`: the per-delivery sink resolves the stored link by
-     * its registry NAME, and a peer has no directed registry entry to store — binding
-     * it would produce a subscription that silently broadcasts. Directed bus-peer
-     * delivery arrives with the #741 work.
-     *
-     * @param producer The local producer vertex's path.
-     * @param target   The mount-path target, spelled from THIS node's root.
-     * @return `NOT_FOUND` if @p producer names no vertex; `INVALID_PATH` if @p target
-     *         does not route through a mount (or lands on a bus peer);
-     *         `BACKPRESSURE` on allocation failure; otherwise the
-     *         @ref graph::graph_t::subscribe_wire admission result.
-     */
-    [[nodiscard]] graph::result_t<void> subscribe_toward(const graph::path_t& producer,
-                                                         const graph::path_t& target);
-
-    /**
      * @brief Split a subscriber target key at the mount it routes through (RFC-0021 §4.B) —
-     *        the descent @ref subscribe_toward and the wire `:subscribers[]` door share.
+     *        the descent every `:subscribers[]` door shares (#3447).
      *
      * The one place "does this target leave this node, and over which link" is decided, so
-     * the host-local dual and its wire twin (#491) cannot drift. Runs the ADR-0061 strip-K
+     * the owner's own subscribe and its wire twin (#491) cannot drift. Runs the ADR-0061 strip-K
      * descent over the child registry, exactly as the forward path resolves a frame's `dst`.
      *
      * @param key The target's canonical key — concatenated `NAME` records. Its bytes must

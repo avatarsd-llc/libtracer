@@ -97,9 +97,9 @@ The `origin_t` record is the caller's own storage for the one outstanding reques
 once, with B's reply, on the thread that delivered it. Nothing in the router waits or times out.
 When your application stops waiting, it calls `router_a.cancel(record)` from its own clock.
 
-### 3b. From B, the producer: `subscribe_toward`
+### 3b. From B, the producer: `graph_t::subscribe`
 
-When B's application wires the edge itself, `subscribe_toward` takes B's local source and a
+When B's application wires the edge itself, `graph_t::subscribe` takes B's local source and a
 target path through B's mount of A. The router splits the path at the mount, so the
 application never spells the link and the route apart.
 
@@ -140,7 +140,7 @@ A subscribes /display/temp to B's /sensor/temp:
   [ok] the append was routed toward B
   [ok] B acknowledged the subscription
 B binds its /sensor/temp to A's /display/copy:
-  [ok] subscribe_toward resolved the mount and admitted the edge
+  [ok] subscribe resolved the mount and admitted the edge
 B writes /sensor/temp locally:
   [ok] A's /display/temp received 21.5C
   [ok] A's /display/copy received 21.5C
@@ -168,9 +168,10 @@ two nodes, one value OK
 - **Symptom:** the append succeeds but no delivery reaches A. **Cause:** no `reply_to`, so the
   router spelled a one-off return route for the reply, and the edge delivers there. **Fix:** pass
   the sink as `reply_to`.
-- **Symptom:** `subscribe_toward` returns `INVALID_PATH`. **Cause:** the target does not route
-  through a mount, or its first hop is a peer on a bus link. **Fix:** spell the target from this
-  node's root, through a directed link's mount run.
+- **Symptom:** `subscribe` returns `INVALID_PATH`. **Cause:** the target names a mount it
+  cannot deliver through: the mount itself with nothing below it, a bus link's own name, or a
+  peer on a bus that answers no session for its peers (CAN). **Fix:** spell the target from this
+  node's root, through a directed link's mount run, or through a TCP or WebSocket server's peer.
 - **Symptom:** `originate` returns `BACKPRESSURE`. **Cause:** the record is still armed with
   an earlier request. **Fix:** one record per outstanding request; reuse it after its sink has
   run or after `cancel`.

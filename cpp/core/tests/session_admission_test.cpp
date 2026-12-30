@@ -464,14 +464,16 @@ void test_observer_names_link_and_session() {
     check(seen.size() == 6 && seen[5].link == "s2" && seen[5].session == "s1",
           "observer: the REMOVED reports bob's link and the edge's own session");
 
-    // The owner's local append has no session: it fires nothing, and a peer's clear of it
-    // reports an empty session.
+    // The owner's local append has no session: its ADDED names no link and no session
+    // (#3447), and a peer's clear of it reports an empty session.
     check(g.subscribe(path_t("/p"), path_t("/t")).has_value(),
           "observer: the owner's local append");
-    check(seen.size() == 6, "observer: a local append is silent");
-    check(clear(0, "bob", "s2").has_value(), "observer: bob clears the owner's edge");
-    check(seen.size() == 7 && seen[6].kind == kind_t::REMOVED && seen[6].link == "s2" &&
+    check(seen.size() == 7 && seen[6].kind == kind_t::ADDED && seen[6].link.empty() &&
               seen[6].session.empty(),
+          "observer: a local append reports ADDED with no link and no session");
+    check(clear(0, "bob", "s2").has_value(), "observer: bob clears the owner's edge");
+    check(seen.size() == 8 && seen[7].kind == kind_t::REMOVED && seen[7].link == "s2" &&
+              seen[7].session.empty(),
           "observer: the local edge's REMOVED names no session");
 }
 

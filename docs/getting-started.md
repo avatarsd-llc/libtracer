@@ -267,7 +267,7 @@ tr::net::fwd_router_t::origin_t slot(on_ack, nullptr);
 
 ```{note}
 Today a remote read or write goes through the router's `originate` (and a subscription
-toward a remote vertex through `fwd_router_t::subscribe_toward`): `graph_t::write` on a
+toward a remote vertex through `graph_t::subscribe`): `graph_t::write` on a
 path below a connection vertex does not reach the remote yet.
 [#1944](https://github.com/avatarsd-llc/libtracer/issues/1944) makes it an ordinary
 `write`, and this section shrinks to that call when it lands. Do not build `FWD` bytes
