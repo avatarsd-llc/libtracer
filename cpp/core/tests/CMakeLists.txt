@@ -1297,6 +1297,8 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(lasting_names_test PRIVATE libtracer)
     libtracer_test_warnings(lasting_names_test)
     add_test(NAME lasting_names COMMAND lasting_names_test)
+    # A build that keeps no names states its skip from `main` (tr::testing::kSkipExitCode).
+    set_tests_properties(lasting_names PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # RFC-0009 §D extended to peer departure — subscriber-edge eviction on link teardown:

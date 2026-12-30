@@ -375,14 +375,17 @@ void test_composed_path_is_listed() {
     check(listing(0) ==
               b_subscriber(b_path({"net", "ws-client", "client1", "control", "input"}), 0x0001),
           "  the mount run, then src, then the options as written");
-    const answer_t peer = n.send(n.named, n.named.peer,
-                                 b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}),
-                                       b_path({"ui", "x"}), f_append(), b_subscriber({})));
-    check(peer.ok, "  over a peer-named listener");
-    check(listing(1) == b_subscriber(b_path({"net", "named", "p0~1", "ui", "x"})),
-          "  the listener's mount, the peer's segment, then src");
+    if constexpr (tr::net::kBusLinks) {
+        const answer_t peer = n.send(n.named, n.named.peer,
+                                     b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}),
+                                           b_path({"ui", "x"}), f_append(), b_subscriber({})));
+        check(peer.ok, "  over a peer-named listener");
+        check(listing(1) == b_subscriber(b_path({"net", "named", "p0~1", "ui", "x"})),
+              "  the listener's mount, the peer's segment, then src");
+    }
     const answer_t flat = n.subscribe(n.flat, b_subscriber({}));
-    check(flat.ok && listing(2) == b_subscriber(b_path({"net", "flat", "x"})),
+    check(flat.ok &&
+              listing(tr::net::kBusLinks ? 2 : 1) == b_subscriber(b_path({"net", "flat", "x"})),
           "  over a flat listener: its name, then src");
     // `[N]` with no PATH means the writer as `[]` does.
     const answer_t slot = n.op(n.b, fwd_op_t::WRITE, f_slot(0), b_subscriber({}));
@@ -477,22 +480,26 @@ void test_permanent_unnamed_peer() {
     const bytes_t frame = vector_bytes("subscriber/permanent-unnamed-peer");
     const answer_t flat = n.send(n.flat, frame);
     check(!flat.ok && flat.error == code(err_t::PATH_INVALID), "  not a flat listener's peer");
-    const answer_t fleeting = n.send(n.named, n.named.peer, frame);
-    check(!fleeting.ok && fleeting.error == code(err_t::PATH_INVALID),
-          "  nor one named for this connection only");
-    n.named.name = "ip-10-0-0-5~41";
-    check(n.send(n.named, n.named.peer, frame).error == code(err_t::PATH_INVALID),
-          "  also when the name shows an address");
-    n.named.name = "p0~1";
-    const answer_t third =
-        n.subscribe(n.a, b_subscriber(b_path({"net", "named", "p0~1", "ui"}), 0x0400));
-    check(!third.ok && third.error == code(err_t::PATH_INVALID), "  whoever writes it");
+    if constexpr (tr::net::kBusLinks) {
+        const answer_t fleeting = n.send(n.named, n.named.peer, frame);
+        check(!fleeting.ok && fleeting.error == code(err_t::PATH_INVALID),
+              "  nor one named for this connection only");
+        n.named.name = "ip-10-0-0-5~41";
+        check(n.send(n.named, n.named.peer, frame).error == code(err_t::PATH_INVALID),
+              "  also when the name shows an address");
+        n.named.name = "p0~1";
+        const answer_t third =
+            n.subscribe(n.a, b_subscriber(b_path({"net", "named", "p0~1", "ui"}), 0x0400));
+        check(!third.ok && third.error == code(err_t::PATH_INVALID), "  whoever writes it");
+    }
     check(n.entries() == 0, "  and no entry is added");
     check(n.subscribe(n.a, b_subscriber(b_path({"net", "named", "p0~1", "ui"}))).ok,
           "  a temporary one is admitted");
     check(n.subscribe(n.a, b_subscriber({}, 0x0400)).ok, "  and so is a lasting link's");
-    n.named.leave();
-    check(n.entries() == 1, "  the peer leaving takes its temporary entry");
+    if constexpr (tr::net::kBusLinks) {
+        n.named.leave();
+        check(n.entries() == 1, "  the peer leaving takes its temporary entry");
+    }
 }
 
 void test_subject_is_not_a_connection() {
