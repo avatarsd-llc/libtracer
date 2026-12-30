@@ -64,13 +64,17 @@ void test_the_request_names_its_server() {
 void test_what_cannot_be_sent_is_refused() {
     std::printf("ws client — a name or path that would break the request is refused:\n");
     using namespace std::string_view_literals;
+    const std::string long_name(ws_client_config_t::kMaxRequestChars + 1, 'n');
+    const std::string long_path = "/" + long_name;
     for (const std::string_view bad :
-         {"node"sv, "/a b"sv, "/a\r\nX: y"sv, "/a#b"sv, "/\0"sv, "/\x7F"sv, "/\xC3\xA9"sv}) {
+         {std::string_view(long_path), "node"sv, "/a b"sv, "/a\r\nX: y"sv, "/a#b"sv, "/\0"sv,
+          "/\x7F"sv, "/\xC3\xA9"sv}) {
         const ws_client_config_t config{.path = bad};
         check(!config.request_ok() && !ws_client_transport_t("127.0.0.1", 9, config).ok(),
               "a bad path does not dial");
     }
-    for (const std::string_view bad : {"a b"sv, "a\r\nX: y"sv, "\0"sv, "\xC3\xA9"sv}) {
+    for (const std::string_view bad : {std::string_view(long_name), "a/b"sv, "a?b"sv, "a#b"sv,
+                                       "me@a"sv, "a b"sv, "a\r\nX: y"sv, "\0"sv, "\xC3\xA9"sv}) {
         const ws_client_config_t config{.server_name = bad};
         check(!config.request_ok() && !ws_client_transport_t("127.0.0.1", 9, config).ok(),
               "a bad name does not dial");

@@ -1035,9 +1035,11 @@ struct ws_client_transport_t::rx_t {
 
 bool ws_client_config_t::request_ok() const noexcept {
     const auto text = [](std::string_view v) {
-        return std::ranges::all_of(v, [](char c) { return c > ' ' && c < '\x7F'; });
+        return v.size() <= kMaxRequestChars &&
+               std::ranges::all_of(v, [](char c) { return c > ' ' && c < '\x7F'; });
     };
-    return text(server_name) && text(path) && (path.empty() || path.front() == '/') &&
+    return text(server_name) && server_name.find_first_of("/?#@") == std::string_view::npos &&
+           text(path) && (path.empty() || path.front() == '/') &&
            path.find('#') == std::string_view::npos;
 }
 

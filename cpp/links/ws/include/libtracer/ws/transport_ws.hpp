@@ -413,7 +413,8 @@ struct ws_client_config_t {
     /**
      * @brief The server's name, sent in the request's `Host` header with the port behind it
      *        (#2296). Empty: the address dialled. The link resolves no name; the address it
-     *        dials is always the constructor's. Read during construction only.
+     *        dials is always the constructor's. It holds no port of its own, and an IPv6
+     *        literal stands in its brackets. Read during construction only.
      */
     std::string_view server_name{};
     /** @brief The path the opening handshake requests, with its query if it has one (#2296).
@@ -426,9 +427,13 @@ struct ws_client_config_t {
      *         not select it, or that carries any extension, fails the dial. */
     std::string_view subprotocol{};
 
+    /** @brief The longest @ref server_name, and the longest @ref path. */
+    static constexpr std::size_t kMaxRequestChars = 4096;
+
     /** @brief Whether @ref server_name and @ref path can go into a request line and header:
-     *         printable ASCII with no space, the path starting with `/` and holding no
-     *         `#`. A client built with a config that fails this has not dialled (`ok()`
+     *         at most @ref kMaxRequestChars of printable ASCII with no space, the name holding
+     *         none of `/`, `?`, `#` and `@`, the path starting with `/` and holding no `#`. A
+     *         client built with a config that fails this has not dialled (`ok()`
      *         false). */
     [[nodiscard]] bool request_ok() const noexcept;
 };
