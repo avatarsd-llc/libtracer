@@ -411,6 +411,10 @@ pub fn path_ref_element(payload: &[u8], i: usize) -> Option<PathRefElement> {
  * payload of a subscribe-write (reference/05 §0x04). Vector-pinned:
  * `subscriber-path` = `SUBSCRIBER{ PATH{ NAME "sensor", NAME "temp" } }`.
  *
+ * The target is a place on the producer, resolved from the producer's own root whoever
+ * writes the record (RFC-0021 Amendment 2, rule 1). A consumer that subscribes for itself
+ * names no target: [`crate::structured::subscriber_to_writer`].
+ *
  * # Errors
  * Any error from building the target [`path`].
  */

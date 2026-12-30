@@ -236,7 +236,7 @@ void test_lease_passed_remote_target() {
           "/src:acl holds one leased READ grant for `cli`");
     const std::vector<std::byte> request =
         b_fwd(fwd_op_t::WRITE, b_path({"src"}), b_path({"origin"}), b_field_subscribers_append(),
-              b_subscriber("s1"));
+              std::vector<std::byte>{std::byte{0x04}, std::byte{0x40}, {}, {}});
 
     cli.inject(request);
     check(edges(g, src) == 1, "lease live: the subscribe over `cli` is admitted");
@@ -356,7 +356,8 @@ void test_hook_denies_the_holder() {
     const vertex_handle_t sink = g.register_vertex(path_t("/sink"), role_t::STORED_VALUE);
     check(put(g, src, 0x01), "the producer holds a value (no :acl anywhere)");
     cli.inject(b_fwd(fwd_op_t::WRITE, b_path({"src"}), b_path({"origin"}),
-                     b_field_subscribers_append(), b_subscriber("s1")));
+                     b_field_subscribers_append(),
+                     std::vector<std::byte>{std::byte{0x04}, std::byte{0x40}, {}, {}}));
     check(subscribe(g, src, "sink", "party"), "`party` subscribes /src -> /sink");
     check(edges(g, src) == 2, "and `cli` subscribes over its link: two edges");
     (void)cli.drain();

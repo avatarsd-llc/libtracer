@@ -231,7 +231,7 @@ void test_retire_gives_each_hold_back_once() {
                 },
                 &holds});
     const vertex_handle_t v = g.register_vertex(path_t("/r"), role_t::STORED_VALUE);
-    const std::vector<std::byte> sub = subscriber_tlv("peer");
+    const std::vector<std::byte> sub{std::byte{0x04}, std::byte{0x40}, {}, {}};  // SUBSCRIBER{}
     check(g.subscribe_wire(v, make_value(sub), route_to("a"), "a", {}, {}, {},
                            tr::testing::test_link("a"))
                   .has_value() &&

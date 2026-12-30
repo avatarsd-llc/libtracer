@@ -360,7 +360,8 @@ ws_server_transport_t::ws_server_transport_t(std::uint16_t bind_port,
     // Unset, every handshake is admitted: the one hook the handshake calls, never a null test.
     if (admission_.fn == nullptr)
         admission_.fn = [](void*, int, std::span<const std::byte>) {
-            return ws_admission_result_t{.verdict = ws_admission_t::ADMIT, .subject = {}};
+            return ws_admission_result_t{
+                .verdict = ws_admission_t::ADMIT, .subject = {}, .name = {}};
         };
     auth_ = config.auth;
     max_sockets_ = config.max_sockets;
@@ -599,18 +600,19 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // subject that fails the check refuses the handshake as REFUSE does.
     const ws_admission_result_t admitted =
         admission_.fn(admission_.ctx, fd, std::span<const std::byte>(s.hs_buf.data(), hdr_end + 4));
-    if (!bind_subject(s.hs_buf, admitted.subject, admitted.verdict != ws_admission_t::REFUSE)) {
+    // Served at its 101 unless it owes a credential, or is refused after the upgrade. Only a
+    // session served now takes its name now.
+    const bool serve = admitted.verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
+                       (admitted.verdict == ws_admission_t::ADMIT && auth_.fn == nullptr);
+    if (!bind_identity(s, admitted, admitted.verdict != ws_admission_t::REFUSE, serve)) {
         refused_.fetch_add(1, std::memory_order_relaxed);
         return read_end_t::CLOSED;
     }
-    // Served at its 101 unless it owes a credential, or is refused after the upgrade.
-    const bool serve = admitted.verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
-                       (admitted.verdict == ws_admission_t::ADMIT && auth_.fn == nullptr);
     // The reply is the session's FIRST frame: its egress opens with the 101 held on the
     // wire, so no frame can go ahead of it, and `open` is stored before the reply is
     // written, so every send that follows a peer which has read it finds the slot open.
     // The write never waits: a reply the socket cuts short finishes on writability.
-    const bool first_open = open_session(s, bytes, serve);
+    const bool first_open = open_named(s, bytes, serve);
     // The seam that makes the line above testable: here the response is out AND the slot
     // is published, so a send that lands in this instant must reach the peer. Move the
     // store below this point and the same probe reads an empty socket — that is the
@@ -749,6 +751,33 @@ void ws_server_transport_t::on_closing(session_base_t& base, bool expired) {
     close_with(static_cast<session_t&>(base), expired ? kCloseAuthTimeout : kCloseRevoked, false);
 }
 
+template <class Result>
+[[gnu::always_inline]] inline bool ws_server_transport_t::bind_identity(session_t& s,
+                                                                        const Result& result,
+                                                                        bool admitted, bool serve) {
+    if constexpr (graph::kLastingNames == 0)
+        return bind_subject(s.hs_buf, result.subject, admitted);
+    // The name first: it may be a slice of the request, which binding the subject gives back. It
+    // is the session's before it is served, so a subscription that waits for the name delivers
+    // ahead of the session's first frame.
+    if (admitted &&
+        (!serve || std::string_view(result.name).empty() || name_session(s.handle, result.name)) &&
+        bind_subject(s.hs_buf, result.subject, admitted))
+        return true;
+    (void)name_session(s.handle, {});
+    return false;
+}
+
+[[gnu::always_inline]] inline bool ws_server_transport_t::open_named(
+    session_t& s, std::span<const std::byte> first, bool serve) {
+    if constexpr (graph::kLastingNames == 0) return open_session(s, first, serve);
+    const peer_handle_t handle = s.handle;  // cleared by an open that a shut-down refuses
+    const bool first_open = open_session(s, first, serve);
+    // Such a session announces no departure, so its name is taken back here.
+    if (!s.open.load(std::memory_order_acquire)) (void)name_session(handle, {});
+    return first_open;
+}
+
 void ws_server_transport_t::authenticate(session_t& s, tr::view::rope_t message) {
     // One whole message, at most kWsPendingMaxMessage bytes; a refused flatten is a shed
     // message like any other, and the session stays pending.
@@ -764,12 +793,12 @@ void ws_server_transport_t::authenticate(session_t& s, tr::view::rope_t message)
     }
     if (r.verdict == ws_auth_verdict_t::CONTINUE) return;
     // An ACCEPT binds its subject into the slot's handshake buffer before the session is
-    // served; one that fails the check is answered as a REJECT.
-    if (!bind_subject(s.hs_buf, r.subject, r.verdict == ws_auth_verdict_t::ACCEPT)) {
+    // served; one that fails the check is answered as a REJECT, as is a name it may not have.
+    if (!bind_identity(s, r, r.verdict == ws_auth_verdict_t::ACCEPT, true)) {
         rejected_.fetch_add(1, std::memory_order_relaxed);
         return close_with(s, kCloseAuthFailed);
     }
-    publish_peer_up(s, open_session(s, {}, true));
+    publish_peer_up(s, open_named(s, {}, true));
 }
 
 // ---------------------------------------------------------------------------

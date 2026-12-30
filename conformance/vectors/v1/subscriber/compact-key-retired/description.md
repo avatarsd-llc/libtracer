@@ -18,7 +18,8 @@ SUBSCRIBER (PL=1) {
 ```
 
 The key is retired. A receiver admits the subscription, reads the absent `delivery_policy` as
-all-zero, and serves it with ordinary `FWD{WRITE}` deliveries over the chain. No reader surfaces
+all-zero, and serves it as any other subscription: over a link, with ordinary `FWD{WRITE}`
+deliveries over the chain. No reader surfaces
 a compaction opt-in. A `:subscribers[N]` read returns the record with the retired key as written.
 This vector differs from [`policy-absent`](../policy-absent/description.md) only in the key's
 value (`1` against `0`).

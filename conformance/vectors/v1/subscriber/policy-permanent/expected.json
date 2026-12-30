@@ -1,0 +1,12 @@
+{
+  "name": "policy-permanent",
+  "category": "subscriber",
+  "hex": "04403F0006001E00036E65740977732D636C69656E74016207636F6E74726F6C05696E7075740B40190002000F0064656C69766572795F706F6C696379010002000004",
+  "total_bytes": 67,
+  "decoded": {
+    "type": "0x04 SUBSCRIBER",
+    "structured": true,
+    "meaning": "SUBSCRIBER{ PATH{ /net/ws-client/b/control/input }, SETTINGS{ NAME \"delivery_policy\" VALUE u16=0x0400 } } — bit 10 set: a permanent entry, kept when the connection its target routes through closes (RFC-0021 Amendment 3 rules 1 and 4)",
+    "note": "reading the bit is codec work; keeping the entry is behaviour, bound by the C++ suite (HARNESS.md)"
+  }
+}
