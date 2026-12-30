@@ -26,7 +26,8 @@
 /**
  * @file
  * @brief The static arena (`tr::mem::arena_t`), its size-classed sub-pool
- *        (`tr::mem::arena_pool_t`) and the MCU default root (`tr::mem::arena_root_t`).
+ *        (`tr::mem::arena_pool_t`), the pre-split pool (`tr::mem::split_pool_t`) and the MCU
+ * default root (`tr::mem::arena_root_t`).
  */
 
 namespace tr::mem {
@@ -273,6 +274,110 @@ class arena_pool_t final : public block_source_t {
     std::size_t refused_ = 0;         /**< @brief Requests answered `nullptr`. */
     std::size_t largest_refused_ = 0; /**< @brief Bytes of the largest of those. */
     mutable Sync lock_{};             /**< @brief Guards the lists and the census. */
+};
+
+/**
+ * @brief A pool whose region is split between its size classes at build time, so no class can
+ *        take another's bytes (#3505).
+ *
+ * Class `i` owns `counts[i]` blocks of `bytes[i]` bytes and nothing else. A request takes a
+ * block of the smallest class that holds it; when that class has none free the request is
+ * refused, never served from a larger class, so a burst of small draws leaves the large blocks
+ * where they are. A request wider than the largest class is refused too. Every refusal is a
+ * `nullptr`, counted in @ref stats.
+ *
+ * The region is laid out largest class first, so a power-of-two table over a region aligned to
+ * @ref kMaxAlign keeps every block aligned to it. A class's blocks are first handed out in
+ * address order and then recycled through its free list, so a constant-initialized pool runs no
+ * code at start-up.
+ *
+ * @tparam Sync The lock, a `tr::lockable`.
+ * @tparam N    Rows in the class table.
+ */
+template <::tr::lockable Sync, std::size_t N>
+class split_pool_t final : public block_source_t {
+   public:
+    /** @brief The highest alignment a block can be asked for. */
+    static constexpr std::size_t kMaxAlign = 64;
+
+    /**
+     * @brief A pool over @p region.
+     *
+     * @param name   The census name.
+     * @param bytes  Block size per class: ascending, every row a multiple of @ref kMaxAlign.
+     * @param counts Blocks per class; 0 leaves the class out, and its requests go to the next
+     *               one up. `bytes` and `counts` must outlive the pool.
+     * @param region Aligned to @ref kMaxAlign and exactly the sum of the classes' bytes.
+     */
+    constexpr split_pool_t(const char* name, std::span<const std::size_t, N> bytes,
+                           std::span<const std::size_t, N> counts,
+                           std::span<std::byte> region) noexcept
+        : block_source_t(name), bytes_(bytes), counts_(counts), region_(region) {}
+
+    /** @brief A block of the smallest class that holds @p bytes; `nullptr` when that class has
+     *         none free, no class holds it, or @p align is past @ref kMaxAlign. */
+    [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
+        if (!tr::detail::probe_hook_ok(bytes)) return nullptr;  // test-only OOM injection
+        const std::size_t i = align > kMaxAlign ? N : class_of(bytes);
+        void* p = nullptr;
+        lock_.lock();
+        if (i != N && free_[i] != nullptr) {
+            p = free_[i];
+            std::memcpy(&free_[i], p, sizeof(void*));
+        } else if (i != N && fresh_[i] != counts_[i]) {
+            std::size_t at = fresh_[i]++ * bytes_[i];
+            for (std::size_t j = i + 1; j < N; ++j) at += counts_[j] * bytes_[j];
+            p = region_.data() + at;
+        }
+        if (p != nullptr) {
+            in_use_ += bytes_[i];
+            peak_ = std::max(peak_, in_use_);
+        } else {
+            ++refused_;
+            largest_refused_ = std::max(largest_refused_, bytes);
+        }
+        lock_.unlock();
+        return p;
+    }
+
+    /** @brief Return a block to its class's free list. */
+    void release(void* p, std::size_t bytes, std::size_t /*align*/) noexcept override {
+        const std::size_t i = class_of(bytes);
+        lock_.lock();
+        std::memcpy(p, &free_[i], sizeof(void*));
+        free_[i] = p;
+        in_use_ -= bytes_[i];
+        lock_.unlock();
+    }
+
+    /** @brief The census: the region, the class bytes handed out and not returned, their
+     *         high-water mark, and the refusals. */
+    [[nodiscard]] source_stats_t stats() const noexcept override {
+        lock_.lock();
+        const source_stats_t s{region_.size(), in_use_, peak_, refused_, largest_refused_};
+        lock_.unlock();
+        return s;
+    }
+
+   private:
+    /** @brief The smallest class with blocks that holds @p bytes, or `N`. A function of the
+     *         size alone, so `release` finds the class `try_alloc` chose. */
+    [[nodiscard]] std::size_t class_of(std::size_t bytes) const noexcept {
+        std::size_t i = 0;
+        while (i < N && (bytes_[i] < bytes || counts_[i] == 0)) ++i;
+        return i;
+    }
+
+    std::span<const std::size_t, N> bytes_;  /**< @brief Block size per class. */
+    std::span<const std::size_t, N> counts_; /**< @brief Blocks per class. */
+    std::span<std::byte> region_;            /**< @brief The blocks. */
+    std::array<void*, N> free_{};            /**< @brief Returned blocks, linked in place. */
+    std::array<std::uint16_t, N> fresh_{};   /**< @brief Blocks handed out a first time. */
+    std::size_t in_use_ = 0;                 /**< @brief Class bytes out. */
+    std::size_t peak_ = 0;                   /**< @brief High-water of `in_use_`. */
+    std::size_t refused_ = 0;                /**< @brief Requests answered `nullptr`. */
+    std::size_t largest_refused_ = 0;        /**< @brief Bytes of the largest of those. */
+    mutable Sync lock_{};                    /**< @brief Guards the lists and the census. */
 };
 
 /**

@@ -607,17 +607,16 @@ struct default_config_t {
      * `transport_t::egress_source()`: what a link draws while an outbound frame is in flight
      * (a waiting frame's head block, a gather table's overflow, a masked or sealed copy). A
      * nonzero value carves that many bytes off the front of the arena into a recycling pool
-     * of power-of-two classes from 64 B, so a burst of sends cannot starve the value, table
-     * and net sub-pools, and the reverse. The arena keeps its size and the root gets the rest,
-     * so no static byte is added. At 0, `io_source()` is `tr::mem::net_source()`.
+     * of power-of-two classes from 64 B to 4 KiB, so a burst of sends cannot starve the value,
+     * table and net sub-pools, and the reverse. The arena keeps its size and the root gets the
+     * rest, so no static byte is added. At 0, `io_source()` is `tr::mem::net_source()`.
      *
-     * **What a nonzero value means today.** A frame needs one block, so the largest class (or
-     * what is still uncarved of the region) is the per-frame ceiling, and a draw beyond it is
-     * refused: the frame is dropped, counted in the link's `dropped_tx` and in the pool's
-     * `stats().refused` and `largest_refused`. A block stays in the class it was first carved
-     * for and never merges with others, so once the region is carved a draw of another class
-     * is refused even with every block free. A WebSocket client copies each whole frame into
-     * one block to mask it, so its large sends drop.
+     * The pool is split between its classes at build time (@ref kLinkIoCounts), so no class can
+     * starve another (#3505): a draw whose class has no free block is refused even while other
+     * classes have some. A draw wider than the largest class is always refused. A refused draw
+     * drops the frame, counted in the link's `dropped_tx` and in the pool's `stats().refused`
+     * and `largest_refused`. A WebSocket client copies each whole frame into one block to mask
+     * it, so its sends wider than the largest class drop.
      *
      * Not read where @ref kSlabPool is `true` or @ref kArenaBytes is 0. A multiple of 64 that
      * leaves the arena at least its smallest size class. The ESP-IDF component binds
@@ -625,6 +624,18 @@ struct default_config_t {
      * `static constexpr std::size_t kLinkIoBytes = 4096;`.
      */
     static constexpr std::size_t kLinkIoBytes = 0;
+
+    /**
+     * @brief Blocks per size class of the link I/O pool (#3505): 64, 128, 256, 512, 1024, 2048
+     *        and 4096 bytes, in that order.
+     *
+     * All 0, the default, derives them from @ref kLinkIoBytes (`tr::mem::link_io_split`): the
+     * largest class is at most a quarter of the pool, and each class takes half of what the
+     * larger ones left. A build that names its own counts names all of them, and they add up to
+     * exactly @ref kLinkIoBytes. Not read where that is 0. Override fragment:
+     * `static constexpr std::array<std::size_t, 7> kLinkIoCounts{8, 4, 2, 1, 2, 0, 0};`.
+     */
+    static constexpr std::array<std::size_t, 7> kLinkIoCounts{};
 
     /**
      * @brief The slab the host slab pool draws for a class, in bytes: the smallest unit it asks
