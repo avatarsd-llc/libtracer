@@ -627,11 +627,19 @@ result_t<vertex_handle_t> graph_t::try_register_vertex(const path_t& path, role_
 
 result_t<vertex_handle_t> graph_t::register_vertex_key(std::span<const std::byte> key, role_t role,
                                                        handlers_t handlers, vertex_policy_t policy,
-                                                       std::span<const std::byte> schema_catalog) {
+                                                       std::span<const std::byte> schema_catalog,
+                                                       retire_room_t* rollback) {
     // The key is BORROWED for the call (#1781): the descent below never retains the argument —
     // every record it keeps is copied into the graph's name block (#2672) — so a caller holding
     // a `std::vector`, a core array or a frame's bytes passes them as they are (#1139).
-    return register_vertex_key_span(key, role, handlers, schema_catalog, std::move(policy));
+    return register_vertex_key_span(key, role, handlers, schema_catalog, std::move(policy),
+                                    rollback);
+}
+
+void graph_t::unseal(vertex_handle_t vh) noexcept {
+    // A handle from an earlier registration lifts nothing: its vertex was retired, which
+    // lifted the seal, and a later tenant's seal is that tenant's.
+    if (vertex_t* const v = vh.get()) v->unseal();
 }
 
 std::unique_lock<tr::shared_mutex_t> graph_t::lock_map_exclusive() const {
@@ -645,7 +653,7 @@ std::unique_lock<tr::shared_mutex_t> graph_t::lock_map_exclusive() const {
 
 result_t<vertex_handle_t> graph_t::register_vertex_key_span(
     std::span<const std::byte> key, role_t role, const handlers_t& handlers,
-    std::span<const std::byte> schema_catalog, vertex_policy_t policy) {
+    std::span<const std::byte> schema_catalog, vertex_policy_t policy, retire_room_t* rollback) {
     // Refused BEFORE the descent, so an illegal policy registers nothing — not even the
     // placeholder levels a descent would create.
     if (!policy_legal(role, policy)) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
@@ -661,6 +669,9 @@ result_t<vertex_handle_t> graph_t::register_vertex_key_span(
     vertex_t* node = root();
     std::size_t i = 0;
     while (i < key.size()) {
+        // Nothing registers below a sealed vertex, not even a placeholder level: its owner's
+        // rollback room (below) holds exactly the subtree it had when the seal went on.
+        if (node->sealed()) return std::unexpected(status_t::BACKPRESSURE);
         const std::size_t e = segment_end(key, i);
         const std::span<const std::byte> record{key.data() + i, e - i};
         vertex_t* child = node->child_by_record(record);
@@ -690,6 +701,22 @@ result_t<vertex_handle_t> graph_t::register_vertex_key_span(
         i = e;
     }
     if (node->registered()) return std::unexpected(status_t::PATH_IN_USE);
+    // A rollback room, drawn before anything changes and under the lock that will seal the
+    // vertex, so the retire that names it meets the subtree counted here (an earlier life's
+    // placeholders included) and draws nothing.
+    if (rollback != nullptr) {
+        std::size_t subtree = 1;
+        std::size_t seams = 0;  // the node is a placeholder: no seam of its own yet
+        node->for_each_descendant([&subtree, &seams](vertex_t& x) {
+            ++subtree;
+            seams += std::size_t{x.has_value_seam()};
+        });
+        if (!rollback->key_.reserve(key.size()) || !rollback->gone_.reserve(subtree) ||
+            !park_room(seams))
+            return std::unexpected(status_t::BACKPRESSURE);
+        park_tail_.reserved += seams;
+        rollback->seams_ += seams;
+    }
     // The RFC-0014 Amendment 3 `:schema` catalog is copied in here, before `fill` adopts the
     // handlers: the catalog is the graph's (one node per declaring address, #2032), the vertex
     // keeps only the flag bit that says it exists. We are under the unique map lock,
@@ -721,6 +748,7 @@ result_t<vertex_handle_t> graph_t::register_vertex_key_span(
         }
         return std::unexpected(status_t::BACKPRESSURE);
     }
+    node->seal(rollback != nullptr);
     return handle_of(node);
 }
 
@@ -1196,7 +1224,7 @@ std::optional<vertex_handle_t> graph_t::deref_vertex_slot(std::uint32_t index,
     return handle_of(v);
 }
 
-result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved) {
+result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved, retire_room_t* room) {
     vertex_t* root = vh.get();
     // A handle from an earlier registration names one already retired: retiring it again is
     // the idempotent no-op RFC-0009 §B makes it, and the vertex's new tenant, if any, is not
@@ -1204,19 +1232,25 @@ result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved) {
     if (root == nullptr) return {};
     if (root->parent() == nullptr) return std::unexpected(status_t::INVALID_PATH);
 
+    // The caller's room, drawn at registration (`register_vertex_key`), else one drawn now.
+    retire_room_t own(*this);
+    retire_room_t& r = room != nullptr ? *room : own;
     // The subtree's keys are exactly the sweep-set entries that start with its root's key (a
     // parent's key is a byte-prefix of every descendant's), so one rendered key is the whole
     // cleanup list — rendered BEFORE anything changes, so a refusal retires nothing (#1778).
-    mem::bytes_t lo(*tables_);
+    mem::bytes_t& lo = r.key_;
     if (!try_build_key(root, lo)) {
         refused_retire_.fetch_add(1, std::memory_order_relaxed);
         return std::unexpected(status_t::BACKPRESSURE);
     }
-    gone_edges_t gone(*tables_);  // the slot tables the retirement dropped (#1816, #1778)
+    gone_edges_t& gone = r.gone_;  // the slot tables the retirement dropped (#1816, #1778)
     {
         const auto lock = lock_map_exclusive();
         // The caller's reserved park slots become this retirement's room; a refusal below
         // hands them back, so they are consumed exactly when the call succeeds.
+        // A room's park entries (value seams that were below a sealed vertex) count as named.
+        const std::size_t room_seams = std::exchange(r.seams_, 0);
+        reserved += room_seams;
         assert(park_tail_.reserved >= reserved && "retire: more slots named than reserved");
         park_tail_.reserved -= reserved;
         // Idempotent (§B.4): an already-retired / never-filled placeholder is a no-op.
@@ -1232,6 +1266,7 @@ result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved) {
         });
         if (!gone.reserve(n) || !park_room(seams)) {
             park_tail_.reserved += reserved;
+            r.seams_ = room_seams;  // still the room's, for a retry
             refused_retire_.fetch_add(1, std::memory_order_relaxed);
             return std::unexpected(status_t::BACKPRESSURE);
         }
@@ -1244,7 +1279,7 @@ result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved) {
     }
     // Each dropped edge gives its admission record back (#2814), outside every graph lock: an
     // edge is reported exactly twice over its life, and retirement is one of its ends (#1816).
-    // The tables themselves are destroyed when `gone` leaves scope — outside the locks too.
+    // The tables themselves are destroyed with the room — outside the locks too.
     // The walk above already unwound the listener count, so what goes back here is its link
     // hold and its session charge (#1841), the producer having just retired, so the
     // event names none. An edge with no link or no session gives back nothing on that side.

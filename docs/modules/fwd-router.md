@@ -111,7 +111,8 @@ namespace tr::net {
 
 class fwd_router_t {
     // graph: terminus op resolution. planes: the router's FIVE independent memory planes
-    // (router_planes_t), each defaulting to the net sub-pool on its own:
+    // (router_planes_t), each left null taking the graph's net plane (graph_t::net_source() /
+    // graph_t::net_backend(), #3486): its injected root, else the net sub-pool:
     //   link_src  the NOTHROW block source the router's long-lived link state draws from
     //              (#603 defect 1 / ADR-0065);
     //   rx         the NOTHROW block source the terminus decode arena draws from (ADR-0065);
@@ -185,7 +186,7 @@ class child_registry_t {                 // the one NAME -> link demux table (AD
 ```
 
 Signature source:
-`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::fwd_router_t(graph::graph_t& graph`
+`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::fwd_router_t(graph::graph_t& graph, const router_planes_t& planes = {}`
 (constructor; its planes are the `router_planes_t` aggregate at
 `cpp/core/include/libtracer/core/fwd_router.hpp:router_planes_t`),
 `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::add_child`

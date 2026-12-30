@@ -65,10 +65,12 @@ that something was stored, that a request was refused, and that the refusal was
 
 ## Memory the graph does not hold
 
-A router has its own memory planes. Unless you pass sources in `router_planes_t`, a
-`fwd_router_t` draws its link state, receive scratch and egress from the process-wide net
-pool, not from the graph's source. A node that must fit one buffer passes them. The census of
-each pool is also readable over the wire, at the node's `:stats` field; see
+A router has its own memory planes. Each one you leave unset in `router_planes_t` comes from
+the graph the router is bound to: over a source of your own, `graph_t g(mem); fwd_router_t
+r(g);` puts the router's link state, receive scratch and egress in `mem` too, so the node fits
+one buffer. A router on a default graph draws them from the process-wide net pool. Pass a plane
+only to keep it out of the graph's source. The census of each pool is also readable over the
+wire, at the node's `:stats` field; see
 [reading the sub-pools' `:stats`](esp-idf-stats-subpools.md).
 
 ## Next

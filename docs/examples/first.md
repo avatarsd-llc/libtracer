@@ -99,9 +99,9 @@ The program returns 0 only if node B read 22.
 
 ## Two things to know
 
-- **The router is not in node A's 16 KiB.** A router's link state and receive scratch come
-  from the process-wide net pool unless the application passes its own sources in
-  `router_planes_t`. [Step 3](ladder-memory.md) covers sources.
+- **The router is in node A's 16 KiB too.** A router's link state, receive scratch and egress
+  come from the source of the graph it is bound to unless the application passes other sources
+  in `router_planes_t`. [Step 3](ladder-memory.md) covers sources.
 - **The two path literals are parsed into the process's table source.** To keep a path's
   block in the node's own buffer, parse it with `path_t::parse(text, node_a.table_source())`,
   as [step 3](ladder-memory.md) does.

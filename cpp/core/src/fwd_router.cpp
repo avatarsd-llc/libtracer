@@ -2103,7 +2103,7 @@ void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const 
             if (const auto sink = reply_target(cur, pre); sink.fn != nullptr) {
                 if (frame_view != nullptr) {
                     sink.fn(sink.ctx, view::rope_t(*frame_view));
-                } else if (view_t owned = view::over_bytes(frame).value_or(view_t{});
+                } else if (view_t owned = view::over_bytes(frame, *flat_).value_or(view_t{});
                            !owned.empty()) {
                     sink.fn(sink.ctx, view::rope_t(std::move(owned)));
                 }
