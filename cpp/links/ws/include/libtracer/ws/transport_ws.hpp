@@ -692,10 +692,11 @@ class ws_server_transport_t final : public stream_server_base_t {
      *         it down. */
     void close_with(session_t& s, std::uint16_t code, bool shut = true,
                     std::string_view reason = {});
-    /** @brief Give a session its subject, and its lasting name when it is about to be served
-     *         (@p serve); false, with neither, when it is not @p admitted or may not have one. */
-    [[nodiscard]] bool bind_identity(session_t& s, std::string_view subject, std::string_view name,
-                                     bool admitted, bool serve);
+    /** @brief Give a session @p result's subject, and its lasting name when it is about to be
+     *         served (@p serve); false, with neither, when it is not @p admitted or may not have
+     *         that name. */
+    template <class Result>
+    [[nodiscard]] bool bind_identity(session_t& s, const Result& result, bool admitted, bool serve);
     /** @brief `open_session`, for one that may have its name: a session that a shut-down keeps
      *         closed gives the name back. */
     bool open_named(session_t& s, std::span<const std::byte> first, bool serve);
