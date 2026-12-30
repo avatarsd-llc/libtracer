@@ -156,7 +156,8 @@ struct ws_admission_result_t {
      *         (in its `ctx` or static storage, never on the hook's stack). */
     std::string_view subject;
     /** @brief The session's lasting name, as @ref ws_auth_result_t::name, when a verdict serves
-     *         the session at its 101; a pending session takes one from its ACCEPT instead. A name
+     *         the session at its 101; a pending session takes one from its ACCEPT instead, and a
+     *         sealed one (@ref ws_server_config_t::seal) never takes one. A name
      *         it may not have refuses the handshake as REFUSE does, before any 101. Read before
      *         the hook's next call, as @ref subject is. */
     [[no_unique_address]] graph::lasting_name_t name{};

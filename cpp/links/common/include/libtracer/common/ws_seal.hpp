@@ -44,7 +44,8 @@ struct ws_seal_slot_t {
  */
 class ws_seal_t : public egress_finisher_t {
    public:
-    /** @brief The connection @p at is upgraded, with the subprotocol agreed. */
+    /** @brief The connection @p at has agreed the subprotocol. On a server its 101 is not
+     *         written yet, and the connection may still be refused; @ref gone follows then too. */
     virtual void opened(std::uint32_t at, ws_seal_slot_t& slot) = 0;
     /**
      * @brief One whole message of the connection @p at, in the segment it was received into,
