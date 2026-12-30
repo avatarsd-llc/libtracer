@@ -314,7 +314,6 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write # benchmark-action pushes the history to the gh-pages branch
-      issues: write # the Zenoh pairing tripwire's one tracking issue (#3424)
     env:
       BENCH_CPU: "2" # the one pinned logical CPU — every single-threaded measurement runs here
       # The CPUs bench_libtracer's MULTI-threaded families run on, as their own invocation
@@ -519,11 +518,12 @@ jobs:
       # the HOST changing (thermal, neighbour), not the code — on a fixed machine the
       # control is what turns "the series moved" into a diagnosis. Optional: a failed
       # vendor fetch must never cost the commit its history point.
-      # EVERY RUN THAT BANKS A POINT runs it (#3424): each banked libtracer point carries a
-      # Zenoh point from the same pass, so the comparison's history picker never offers a
-      # pass with one engine only. That costs about 3 min of the bench machine per run, and
-      # a landing batch measures once, not once per push. Until #3424 it ran
-      # nightly only (#2466).
+      # EVERY RUN THAT BANKS A POINT runs it (#3424), best effort: a banked libtracer point
+      # gets a Zenoh point from the same pass when this step succeeds, and a failure here
+      # banks the libtracer point alone, with a warning. The `zenoh-pairing` job below goes
+      # red after three unpaired banked runs. About 3 min of the bench machine per run, and
+      # a landing batch measures once, not once per push. Until #3424 it ran nightly only
+      # (#2466).
       - name: Run the Zenoh comparison bench (control series, optional)
         run: |
           if [ -x ./cpp/bench/build/bench_zenoh ]; then
@@ -923,24 +923,6 @@ jobs:
         continue-on-error: true
         run: python3 cpp/bench/step_detect.py --data "$RUNNER_TEMP/data.js" --recent 5 --markdown
 
-      # ZENOH PAIRING TRIPWIRE (#3424). The Zenoh control series is best effort: a failed
-      # fetch, build or run banks the libtracer point with a warning, and the comparison
-      # page has no Zenoh line at that pass. So that this cannot thin the comparison out
-      # silently, the count is read off the banked history itself (no new state): when the
-      # newest three banked runs, this one included, carry no Zenoh point, the run goes red
-      # and ONE tracking issue with a fixed title is opened or commented on; a run that
-      # banks a paired point closes it. This run's own rows come from the emitter's output,
-      # since the store read back above can race the push and be one entry stale.
-      # Issue writing is gated to the self-hosted bench host, as the ratchet's is.
-      - name: Zenoh pairing tripwire (three unpaired banked runs = red, one tracking issue)
-        if: runner.environment == 'self-hosted'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          POINT_COMMIT: ${{ needs.density.outputs.commit }}
-        run: >-
-          python3 cpp/bench/zenoh_pairing.py --data "$RUNNER_TEMP/data.js"
-          --banked cpp/bench/benchmark_output.json --sha "${POINT_COMMIT:-$GITHUB_SHA}" --file-issue
-
       - name: Publish host.txt next to the store
         run: |
           git fetch --no-tags --depth=1 origin gh-pages
@@ -1006,6 +988,42 @@ jobs:
   # repository (a fork PR's head is not), so fork code still never runs on the bench machine.
   # Commands are argv, never a shell string: the first word names a cpp/bench target and the
   # rest are passed to it as arguments.
+  # ZENOH PAIRING TRIPWIRE (#3424). The Zenoh control series is best effort: a failed
+  # fetch, build or run banks the libtracer point with a warning, and that pass has no
+  # Zenoh line in the comparison's history. So that this cannot thin the comparison out
+  # silently, this job counts off the SETTLED store, after bench-local has pushed (no new
+  # state), how many of the newest banked runs carry no Zenoh point. At three it goes red
+  # and opens or comments on ONE tracking issue with a fixed title; a paired newest run
+  # closes it. Only commits that contain zenoh_pairing.py count: the store's older entries
+  # predate per-run pairing. It is its own job so that a trip never skips a bench-local
+  # step; docs.yml's page rebuild keys on bench-local's own conclusion, not the run's.
+  # Hosted, like `density`: it reads the store and the tracker and never touches the
+  # bench host.
+  zenoh-pairing:
+    needs: bench-local
+    if: always() && (needs.bench-local.result == 'success' || needs.bench-local.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    # A checkout, one gh-pages fetch and two gh calls: well under a minute. 10 = headroom
+    # for a slow fetch.
+    timeout-minutes: 10
+    steps:
+      # Full history without blobs: the eligibility test reads each banked commit's tree.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Three unpaired banked runs = red, one tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags --depth=1 origin gh-pages
+          python3 cpp/bench/store_load.py mirror --ref FETCH_HEAD --dir dev/bench-local --out "$RUNNER_TEMP"
+          python3 cpp/bench/zenoh_pairing.py --data "$RUNNER_TEMP/data.js" \
+            --since-path cpp/bench/zenoh_pairing.py --file-issue
+
   ab-bench:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&

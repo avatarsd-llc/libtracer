@@ -24,8 +24,8 @@ name: docs
 # push builds within seconds of the merge, while perf-local banks that merge's point
 # 5-20 min later. Its push to gh-pages uses GITHUB_TOKEN, which triggers no workflow, so
 # the newest point reached the page only when some LATER push happened to rebuild it.
-# `workflow_run` closes that: every completed, successful perf-local run rebuilds and
-# redeploys `main`. It is a hosted job. perf-local itself triggers only on pushes to
+# `workflow_run` closes that: every completed perf-local run whose bench-local job
+# succeeded rebuilds and redeploys `main`. It is a hosted job. perf-local itself triggers only on pushes to
 # `main` or a `v*` tag, the schedule and manual dispatch, never from a fork, and the
 # `changes` job checks the triggering run's repository, branch and event again before
 # anything builds. It also asks whether that run banked a point at all (its `bench-local`
@@ -90,11 +90,14 @@ jobs:
   # Decides whether a pull request can affect the docs build. Hosted, read-only, and
   # it executes nothing from the diff beyond `git diff`.
   changes:
-    # A `workflow_run` rebuild runs only for a SUCCESSFUL perf-local run of this
-    # repository's `main` or a release tag, started by a push, the schedule or a dispatch.
+    # A `workflow_run` rebuild runs only for a perf-local run of this repository's `main`
+    # or a release tag, started by a push, the schedule or a dispatch, that succeeded or
+    # failed. A failed run still rebuilds when its bench-local job banked a point (the
+    # `decide` step below keys on that job's own conclusion): the Zenoh pairing tripwire
+    # job reds the run without touching the store (#3424).
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name != 'workflow_run' || ( github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)))
+      (github.event_name != 'workflow_run' || ( contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion) && github.event.workflow_run.head_repository.full_name == github.repository && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)))
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d

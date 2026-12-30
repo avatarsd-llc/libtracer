@@ -757,7 +757,7 @@ jobs:
       # needs no point per push. A push records no Zenoh row; the nightly records no history
       # point either (see `history`), so its transcript is this run's artifact. The page's
       # comparison history reads bench-local only (render_compare.history), where every
-      # banked point carries a Zenoh point from the same pass (perf-local.yml, #3424).
+      # banked run also runs the Zenoh control series, best effort (perf-local.yml, #3424).
       # Zenoh, on the SAME runner and in the same pass. Its version is pinned, so its line
       # is expected to be FLAT — which is the point: it is a control. A libtracer series
       # that moves while Zenoh's stays put is the code changing; both moving together is

@@ -411,8 +411,8 @@ class ComparisonHistoryPicker(_NoGit):
         self.assertNotIn("pa = have.lastIndexOf(true)", body)
 
     def test_a_store_banked_with_both_engines_offers_both_at_every_pick(self):
-        """@brief Every banked point carries a Zenoh point from the same pass (#3424), so on
-        such a store no pick offers one engine alone."""
+        """@brief On a store where every banked run also banked a Zenoh point (#3424, when
+        the best-effort Zenoh leg succeeds), no pick offers one engine alone."""
         import render_compare as rc
         hist = rc.history(_sweep_store(moved=1.0))
         n = len(hist["picks"])

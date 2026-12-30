@@ -1284,9 +1284,11 @@ pass, so the zenoh ÷ libtracer ratio is computed there and only there. Every ru
 a libtracer point there also runs the Zenoh control series, best effort: a Zenoh failure
 banks the libtracer point with a warning, and the comparison's default pick prefers one with
 both engines. A tripwire keeps that from thinning the comparison out silently
-(`cpp/bench/zenoh_pairing.py`, #3424): when the newest three banked runs carry no Zenoh
-point, counted off the store itself, the run goes red and one tracking issue with a fixed
-title is opened or updated, and the next paired run closes it. The ratchet store
+(`cpp/bench/zenoh_pairing.py`, #3424). Its own job reads the settled store after the bench
+job and counts the newest banked runs without a Zenoh point, from the commits that carry the
+tripwire onward, so the store's older nightly-only entries do not count. At three,
+perf-local goes red and one tracking issue with a fixed title is opened or updated; the next
+paired run closes it. The ratchet store
 (`dev/bench/data.js`) kept the best of three GitHub-hosted runners per series until #2433;
 their consecutive points swing by up to about 50%, bimodally, so a 2× step in one row is
 lost in them. Since #2433 a push records one repeat on the pinned bench host (the nightly
