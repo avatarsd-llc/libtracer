@@ -201,8 +201,9 @@ A SPEC that still carries one of the six deadline keys #3412 removed is refused 
 They are in the units of the `now` the application passes to the node's
 `transport_vertex_t::sweep`, whatever unit that clock counts in; the library never converts it.
 A node with self-heal links passes milliseconds, because their `backoff` key is in milliseconds and
-reads the same `now`; a node without them may pass nanoseconds, as the ESP-IDF example does, and
-then writes these deadlines in nanoseconds. The universal `max_frame` is the largest Tracer frame, and the carrier
+reads the same `now`. So does a node with a WebSocket link, whose own windows default to
+milliseconds. A node with neither may pass nanoseconds and then writes these deadlines in
+nanoseconds. The universal `max_frame` is the largest Tracer frame, and the carrier
 admits `max_frame + 25` bytes. A SPEC without `psk` is refused with `TYPE_MISMATCH`, and a name the
 key store does not hold, or a node key not installed, with `TRANSPORT_DOWN`. The node key, the
 peer key and the verifier are the host's, never SPEC keys. The link runs its own attempts on
@@ -247,6 +248,11 @@ revoked, or whose session ends closes its connection and is done; to dial again,
 `held_refused()` says that the verifier refused the peer or that it was revoked: the application
 then does not dial again until it has decided to (RFC-0038 §6.6). `link_up()` holds as soon as a
 send is admitted, and the link-up notifier fires on the acknowledgement.
+
+**One clock.** `sweep(now)` drives the host's `timing()` and the WebSocket link's own windows
+(`config_t::kWsRequestWindow`, `config_t::kWsAuthWindow`) with the same `now`. Give both in one
+unit. The windows' defaults are for milliseconds: with a `now` in nanoseconds the server closes
+every connection at the next sweep, before its handshake ends.
 
 **The subprotocol.** Both sides require `tracer-noise-v1`. The server refuses an upgrade that does
 not offer it, and the dialer closes on an answer that does not select it or that carries any

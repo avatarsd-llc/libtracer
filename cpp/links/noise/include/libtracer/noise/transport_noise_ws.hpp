@@ -179,6 +179,10 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
      * @brief The WebSocket link's own check, then every session deadline @p now has passed
      *        (reference/23 §7, §13.8): close a handshake that ran out, start a rekey, and
      *        discard a session, and close its connection, at `reject_after`.
+     *
+     * One @p now drives both the host's `timing()` and the WebSocket link's windows
+     * (`config_t::kWsRequestWindow`, `config_t::kWsAuthWindow`), so all of them are in its unit.
+     * The windows default to milliseconds.
      * @return The next armed deadline, 0 when none is.
      */
     std::uint64_t sweep(std::uint64_t now, std::uint64_t deadline) override {

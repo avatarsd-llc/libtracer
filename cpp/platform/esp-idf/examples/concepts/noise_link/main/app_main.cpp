@@ -132,13 +132,11 @@ struct app_host_t {
     }
     /** @brief Strictly increasing across attempts, and across reboots once `boot` persists. */
     std::uint64_t next_counter() { return counter.next(); }
-    /** @brief The links' deadlines, in nanoseconds: retries from 20 ms up to 200 ms, a 2 s
+    /** @brief The links' deadlines, in milliseconds: retries from 20 ms up to 200 ms, a 2 s
      *         attempt and handshake. One constant set for every link, folded at build time. */
     [[nodiscard]] const noise::timing_t& timing() const {
-        static constexpr noise::timing_t kTiming{.retry = 20'000'000,
-                                                 .retry_cap = 200'000'000,
-                                                 .attempt = 2'000'000'000,
-                                                 .pending_expiry = 2'000'000'000};
+        static constexpr noise::timing_t kTiming{
+            .retry = 20, .retry_cap = 200, .attempt = 2'000, .pending_expiry = 2'000};
         return kTiming;
     }
 };
@@ -149,12 +147,16 @@ using link_t = tr::net::noise_link_t<noise::default_crypto_t, app_host_t, tr::ne
 /** @brief The inbound datagram cap: every receive block is this size (see one_link). */
 constexpr std::size_t kMaxDatagram = 1024;
 
-/** @brief The application's monotonic clock, in nanoseconds: the `now` every sweep takes. */
+/** @brief The application's monotonic clock, in nanoseconds. */
 std::uint64_t now_ns() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                           std::chrono::steady_clock::now().time_since_epoch())
                                           .count());
 }
+
+/** @brief The `now` every sweep takes, in milliseconds: the unit of the host's `timing()`, and of
+ *         the WebSocket server's own windows (`config_t::kWsAuthWindow`). */
+std::uint64_t now_ms() { return now_ns() / 1'000'000; }
 
 /** @brief The links' config; their deadlines are the host's (`app_host_t::timing`). */
 tr::net::noise_config_t noise_config() { return tr::net::noise_config_t{.psk_ref = "example-psk"}; }
@@ -243,9 +245,9 @@ void check_cwt() {
  *         pass: each pass waits up to 1 ms on this task's own clock for something to read. */
 template <class A, class B, class Pred>
 bool drive(tr::net::wait_module_t& wait, A& a, B& b, Pred done) {
-    const std::uint64_t start = now_ns();
-    while (now_ns() - start < 3'000'000'000ULL) {
-        const std::uint64_t now = now_ns();
+    const std::uint64_t start = now_ms();
+    while (now_ms() - start < 3'000) {
+        const std::uint64_t now = now_ms();
         (void)a.sweep(now, 0);
         (void)b.sweep(now, 0);
         if (done()) return true;
@@ -343,8 +345,8 @@ extern "C" void app_main(void) {
 
     // One session: dial, a request on the unacknowledged session, the reply, UP.
     const auto one_session = [&](const char* pattern) {
-        (void)a.sweep(now_ns(), 0);  // deadlines count from the last `now` a link was given
-        (void)b.sweep(now_ns(), 0);
+        (void)a.sweep(now_ms(), 0);  // deadlines count from the last `now` a link was given
+        (void)b.sweep(now_ms(), 0);
         const int want = replies.load() + 1;
         const std::uint64_t t0 = now_ns();
         a.dial();
