@@ -13,6 +13,7 @@
  *
  *  1. **Claim.** The laptop dials a board under the key on that board's label. The board pins the
  *     first key it sees there as its owner, and refuses any other afterwards: trust on first use.
+ *     That link has a host of its own, so nothing said on the boards' link can claim a board.
  *  2. **Issue.** Over that link the laptop writes the board's list of issuers and its credential:
  *     the board's key and its role, signed by the laptop's issuer key.
  *  3. **Meet.** The boards dial each other under the fleet key. Each checks the other's credential
@@ -171,7 +172,9 @@ struct issuer_t {
 /** @brief The application's seams of a node's Noise links; the policy is @p Policy 's `judge`. */
 template <class Policy>
 struct host_t {
-    explicit host_t(Policy& p) : policy(p) { (void)key.install_x25519(random_key()); }
+    host_t(Policy& p, const noise::key32_t& identity) : policy(p) {
+        (void)key.install_x25519(identity);
+    }
 
     const noise::psk_t* psk(std::string_view ref) {
         const auto it = psks.find(std::string(ref));
@@ -243,15 +246,32 @@ std::expected<void, tr::wire::err_t> subject(void*, std::string_view caller, tr:
 /** @brief Seconds since the Unix epoch: a board needs the date only to judge `exp`. */
 std::uint64_t unix_now(void*) { return std::uint64_t(std::time(nullptr)); }
 
+/** @brief The policy of a board's claim link, the one place an owner is made: the first key that
+ *         proved the label's key is the owner for good. A credential counts for nothing here. */
+struct claim_t {
+    std::optional<noise::subject_t> judge(const noise::static_key_t& peer,
+                                          std::span<const std::byte>) {
+        const std::lock_guard lock(m);
+        if (!pin) pin = peer;  // a real board writes it to flash before it answers
+        return *pin == peer ? noise::subject_t::of("owner") : std::nullopt;
+    }
+
+    std::mutex m;
+    std::optional<noise::static_key_t> pin; /**< @brief The owner's key. */
+};
+
 struct board_t {
     /** @brief A board as it leaves the factory: the key on its label and the fleet key, and no
      *         owner. */
-    board_t(const noise::key32_t& label, const noise::key32_t& fleet)
-        : issuers(graph.register_vertex(path_t("/trust/issuers"), role_t::STORED_VALUE)),
+    board_t(const noise::key32_t& label, const noise::key32_t& fleet,
+            const noise::key32_t& identity = random_key())
+        : claim_host(claim, identity),
+          host(*this, identity),
+          issuers(graph.register_vertex(path_t("/trust/issuers"), role_t::STORED_VALUE)),
           revoked(graph.register_vertex(path_t("/trust/revoked"), role_t::STORED_VALUE)),
           lamp(graph.register_vertex(path_t("/lamp"), role_t::STORED_VALUE)),
           verifier({&graph, issuers, revoked, {&unix_now, nullptr}, &host.links}) {
-        (void)host.psks["label"].set<crypto_t>(label);
+        (void)claim_host.psks["label"].set<crypto_t>(label);
         (void)host.psks["fleet"].set<crypto_t>(fleet);
         (void)graph.register_vertex(path_t("/trust"), role_t::STORED_VALUE);
         (void)graph.register_vertex(path_t("/trust/credential"), role_t::STORED_VALUE);
@@ -263,19 +283,18 @@ struct board_t {
                               &verifier);
         (void)graph.subscribe(path_t("/trust/credential"), on_credential);
 
-        owner.emplace(conn_role_t::LISTEN, host, tr::net::noise_config_t{.psk_ref = "label"},
+        owner.emplace(conn_role_t::LISTEN, claim_host, tr::net::noise_config_t{.psk_ref = "label"},
                       std::uint16_t{0}, std::string_view{}, std::uint16_t{0});
         (void)router.attach_link("owner", *owner);
     }
 
-    /** @brief The policy. A key with a credential is judged by it. One without is the owner, if it
-     *         is the first ever seen or the one seen then. */
+    /** @brief The policy of the link between boards: a credential, and a role that is not the
+     *         owner's. Knowing the fleet key alone gets a peer nothing. */
     std::optional<noise::subject_t> judge(const noise::static_key_t& peer,
                                           std::span<const std::byte> credential) {
-        if (!credential.empty()) return verifier.verify(peer, credential);
-        const std::lock_guard lock(pin_m);
-        if (!pin) pin = peer;  // a real board writes it to flash before it answers
-        return *pin == peer ? noise::subject_t::of("owner") : std::nullopt;
+        if (credential.empty()) return std::nullopt;
+        const auto role = verifier.verify(peer, credential);
+        return role && role->view() != "owner" ? role : std::nullopt;
     }
 
     /** @brief Let @p who read and write what @p acl_path covers; nobody else may. */
@@ -297,38 +316,40 @@ struct board_t {
 
     tr::graph::graph_t graph;
     tr::net::fwd_router_t router{graph};
-    host_t<board_t> host{*this};
+    claim_t claim;
+    host_t<claim_t> claim_host; /**< @brief The claim link's: it knows only the label's key. */
+    host_t<board_t> host; /**< @brief The other boards' link's: it knows only the fleet key. */
     tr::graph::vertex_handle_t issuers, revoked, lamp;
     cwt::verifier_t<crypto_t> verifier;
-    std::mutex pin_m;
-    std::optional<noise::static_key_t> pin; /**< @brief The owner's key. */
-    bytes_t credential;                     /**< @brief What this board shows its peers. */
+    bytes_t credential; /**< @brief What this board shows its peers. */
     /** @brief A new credential from the owner is shown from the next handshake on. The key only
      *         borrows it, so replace it while no handshake runs. */
     std::function<void(const tr::graph::value_t&)> on_credential = [this](const auto& v) {
-        const auto tlv = v.only().bytes();
-        credential.assign(tlv.begin() + 4, tlv.end());  // past the VALUE header
+        const auto cwt = tr::wire::plain_value_payload(v.only().bytes());
+        if (!cwt) return;
+        credential.assign(cwt->begin(), cwt->end());
         (void)host.key.set_credential(credential);
         credential_set = true;
     };
     std::atomic<bool> credential_set{false};
-    std::optional<link_t<board_t>> owner, peer; /**< @brief Last, so they stop first. */
+    std::optional<link_t<claim_t>> owner; /**< @brief The links are last, so they stop first. */
+    std::optional<link_t<board_t>> peer;
 };
 
 // ---- the laptop -------------------------------------------------------------------------------
 
 struct laptop_t {
-    /** @brief The board proved the key on its label, which is all the laptop asks of it. */
+    /** @brief The board proved it holds the key dialled under, which is all the laptop asks. */
     std::optional<noise::subject_t> judge(const noise::static_key_t&, std::span<const std::byte>) {
         return noise::subject_t::of("board");
     }
 
-    /** @brief Dial @p board at its address under the key read from its label. */
-    link_t<laptop_t>& dial(const std::string& name, const noise::key32_t& label, board_t& board) {
-        (void)host.psks[name].set<crypto_t>(label);
+    /** @brief Dial @p listener under @p psk, for a claim the key read from the board's label. */
+    link_t<laptop_t>& dial(const std::string& name, const noise::key32_t& psk, auto& listener) {
+        (void)host.psks[name].set<crypto_t>(psk);
         const auto it = links.try_emplace(
             name, conn_role_t::DIAL, host, tr::net::noise_config_t{.psk_ref = name},
-            std::uint16_t{0}, std::string_view{"127.0.0.1"}, board.owner->carrier().local_port());
+            std::uint16_t{0}, std::string_view{"127.0.0.1"}, listener.carrier().local_port());
         it.first->second.dial();
         return it.first->second;
     }
@@ -338,7 +359,7 @@ struct laptop_t {
         links.at(name).send(write_frame({"trust", list}, value));
     }
 
-    host_t<laptop_t> host{*this};
+    host_t<laptop_t> host{*this, random_key()};
     std::map<std::string, link_t<laptop_t>> links;
 };
 
@@ -356,15 +377,19 @@ int main() {
     const noise::key32_t fleet = random_key(), label_a = random_key(), label_b = random_key();
     board_t a(label_a, fleet), b(label_b, fleet);
     laptop_t laptop, stranger;
-    stranger.host.counter.boot = 2;  // its counter is above the laptop's, so only its key is wrong
+    // A listener takes only a counter above the last one, so give each later dialer a higher one:
+    // then the stranger is refused for its key alone, and board a gets past the stranger.
+    stranger.host.counter.boot = 2;
+    a.host.counter.boot = 3;
 
     // Drive the links' deadlines on this thread's clock until `done`, for at most 5 s.
     const auto wait = [&](auto done) {
         for (const std::uint64_t end = now_ns() + 5'000'000'000; now_ns() < end;) {
             const std::uint64_t now = now_ns();
-            for (board_t* n : {&a, &b})
-                for (auto* l : {&n->owner, &n->peer})
-                    if (*l) (void)(*l)->sweep(now, 0);
+            for (board_t* n : {&a, &b}) {
+                (void)n->owner->sweep(now, 0);
+                if (n->peer) (void)n->peer->sweep(now, 0);
+            }
             for (laptop_t* l : {&laptop, &stranger})
                 for (auto& entry : l->links) (void)entry.second.sweep(now, 0);
             if (done()) return true;
@@ -377,11 +402,24 @@ int main() {
     };
     const auto refusals = [](auto& link) { return link.count(noise::counter_t::IDENTITY_REFUSED); };
 
+    const tr::net::noise_config_t config{.psk_ref = "fleet"};
+    b.peer.emplace(conn_role_t::LISTEN, b.host, config, std::uint16_t{0}, std::string_view{},
+                   std::uint16_t{0});
+    // Dial board b's link for boards under the fleet key, with what the stranger's key shows.
+    const auto intrude = [&] {
+        const std::size_t seen = refusals(*b.peer);
+        (void)stranger.dial("b", fleet, *b.peer);
+        const bool refused = wait([&] { return refusals(*b.peer) > seen; });
+        stranger.links.erase("b");
+        return refused;
+    };
+
     std::puts("1. claim: the laptop reads each label and dials the board");
-    auto& to_a = laptop.dial("a", label_a, a);
-    auto& to_b = laptop.dial("b", label_b, b);
+    check(intrude() && !b.claim.pin, "the fleet key alone does not claim a new board");
+    auto& to_a = laptop.dial("a", label_a, *a.owner);
+    auto& to_b = laptop.dial("b", label_b, *b.owner);
     check(up(to_a) && up(to_b), "both boards take the laptop as their owner");
-    (void)stranger.dial("a", label_a, a);
+    (void)stranger.dial("a", label_a, *a.owner);
     check(wait([&] { return refusals(*a.owner) == 1; }),
           "a claimed board refuses another key, even with its label");
 
@@ -396,9 +434,9 @@ int main() {
     check(wait([&] { return a.credential_set && b.credential_set; }), "both boards hold theirs");
 
     std::puts("3. meet: the boards dial each other; the laptop has no part in it");
-    const tr::net::noise_config_t config{.psk_ref = "fleet"};
-    b.peer.emplace(conn_role_t::LISTEN, b.host, config, std::uint16_t{0}, std::string_view{},
-                   std::uint16_t{0});
+    const bytes_t as_owner = issuer.issue(stranger.host.key.public_key(), "owner", in_30_days);
+    (void)stranger.host.key.set_credential(as_owner);
+    check(intrude(), "a credential cannot make its holder an owner");
     a.peer.emplace(conn_role_t::DIAL, a.host, config, std::uint16_t{0},
                    std::string_view{"127.0.0.1"}, b.peer->carrier().local_port());
     check(a.router.attach_link("peer", *a.peer) && b.router.attach_link("peer", *b.peer),

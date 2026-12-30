@@ -401,8 +401,9 @@ enum class scan_t : std::uint8_t {
  *
  * Each record is copied to a stack buffer of @p N bytes, so a record split across two links
  * reads like any other. A write that came over a link is stored as the `VALUE` TLV it was sent in
- * (reference/05), so the records may follow that one 4-byte header; no whole number of records is
- * as long as one with it, so the two shapes cannot be taken for each other.
+ * (reference/05), so the records may follow that one 4-byte header. The length alone tells the two
+ * apart, so a damaged list sent four bytes short of a whole record is read as records that start
+ * at its header, and is not @ref refusal_t::BAD_POLICY_DATA.
  */
 template <std::size_t N, class Match>
 [[nodiscard]] scan_t scan_records(const tr::graph::graph_t& g, tr::graph::vertex_handle_t v,

@@ -20,7 +20,7 @@ if(LIBTRACER_NOISE_CRYPTO STREQUAL "sodium")
     target_link_libraries(enrol_two_boards PRIVATE libtracer_cwt libtracer_udp)
     libtracer_test_warnings(enrol_two_boards)
     add_test(NAME example_enrol_two_boards COMMAND enrol_two_boards)
-    set_tests_properties(example_enrol_two_boards PROPERTIES SKIP_RETURN_CODE 77)
+    set_tests_properties(example_enrol_two_boards PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 
 libtracer_link_module_tests(cwt)

@@ -58,14 +58,28 @@ A board has a node key it generated itself, the two pre-shared keys, and three v
 | `/trust/credential` | its own credential, which it shows its peers | the owner |
 
 The first two are the lists of the [CWT verifier](../modules/cwt-verifier.md) module, which has
-their format. The policy is a few lines on top of it: a peer that shows a credential is judged by
-the module, and one that shows none can only be the owner.
+their format.
+
+A board has two links, and each has its own host, that is its own keys and its own policy. The
+claim link knows only the label key, and it is the one place an owner is made:
 
 ```{literalinclude} /cpp/policies/cwt/examples/enrol_two_boards.cpp
 :language: cpp
-:start-at: "/** @brief The policy. A key with a credential"
+:start-at: "/** @brief The policy of a board's claim link"
+:end-before: "struct board_t {"
+```
+
+The link between boards knows only the fleet key. A peer there needs a credential the module
+accepts, and no credential can carry the role `owner`:
+
+```{literalinclude} /cpp/policies/cwt/examples/enrol_two_boards.cpp
+:language: cpp
+:start-at: "/** @brief The policy of the link between boards"
 :end-before: "/** @brief Let @p who read"
 ```
+
+Keep the two apart. With one host for both links, a peer that knows only the fleet key could be the
+first one an unclaimed board sees.
 
 An inheritable ACL entry on `/trust` lets the subject `owner` write there, and `/lamp` has one for
 the role `switch`. Everything else is refused.
@@ -79,8 +93,7 @@ own public key from the same handshake, which is what it signs next.
 A second laptop that also knows the label key gets as far as the handshake and is refused there. The
 board does not say why; it counts `noise_identity_refused`.
 
-A LISTEN link over UDP holds one peer at a time. The example gives the owner and the other board a
-link each.
+A LISTEN link over UDP holds one peer at a time, which is another reason for two links.
 
 ## 4. Issue
 
@@ -122,9 +135,10 @@ an end date, so set its time first; the laptop can write it while it is there.
 | remove an issuer | the list without it | at the next handshake; a live session goes on |
 
 A write replaces the list, so send all of it. A credential is judged when a session starts and not
-again, which is why removing an issuer leaves live sessions up: revoke the keys as well if they are
-to end now. A board that was out of reach when you revoked does not know yet, so give credentials
-an end date and renew them.
+again. So removing an issuer leaves live sessions up, and so does a credential's end date: a session
+that is running when the date passes goes on until it ends for another reason. Revoke the key to end
+it now. A board that was out of reach when you revoked does not know yet, so give credentials
+an end date and renew them; it bounds how long such a board can start new sessions.
 
 ```{literalinclude} /cpp/policies/cwt/examples/enrol_two_boards.cpp
 :language: cpp
