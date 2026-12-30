@@ -598,5 +598,159 @@ class SuspectAndCarried(_NoGit):
         self.assertIn("no code change, same as", js)
 
 
+class CountsBesideTime(_NoGit):
+    """@brief Instructions and core cycles per op beside the time series (#3559).
+
+    The emitter records `<tag> instructions/op` and `<tag> cycles/op` wherever the bench
+    read the counters; the page offers each as a metric and stacks p50 / cycles /
+    instructions as one trend. A store without the counts must chart exactly as before.
+    """
+
+    FANS = (1, 8)
+    SUITE = "libtracer bench-local latency (ns, smaller is better, fixed pinned host)"
+
+    def _store(self, with_instr: bool = True, with_cycles: bool = True) -> dict:
+        entries = []
+        for c in ("a", "b", "c"):
+            benches = []
+            for fan in self.FANS:
+                tag = f"inproc 64B/fan{fan}/1ep"
+                benches.append({"name": f"{tag} p50 latency", "value": 50.0 + fan,
+                                "unit": "ns", "extra": "h"})
+                benches.append({"name": f"{tag} p99 latency", "value": 90.0 + fan,
+                                "unit": "ns", "extra": "h"})
+                if with_instr:
+                    benches.append({"name": f"{tag} instructions/op", "value": 400.0 + fan,
+                                    "unit": "instructions", "extra": "h"})
+                if with_cycles:
+                    benches.append({"name": f"{tag} cycles/op", "value": 200.0 + fan,
+                                    "unit": "cycles", "extra": "h"})
+            entries.append({"commit": {"id": c * 40, "message": f"commit {c}"},
+                            "benches": benches})
+        return {"entries": {self.SUITE: entries}}
+
+    def _fan(self, store: dict) -> dict:
+        return next(c for c in rh.build(store, {})["charts"] if c["id"] == "fan")
+
+    def test_metrics_declare_both_counts(self):
+        by = {m["name"]: m for m in rh.METRICS}
+        for name, ylabel in (("instructions/op", "instructions / op"),
+                             ("cycles/op", "core cycles / op")):
+            self.assertEqual(by[name]["suite"], "latency")
+            self.assertEqual(by[name]["ylabel"], ylabel)
+            self.assertEqual(by[name]["fmt"], "perop")
+        self.assertIn("gate decides on", by["instructions/op"]["blurb"])
+        self.assertIn("never deciding", by["cycles/op"]["blurb"])
+        self.assertIn("not TSC ticks", by["cycles/op"]["blurb"])
+        # p50 still leads the switch: the card opens on it, with the trio stacked.
+        self.assertEqual(rh.METRICS[0]["name"], "p50 latency")
+        # The page script can format the count.
+        self.assertIn("perop: fmtPerOp", JS.read_text())
+
+    def test_a_family_picks_up_both_counts(self):
+        mets = {v["name"]: v for v in self._fan(self._store())["metrics"]}
+        self.assertIn("instructions/op", mets)
+        self.assertIn("cycles/op", mets)
+        ins = mets["instructions/op"]
+        self.assertEqual([s["label"] for s in ins["series"]], ["fan 1", "fan 8"])
+        self.assertEqual(ins["series"][0]["pts"], [[0, 401.0], [1, 401.0], [2, 401.0]])
+        self.assertEqual(mets["cycles/op"]["series"][1]["pts"][0], [0, 208.0])
+        # One label, one color, in every metric of the card.
+        self.assertEqual({s["ci"] for s in ins["series"]},
+                         {s["ci"] for s in mets["p50 latency"]["series"]})
+
+    def test_time_series_keep_their_names_and_values(self):
+        mets = {v["name"]: v for v in self._fan(self._store())["metrics"]}
+        # The p50 metric reads `<tag> p50 latency` exactly: no count leaks into it.
+        self.assertEqual(mets["p50 latency"]["series"][0]["pts"][0], [0, 51.0])
+        self.assertEqual(mets["p99 latency"]["series"][1]["pts"][0], [0, 98.0])
+        self.assertEqual(mets["p50 latency"]["fmt"], "ns")
+
+    def test_a_store_without_counts_builds_as_before(self):
+        store = self._store(with_instr=False, with_cycles=False)
+        now = rh.build(store, {})
+        saved = rh.METRICS
+        rh.METRICS = [m for m in saved if m["name"] not in ("instructions/op", "cycles/op")]
+        try:
+            before = rh.build(store, {})
+        finally:
+            rh.METRICS = saved
+        self.assertEqual(json.dumps(now, sort_keys=True), json.dumps(before, sort_keys=True))
+        # The paired store the other tests use is unchanged too.
+        self.assertEqual(json.dumps(rh.build(_store(), {}), sort_keys=True),
+                         json.dumps(rh.build(_store(), {}), sort_keys=True))
+
+    def test_a_cycles_only_row_carries_cycles_and_no_instructions(self):
+        # A fixed-clock chip (#3556): cycles counted, ns derived, no instruction count.
+        names = [v["name"] for v in self._fan(self._store(with_instr=False))["metrics"]]
+        self.assertIn("cycles/op", names)
+        self.assertNotIn("instructions/op", names)
+
+    # -- the page script, under node ------------------------------------------------
+    def _draw(self, store: dict) -> dict:
+        """@brief Run the page script's `draw` on one card in a stub DOM; return what the
+        card put in its plot, legend and blurb."""
+        import subprocess
+        node = _node()
+        if node is None:
+            self.skipTest("node is not installed; the trio is drawn by the page script")
+        payload = rh.build(store, {})
+        payload["charts"] = [c for c in payload["charts"] if c["id"] == "fan"]
+        js = JS.read_text()
+        head = js.index("(function () {")
+        tail = js.rindex("})();")
+        stub = r"""
+function El() {
+  this.innerHTML = ""; this.textContent = ""; this.style = {}; this.dataset = {};
+  this.kids = {}; this.classList = { add: function () {}, remove: function () {},
+    toggle: function () {}, contains: function () { return false; } };
+}
+El.prototype.querySelector = function (q) { return this.kids[q] || (this.kids[q] = new El()); };
+El.prototype.querySelectorAll = function () { return []; };
+El.prototype.appendChild = function (c) { this.child = c; };
+El.prototype.addEventListener = function () {};
+var document = { readyState: "loading", addEventListener: function () {},
+  createElement: function () { return new El(); }, querySelectorAll: function () { return []; } };
+var window = {}, localStorage = { getItem: function () { return null; } };
+var __draw;
+"""
+        src = stub + js[head:tail] + "__draw = draw;\n})();\n" + (
+            "var host = new El(); __draw(" + json.dumps(payload) + ", host);\n"
+            "var card = host.child;\n"
+            "console.log(JSON.stringify({plot: card.querySelector('.ph-plot').innerHTML,"
+            " legend: card.querySelector('.ph-legend').innerHTML,"
+            " blurb: card.querySelector('.ph-metblurb').textContent}));\n")
+        out = subprocess.run([node, "-e", src], capture_output=True, text=True,
+                             check=True, timeout=30).stdout
+        return json.loads(out)
+
+    def test_trend_stacks_p50_cycles_and_instructions_by_default(self):
+        got = self._draw(self._store())
+        caps = re.findall(r'<text class="ph-panlab( on)?"[^>]*>([^<]*)</text>', got["plot"])
+        self.assertEqual([c[1].split(" · ")[0] for c in caps],
+                         ["p50 latency", "cycles/op", "instructions/op"])
+        # The panel of the selected metric (p50, the default) is the bold one.
+        self.assertEqual([bool(c[0]) for c in caps], [True, False, False])
+        self.assertEqual(got["plot"].count('class="ph-frame"'), 3)
+        # One commit axis: the shas are printed once, under the bottom panel.
+        self.assertEqual(got["plot"].count(">aaaaaaa</text>"), 1)
+        self.assertIn("instructions / op", got["plot"])
+        self.assertIn("core cycles / op", got["plot"])
+        self.assertIn("decide the per-PR gate", got["blurb"])
+        self.assertEqual(got["legend"].count('class="item"'), 2)
+
+    def test_a_cycles_only_row_draws_two_panels(self):
+        got = self._draw(self._store(with_instr=False))
+        caps = re.findall(r'class="ph-panlab[^"]*"[^>]*>([^<]*)<', got["plot"])
+        self.assertEqual([c.split(" · ")[0] for c in caps], ["p50 latency", "cycles/op"])
+
+    def test_without_counts_the_trend_is_one_chart_as_before(self):
+        got = self._draw(self._store(with_instr=False, with_cycles=False))
+        self.assertNotIn("ph-panlab", got["plot"])
+        self.assertEqual(got["plot"].count('class="ph-frame"'), 1)
+        self.assertIn('viewBox="0 0 900 330"', got["plot"])
+        self.assertNotIn("per-PR gate", got["blurb"])
+
+
 if __name__ == "__main__":
     unittest.main()
