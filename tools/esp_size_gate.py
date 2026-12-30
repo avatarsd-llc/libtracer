@@ -414,7 +414,10 @@ FOOTPRINT_PINS = {
     # 21,035 -> 21,039 B (+4, #3359): the server's constructor sets the base's egress store to
     # its memory.io (one store), so a send's gather draws from the link's own io. Measured by
     # esp-idf run 52628024848. Static RAM unchanged.
-    "WebSocket (server + client link)": 21039,
+    # 21,039 -> 21,203 B (+164, #3501, ruled): the admission hook's answer carries a subject,
+    # checked and bound into the slot's handshake buffer before the 101. Measured by esp-idf
+    # run 52772768721.
+    "WebSocket (server + client link)": 21203,
 }
 
 
