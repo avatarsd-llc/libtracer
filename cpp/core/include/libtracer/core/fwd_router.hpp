@@ -154,10 +154,11 @@ struct router_stats_t {
      *         or non-forwardable op, an unknown/unauthorized opcode. ONE bucket by ruling:
      *         an operator reads every one of these as the same symptom ("a peer is speaking
      *         something this node cannot parse"), and nothing is sized against them. Also here,
-     *         as frames this node cannot route and answers to nobody: a rope holding a
+     *         as frames this node cannot route and answers to nobody: one holding a
      *         device-memory link or too short for a TLV header, an outer type that is neither
-     *         `FWD`, retired nor a bare `ERROR` report, one from a removed child or from a bus
-     *         peer its link does not name, and a delivery into a session whose door denies it. */
+     *         `FWD`, retired nor a bare `ERROR` report, and one from a removed child or from a
+     *         bus peer its link does not name. So a rise can also mean a peer still sending on
+     *         a connection this node has taken down. */
     std::size_t malformed_rx = 0;
     /** @brief Outer frames of a RETIRED core type code — `0x11`, `0x12`, `0x13`, the
      *         `ADVERTISE` / `COMPACT` / `HANDLE_NACK` an older peer still sends (RFC-0032

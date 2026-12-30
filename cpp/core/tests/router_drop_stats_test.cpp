@@ -534,6 +534,7 @@ void test_unroutable_ropes_are_counted() {
     dropped(device_from(write.size() / 2), 1, "a host link then a device link: one malformed_rx");
     dropped(device_from(0), 1, "a single device link: one malformed_rx");
     dropped(as_rope(runt, 2), 1, "a two-link rope shorter than a header: one malformed_rx");
+    dropped(as_rope(runt, 1), 1, "the same runt in one host link: one malformed_rx");
     dropped(as_rope(b_value_u32(7), 2), 1, "an outer VALUE in two links: one malformed_rx");
     std::vector<std::byte> report;
     tr::wire::emit_tlv(report, type_t::ERROR, opt_t{.pl = true}, b_value_u32(0x30));

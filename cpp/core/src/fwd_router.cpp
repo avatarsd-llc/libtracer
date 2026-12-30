@@ -1596,10 +1596,8 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(
     if (ar) {
         const child_rx_ctx_t* const mount = ctx_by_name(ar->mount);
         const child_registry_t::child_t* const door = mount != nullptr ? mount->entry : nullptr;
-        if (!door_allows(door, inbound_name, inbound_ctx, peer, graph::acl_right_t::WRITE)) {
-            count_drop(malformed_rx_);  // answered to nobody, so counted (#3587)
+        if (!door_allows(door, inbound_name, inbound_ctx, peer, graph::acl_right_t::WRITE))
             return head_dst_t::HANDLED;
-        }
         // The session is the one the slot's word names, read BEFORE the anchor's generation is
         // checked again (#2234): a successor's word is published only after the retire that
         // moved the generation, so a word read here that is not the minted tenancy's fails
@@ -2073,7 +2071,7 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
 void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const std::byte> frame,
                                  const view_t* frame_view, const child_rx_ctx_t* inbound_ctx,
                                  bool from_peer, peer_handle_t peer) {
-    if (frame.size() < 4) return;
+    if (frame.size() < 4) return count_drop(malformed_rx_);  // a runt (#3587)
 
     // The FWD plane never builds a tlv_t (ADR-0038 inv. #1 / ADR-0041 §5): the
     // forward-vs-terminus split and the op discriminant are read by OFFSET; a

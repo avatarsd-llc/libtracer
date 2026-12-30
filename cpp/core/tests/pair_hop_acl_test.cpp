@@ -278,11 +278,8 @@ void one_acl_every_spelling() {
     check(n.lands("p0", b_pair_path(n.p2p_vertex(), {"foo"}), at_p2p),
           "PAIR hop: p0's WRITE through it forwards (the control)");
 
-    const std::size_t counted = n.router.drop_stats().malformed_rx;
     check(!n.lands("p1", b_pair_path(n.anchor("p0")), at_p0),
           "PAIR anchor: p1's WRITE into p0's session is refused at the mount");
-    check(n.router.drop_stats().malformed_rx == counted + 1,
-          "and, answered to nobody, the drop is counted once (#3587)");
     check(n.lands("p0", b_pair_path(n.anchor("p1")), at_p1),
           "PAIR anchor: p0's WRITE into p1's session forwards (the control)");
 }
