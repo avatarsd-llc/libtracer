@@ -184,6 +184,16 @@ struct ws_auth_result_t {
      *         0x20, or 0x7F), else the ACCEPT is answered as a REJECT. Empty: the session keeps its
      * name as subject. */
     std::string_view subject;
+    /** @brief On ACCEPT, the lasting name of the session (RFC-0031 Amendment 1): the segment
+     *         below the listener that its next connection gets again, so a `permanent`
+     *         subscription toward it resumes. Empty: the session keeps `p<slot>~<gen>`.
+     *
+     * Whoever gets the name next gets the data that waits for it, so take it from what the
+     * credential proved, never from what the client merely says. One that is not a legal
+     * lasting name, or that a live session already has, closes this session as a REJECT does;
+     * the older one is not touched. Ignored by a server without `ws_server_config_t::peer_named`,
+     * and in a build whose `config_t::kLastingNames` is 0. */
+    std::string_view name;
 };
 
 /**

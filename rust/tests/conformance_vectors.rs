@@ -1822,11 +1822,15 @@ fn subscriber_policy_permanent() {
     assert_eq!(got.reserved(), 0, "bit 10 is not reserved");
 }
 
-/** @brief `subscriber/permanent-unnamed-peer` — the writer's own subscribe, permanent. The
- * refusal depends on the arrival link, so the C++ core binds it. */
+/** @brief `subscriber/permanent-unnamed-peer` and `subscriber/permanent-named-peer` — the
+ * writer's own subscribe, permanent. The arrival link decides, so the C++ core binds it. */
 #[test]
 fn subscriber_permanent_unnamed_peer() {
     let bin = assert_vector_consistent("subscriber/permanent-unnamed-peer");
+    assert_eq!(
+        assert_vector_consistent("subscriber/permanent-named-peer"),
+        bin
+    );
     let policy = DeliveryPolicy::from_bits(DeliveryPolicy::PERMANENT);
     assert_eq!(append_from_x(structured::subscriber_to_writer(policy)), bin);
     let payload = decode_fwd(&bin).unwrap().payload.unwrap();

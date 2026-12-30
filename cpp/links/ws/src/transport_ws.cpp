@@ -720,12 +720,18 @@ void ws_server_transport_t::authenticate(session_t& s, tr::view::rope_t message)
             r.subject,
             [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == '\x7f'; }) &&
         s.hs_buf.resize_for_overwrite(r.subject.size());
-    if (!bound) {
+    // The name last, once nothing else can refuse the session, and before it is served, so a
+    // subscription waiting for the name delivers ahead of the session's first frame.
+    const peer_handle_t handle = s.handle;
+    if (!bound || (!r.name.empty() && !name_session(handle, r.name))) {
         rejected_.fetch_add(1, std::memory_order_relaxed);
         return close_with(s, kCloseAuthFailed);
     }
     std::memcpy(s.hs_buf.data(), r.subject.data(), r.subject.size());
-    publish_peer_up(s, open_session(s, {}, true));
+    const bool first_open = open_session(s, {}, true);
+    // Shut down meanwhile: a session that never opened announces no departure.
+    if (!s.open.load(std::memory_order_acquire)) (void)name_session(handle, {});
+    publish_peer_up(s, first_open);
 }
 
 // ---------------------------------------------------------------------------

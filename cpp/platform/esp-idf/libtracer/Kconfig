@@ -268,6 +268,23 @@ menu "libtracer"
             OFF by default, the lean choice. Off, the graph has no slot for the
             hook and the subscribe and departure paths pay nothing for it.
 
+    config LIBTRACER_LASTING_NAMES
+        int "Lasting names a listener keeps for the devices that dial it"
+        range 0 1024
+        default 0
+        help
+            Bind tr::graph::config_t::kLastingNames (#3513, RFC-0031 Amendment 1).
+            A session a listener accepts is named p<slot>~<gen>, and its next
+            connection gets another name. With N above 0 the application can give
+            it a lasting one (fwd_router_t::name_peer, or a WebSocket
+            authentication result), so a permanent subscription toward a device
+            that dials in pauses while it is away and resumes when it returns.
+            N counts the names in use and the paused ones a subscription waits
+            on, per listener; past it a new name is refused.
+
+            0, the default, closes the names out: they cost no RAM and no code,
+            and a permanent subscription toward such a device is refused.
+
     config LIBTRACER_READ_BUDGET
         int "READs one session may send per run while another session reads"
         range 0 254

@@ -19,8 +19,11 @@ rule 2). A peer of a flat listener sends this frame:
 - the append answers `REPLY{kind=ERROR}` with `tr::path::invalid` (`0x0021`);
 - `:subscribers[]` lists no entry, and the next write to `/sensor/temp` sends that peer nothing.
 
-A peer whose name the listener made up for one connection is refused the same way. Two controls are
-admitted: the same frame with the bit clear, which makes a temporary entry, and the same frame over a
+A peer whose name the listener made up for one connection is refused the same way: `p0~7`, and
+`ip-10-0-0-5~41` as much, because a name that shows an address promises no more
+([RFC-0031](../../../../../docs/spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md)
+Amendment 1). A peer with a lasting name is not
+([permanent-named-peer](../permanent-named-peer/description.md)). Two controls are admitted: the same frame with the bit clear, which makes a temporary entry, and the same frame over a
 link whose name outlasts its connection.
 
 ## What this vector gates, and where the behaviour is bound

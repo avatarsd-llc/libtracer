@@ -920,6 +920,7 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
         // already cleared its contents; what is stored here is the facet flag that tells
         // `link_id_of` which tier this ctx is.
         if (bctx.peer_tokens_own == nullptr) std::swap(bctx.peer_tokens_own, tokens);
+        install_names(bctx, *bus);
         drop_tokens();  // the fresh cache, unless the ctx just took it
         bctx.peer_tokens.store(bctx.peer_tokens_own, std::memory_order_relaxed);
         publish_ctx(bctx);
@@ -1028,10 +1029,9 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
                 // One host link takes the span tier from here, its owning view riding to the
                 // terminus: the rope tier's frame is never on this stack (#2342).
                 if (frame.link_count() == 1 && frame.all_host())
-                    cc->self->on_frame_impl(cc->name, frame.only().bytes(), &frame.only(), cc,
-                                            false);
+                    cc->self->on_frame_impl(cc->name, frame.only().bytes(), &frame.only(), cc);
                 else
-                    cc->self->on_frame_rope_impl(cc->name, std::move(frame), cc, false);
+                    cc->self->on_frame_rope_impl(cc->name, std::move(frame), cc);
             },
             &ctx);
     } else {
@@ -1040,7 +1040,7 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
                 auto* const cc = static_cast<child_rx_ctx_t*>(c);
                 const frame_scope_t scope;
                 graph::config_t::frame_observer_t::on_frame(cc->name);  // #2580
-                cc->self->on_frame_impl(cc->name, frame, nullptr, cc, false);
+                cc->self->on_frame_impl(cc->name, frame, nullptr, cc);
             },
             &ctx);
     }
@@ -1323,6 +1323,9 @@ std::size_t fwd_router_t::bus_peer_down(const child_rx_ctx_t& ctx, peer_handle_t
             (void)set_session_tenant_locked(ctx, handle.index, 0);
         }
     }
+    // The name is paused from here, or dropped: a permanent edge made through it stays.
+    if constexpr (kNames)
+        if (peer_names_t* const names = names_of(*ctx.entry)) names->depart(handle);
     const std::size_t evicted = link_gone(peer, {.conn = ctx.entry->conn_slot, .peer = handle});
     // The eviction inside `link_down` RELEASED this peer's index slot, so the token cached
     // for it names a stamp that can never validate again (#1417). Dropping it is what lets
@@ -1529,7 +1532,7 @@ std::optional<graph::acl_right_t> fwd_router_t::fwd_op_right(std::uint8_t op_byt
 template <class Cursor, class Reject>
 fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(
     std::string_view inbound_name, const child_rx_ctx_t* inbound_ctx,
-    const child_registry_t::child_t* door, bool from_peer, peer_handle_t peer, const Cursor& cur,
+    const child_registry_t::child_t* door, peer_handle_t peer, const Cursor& cur,
     const fwd_pre_t& pre, std::uint8_t op_byte, Reject&& reject, wire::path_pair_t& out_target) {
     // The head element, read off the window the peek already opened. Only the HEAD can be this
     // hop's (RFC-0029 §4.2: element k is read by node k and by no other), so nothing past it is
@@ -1637,7 +1640,7 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(
     // always got — and otherwise the origin's own `src` residual.
     fwd_pre_t hop = pre;
     hop.strip_at = head_end;
-    route_fwd_forward(inbound_name, inbound_ctx, door, from_peer, cur, egress, hop);
+    route_fwd_forward(inbound_name, inbound_ctx, door, peer, cur, egress, hop);
     return head_dst_t::HANDLED;
 }
 
@@ -1695,15 +1698,23 @@ graph::carried_link_t fwd_router_t::link_id_of(void* ctx, const graph::inbound_r
         // The session is asked of the link before anything is minted for it, by the test a
         // delivery makes: one that has left, or whose mount was removed, names no pair.
         if (child_registry_t::resolve_peer(*rx->entry, inbound.peer) == nullptr) return {};
-        const graph::link_pair_t at{.conn = conn, .peer = inbound.peer};
-        if (const graph::link_id_t hit = cache->peek(inbound.peer); hit.valid())
-            return {hit, at, mount, inbound.link};
+        graph::link_id_t token = cache->peek(inbound.peer);
         // The census-bus fallback, and it is load-bearing (see the header): a bus that never
         // announces arrivals has no eagerly-filled entry to hit, so the mint happens HERE —
         // once per peer, on the subscribe path, never on the frame path.
-        const graph::link_id_t fresh = self->graph_.intern_link(inbound.link);
-        if (fresh.valid()) cache->put(inbound.peer, fresh);
-        return {fresh, at, mount, inbound.link};
+        if (!token.valid()) {
+            token = self->graph_.intern_link(inbound.link);
+            if (token.valid()) cache->put(inbound.peer, token);
+        }
+        graph::carried_link_t from{.token = token,
+                                   .link = {.conn = conn, .peer = inbound.peer},
+                                   .mount = mount,
+                                   .peer = inbound.link};
+        if constexpr (kNames)
+            if (const peer_names_t* const names = names_of(*rx->entry))
+                from.lasting_n =
+                    static_cast<std::uint8_t>(names->name_of(inbound.peer, from.lasting).size());
+        return from;
     }
     // The FLAT tier: one link, one name, one word — and a pair with the link's epoch in it,
     // never a session's handle. Read on the link's own receive thread, inside the delivery this
@@ -1713,13 +1724,13 @@ graph::carried_link_t fwd_router_t::link_id_of(void* ctx, const graph::inbound_r
     const graph::link_pair_t at{.conn = conn, .peer = link.link_epoch()};
     const bool unnamed = link.unnamed_peers();
     if (const std::uint64_t bits = rx->link_token.load(std::memory_order_relaxed); bits != 0)
-        return {graph::link_id_t::from_bits(bits), at, mount, {}, unnamed};
+        return {graph::link_id_t::from_bits(bits), at, mount, {}, {}, 0, unnamed};
     // An empty name mints nothing (`link_index_t`'s #1056 empty-key rule), so neither tier
     // tests for one. A refused mint answers the invalid id, whose bits are this word's own
     // "no token" (0), so it is stored as is: the next subscribe asks again.
     const graph::link_id_t fresh = self->graph_.intern_link(inbound.link);
     rx->link_token.store(fresh.bits(), std::memory_order_relaxed);
-    return {fresh, at, mount, {}, unnamed};
+    return {fresh, at, mount, {}, {}, 0, unnamed};
 }
 
 std::string_view fwd_router_t::link_name_of(graph::link_pair_t link,
@@ -1732,7 +1743,141 @@ std::string_view fwd_router_t::link_name_of(graph::link_pair_t link,
     // the bracket safely: a slot's name is the registry's, a peer's is formatted into `scratch`.
     const frame_scope_t scope;
     const child_registry_t::child_t* const door = registry_.by_conn_slot(link.conn);
-    return door != nullptr ? resolve_peer_name(*door, link.peer, scratch) : std::string_view{};
+    if (door == nullptr) return {};
+    // An edge through a lasting name is charged to the mount, as one through a dialled link is.
+    if (link.named()) return door->name;
+    return resolve_peer_name(*door, link.peer, scratch);
+}
+
+peer_names_t* fwd_router_t::names_of(const child_registry_t::child_t& door) noexcept {
+    // Through `bound`, so a departure still finds them behind a removed mount.
+    const bus_link_t* const bus = bus_of(*door.bound().link);
+    return bus != nullptr ? bus->peer_names() : nullptr;
+}
+
+std::string_view fwd_router_t::name_in_effect(const child_registry_t::child_t& door,
+                                              peer_handle_t peer, std::string_view own,
+                                              std::span<char> scratch) noexcept {
+    if constexpr (kNames)
+        if (const peer_names_t* const names = names_of(door)) {
+            const std::string_view lasting = names->name_of(peer, scratch);
+            if (!lasting.empty()) return lasting;
+        }
+    return own;
+}
+
+void fwd_router_t::install_names(child_rx_ctx_t& ctx, bus_link_t& bus) {
+    // They live as long as the ctx, across every re-add (#3513).
+    [&](auto& names) {
+        if constexpr (requires { names.has_value(); }) {
+            if (!names) names.emplace(*link_src_, &fwd_router_t::name_in_use, &ctx);
+            if (bus.names_sessions()) bus.set_peer_names(&*names);
+        }
+    }(ctx.peer_tokens_own->names);
+}
+
+bool fwd_router_t::name_in_use(void* ctx, peer_handle_t id) {
+    // Called under the names' own lock, so only its lock-free readers are asked here.
+    const auto& door = *static_cast<const child_rx_ctx_t*>(ctx);
+    const peer_names_t* const names = names_of(*door.entry);
+    return names == nullptr ||
+           door.self->graph_.delivers_through(door.name, [&](graph::link_pair_t link) {
+               return link.conn == door.entry->conn_slot && link.named() &&
+                      (link.peer == id || names->entry_of(link.peer) == id);
+           });
+}
+
+namespace {
+/** @brief The answer of @ref fwd_router_t::name_peer to each @ref name_verdict_t. */
+constexpr graph::status_t name_status(name_verdict_t v) noexcept {
+    constexpr graph::status_t kStatus[] = {
+        graph::status_t::BACKPRESSURE /*unused: TAKEN*/, graph::status_t::INVALID_PATH,
+        graph::status_t::PATH_IN_USE, graph::status_t::BACKPRESSURE};
+    return kStatus[std::to_underlying(v)];
+}
+}  // namespace
+
+graph::result_t<void> fwd_router_t::name_peer(std::string_view link_name, std::string_view peer,
+                                              std::string_view name) {
+    const frame_scope_t scope;
+    const child_rx_ctx_t* const ctx = ctx_by_name(link_name);
+    if (ctx == nullptr) return std::unexpected(graph::status_t::NOT_FOUND);
+    peer_names_t* const names = names_of(*ctx->entry);
+    if (names == nullptr) return std::unexpected(graph::status_t::SCHEMA_NOT_FOUND);
+    const peer_handle_t session =
+        child_registry_t::resolve_peer(ctx->entry->egress(), peer).session;
+    if (!session.valid()) return std::unexpected(graph::status_t::NOT_FOUND);
+    // A subscription waiting for the name and one of this session can turn out to be one: the
+    // waiting one resumes and the other ends (RFC-0031 Amendment 1 rule 8). They are found
+    // before the name moves, while the two still differ, so that a refused walk changes nothing.
+    mem::block_array_t<graph::subscription_t> twins(graph_.table_source());
+    const std::uint32_t conn = ctx->entry->conn_slot;
+    const name_verdict_t v =
+        names->give(session, name, [&](peer_handle_t paused, peer_handle_t left) {
+            const auto leads_to = [names, conn](graph::link_pair_t link, peer_handle_t entry) {
+                return link.conn == conn && link.named() && names->entry_of(link.peer) == entry;
+            };
+            return graph_.find_twins(
+                ctx->name, [&](graph::link_pair_t link) { return leads_to(link, paused); },
+                [&](graph::link_pair_t link) {
+                    return leads_to(link, left) || (link.conn == conn && link.peer == session);
+                },
+                twins);
+        });
+    if (v != name_verdict_t::TAKEN) return std::unexpected(name_status(v));
+    for (const graph::subscription_t& twin : twins) (void)graph_.unsubscribe(twin);
+    // The session left while it was named: its departure may have run before the name was there.
+    if (child_registry_t::resolve_peer(*ctx->entry, session) == nullptr) {
+        names->depart(session);
+        return std::unexpected(graph::status_t::NOT_FOUND);
+    }
+    return {};
+}
+
+namespace {
+/** @brief @p link with the lasting name @p id for its peer, or with no peer. */
+constexpr graph::link_pair_t with_name(graph::link_pair_t link, peer_handle_t id) noexcept {
+    return {.conn = link.conn, .peer = id};
+}
+}  // namespace
+
+graph::peer_names_fn_t fwd_router_t::names_seam() noexcept {
+    static constexpr graph::peer_names_seam_t kSeam{
+        .entry =
+            [](void* ctx, graph::link_pair_t link) {
+                const peer_names_t* const names = static_cast<fwd_router_t*>(ctx)->names_at(link);
+                return with_name(link,
+                                 names != nullptr ? names->entry_of(link.peer) : peer_handle_t{});
+            },
+        .keep =
+            [](void* ctx, graph::link_pair_t link, std::string_view name) {
+                const frame_scope_t scope;
+                peer_names_t* const names = static_cast<fwd_router_t*>(ctx)->names_at(link);
+                return with_name(link,
+                                 names != nullptr ? names->keep(link.peer, name) : peer_handle_t{});
+            },
+        .settle =
+            [](void* ctx, graph::link_pair_t kept) {
+                const frame_scope_t scope;
+                if (peer_names_t* const names = static_cast<fwd_router_t*>(ctx)->names_at(kept))
+                    names->settle();
+            },
+        .spell = [](void* ctx, graph::link_pair_t link,
+                    std::span<char> scratch) -> std::string_view {
+            const frame_scope_t scope;
+            const auto& self = *static_cast<fwd_router_t*>(ctx);
+            const child_registry_t::child_t* const door = self.registry_.by_conn_slot(link.conn);
+            if (door == nullptr) return {};
+            if (link.peer == peer_handle_t{}) return door->name;
+            const std::string_view lasting = name_in_effect(*door, link.peer, {}, scratch);
+            return lasting.empty() ? resolve_peer_name(*door, link.peer, scratch) : lasting;
+        }};
+    return &kSeam;
+}
+
+peer_names_t* fwd_router_t::names_at(graph::link_pair_t link) const noexcept {
+    const child_registry_t::child_t* const door = registry_.by_conn_slot(link.conn);
+    return door != nullptr ? names_of(*door) : nullptr;
 }
 
 std::string_view fwd_router_t::peer_subject_thunk(void* ctx, const graph::inbound_ref_t& inbound,
@@ -1797,13 +1942,13 @@ void fwd_router_t::on_frame_bus(const child_rx_ctx_t& ctx, peer_handle_t peer,
     const std::string_view name = resolve_peer_name(*ctx.entry, peer, scratch);
     if (name.empty()) return;  // no bus facet, or a handle this kind does not name
     graph::config_t::frame_observer_t::on_frame(name);  // #2580
-    on_frame_impl(name, frame, nullptr, &ctx, true, peer);
+    on_frame_impl(name, frame, nullptr, &ctx, peer);
 }
 
 void fwd_router_t::on_frame_rope(std::string_view inbound_name, view::rope_t frame) {
     const frame_scope_t scope;
     graph::config_t::frame_observer_t::on_frame(inbound_name);  // #2580
-    on_frame_rope_impl(inbound_name, std::move(frame), nullptr, false);
+    on_frame_rope_impl(inbound_name, std::move(frame), nullptr);
 }
 
 void fwd_router_t::on_frame_rope_bus(const child_rx_ctx_t& ctx, peer_handle_t peer,
@@ -1815,9 +1960,9 @@ void fwd_router_t::on_frame_rope_bus(const child_rx_ctx_t& ctx, peer_handle_t pe
     // receiver does (#2342).
     graph::config_t::frame_observer_t::on_frame(name);
     if (frame.link_count() == 1 && frame.all_host())
-        on_frame_impl(name, frame.only().bytes(), &frame.only(), &ctx, true, peer);
+        on_frame_impl(name, frame.only().bytes(), &frame.only(), &ctx, peer);
     else
-        on_frame_rope_impl(name, std::move(frame), &ctx, true, peer);
+        on_frame_rope_impl(name, std::move(frame), &ctx, peer);
 }
 
 bool fwd_router_t::door_allows(const child_registry_t::child_t* door, std::string_view caller,
@@ -1879,7 +2024,7 @@ inline void fwd_router_t::reach_terminus(const Cursor& cur, const fwd_pre_t& pre
 template <class Cursor, class Reject, class Terminus, class Reply>
 [[gnu::always_inline]] inline bool fwd_router_t::route_fwd_ingress(
     std::string_view inbound_name, const Cursor& cur, const child_rx_ctx_t* inbound_ctx,
-    bool from_peer, peer_handle_t peer, Reject&& reject, Terminus&& terminus, Reply&& reply) {
+    peer_handle_t peer, Reject&& reject, Terminus&& terminus, Reply&& reply) {
     // The classification gate is the frame's own TYPE byte, and that is the whole of it: a
     // FWD frame is data-plane, and no peek failure below can turn it back into a control
     // frame: a FWD the peek refuses (an EMPTY op VALUE among them) reaches the terminus on both
@@ -1936,8 +2081,8 @@ template <class Cursor, class Reject, class Terminus, class Reply>
     // and the terminus refuses it as a malformed address (RFC-0029 §5.1, §5.3).
     if (kind == fwd_dst_kind_t::PATH_ESCAPE) {
         wire::path_pair_t head_target{};
-        const head_dst_t d = route_pair_forward(inbound_name, inbound_ctx, door, from_peer, peer,
-                                                cur, pre, op_byte, reject, head_target);
+        const head_dst_t d = route_pair_forward(inbound_name, inbound_ctx, door, peer, cur, pre,
+                                                op_byte, reject, head_target);
         // TERMINUS: the head element dereferenced to a LOCAL vertex and was the last one, so
         // this node is the terminus and the frame stops here. It does NOT pass through the
         // REPLY test at the bottom of this driver, and must not: the arm already refused a
@@ -1969,7 +2114,7 @@ template <class Cursor, class Reject, class Terminus, class Reply>
             hit.refuse_unless(
                 door_allows(hit.mount, inbound_name, inbound_ctx, peer, fwd_op_right(op_byte)));
         if (hit.link != nullptr) {
-            route_fwd_forward(inbound_name, inbound_ctx, door, from_peer, cur,
+            route_fwd_forward(inbound_name, inbound_ctx, door, peer, cur,
                               {.link = hit.link, .session = hit.session}, pre);
             return true;
         }
@@ -1994,8 +2139,7 @@ template <class Cursor, class Reject, class Terminus, class Reply>
 }
 
 void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_t frame,
-                                      const child_rx_ctx_t* inbound_ctx, bool from_peer,
-                                      peer_handle_t peer) {
+                                      const child_rx_ctx_t* inbound_ctx, peer_handle_t peer) {
     // The rope tier. Its entries count the frame (#2580) and hand a one-link host rope to
     // `on_frame_impl` themselves (#2342): this frame holds the rope cursor's routing state, and
     // a single-piece frame, which is nearly every frame, must not pay for it on the receive
@@ -2015,7 +2159,7 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
         // A frame that is not a FWD is a type this router does not serve; a retired one is
         // counted and answered (`refuse_unserved_type`), never dropped in silence (#1951).
         if (!route_fwd_ingress(
-                inbound_name, cur, inbound_ctx, from_peer, peer,
+                inbound_name, cur, inbound_ctx, peer,
                 /* reject */
                 [&](graph::status_t status, const fwd_pre_t& pre) {
                     // The rejection reply needs a contiguous decode; this is a COLD error
@@ -2070,7 +2214,7 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
 
 void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const std::byte> frame,
                                  const view_t* frame_view, const child_rx_ctx_t* inbound_ctx,
-                                 bool from_peer, peer_handle_t peer) {
+                                 peer_handle_t peer) {
     if (frame.size() < 4) return;
 
     // The FWD plane never builds a tlv_t (ADR-0038 inv. #1 / ADR-0041 §5): the
@@ -2079,7 +2223,7 @@ void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const 
     // the pmr arena; a refused hop reads the frame in place (`wire::tlv_node_t`, #1648).
     const wire::grammar::span_cursor_t cur{frame};
     const bool routed = route_fwd_ingress(
-        inbound_name, cur, inbound_ctx, from_peer, peer,
+        inbound_name, cur, inbound_ctx, peer,
         /* reject */
         // Always inlined (#1859): out of line, this by-reference closure forces `frame` onto
         // the stack and the cursor's 16-byte copy of it stalls store-to-load forwarding on
@@ -2132,7 +2276,7 @@ void fwd_router_t::refuse_unserved_type(std::byte type, std::string_view inbound
 template <class Cursor>
 void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
                                      const child_rx_ctx_t* inbound_ctx,
-                                     const child_registry_t::child_t* door, bool from_peer,
+                                     const child_registry_t::child_t* door, peer_handle_t peer,
                                      const Cursor& cur_src, const peer_route_t& child,
                                      const fwd_pre_t& pre) {
     // Who this frame is for: the session the hop named, or on a flat link the connection present
@@ -2176,8 +2320,14 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
         inbound_ctx != nullptr ? std::span<const std::byte>(inbound_ctx->mount_tlv)
         : door != nullptr      ? std::span<const std::byte>(door->mount_tlv)
                                : std::span<const std::byte>{};
+    const bool from_peer = peer.valid();
+    // A session is spelled by its name in effect, so the route outlives its connection when that
+    // is a lasting one (RFC-0031 Amendment 1).
+    name_scratch_t scratch;
     const std::string_view peer_seg =
-        from_peer || mount.empty() ? inbound_name : std::string_view{};
+        from_peer       ? name_in_effect(*inbound_ctx->entry, peer, inbound_name, scratch)
+        : mount.empty() ? inbound_name
+                        : std::string_view{};
     // This hop's PAIR on a relayed REPLY (RFC-0029 §6.2): this node's own reference to the
     // connection vertex for the link the reply came back over. Handed to the rebuild as a
     // CLOSURE, not a value, and the laziness is the measurement: deciding here means asking
@@ -2519,6 +2669,27 @@ void fwd_router_t::resolve_terminus_rope(std::string_view inbound_name, view::ro
 
 // --- remote subscribers: the target split, the host-side subscribe, delivery (#136) ---
 
+graph::wire_target_split_t fwd_router_t::unroutable_split(
+    std::span<const std::byte> key, wire::key_view_t::record_cursor_t& walk) const {
+    graph::wire_target_split_t split{.unroutable = true};
+    if constexpr (kNames) {
+        const auto key_at = [&walk](std::size_t i) -> std::optional<std::string_view> {
+            return walk.at(i).transform(
+                [](const auto& rec) { return detail::as_string_view(rec.payload); });
+        };
+        const child_registry_t::child_t* const door = registry_.longest_prefix(key_at);
+        if (door == nullptr || !door->live() || names_of(*door) == nullptr) return split;
+        const std::string_view name = key_at(door->seg_count).value_or(std::string_view{});
+        const std::size_t below = walk.end_of(door->seg_count + 1u);
+        if (!valid_lasting_name(name) || below >= key.size()) return split;
+        split.link = door->name;
+        split.residual = key.subspan(below);
+        split.pair = {.conn = door->conn_slot};
+        split.absent = name;
+    }
+    return split;
+}
+
 graph::wire_target_split_t fwd_router_t::split_subscriber_target(
     std::span<const std::byte> key) const {
     // Walk the target key's packed records into the segment spans the shared descent takes —
@@ -2566,7 +2737,7 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
     // peers have no names is the same answer again: the path names none of them.
     if (hit.link == nullptr || hit.link->unnamed_peers() ||
         (!hit.peer.empty() && !hit.session.valid()) || walk.end_of(hit.strip_k) >= key.size())
-        return graph::wire_target_split_t{.unroutable = true};
+        return unroutable_split(key, walk);
     // The residual packed records are reused verbatim: the key suffix IS the route payload.
     // The edge's pair names who it delivers to (#1941): a bus PEER first hop names that peer's
     // session, so `deliver_remote` reaches it alone and the session's departure evicts the edge
@@ -2593,8 +2764,18 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     // The edge names its link by PAIR (#1941): one `u32` compare per registry slot, and for a
     // bus peer the slot index the handle carries — no name compare on either.
     const child_registry_t::child_t* const door = registry_.by_conn_slot(sub.link.conn);
+    peer_handle_t peer = sub.link.peer;
+    if constexpr (kNames) {
+        // An edge through a lasting name goes to the session that has it now; with none it is
+        // paused, and the delivery is lost as one to a link that is down is.
+        if (sub.link.named() && door != nullptr) {
+            const peer_names_t* const names = names_of(*door);
+            peer = names != nullptr ? names->session_of(peer) : peer_handle_t{};
+            if (!peer.valid()) return count_drop(delivery_iov_dropped_);
+        }
+    }
     transport_t* const link =
-        door != nullptr ? child_registry_t::resolve_peer(*door, sub.link.peer) : nullptr;
+        door != nullptr ? child_registry_t::resolve_peer(*door, peer) : nullptr;
     // The link or its session is gone: an edge its departure has not reached yet. Counted, as
     // every delivery this router loses is.
     if (link == nullptr) {
@@ -2617,7 +2798,7 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     transport_t* out = link;
     // The session the edge was made with (#2923), or on a flat link the epoch: checked where the
     // push enters the egress. A link with neither ignores it.
-    std::uint64_t to = sub.link.peer.bits();
+    std::uint64_t to = peer.bits();
     std::span<const std::byte> dst = route;
     stack_writer_t<6> ref_head;  // the PAIR-chain form's PATH header; empty for the full route
     // The chain delivery (RFC-0029 §7.1, learned with no flag since #2245): consume the
@@ -2748,6 +2929,7 @@ fwd_router_t::~fwd_router_t() {
     graph_.clear_hook(&graph::graph_hooks_t::wire_target, this);
     graph_.clear_hook(&graph::graph_hooks_t::stats_sampler, this);
     graph_.clear_hook(&graph::graph_hooks_t::link_name, this);
+    graph_.clear_hook(&graph::graph_hooks_t::peer_names, this);
     std::unique_lock lock(awaits_.m);
     awaits_.stop = true;
     cancel_awaits_locked({}, {}, false);

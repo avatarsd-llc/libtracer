@@ -32,6 +32,7 @@
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/peer_handle.hpp"
+#include "libtracer/core/peer_names.hpp"
 #include "libtracer/core/receiver_slot.hpp"
 #include "libtracer/core/rope.hpp"
 #include "libtracer/core/value.hpp"
@@ -240,6 +241,27 @@ class bus_link_t {
      *       per-frame tier select reads its stored mode directly, never this virtual.
      */
     [[nodiscard]] virtual bool peer_named() const noexcept { return true; }
+
+    /** @brief Whether this kind's peers are SESSIONS, each with a handle of its own that
+     *         @ref peer_route answers, so that one may be given a lasting name (RFC-0031
+     *         Amendment 1). False for a bus whose peers are named by what they are (CAN). */
+    [[nodiscard]] virtual bool names_sessions() const noexcept { return false; }
+
+    /**
+     * @brief Install the lasting names of this link's sessions (#3513); the router does, for a
+     *        link that @ref names_sessions, and @p names must outlive every use of the link.
+     *
+     * From then on the link lists a named session by that name, resolves it, and gives a session
+     * the name its admission supplies before it is served. Nothing is stored in a build whose
+     * `config_t::kLastingNames` is 0.
+     */
+    void set_peer_names(peer_names_t* names) noexcept {
+        peer_names_.store(names, std::memory_order_release);
+    }
+    /** @brief The lasting names of this link's sessions; null when it has none installed. */
+    [[nodiscard]] peer_names_t* peer_names() const noexcept {
+        return peer_names_.load(std::memory_order_acquire);
+    }
 
     /** @brief The peer-departure notifier fn: (ctx, the departed peer's HANDLE, its NAME, the
      *         frames its session still held as it closed, which it lost: #3154). The handle
@@ -452,6 +474,18 @@ class bus_link_t {
      *         twin is: the driving thread can accept while add_child is still wiring. */
     std::atomic<peer_up_fn_t> peer_up_fn_{nullptr};
     std::atomic<void*> peer_up_ctx_{nullptr}; /**< @brief Its caller-owned context. */
+    /** @brief A build without lasting names stores no table. */
+    struct no_peer_names_t {
+        /** @brief Nothing. */
+        static constexpr void store(peer_names_t*, std::memory_order) noexcept {}
+        /** @brief None. */
+        [[nodiscard]] static constexpr peer_names_t* load(std::memory_order) noexcept {
+            return nullptr;
+        }
+    };
+    /** @brief The sessions' lasting names (@ref set_peer_names). */
+    [[no_unique_address]] std::conditional_t<graph::kLastingNames != 0, std::atomic<peer_names_t*>,
+                                             no_peer_names_t> peer_names_{};
 };
 
 /**

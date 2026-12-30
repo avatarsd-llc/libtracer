@@ -235,6 +235,7 @@ test('the RFC-0021 target and permanent vectors match the builders byte-for-byte
     ['duplicate-other-party', append([...mount, 'client1', 'control', 'input'])],
     ['same-target-replaces', append(['control', 'input'], 0x0001)],
     ['permanent-unnamed-peer', append(null, DELIVERY_PERMANENT)],
+    ['permanent-named-peer', append(null, DELIVERY_PERMANENT)],
     ['policy-permanent', encodeSubscriber([...mount, 'b', 'control', 'input'], { deliveryPolicy: DELIVERY_PERMANENT })],
   ])
     assert.ok(sameBytes(built, vector(`subscriber/${name}`)), `${name}: built ${hex(built)}`);

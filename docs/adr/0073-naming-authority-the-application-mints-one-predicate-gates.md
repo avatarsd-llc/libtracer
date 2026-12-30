@@ -83,7 +83,8 @@ The rest of §2 stands. The slot is still the identity the transport uses intern
 
 *Accepted for [#3513](https://github.com/avatarsd-llc/libtracer/issues/3513) with
 [RFC-0031](../spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md) Amendment 1, which
-holds the rule. Not implemented yet.*
+holds the rule. Implemented for the owner's host API and the WebSocket authentication result; the
+wire field `:name` and the name from a Noise key are not.*
 
 §2 gains a middle tier. A session with no creator is named, in this order, by:
 
