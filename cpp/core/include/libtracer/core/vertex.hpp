@@ -2200,15 +2200,16 @@ class vertex_t {
         std::uint32_t generation = 0; /**< @brief Its generation (#3429: never 0 for an edge). */
         remote_ptr_t remote;          /**< @brief The cold half of the entry it replaced. */
         view::view_t record;          /**< @brief The record of the entry it replaced. */
+        /** @brief The installed lasting-names seam and its context. */
+        using names_ask_t = tr::sink_slot_t<peer_names_fn_t>::snapshot_t;
         /** @brief Asked: the lasting name a link's pair stands for (`peer_names_seam_t::entry`),
          *         which two pairs of one target share (RFC-0031 Amendment 1). Nothing is stored
          *         in a build without lasting names. */
         struct names_t {
-            tr::sink_slot_t<peer_names_fn_t>::snapshot_t seam{}; /**< @brief The ask. */
+            names_ask_t seam{}; /**< @brief The ask. */
             names_t() = default;
             /** @brief Ask @p s. */
-            explicit(false) names_t(const tr::sink_slot_t<peer_names_fn_t>::snapshot_t& s) noexcept
-                : seam(s) {}
+            explicit(false) names_t(const names_ask_t& s) noexcept : seam(s) {}
             /** @brief True iff @p a and @p b deliver to one lasting name by one route. */
             [[nodiscard]] bool same_target(const subscriber_remote_t& a,
                                            const subscriber_remote_t& b) const {
@@ -2223,8 +2224,7 @@ class vertex_t {
         struct no_names_t {
             no_names_t() = default;
             /** @brief Nothing to ask. */
-            explicit(false)
-                no_names_t(const tr::sink_slot_t<peer_names_fn_t>::snapshot_t&) noexcept {}
+            explicit(false) no_names_t(const names_ask_t&) noexcept {}
             /** @brief No. */
             [[nodiscard]] static constexpr bool same_target(const subscriber_remote_t&,
                                                             const subscriber_remote_t&) noexcept {

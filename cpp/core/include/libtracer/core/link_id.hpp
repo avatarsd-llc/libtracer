@@ -200,7 +200,7 @@ struct peer_names_seam_t {
     link_pair_t (*entry)(void* ctx, link_pair_t link);
     /** @brief The pair a permanent edge delivers to, kept across departures: the name the
      *         session @p link has, or for a @p link that names no peer the name @p name, which
-     *         waits for its first session. No @ref link_pair_t::named answer: there is no such
+     *         waits for its first session. No `%link_pair_t::named` answer: there is no such
      *         name, or no room for it. May ask the graph: called with no graph lock held.
      *         @ref settle follows a named answer, once the edge is in the graph or refused. */
     link_pair_t (*keep)(void* ctx, link_pair_t link, std::string_view name);

@@ -747,6 +747,11 @@ the creator door by calling `attach(child_key)`.
 :members:
 ```
 
+```{doxygenstruct} tr::graph::peer_names_seam_t
+:project: libtracer
+:members:
+```
+
 ```{doxygenclass} tr::graph::graph_t
 :project: libtracer
 :members:
