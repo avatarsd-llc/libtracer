@@ -157,6 +157,8 @@ tcp_transport_t::tcp_transport_t(std::string_view peer_host, std::uint16_t peer_
       backend_(config.memory.rx),
       recv_stack_(config.recv_stack),
       stack_src_(&config.memory.stack_or_default()) {
+    // The base's egress store is the frames' (#3359), before anything can send.
+    set_egress_source(config.memory.io_or_default());
     const std::size_t max_frame = config.max_frame;
     max_frame_ = length_prefix_framer_t::configured_cap(max_frame);  // tighten-only (#1035)
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -204,6 +206,8 @@ tcp_transport_t::tcp_transport_t(std::uint16_t bind_port, const tcp_config_t& co
     : stream_endpoint_t(config.memory.io_or_default(), false, config.wait),
       listen_(true),
       backend_(config.memory.rx) {
+    // The base's egress store is the frames' (#3359), before anything can send.
+    set_egress_source(config.memory.io_or_default());
     const std::size_t max_frame = config.max_frame;
     const std::size_t recv_stack = config.recv_stack;
     max_frame_ = length_prefix_framer_t::configured_cap(max_frame);  // tighten-only (#1035)

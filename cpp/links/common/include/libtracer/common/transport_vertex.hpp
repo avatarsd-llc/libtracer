@@ -493,8 +493,9 @@ class transport_vertex_t {
      *
      * Exposed so a factory registered through @ref register_transport_type (the out-of-tree
      * kinds — `quic`, `can`, an embedder's own) can hand the SAME store to the link it
-     * builds, via `tr::net::with_egress_source`, rather than silently leaving that kind's
-     * gather on the process heap while the built-ins are bounded. A deployer fanning the
+     * builds, as its `link_memory_t::io` or through `transport_t::set_egress_source`, rather
+     * than silently leaving that kind's gather on the process heap while the built-ins are
+     * bounded. A deployer fanning the
      * ADR-0079 NARROW shape ignores this and captures its own per-thread source instead.
      */
     [[nodiscard]] mem::block_source_t& egress_source() const noexcept { return *egress_src_; }
