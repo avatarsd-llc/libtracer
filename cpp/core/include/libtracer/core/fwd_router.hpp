@@ -1126,14 +1126,17 @@ class fwd_router_t {
     struct child_rx_ctx_t;  // defined below; the gate takes the arrival context (#3347)
 
     /**
-     * @brief The egress link a bound element names, after the full §5.1 check.
+     * @brief The egress link the connection vertex at @p slot leaves on, after its gate.
      *
      * A forwarder's hop and a stored chain's first element are the same act — consume the
-     * element, dereference it, egress — so they are the same function. It bounds-checks the index,
-     * compares the generation, refuses a saturated one, and evaluates the ACL at the
-     * dereferenced vertex for @p right (§6.2: a generation match authorizes nothing).
+     * element, dereference it, egress — so they share this last step. It evaluates the ACL at
+     * the dereferenced vertex for @p right (§6.2: a generation match authorizes nothing).
      *
-     * @param e      The element to consume.
+     * @pre The caller dereferenced the element (`graph_t::deref_vertex_slot`: bounds,
+     *      generation, saturation, registration) for this operation. It is not repeated here, so
+     *      a hop checks its element's generation once.
+     *
+     * @param slot   The index of the element that dereference honoured.
      * @param caller      The inbound link's name at a forwarder, the subscription's stored
      *                    caller on a remote delivery.
      * @param caller_ctx  The receive context the frame arrived through, or null (a delivery).
@@ -1141,7 +1144,7 @@ class fwd_router_t {
      *                    what `door_allows` derives the subject from.
      * @param right  The right the operation carries; `nullopt` for an opcode this build names
      *               no right for, which the gate refuses on a graph that enforces an ACL.
-     * @retval nullptr Any part of the check failed, or the vertex is not a connection vertex
+     * @retval nullptr The gate refused, or the vertex is not a connection vertex
      *         of a live point-to-point child of this node. The gate is `door_allows`, the
      *         one every spelling runs. The caller MUST then drop —
      *         never repair, never fall through to a different route (§5.3). A bus PEER is
@@ -1152,7 +1155,7 @@ class fwd_router_t {
      * Private because the link it answers is valid only inside the frame bracket its caller
      * holds (`frame_scope_t`).
      */
-    [[nodiscard]] transport_t* bound_egress(wire::path_ref_element_t e, std::string_view caller,
+    [[nodiscard]] transport_t* bound_egress(std::uint32_t slot, std::string_view caller,
                                             const child_rx_ctx_t* caller_ctx,
                                             peer_handle_t caller_peer,
                                             std::optional<graph::acl_right_t> right) const;
@@ -1881,8 +1884,19 @@ class fwd_router_t {
      * refusal (no egress) stands. On a graph that enforces an ACL, a door with no connection
      * vertex and a @p right of `nullopt` (an opcode this build names no right for, an empty op
      * included) are refused: there is nothing to grant the right.
+     *
+     * Always inlined up to that load, so an open graph pays no call and builds no argument for
+     * one; what an enforcing graph runs stays out of the receive path's frame.
      */
-    [[nodiscard]] bool door_allows(const child_registry_t::child_t* door, std::string_view caller,
+    [[nodiscard, gnu::always_inline]] bool door_allows(
+        const child_registry_t::child_t* door, std::string_view caller,
+        const child_rx_ctx_t* caller_ctx, peer_handle_t caller_peer,
+        std::optional<graph::acl_right_t> right) const {
+        return !graph_.acl_enforced() || door == nullptr ||
+               door_judges(door, caller, caller_ctx, caller_peer, right);
+    }
+    /** @brief `door_allows` on a graph that enforces an ACL, at a door that exists. */
+    [[nodiscard]] bool door_judges(const child_registry_t::child_t* door, std::string_view caller,
                                    const child_rx_ctx_t* caller_ctx, peer_handle_t caller_peer,
                                    std::optional<graph::acl_right_t> right) const;
     /**
