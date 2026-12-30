@@ -1269,10 +1269,11 @@ void test_local_unsubscribe() {
     std::size_t again = 0;
     auto on_again = [&](const tr::graph::value_t&) { ++again; };
     const auto sub2 = g.subscribe(path_t("/a"), on_again);
-    // The handle is opaque, so the reuse is observed the only way a caller can observe it:
-    // the fresh handle compares EQUAL to the retired one — same producer, same slot index.
-    check(sub2.has_value() && sub.has_value() && *sub2 == *sub,
-          "re-subscribe reuses the freed slot (index stability §D.2)");
+    // The reuse is observed through the entries: the same slot index under a new generation,
+    // so the fresh handle names a different entry than the retired one (#3429).
+    check(sub2.has_value() && sub.has_value() && sub2->entry().slot == sub->entry().slot &&
+              sub2->entry().generation != sub->entry().generation && !(*sub2 == *sub),
+          "re-subscribe reuses the freed slot (index stability §D.2) under a new generation");
     check(g.write(a, make_value({0x05})).has_value(), "write /a after re-subscribe");
     check(again == 1 && local == 0, "the new subscriber delivers; the old one stays silent");
 }

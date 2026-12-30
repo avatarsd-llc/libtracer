@@ -147,10 +147,12 @@ enum class selector_ref_state_t : std::uint8_t {
  * source, so the read holds about twice its encoded size at its peak, on the graph's table
  * source (RFC-0034 §2.2). A refused draw answers the read with an empty value.
  *
- * @warning A @ref subscription_t carries no generation yet (#1932). If a ref's subscription is
- *          removed and a later subscribe on the same producer reuses its slot BEFORE the selector
- *          has seen the slot empty, the ref names the new edge. The selector never toggles a ref
- *          again once it is INERT, which narrows that window to the first toggle after removal.
+ * @warning A ref names a slot, not an entry: it keeps no generation, and the handle it acts
+ *          through is built from the slot when it acts (@ref graph_t::subscription_at). If a
+ *          ref's subscription is removed and a later subscribe on the same producer reuses its
+ *          slot BEFORE the selector has seen the slot empty, the ref names the new edge. The
+ * selector never toggles a ref again once it is INERT, which narrows that window to the first
+ * toggle after removal.
  * @note @ref attach, @ref vertex and the destructor are the owner's, from one thread. Destroy
  *       the instance only when no field operation on its vertex can be in flight: it is the
  *       context of its vertex's field seams. The destructor retires the vertex and leaves every
