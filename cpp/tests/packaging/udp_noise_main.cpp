@@ -84,6 +84,14 @@ struct host_t {
     }
     /** @brief The initiator counter. */
     std::uint64_t next_counter() { return ++counter; }
+    /** @brief The deadlines, in nanoseconds: retries from 20 ms, a 2 s attempt and handshake. */
+    [[nodiscard]] const noise::timing_t& timing() const {
+        static constexpr noise::timing_t kTiming{.retry = 20'000'000,
+                                                 .retry_cap = 200'000'000,
+                                                 .attempt = 2'000'000'000,
+                                                 .pending_expiry = 2'000'000'000};
+        return kTiming;
+    }
 };
 
 using link_t = tr::net::noise_link_t<noise::default_crypto_t, host_t, tr::net::udp_transport_t>;
@@ -104,11 +112,7 @@ void on_frame(void*, std::span<const std::byte>) { g_frames.fetch_add(1); }
 }  // namespace
 
 int main() {
-    const tr::net::noise_config_t config{.psk_ref = "link-psk",
-                                         .retry = 20'000'000,
-                                         .retry_cap = 200'000'000,
-                                         .attempt = 2'000'000'000,
-                                         .pending_expiry = 2'000'000'000};
+    const tr::net::noise_config_t config{.psk_ref = "link-psk"};
     host_t host_a(0x10);
     host_t host_b(0x30);
     host_b.state = 0x2545F4914F6CDD1D;

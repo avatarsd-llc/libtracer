@@ -206,6 +206,11 @@ struct door_host_t {
     }
     /** @brief The initiator counter. */
     std::uint64_t next_counter() { return ++counter; }
+    /** @brief The deadlines: retry 10 to 40, attempt 1000. */
+    [[nodiscard]] const noise::timing_t& timing() const {
+        static constexpr noise::timing_t kTiming{.retry = 10, .retry_cap = 40, .attempt = 1000};
+        return kTiming;
+    }
 };
 
 /** @brief A datagram carrier that only counts and keeps what it is asked to send. */
@@ -309,8 +314,7 @@ void test_one_door() {
     });
 #if defined(LIBTRACER_NOW_DOOR_NOISE)
     declare(net, w, "door-noise", "door-noise", conn_role_t::DIAL, [](world_t& at, auto& src) {
-        const tr::net::noise_config_t cfg{
-            .psk_ref = "door-psk", .retry = 10, .retry_cap = 40, .attempt = 1000};
+        const tr::net::noise_config_t cfg{.psk_ref = "door-psk"};
         auto l =
             tr::mem::make_poly<door_noise_t>(src, conn_role_t::DIAL, at.host, cfg, &at.datagrams);
         at.noise = l.get();

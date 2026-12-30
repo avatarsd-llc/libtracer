@@ -241,6 +241,17 @@ struct noise_host_t {
     }
     /** @brief The initiator counter: strictly increasing across every attempt in the process. */
     std::uint64_t next_counter() { return counter.fetch_add(1, std::memory_order_relaxed) + 1; }
+    /**
+     * @brief The deadlines, in the harness's nanoseconds: retransmit after 1 ms (doubling to
+     *        50 ms), give an attempt 2 s. The harness sweeps while it waits, so these run.
+     */
+    [[nodiscard]] const tr::net::noise::timing_t& timing() const {
+        static constexpr tr::net::noise::timing_t kTiming{.retry = 1'000'000,
+                                                          .retry_cap = 50'000'000,
+                                                          .attempt = 2'000'000'000,
+                                                          .pending_expiry = 2'000'000'000};
+        return kTiming;
+    }
 
     tr::net::noise::node_key_t<tr::net::noise::default_crypto_t> key; /**< @brief This end. */
     const tr::net::noise::key32_t* peer = nullptr; /**< @brief The peer key, when known. */
@@ -260,17 +271,10 @@ noise_host_t g_ik_host{0x80};
 using noise_t =
     tr::net::noise_link_t<tr::net::noise::default_crypto_t, noise_host_t, tr::net::udp_transport_t>;
 
-/**
- * @brief The Noise link's config, in the harness's nanoseconds: retransmit after 1 ms (doubling
- *        to 50 ms), give an attempt 2 s. The harness sweeps while it waits, so these run.
- */
+/** @brief The Noise link's config; its deadlines are the host's (`noise_host_t::timing`). */
 [[nodiscard]] tr::net::noise_config_t noise_config() {
     return {.psk_ref = "bench",
-            .max_frame = bench::link::kDatagramBound - tr::net::noise::kTransportOverhead,
-            .retry = 1'000'000,
-            .retry_cap = 50'000'000,
-            .attempt = 2'000'000'000,
-            .pending_expiry = 2'000'000'000};
+            .max_frame = bench::link::kDatagramBound - tr::net::noise::kTransportOverhead};
 }
 
 /**
