@@ -131,8 +131,8 @@ class quic_transport_t final : public transport_t {
      * can fire before that wait ends, so it is not a sign that a dial will be taken.
      * A peer that vanishes without a close (killed, or cut off) keeps the slot: the idle timeout
      * is off, so the listener learns of it only when a frame it sent stays unacknowledged for
-     * msquic's disconnect timeout (16 s by default). An app whose listener only receives must
-     * send on the link from time to time to free it.
+     * msquic's disconnect timeout (16 s by default). As it behaves today, a listener that only
+     * receives never notices, and the slot stays taken until the app sends on the link.
      *
      * @param bind_port UDP port to listen on (host byte order; 0 → ephemeral).
      * @param cert_file PEM server-certificate path (tools/gen-dev-cert.sh
