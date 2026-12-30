@@ -13,7 +13,7 @@
  * The framing decode itself lives in ONE function — `key_view_t::record_end` — and
  * every walk here is a loop over it. It is public because the walk was ALSO
  * hand-rolled outside this header, at graph.cpp's Composite `segment_end`, at the
- * router's `subscribe_toward` mount descent, and at transport_vertex.cpp (a copy of
+ * router's subscriber-target mount descent, and at transport_vertex.cpp (a copy of
  * `last_segment`): a navigation module that keeps its own primitive private is a
  * module callers route around (#888).
  *
@@ -124,7 +124,7 @@ class key_view_t {
      *
      * Non-allocating: its whole state is the borrowed span, two offsets and one record. It
      * exists for the strip-K mount descent (`child_registry_t::longest_prefix` and
-     * `fwd_router_t::subscribe_toward`), which asks for segment `i` by index and mostly
+     * `fwd_router_t::split_subscriber_target`), which asks for segment `i` by index and mostly
      * ascends. An ask BEHIND the walk restarts from the first record — the same answer, at
      * the cost of the rescan a forward ask avoids.
      */

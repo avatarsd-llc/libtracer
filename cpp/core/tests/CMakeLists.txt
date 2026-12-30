@@ -709,12 +709,13 @@ add_test(NAME tlv_children COMMAND tlv_children_test)
 set_tests_properties(tlv_children PROPERTIES LABELS core)
 
 if(LIBTRACER_NET_PLANE)
-    # #739 — subscribe_toward: a local producer bound toward a mount-path target through
-    # the shared strip-K descent (no caller-side link/route hand-split).
-    add_executable(subscribe_toward_test subscribe_toward_test.cpp)
-    target_link_libraries(subscribe_toward_test PRIVATE libtracer)
-    libtracer_test_warnings(subscribe_toward_test)
-    add_test(NAME subscribe_toward COMMAND subscribe_toward_test)
+    # #3447 — one door for subscriber edges: a target under a mount binds the mount through the
+    # shared strip-K descent whichever door names it (#739), every door reads back alike, and
+    # every door reports to the observer with its subject and generation (#3459).
+    add_executable(subscriber_door_test subscriber_door_test.cpp)
+    target_link_libraries(subscriber_door_test PRIVATE libtracer)
+    libtracer_test_warnings(subscriber_door_test)
+    add_test(NAME subscriber_door COMMAND subscriber_door_test)
 endif()
 
 if(LIBTRACER_NET_PLANE)
@@ -2017,17 +2018,6 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(retained_subscription_seam_test PRIVATE libtracer)
     libtracer_test_warnings(retained_subscription_seam_test)
     add_test(NAME retained_subscription_seam COMMAND retained_subscription_seam_test)
-endif()
-
-# #1582 — the router's peer-reachable `view::over_bytes` ownership copies (the host-local
-# subscribe door's route + SUBSCRIBER TLVs) draw from the injected `flat` seam; a refusal is a
-# counted drop / BACKPRESSURE, never a heap fallback. The COMPACT payload copies went with
-# COMPACT (#1951).
-if(LIBTRACER_NET_PLANE)
-    add_executable(router_flat_seam_test router_flat_seam_test.cpp)
-    target_link_libraries(router_flat_seam_test PRIVATE libtracer)
-    libtracer_test_warnings(router_flat_seam_test)
-    add_test(NAME router_flat_seam COMMAND router_flat_seam_test)
 endif()
 
 # #1618 — no slot policy may livelock a high-priority reader against a low-priority writer on

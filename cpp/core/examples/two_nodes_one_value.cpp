@@ -16,7 +16,7 @@
  *     reaches A under `/net/mem/a/…`.
  *  3. A subscribes its sink to B's source with an `originate`d append to
  *     `/net/mem/b/sensor/temp:subscribers[]`, whose return route is the sink.
- *     The producer-side spelling of the same edge is `subscribe_toward`, on B.
+ *     The producer-side spelling of the same edge is `graph_t::subscribe`, on B.
  *  4. A writes and reads B's vertex with `originate(WRITE)` and `originate(READ)`.
  *
  * The link is a `loopback_channel_t`, the in-process link: a frame sent on one end is
@@ -180,13 +180,12 @@ int main() {
           "the append was routed toward B");
     check(ok, acks.wait_for(1), "B acknowledged the subscription");
 
-    // 3b. The same edge, made by B's own application: `subscribe_toward` names the target as
+    // 3b. The same edge, made by B's own application: `graph_t::subscribe` names the target as
     //     a path through B's mount of A.
     std::printf("B binds its /sensor/temp to A's /display/copy:\n");
     check(ok,
-          router_b.subscribe_toward(path_t("/sensor/temp"), path_t("/net/mem/a/display/copy"))
-              .has_value(),
-          "subscribe_toward resolved the mount and admitted the edge");
+          node_b.subscribe(path_t("/sensor/temp"), path_t("/net/mem/a/display/copy")).has_value(),
+          "subscribe resolved the mount and admitted the edge");
 
     // A write at B reaches both of A's sinks.
     std::printf("B writes /sensor/temp locally:\n");

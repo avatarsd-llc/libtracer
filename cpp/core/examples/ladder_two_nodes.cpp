@@ -58,7 +58,7 @@ int example_main() {
     if (!router_a.attach_link("b", at_a) || !router_b.attach_link("a", at_b)) return 1;
 
     // 4. The first program's line, unchanged: every write of A's vertex goes to B.
-    if (!router_a.subscribe_toward(path_t("/sensor/temp"), path_t("/b/mirror/temp"))) return 1;
+    if (!node_a.subscribe(path_t("/sensor/temp"), path_t("/b/mirror/temp"))) return 1;
 
     for (const std::uint8_t c : {std::uint8_t{21}, std::uint8_t{22}}) {
         std::printf("node A: write /sensor/temp = %u\n", unsigned(c));

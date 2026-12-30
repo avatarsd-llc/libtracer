@@ -488,7 +488,7 @@ endif()
 
 # The task page "Two nodes, one value" (docs/examples/two-nodes-one-value.md): two nodes over the
 # loopback link, a mount on each side, a sink bound to a remote source with `originate` and with
-# `subscribe_toward`, and a remote write and read. Needs the net plane and a receive thread.
+# `graph_t::subscribe`, and a remote write and read. Needs the net plane and a receive thread.
 if(LIBTRACER_NET_PLANE)
     add_executable(two_nodes_one_value two_nodes_one_value.cpp)
     target_link_libraries(two_nodes_one_value PRIVATE libtracer Threads::Threads)
