@@ -213,6 +213,18 @@ bool agree(const detail::ws_seal_ref_t<On>& seal, ws_admission_t verdict, std::s
                          seal.protocol);
 }
 
+/** @brief Whether the connection @p at is served at its 101: as @p serve says on a plain
+ *         server. A sealed one is served by the message that proves it, and once its upgrade is
+ *         @p agreed its seal is told of it here, ahead of the reply: the peer's first message may
+ *         be read by the pass that wrote it. */
+template <bool On>
+bool served_at_upgrade(const detail::ws_seal_ref_t<On>& seal, std::uint32_t at,
+                       detail::ws_seal_state_t<On>& state, bool agreed, bool serve) {
+    if (seal.get() == nullptr) return serve;
+    if (agreed) seal.get()->opened(at, state.slot());
+    return false;
+}
+
 /** @brief The most one handshake read asks for: a browser's Upgrade request fits, and the
  *         request buffer grows by no more than this past what has arrived. */
 constexpr std::size_t kHandshakeReadBytes = 1024;
@@ -814,18 +826,16 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
         agree(seal_, admitted.verdict, as_text(s.hs_buf).substr(0, hdr_end + 4), resp);
     resp << kUpgradeTail;
     const std::span<const std::byte> bytes = resp.bytes();
-    // Served at its 101 unless it owes a credential, is refused after the upgrade, or is sealed:
-    // then the message that proves it serves it. Only a session served now takes its name now.
-    ws_seal_t* const seal = seal_.get();
+    // Served at its 101 unless it owes a credential, is refused after the upgrade, or is sealed.
+    // Only a session served now takes its name now.
     const bool serve =
-        seal == nullptr && (admitted.verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
-                            (admitted.verdict == ws_admission_t::ADMIT && auth_.fn == nullptr));
+        served_at_upgrade(seal_, s.handle.index, s.sealed, agreed,
+                          admitted.verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
+                              (admitted.verdict == ws_admission_t::ADMIT && auth_.fn == nullptr));
     if (!bind_identity(s, admitted, agreed, serve)) {
         refused_.fetch_add(1, std::memory_order_relaxed);
         return read_end_t::CLOSED;
     }
-    // Told before the reply: the peer's first message may be read by the pass that wrote it.
-    if (seal != nullptr) seal->opened(s.handle.index, s.sealed.slot());
     // The reply is the session's FIRST frame: its egress opens with the 101 held on the
     // wire, so no frame can go ahead of it, and `open` is stored before the reply is
     // written, so every send that follows a peer which has read it finds the slot open.
