@@ -73,6 +73,7 @@ runs, with its expected output on the page, and each adds one thing to the one b
 | [The upstream decides what the buffer means](mem-bump-upstream.md) | L0 substrate | `heap_source()` makes it a fast path; `null_source()` makes it the bound |
 | [A long-lived seam has to recycle](mem-pool-source.md) | L0 substrate | ADR-0067 `pool_source_t`; `used()` is a high-water mark, not a total |
 | [Classes do not share](mem-size-classes.md) | L0 substrate | exact `(bytes, align)` classes; `classes_used()` / `overflowed()` size the span |
+| [Size a node's pool from its own blocks](mem-exact-pool.md) | L0 substrate | peak count times size per shape; a node's pool with no block headers |
 | [A container that fails by value](mem-block-array.md) | L0 substrate | `block_array_t`: growth returns `false`; `push_slot`; the two static asserts |
 | [The `std::pmr` adapter](mem-source-resource.md) | L0 substrate | ADR-0079 `source_resource_t` — placement and bounding, never failability |
 | [Open by default, and the first ACE is the lock](acl-open-by-default.md) | L4 auth / ACL | enforcement is opt-in twice; presence closes, not a DENY; the trusted local context |
@@ -145,13 +146,14 @@ $ ./build/examples/tree_of_ropes
 Or run them the way CI does — as ctest smoke tests that self-check and fail on any
 mismatch: `ctest --test-dir build -R example_`.
 
-Ten targets need the FWD routing plane and exist only when
+Eleven targets need the FWD routing plane and exist only when
 `LIBTRACER_NET_PLANE` is on: `two_node_fwd` and `tree_of_ropes` are declared inside
 `if(LIBTRACER_NET_PLANE)` blocks (`cpp/core/examples/CMakeLists.txt:add_executable(two_node_fwd two_node_fwd.cpp)`, `cpp/core/examples/CMakeLists.txt:add_executable(tree_of_ropes tree_of_ropes.cpp)`), and so are
-their test registrations (`cpp/core/examples/CMakeLists.txt:if(BUILD_TESTING)`); the eight `route_*` targets sit
-inside a third such block at the end of the file. The option defaults to
+their test registrations (`cpp/core/examples/CMakeLists.txt:if(BUILD_TESTING)`); `first`,
+`two_nodes_one_value`, `ladder_two_nodes` and the six `route_*` targets sit inside later blocks
+of the same kind. The option defaults to
 `ON` (`cpp/core/CMakeLists.txt:option(LIBTRACER_NET_PLANE`), so the recipe above builds every example. Configured with
-`-DLIBTRACER_NET_PLANE=OFF`, those ten binaries are never produced. For the
+`-DLIBTRACER_NET_PLANE=OFF`, those eleven binaries are never produced. For the
 `route_*` group that absence is not a choice: `fwd_router_t` and `op_resolve`
 are the net plane, so at `-DLIBTRACER_NET_PLANE=OFF` the types those examples name do not exist
 and there is nothing to compile, let alone to skip.
@@ -165,9 +167,9 @@ than as a group, because each one's subject is a different option: `net_kind_cat
 example, which is exactly the build that wants it. Only `net_transport_seam` is unconditional —
 `transport_t` and the loopback channel are the required core.
 
-**The count is the mitigation, and it is exact.** The full default build has **70** examples. The
-minimal module set (`-DLIBTRACER_NET_PLANE=OFF` plus all four transports off) runs **53**, so
-`ctest --test-dir build -R example_` there is short by **seventeen**: the ten above and the seven
+**The count is the mitigation, and it is exact.** The full default build has **76** examples. The
+minimal module set (`-DLIBTRACER_NET_PLANE=OFF` plus all four transports off) runs **58**, so
+`ctest --test-dir build -R example_` there is short by **eighteen**: the eleven above and the seven
 just listed. Both numbers are written down here so that a *further* disappearance is visible
 rather than indistinguishable from a clean run — which no ctest output distinguishes on its own.
 
@@ -193,11 +195,11 @@ so ctest reports **`Skipped`** rather than a pass. Verified in a `kBusLinks = fa
 last resort, but when it is unavoidable this is the shape it should take, and the two older ones
 above should be converted to it rather than copied.
 
-The eight `graph_*` targets are pure in-process L4 and are built unconditionally; run them
-together with `ctest --test-dir build -R example_graph_`. The eight `wire_*`, eight `view_*`,
-eight `mem_*` and eight `acl_*` targets are likewise unconditional — pure L0/L1/L2/L3/L4, no net
+The nine `graph_*` targets are pure in-process L4 and are built unconditionally; run them
+together with `ctest --test-dir build -R example_graph_`. The ten `wire_*`, eight `view_*`,
+nine `mem_*` and eight `acl_*` targets are likewise unconditional — pure L0/L1/L2/L3/L4, no net
 plane, no sockets — and run with `ctest --test-dir build -R example_wire_`, `-R example_view_`,
-`-R example_mem_` and `-R example_acl_`. The eight `route_*` targets are the one group that is
+`-R example_mem_` and `-R example_acl_`. The six `route_*` targets are the one group that is
 build-conditional as a whole (`-R example_route_`); within a net-plane build nothing in it is
 conditional at run time — no `config_override.hpp` knob is in reach, no socket is opened, no port
 is bound and no thread is started, because every link is a recording stub driven synchronously.
@@ -211,14 +213,14 @@ spellings are the maintained way to run a group; the explicit `./build/examples/
 predates them and is deliberately left as the original seven rather than grown to every target.
 
 Two groups have **no** conditional target of either kind — no `if(LIBTRACER_NET_PLANE)` guard and
-no `if constexpr` run-time skip — so a green `ctest -R` over either is a pass for eight examples
+no `if constexpr` run-time skip — so a green `ctest -R` over either is a pass for examples
 that all demonstrated something, which is exactly the property the two paragraphs above say the
 other groups cannot claim for themselves:
 
 - `mem_*`, because L0 has no knob that can forbid one of them at all; and
 - `acl_*`, which does have a knob in reach and handles it differently from a skip.
   `acl_policy_profiles` covers a surface the target's `acl_policy_t` binding selects
-  ([ADR-0068](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cpp-config-header.md)),
+  ([ADR-0068](../adr/0068-build-configuration-is-plain-cpp-config-header.md)),
   and rather than following the binding and skipping the arm it does not have, it names **both**
   policies explicitly as template arguments — both adapters are always compiled — so both arms
   run in every build and the bound choice is only *printed*. Where an example's subject is a
@@ -246,8 +248,8 @@ skip is a thing ctest *reports* rather than a pass nobody can tell apart. The ra
 time, exiting 77 so ctest says `Skipped`** → never a bare `return 0`.
 `bindings` is the fifth case, and the first row built by a **job** rather than a target. The ten
 binding examples are not CMake targets, so they are absent from every ctest run above — absent
-by build, with the count recorded here: **70** C++ examples under ctest, plus **5** Rust and
-**5** TypeScript, **80** in all. Each binding's own toolchain job builds and runs its five:
+by build, with the count recorded here: **76** C++ examples under ctest, plus **5** Rust and
+**5** TypeScript, **86** in all. Each binding's own toolchain job builds and runs its five:
 
 - **Rust** — `conformance.yml`. Its `cargo test` step compiles every file under
   `rust/examples/` (that is cargo's default), and the step after it runs the five by
@@ -269,8 +271,8 @@ The ranking reads unchanged for the C++ rows, and adds one rung for a binding: *
 by its own toolchain job, with the list explicit and the count recorded here**.
 `esp-idf` is the sixth case, and the first row that needs a **second toolchain and a board**.
 Its five examples are ESP-IDF projects under `cpp/platform/esp-idf/examples/concepts/`, absent
-from every ctest run above, so the count is **70** C++ examples under ctest, **5** Rust, **5**
-TypeScript and **5** ESP-IDF, **85** in all. `esp-idf.yml` carries them twice. The `concepts`
+from every ctest run above, so the count is **76** C++ examples under ctest, **5** Rust, **5**
+TypeScript and **5** ESP-IDF, **91** in all. `esp-idf.yml` carries them twice. The `concepts`
 job builds each one for `esp32c6`, one matrix leg per example, which is the compile gate on the
 chip toolchain. The `concepts-host` job builds and **runs** all five on the ESP-IDF `linux`
 target, where each one exits non-zero on a failed check; on a chip an example only prints its
@@ -339,6 +341,7 @@ A bump source <mem-bump-source>
 The upstream decides what the buffer means <mem-bump-upstream>
 A long-lived seam has to recycle <mem-pool-source>
 Classes do not share <mem-size-classes>
+Size a node's pool from its own blocks <mem-exact-pool>
 A container that fails by value <mem-block-array>
 The std::pmr adapter <mem-source-resource>
 Open by default, and the first ACE is the lock <acl-open-by-default>

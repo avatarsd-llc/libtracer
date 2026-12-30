@@ -31,13 +31,13 @@ publishes where the pressure is; a stage that quietly grows hides it. That is wh
 peer can provoke draws from `tr::mem::block_source_t`, whose exhaustion is a `nullptr` return
 rather than a throw
 ([CONTEXT.md](../../CONTEXT.md) §Block source / failable allocation,
-[ADR-0065](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md)).
+[ADR-0065](../adr/0065-failable-allocation-gets-its-own-seam-block-source.md)).
 
 The corollary a deployer must internalise: **libtracer will not choose the pressure point for
 you.** Every seam defaults to the process default root (on a host, the slab pool's value, table
 and net sub-pools, #1777; on an MCU build, the static arena, #1783), so an unwired build has no designated point at all —
 the bottleneck is then wherever the platform's allocator happens to give out. Choosing is the deployment's job
-([ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md):
+([ADR-0079](../adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md):
 no composition is the default, policy stays with the deployer).
 
 ---
@@ -161,8 +161,12 @@ queue or shed — and what every other stage does instead.
 
 - **Composition**: folded, or close to it — every seam on `pool_source_t` slabs carved from
   static regions. One slab, whole stack, one cap, tightest RAM; contention-free because the
-  target has one thread ([ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)
+  target has one thread ([ADR-0079](../adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)
   §folded).
+- **Many small vertices**: a platform allocator adds a header to every block (4 B under ESP-IDF's
+  TLSF); a `pool_source_t` adds none. Size its slab as the sum, over the node's block shapes, of
+  peak count times block size: [the exact-size pool recipe](../examples/mem-exact-pool.md)
+  measures the counts and checks the result.
 - **TX**: per peer, one frame on the wire and one ring per lane behind it (ADR-0087 §2): a
   SAMPLE lane holds the newest frame, a STREAM lane its vertex's declared depth, and replies
   and control frames the control lane of `kEgressControlDepth` (11). Each send's waiting frame
@@ -260,7 +264,7 @@ edge.
 - **Composition**: per-thread on a multi-RX host — the only point that survives a fan-out. Size
   `rx`, `flat` and `egress` for **peer fan-in**, not for the local application.
 - **The forward hop is allocation-free in steady state**
-  ([ADR-0039](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0039-pmr-memory-model-host-aligned-allocation.md)'s
+  ([ADR-0039](../adr/0039-pmr-memory-model-host-aligned-allocation.md)'s
   `bench_forward_heap == 0`), so pressure genuinely lives at the **edges** — RX admission and TX
   egress. A forwarder that appears to be under memory pressure in the middle is a forwarder with
   a mis-sized edge, not a slow router.
@@ -436,7 +440,7 @@ preceded it:
   therefore contributes nothing to its parent's composed read — that is specified, not a defect.
 - **The durability latch stays LKV-only.** No `on_read` synthesis at subscribe time; "null ⇒ no
   latch" is the specified degradation
-  ([ADR-0049](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0049-field-write-single-subscriber-admission-door.md)
+  ([ADR-0049](../adr/0049-field-write-single-subscriber-admission-door.md)
   §the one admission door, as amended by RFC-0022 §3.A).
 - **The read contract is advertised as a `:schema` prose convention**, not a wire surface. A
   peer that needs to know whether a vertex retains reads the schema; there is no protocol field
@@ -635,7 +639,7 @@ The standing rulings this guide must not be read as licence to violate.
 - **No library-chosen capacities.** Policy stays with the deployer, and *no composition is the
   default* — every injection seam defaults to the process default root (slab pool on a host, static arena on an MCU) so an unwired build
   behaves identically
-  ([ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)).
+  ([ADR-0079](../adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)).
   A "sensible default bound" added inside the library is a bottleneck nobody chose.
 - **The producer never queues for a slow consumer; the receiver pays.** Depth belongs to the
   vertex that wants it — whoever wants a queue makes their **own** vertex a STREAM and charges
@@ -646,7 +650,7 @@ The standing rulings this guide must not be read as licence to violate.
   enforcement branch inside the library would put policy back where ADR-0079 removed it.
 - **Per-seam, never aggregated.** There is no node-wide census object to fold into; a shared one
   was measured and it causes a cacheline storm
-  ([ADR-0067](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0067-bounded-recycling-source-and-per-owner-topology.md)).
+  ([ADR-0067](../adr/0067-bounded-recycling-source-and-per-owner-topology.md)).
 - **Wire-grammar constants are not tunables.** NAME ≤ 64 B, PATH body ≤ 1024 B, segment count
   ≤ 255, field depth ≤ 8, the 65535 label space: these are identical on every peer and making them
   per-target is "an interoperability failure dressed as a RAM saving". They are not part of any
