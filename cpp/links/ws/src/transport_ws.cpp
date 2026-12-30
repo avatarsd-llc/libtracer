@@ -346,7 +346,7 @@ ws_server_transport_t::ws_server_transport_t(std::uint16_t bind_port,
     // Unset, every handshake is admitted: the one hook the handshake calls, never a null test.
     if (admission_.fn == nullptr)
         admission_.fn = [](void*, int, std::span<const std::byte>) {
-            return ws_admission_result_t{.verdict = ws_admission_t::ADMIT};
+            return ws_admission_result_t{.verdict = ws_admission_t::ADMIT, .subject = {}};
         };
     auth_ = config.auth;
     max_sockets_ = config.max_sockets;
