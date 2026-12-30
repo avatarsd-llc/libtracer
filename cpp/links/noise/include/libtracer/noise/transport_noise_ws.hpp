@@ -147,6 +147,14 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         });
     }
 
+    /** @brief The bytes a connection holds from `memory.state` from its first handshake
+     *         message to its end, for a build that pins its RAM. */
+    [[nodiscard]] static constexpr std::size_t state_bytes() noexcept { return sizeof(conn_t); }
+    /** @brief The bytes it holds beside them while a handshake runs. */
+    [[nodiscard]] static constexpr std::size_t handshake_bytes() noexcept {
+        return sizeof(hs_block_t);
+    }
+
     /** @brief True when the link came up. */
     [[nodiscard]] bool ok() const noexcept { return listed_ && Ws::ok(); }
 

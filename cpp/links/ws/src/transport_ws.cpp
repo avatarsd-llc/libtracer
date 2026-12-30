@@ -146,6 +146,9 @@ constexpr std::uint16_t kCloseSealed = 1000;
 using upgrade_reply_t = text_buf_t<kUpgradeHead.size() + ws::kAcceptKeyChars + kUpgradeTail.size() +
                                    (kWsSeal ? kProtocolHead.size() + kMaxProtocolChars : 0)>;
 
+// A sealed end's half of this file compiles to nothing in a build without the seam, so that such
+// a build's objects, and what each is charged for, are those of a build that never had it.
+
 /**
  * @brief One binary frame of @p bytes from @p src: its header, then what @p fill writes in place.
  * @param key   A client's masking key; null: a server's frame.
@@ -153,21 +156,24 @@ using upgrade_reply_t = text_buf_t<kUpgradeHead.size() + ws::kAcceptKeyChars + k
  */
 egress_frame_t* framed(mem::block_source_t& src, std::size_t bytes, const std::uint32_t* key,
                        bool whole, ws_fill_t fill) {
-    std::array<std::byte, ws::kMaxServerFrameHeader> header{};
-    const std::size_t n = ws::encode_frame_header(header, ws::opcode_t::BINARY, bytes);
-    std::array<std::uint8_t, 4> mask{};
-    if (key != nullptr) {
-        header[1] |= std::byte{0x80};
-        std::memcpy(mask.data(), key, mask.size());
+    if constexpr (kWsSeal) {
+        std::array<std::byte, ws::kMaxServerFrameHeader> header{};
+        const std::size_t n = ws::encode_frame_header(header, ws::opcode_t::BINARY, bytes);
+        std::array<std::uint8_t, 4> mask{};
+        if (key != nullptr) {
+            header[1] |= std::byte{0x80};
+            std::memcpy(mask.data(), key, mask.size());
+        }
+        const std::size_t head = n + (key != nullptr ? mask.size() : 0);
+        return egress_frame_t::make(src, head + bytes, [&](std::span<std::byte> out) {
+            std::memcpy(out.data(), header.data(), n);
+            std::memcpy(out.data() + n, mask.data(), head - n);
+            if (!fill(out.subspan(head))) return std::size_t{0};
+            if (whole && key != nullptr) ws::detail::xor_mask(out.subspan(head), mask);
+            return out.size();
+        });
     }
-    const std::size_t head = n + (key != nullptr ? mask.size() : 0);
-    return egress_frame_t::make(src, head + bytes, [&](std::span<std::byte> out) {
-        std::memcpy(out.data(), header.data(), n);
-        std::memcpy(out.data() + n, mask.data(), head - n);
-        if (!fill(out.subspan(head))) return std::size_t{0};
-        if (whole && key != nullptr) ws::detail::xor_mask(out.subspan(head), mask);
-        return out.size();
-    });
+    return nullptr;
 }
 
 /**
@@ -634,18 +640,21 @@ void ws_server_transport_t::send_sealed(ws_seal_t& seal, session_base_t* to,
 void ws_server_transport_t::seal_to(session_t& s, std::span<const std::span<const std::byte>> parts,
                                     std::size_t total, const graph::delivery_lane_t& lane,
                                     const std::atomic<std::uint32_t>& word, std::uint32_t want) {
-    bool now = false;
-    egress_once_t once([&] {
-        return sealed_frame(*io_src_, *seal_.get(), s.sealed.slot(), parts, total, nullptr, now);
-    });
-    send_with(
-        s, once,
-        [&](int fd, function_ref_t<egress_frame_t*()> built) {
-            now = true;
-            const egress_frame_t* const f = built();
-            return f == nullptr ? egress_step_t{0, false, true} : write_frame(fd, *f, 0);
-        },
-        total + ws_seal_t::kSealBytes, lane, word, want, &s.counters);
+    if constexpr (kWsSeal) {
+        bool now = false;
+        egress_once_t once([&] {
+            return sealed_frame(*io_src_, *seal_.get(), s.sealed.slot(), parts, total, nullptr,
+                                now);
+        });
+        send_with(
+            s, once,
+            [&](int fd, function_ref_t<egress_frame_t*()> built) {
+                now = true;
+                const egress_frame_t* const f = built();
+                return f == nullptr ? egress_step_t{0, false, true} : write_frame(fd, *f, 0);
+            },
+            total + ws_seal_t::kSealBytes, lane, word, want, &s.counters);
+    }
 }
 
 egress_frame_t* ws_server_transport_t::make_message(std::size_t bytes, ws_fill_t fill) {
@@ -653,14 +662,18 @@ egress_frame_t* ws_server_transport_t::make_message(std::size_t bytes, ws_fill_t
 }
 
 void ws_server_transport_t::send_message(std::uint32_t at, egress_frame_t* f) {
-    if (f == nullptr) return;
-    session_t& s = static_cast<session_t&>(*slots_[at]);
-    egress_once_t once([f] { return f; });
-    (void)once();  // owned from here
-    send_with(
-        s, once,
-        [&](int fd, function_ref_t<egress_frame_t*()> /*built*/) { return write_frame(fd, *f, 0); },
-        f->size(), {}, s.gen_seq, s.gen_seq.load(std::memory_order_relaxed), &s.counters);
+    if constexpr (kWsSeal) {
+        if (f == nullptr) return;
+        session_t& s = static_cast<session_t&>(*slots_[at]);
+        egress_once_t once([f] { return f; });
+        (void)once();  // owned from here
+        send_with(
+            s, once,
+            [&](int fd, function_ref_t<egress_frame_t*()> /*built*/) {
+                return write_frame(fd, *f, 0);
+            },
+            f->size(), {}, s.gen_seq, s.gen_seq.load(std::memory_order_relaxed), &s.counters);
+    }
 }
 
 void ws_server_transport_t::send_empty(std::uint32_t at) {
@@ -1230,19 +1243,22 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
 void ws_client_transport_t::seal_to(std::span<const std::span<const std::byte>> parts,
                                     std::size_t total, const graph::delivery_lane_t& lane,
                                     std::uint32_t epoch) {
-    const std::uint32_t key = next_mask_key();
-    bool now = false;
-    egress_once_t once([&] {
-        return sealed_frame(*io_src_, *seal_.get(), seal_state_.slot(), parts, total, &key, now);
-    });
-    egress_send(
-        once,
-        [&](int fd, function_ref_t<egress_frame_t*()> built) {
-            now = true;
-            const egress_frame_t* const f = built();
-            return f == nullptr ? egress_step_t{0, false, true} : write_frame(fd, *f, 0);
-        },
-        epoch, lane);
+    if constexpr (kWsSeal) {
+        const std::uint32_t key = next_mask_key();
+        bool now = false;
+        egress_once_t once([&] {
+            return sealed_frame(*io_src_, *seal_.get(), seal_state_.slot(), parts, total, &key,
+                                now);
+        });
+        egress_send(
+            once,
+            [&](int fd, function_ref_t<egress_frame_t*()> built) {
+                now = true;
+                const egress_frame_t* const f = built();
+                return f == nullptr ? egress_step_t{0, false, true} : write_frame(fd, *f, 0);
+            },
+            epoch, lane);
+    }
 }
 
 egress_frame_t* ws_client_transport_t::make_message(std::size_t bytes, ws_fill_t fill) {
@@ -1251,13 +1267,17 @@ egress_frame_t* ws_client_transport_t::make_message(std::size_t bytes, ws_fill_t
 }
 
 void ws_client_transport_t::send_message(std::uint32_t /*at*/, egress_frame_t* f) {
-    if (f == nullptr) return;
-    egress_once_t once([f] { return f; });
-    (void)once();  // owned from here
-    egress_send(
-        once,
-        [&](int fd, function_ref_t<egress_frame_t*()> /*built*/) { return write_frame(fd, *f, 0); },
-        epoch_.of(0));
+    if constexpr (kWsSeal) {
+        if (f == nullptr) return;
+        egress_once_t once([f] { return f; });
+        (void)once();  // owned from here
+        egress_send(
+            once,
+            [&](int fd, function_ref_t<egress_frame_t*()> /*built*/) {
+                return write_frame(fd, *f, 0);
+            },
+            epoch_.of(0));
+    }
 }
 
 void ws_client_transport_t::send_empty(std::uint32_t /*at*/) { seal_to({}, 0, {}, epoch_.of(0)); }
@@ -1270,26 +1290,29 @@ std::uint64_t ws_client_transport_t::packed_address(std::string_view host,
 }
 
 bool ws_client_transport_t::close_sealed() {
-    const std::uint32_t epoch = epoch_.of(0);
-    std::array<std::byte, ws::kMaxClientControlFrame> bytes{};
-    const std::array<std::byte, 2> code{std::byte(kCloseSealed >> 8),
-                                        std::byte(kCloseSealed & 0xFFU)};
-    const ::iovec v{bytes.data(),
-                    ws::encode_client_control(bytes, ws::opcode_t::CLOSE, code, next_mask_key())};
-    const std::span<const ::iovec> rec(&v, 1);
-    egress_once_t once([&] { return frame_of(rec); });
-    egress_send(
-        once,
-        [&](int fd, function_ref_t<egress_frame_t*()> built) {
-            return write_gather(fd, rec, built);
-        },
-        epoch);
-    // Shut down inside the writer role, as the liveness check does it: the driving thread's
-    // next pass reads the end and runs the ordinary teardown.
-    return egress_.condemn_held(
-        peer_, [this] { condemn_fd(conn_fd_.load(std::memory_order_acquire)); }, true,
-        [&] { return epoch_.word().load(std::memory_order_acquire) == epoch; },
-        [this] { arm_write(src_); });
+    if constexpr (kWsSeal) {
+        const std::uint32_t epoch = epoch_.of(0);
+        std::array<std::byte, ws::kMaxClientControlFrame> bytes{};
+        const std::array<std::byte, 2> code{std::byte(kCloseSealed >> 8),
+                                            std::byte(kCloseSealed & 0xFFU)};
+        const ::iovec v{bytes.data(), ws::encode_client_control(bytes, ws::opcode_t::CLOSE, code,
+                                                                next_mask_key())};
+        const std::span<const ::iovec> rec(&v, 1);
+        egress_once_t once([&] { return frame_of(rec); });
+        egress_send(
+            once,
+            [&](int fd, function_ref_t<egress_frame_t*()> built) {
+                return write_gather(fd, rec, built);
+            },
+            epoch);
+        // Shut down inside the writer role, as the liveness check does it: the driving thread's
+        // next pass reads the end and runs the ordinary teardown.
+        return egress_.condemn_held(
+            peer_, [this] { condemn_fd(conn_fd_.load(std::memory_order_acquire)); }, true,
+            [&] { return epoch_.word().load(std::memory_order_acquire) == epoch; },
+            [this] { arm_write(src_); });
+    }
+    return true;
 }
 
 /**

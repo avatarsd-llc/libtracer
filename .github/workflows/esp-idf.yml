@@ -1208,6 +1208,12 @@ jobs:
             ( cd "$example" && idf.py set-target esp32c6 && idf.py build && idf.py size ) || failed="$failed $example"
             echo "::endgroup::"
           done
+          # The Noise link over a WebSocket (#2296): noise_link again, with the seal seam on.
+          echo "::group::concepts/noise_link over a WebSocket"
+          idf=(idf.py -C noise_link -B noise_link/build/ws -D SDKCONFIG=noise_link/build/ws/sdkconfig \
+            -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.websocket")
+          ( "${idf[@]}" set-target esp32c6 && "${idf[@]}" build && "${idf[@]}" size ) || failed="$failed noise_link/ws"
+          echo "::endgroup::"
           # The ladder programs (#3419): one project, the program picked per build directory.
           for step in first ladder_pubsub ladder_handler ladder_memory; do
             echo "::group::ladder/$step"
@@ -1314,6 +1320,14 @@ jobs:
               timeout 60 "./build/${example}.elf")
             echo "::endgroup::"
           done
+          # The Noise link over a WebSocket (#2296): noise_link again, with the seal seam on.
+          echo "::group::noise_link over a WebSocket"
+          idf=(idf.py -C noise_link -B noise_link/build/ws -D SDKCONFIG=noise_link/build/ws/sdkconfig \
+            -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.websocket" \
+            -D CMAKE_C_COMPILER=gcc-12 -D CMAKE_CXX_COMPILER=g++-12)
+          "${idf[@]}" --preview set-target linux build
+          timeout 60 ./noise_link/build/ws/noise_link.elf | tee /dev/stderr | grep -q "RESULT ok"
+          echo "::endgroup::"
           # The ladder programs (#3419), built and run the same way.
           for step in first ladder_pubsub ladder_handler ladder_memory; do
             echo "::group::ladder/${step}"

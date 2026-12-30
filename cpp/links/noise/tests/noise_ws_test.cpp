@@ -784,7 +784,7 @@ struct counting_source_t final : tr::mem::block_source_t {
         ++live;
         return ::operator new(n, std::align_val_t(a), std::nothrow);
     }
-    void release(void* p, std::size_t n, std::size_t a) noexcept override {
+    void release(void* p, std::size_t /*n*/, std::size_t a) noexcept override {
         --live;
         ++freed;
         ::operator delete(p, std::align_val_t(a));
