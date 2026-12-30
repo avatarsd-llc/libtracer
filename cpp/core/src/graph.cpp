@@ -1176,15 +1176,14 @@ bool graph_t::allows(vertex_handle_t v, std::string_view caller, acl_right_t rig
     return vx != nullptr && acl_allows(vx, caller, right);
 }
 
-std::optional<vertex_handle_t> graph_t::deref_vertex_slot(std::uint32_t index,
-                                                          std::uint32_t generation) const noexcept {
+vertex_t* graph_t::slot_vertex(std::uint32_t index, std::uint32_t generation) const noexcept {
     // LOCK-FREE (#1939): the PAIR arm of a hop takes no graph lock. The index is append-only
     // with an atomically published size (ADR-0063's pattern), so a lookup is a bounds check,
     // a slot load and a generation compare.
     //
     // Bounds check (RFC-0024 §5.1 step 1). Out of range is the only way the deref itself
     // could fault, and it cannot get past here.
-    if (index >= vertex_slots_.size()) return std::nullopt;
+    if (index >= vertex_slots_.size()) return nullptr;
     vertex_t* const v = vertex_slots_[index];
     // A SATURATED element is refused whatever the slot says (RFC-0024 §4.4 rule 3), and it
     // is refused HERE and not only at the mint. Everywhere below the ceiling "generations
@@ -1203,7 +1202,7 @@ std::optional<vertex_handle_t> graph_t::deref_vertex_slot(std::uint32_t index,
     // possibly re-created for a DIFFERENT owner) since the mint, so the answer is discarded
     // rather than delivered into whatever now occupies the address.
     const std::uint32_t v_gen = v->retire_gen();
-    if (!bound_generation_matches(v_gen, generation)) return std::nullopt;
+    if (!bound_generation_matches(v_gen, generation)) return nullptr;
     // A retired-but-not-yet-revived vertex is a PLACEHOLDER: invisible to find/read, so the
     // bound form must not be the one spelling that reaches it. That covers the
     // never-registered intermediates too, which hold slots (they are vertex_t allocations) but
@@ -1215,12 +1214,12 @@ std::optional<vertex_handle_t> graph_t::deref_vertex_slot(std::uint32_t index,
     // then the REVIVED registration has its second read ordered after the bump (the revival's
     // release store is what it acquired), so it refuses, instead of honouring a stale element
     // against the successor tenancy (#603).
-    if (!v->registered()) return std::nullopt;
+    if (!v->registered()) return nullptr;
     std::atomic_thread_fence(std::memory_order_acquire);  // pairs with `fill`'s release store
-    if (v->retire_gen() != v_gen) return std::nullopt;
+    if (v->retire_gen() != v_gen) return nullptr;
     // Authorization is NOT settled here (§6.2): the caller's op re-evaluates acl_allows at
     // this vertex, for its own right, exactly as the canonical spelling does.
-    return handle_of(v);
+    return v;
 }
 
 result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved, retire_room_t* room) {
@@ -2174,17 +2173,14 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
 [[gnu::noinline]] void graph_t::dispatch_edge_target(const edge_view_t& e, const value_t& value) {
     // The bound spelling first (#830): a slot deref is a bounds check, a slot load and a
     // generation compare — flat at every address depth — where `find_ptr` walks the key
-    // segment by segment. `deref_vertex_slot` refuses a stale generation, a saturated one, an
+    // segment by segment. `slot_vertex` refuses a stale generation, a saturated one, an
     // out-of-range index and an unregistered (placeholder) vertex, so a refusal here means
     // "this answer is no longer trustworthy", NOT "no target": we fall through to the
     // canonical walk, which is the same resolution the edge did before this cache existed.
     // Drop-never-misroute (RFC-0024 §5.1) is therefore preserved with no drop added at all.
     vertex_t* target = nullptr;
     std::uint32_t gen = e.binding.generation;  // what the deref just matched
-    if (e.binding.bound()) {
-        if (const auto bound = deref_vertex_slot(e.binding.index, e.binding.generation))
-            target = bound->get();
-    }
+    if (e.binding.bound()) target = slot_vertex(e.binding.index, e.binding.generation);
     if (target == nullptr) {
         instrument_.tick_resolve();  // compiled out unless kInstrumentCounters (#1664)
         target = find_ptr(*e.target_key);
@@ -2723,12 +2719,11 @@ namespace {
 
 }  // namespace
 
-result_t<void> graph_t::write_impl(vertex_t* v, view::rope_t value, std::string_view caller,
-                                   const net::link_kind_t* link) {
-    // The generation this write resolved, read before any gate: a retire that overtakes the
-    // write from here on drops its store at the slot instead of leaving it for the next
-    // registration at this address (RFC-0009 §B.6.1).
-    const std::uint32_t gen = v->retire_gen();
+result_t<void> graph_t::write_impl(vertex_t* v, std::uint32_t gen, view::rope_t&& value,
+                                   std::string_view caller, const net::link_kind_t* link) {
+    // `gen` is the generation this write resolved, a handle's own (#3428): a retire that
+    // overtakes the write from there on drops its store at the slot instead of leaving it for
+    // the next registration at this address (RFC-0009 §B.6.1).
     // The ONE WRITE gate of the value-write path, so counting the refusal here counts it for
     // every plane that enters through it: an API write and a FWD{WRITE} terminus (#1068).
     // An unacknowledged delivery (an empty `src`) has no one to hand this status to, so if the
@@ -3394,7 +3389,7 @@ result_t<void> graph_t::write(vertex_handle_t v, view::rope_t value, std::string
                               const net::link_kind_t* link) {
     vertex_t* const vx = v.get();
     if (vx == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
-    return write_impl(vx, std::move(value), caller, link);
+    return write_impl(vx, v.gen(), std::move(value), caller, link);
 }
 
 result_t<void> graph_t::write(vertex_handle_t vh, const field_path_t& field, view::rope_t value,
@@ -3403,7 +3398,7 @@ result_t<void> graph_t::write(vertex_handle_t vh, const field_path_t& field, vie
                               subscriber_entry_t* entry) {
     vertex_t* v = vh.get();
     if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
-    if (field.empty()) return write_impl(v, std::move(value), caller, link);
+    if (field.empty()) return write_impl(v, vh.gen(), std::move(value), caller, link);
     // A field write targets a contiguous control TLV (settings / acl / subscribers);
     // materialize it (single-link: zero copy) before the field surface parses it. A
     // multi-link value's flatten draws from the ADR-0060 value_backend_. The refusal keeps
