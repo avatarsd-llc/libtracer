@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0021 |
 | **Title** | The frame of reference of a wire SUBSCRIBER's PATH target |
-| **Status** | **accepted** — maintainer ruling 2026-08-01: §3's fork is resolved in favour of **(b), the producer's frame**, and §E is answered **1 — `SUBSCRIBE` is sufficient authority**. Comment window waived for a sole maintainer (precedent: RFC-0020). **Implemented (#491)**: §4.B.1 (mount-routed target) and the mount-involving refusals of §4.B.3 are live at the wire door. **Amendment 1** (§4.B.2, 2026-08-15, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)) closes §7 open question 3 by **RESTRICT**: the wire door is **mount-routed-only**, §4.B.2's purely-local arm is **rejected**, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning **permanently** — which is what the implementation already does and what every existing sender sends. **Erratum** (2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016)): reference/05 now says `target_path` is optional on the routed append, as §4.D already did. **Amendment 2** (accepted 2026-12-30, [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)) withdraws Amendment 1: a `PATH` always names a place on the producer. It is not implemented yet. |
+| **Status** | **accepted** — maintainer ruling 2026-08-01: §3's fork is resolved in favour of **(b), the producer's frame**, and §E is answered **1 — `SUBSCRIBE` is sufficient authority**. Comment window waived for a sole maintainer (precedent: RFC-0020). **Implemented (#491)**: §4.B.1 (mount-routed target) and the mount-involving refusals of §4.B.3 are live at the wire door. **Amendment 1** (§4.B.2, 2026-08-15, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)) closes §7 open question 3 by **RESTRICT**: the wire door is **mount-routed-only**, §4.B.2's purely-local arm is **rejected**, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning **permanently** — which is what the implementation already does and what every existing sender sends. **Erratum** (2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016)): reference/05 now says `target_path` is optional on the routed append, as §4.D already did. **Amendment 2** (accepted 2026-12-30, [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)) withdraws Amendment 1: a `PATH` always names a place on the producer. It is not implemented yet. **Amendment 3** (accepted 2026-12-30, [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)) lets the record say whether it outlives the connection in its target path. It is not implemented yet. |
 | **Author** | filed from the #491 refutation, 2026-08-01 |
 | **Amends** | [RFC-0004](0004-remote-operation-addressing.md) §D (operation semantics), §E (delivery/fanout) |
 | **Tracking** | [#491](https://github.com/avatarsd-llc/libtracer/issues/491) |
@@ -307,8 +307,8 @@ would end when it left. That is the relay §6 alternative 3 rejects.
 - **The lifetime of an edge** (§4.C, [RFC-0009](0009-vertex-removal-and-subscriber-eviction.md)
   §D.5). An edge a peer makes to a local target still ends with the session that made it, also when
   another party's append was answered with that entry.
-  [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460) proposes to change that, and needs
-  its own amendment.
+  Amendment 3, below, changes that
+  ([#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)).
 - **The delivery frame,** and the reverse chain of [RFC-0029](0029-one-path-primitive.md) §7.1. An
   entry that rule 2 composed stores the chain; an entry whose `PATH` was spelled starts without one
   (RFC-0029 §7.2).
@@ -335,3 +335,143 @@ would end when it left. That is the relay §6 alternative 3 rejects.
 | `subscriber/no-target` | its bytes stay; the listing now shows the composed `PATH` |
 | `subscriber/no-target-refused` | its bytes stay; the refusal now covers only a write with no return address |
 | `subscriber/duplicate-other-party` | new: the same record from two parties answers one identity |
+
+## Amendment 3 (2026-12-30, accepted) — the record says how long it lives ([#3460](https://github.com/avatarsd-llc/libtracer/issues/3460))
+
+**Status:** **accepted** by the maintainer on 2026-12-30. The comment window is waived by default
+while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **Not
+implemented yet:** it is implemented together with Amendment 2
+([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)), and the annex text changes with it.
+
+**Instrument: amendment.** A conforming peer can observe every change here. It assigns one reserved
+`delivery_policy` bit. No TLV, type code, op, right or error code is added.
+
+**What it replaces.** §4.C, rule 5 of Amendment 2, and the lifetime bullet under Amendment 2's "What
+does not change". It also amends the texts listed under "Text that changes".
+
+### Why
+
+Today every entry that stores a connection is deleted when that connection closes
+([RFC-0009](0009-vertex-removal-and-subscriber-eviction.md) §D.5). Which connection it stores
+depends on the target and on who wrote it:
+
+| Target | Written by | Deleted when |
+| --- | --- | --- |
+| through a mount | anyone | the mount's connection closes |
+| a vertex on the producer | a peer | the **writer's** connection closes |
+| a vertex on the producer | the owner | never: it stands until cleared |
+
+Two things are wrong with that. A link between two boards is lost at every dropped connection, and
+someone must write it again. A link inside one board is lost when the browser that made it leaves,
+though no data ever crossed that browser's connection. The record shows neither.
+
+### The rule
+
+**Normative.**
+
+1. **The record says it.** `delivery_policy` bit 10 (`0x0400`) is `permanent`. `1` is a permanent
+   entry and `0` a temporary one. A `:subscribers[]` or `:subscribers[N]` read shows the bit as
+   written. A producer MUST NOT decide an entry's lifetime from anything outside the record and its
+   target, such as who wrote it or which connection the write arrived on.
+2. **A record that does not say is temporary.** An absent `delivery_policy` reads as all zero, as for
+   every other bit.
+3. **Temporary.** The producer MUST remove the entry when the connection its target routes through
+   closes (RFC-0009 §D.5). This is today's behaviour for a target through a mount.
+4. **Permanent.** The producer MUST keep the entry when that connection closes. While the connection
+   is down the entry delivers nothing, and no delivery is queued for it. When the connection is up
+   again, the next write is delivered. The entry keeps its slot, generation, target and options, and
+   drops its reverse chain ([RFC-0029](0029-one-path-primitive.md) §7.2). Only a clear, a replace,
+   its own `one_shot` delivery or the removal of the vertex it sits on ends it.
+5. **A target on the producer has no connection in its path,** so no departure removes the entry,
+   whatever its bit says and whoever wrote it. It stands until it is cleared or replaced, or its
+   vertex is removed.
+6. **A permanent entry needs a target that can come back.** A record with `permanent` = 1 whose target
+   routes through a peer that has no name lasting beyond its connection MUST be refused
+   `tr::path::invalid`, and no entry is added or replaced. That covers a peer of a flat listener, and
+   a peer whose name the listener made up for one connection. Such a target takes a temporary entry.
+7. **One entry per target; the last write wins.** This replaces rule 5 of Amendment 2. An append whose
+   resolved target equals a live entry's MUST NOT install a second entry:
+   - **The same `delivery_policy`,** compared without bit 9 (`suspended`,
+     [RFC-0035](0035-subscribers-slot-surface-suspend-and-manage.md) §6.2): nothing changes, and the
+     append answers the live entry's identity. A retry after a lost reply is therefore safe.
+   - **A different one:** the append replaces the live entry in its slot, exactly as a `SUBSCRIBER`
+     written to `:subscribers[N]` does. It passes the same gate, takes the new writer's subject, and
+     answers the slot with a new generation. A refused replace leaves the live entry as it was.
+
+   The creator is not part of the identity. On a listener whose peers have no names, the arrival
+   session's pair still is (Amendment 2, "A link whose peers have no names").
+
+**The connection in the path** is the producer's own link: the first hop of the target. The producer
+does not see a connection beyond it close. A link that never reports a departure (UDP, CAN) never
+removes an entry, as today.
+
+**Permanent is not persistent.** An entry is state in memory. It does not survive a restart of the
+producer, which writes its links again from firmware or stored configuration, as today.
+
+### Example
+
+| Link | Record | When the connection closes |
+| --- | --- | --- |
+| board to board: `/net/ws-client/b/control/input` | `permanent` = 1 | stays, pauses, and continues when `b` is back |
+| a browser's live view: no `PATH` | bit absent | removed |
+| inside one board: `/control/input`, written by a browser | either | the browser leaving changes nothing |
+
+### Why temporary is the default
+
+- It is what the bit's zero already means: a sender that predates the bit keeps today's lifetime for
+  every target that has a connection in its path.
+- The two mistakes cost differently. A link that was meant to be permanent is missed at the first
+  reconnect, and writing it again with the bit fixes it. An entry left behind by every browser tab is
+  noticed only when the producer's memory runs out.
+
+### What bounds the entries that stay
+
+Amendment 2 answered the blast-radius concern partly with "the edge still ends with the session that
+made it". For a target on the producer that is no longer true, and a permanent entry through a mount
+stays too. What bounds them now:
+
+- the gate: READ on the source, and WRITE on a local target or READ on the connection vertex of a
+  remote one ([RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4);
+- one entry per target (rule 7), where before each different policy word added one;
+- a local target must exist (Amendment 2, rule 3);
+- the producer's own store and its admission seam, which refuse an entry they have no room for.
+
+Paths through a mount are the writer's to choose, so a peer with those rights can add many permanent
+entries, and they no longer go with a connection. With no resolver installed any peer has the rights.
+A node that untrusted peers can reach installs one.
+
+### Compatibility
+
+- A sender that does not set the bit sees one change in lifetime: an entry it makes to a target on
+  the producer stays after it leaves. It clears the entry when it is done.
+- Two appends that name one target with different policies used to make two entries. Now the second
+  replaces the first, also when another party wrote the first. The first writer's guarded clear then
+  answers `tr::path::not_found`, because the generation changed.
+- A producer that predates the bit ignores it, as it must ignore every reserved bit, and treats the
+  entry as temporary. A writer sees the bit in the read-back either way, so the read-back does not
+  prove that the producer honours it.
+
+### Text that changes with the implementation
+
+- [reference/05](../../reference/05-protocol-tlvs.md), a normative annex: §`0x04`, the
+  `delivery_policy` table and "Entry identity".
+- [reference/13](../../reference/13-network-formation.md): §Departure and the self-healing list.
+- [reference/18](../../reference/18-composition-over-the-network.md): "Eviction is not parking".
+- [CONTEXT.md](../../../CONTEXT.md): "Session".
+- RFC-0009 §D.5: "every subscriber edge that named that link".
+- [RFC-0022](0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.A and RFC-0035 §3:
+  the reserved bits become 11–15.
+- [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.7 item 2: what makes an
+  append a duplicate.
+- RFC-0035 §6.2 and §9: a different policy word replaces, and a departure no longer ends every
+  suspension.
+
+### Conformance vectors
+
+| Vector | Change |
+| --- | --- |
+| `subscriber/policy-permanent` | new: `delivery_policy` = `0x0400` |
+| `subscriber/policy-reserved-bits` | same bytes; the reserved bits narrow to 11–15 |
+| `subscriber/permanent-unnamed-peer` | new: rule 6's refusal, and no entry is added |
+| `subscriber/same-target-replaces` | new: the same target with another policy answers the same slot and a new generation |
+| `subscriber/duplicate-other-party` | unchanged from Amendment 2: the same record from two parties answers one identity |

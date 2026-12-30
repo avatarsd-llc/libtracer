@@ -49,6 +49,7 @@
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -757,6 +758,7 @@ void test_burst_keeps_a_live_link() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #2198: the application's liveness check closes frozen peers ==\n");
     test_tcp_dialer();
     test_tcp_server();

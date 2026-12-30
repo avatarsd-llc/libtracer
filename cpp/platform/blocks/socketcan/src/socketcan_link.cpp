@@ -34,8 +34,12 @@ namespace tr::net {
 
 void socketcan_link_t::thread_entry(void* self) { static_cast<socketcan_link_t*>(self)->run(); }
 
-socketcan_link_t::socketcan_link_t(std::string_view ifname, std::size_t recv_stack)
-    : recv_stack_(recv_stack) {
+socketcan_link_t::socketcan_link_t(std::string_view ifname, std::size_t recv_stack,
+                                   wait_module_t* wait)
+    : recv_stack_(recv_stack), wait_(wait) {
+    // A build without link threads (kLinkThreads: one bound to reclaim_strict_t) reads only on
+    // the node's module (#3384): a link given none opens nothing and is refused (ok() false).
+    if (wait_ == nullptr && !kLinkThreads) return;
     fd_ = ::socket(PF_CAN, SOCK_RAW, CAN_RAW);
     if (fd_ < 0) return;
 
@@ -60,18 +64,36 @@ socketcan_link_t::socketcan_link_t(std::string_view ifname, std::size_t recv_sta
         return;
     }
 
-    // A receive timeout lets the recv loop poll stop_ for a clean shutdown.
-    timeval tv{.tv_sec = 0, .tv_usec = 100000};  // 100 ms
-    ::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    // The receive thread is NOT spawned here (#1186): the socket is open and
-    // bound, so the kernel is already buffering, but nothing reads until start()
-    // — by which time the owner has registered its rx_fn_t.
+    // Nothing reads here (#1186): the socket is open and bound, so the kernel is
+    // already buffering, but nothing reads until start() — by which time the owner
+    // has registered its rx_fn_t.
 }
 
 void socketcan_link_t::start() {
     // Idempotent, and silent on a link that never opened: the seam has no error
     // channel, and ok() already answers whether the socket came up.
-    if (fd_ < 0 || thread_.joinable()) return;
+    if (fd_ < 0 || attached_ || thread_.joinable()) return;
+    // On the node's module the application's thread reads, inside run_once, and the link
+    // owns no thread (#3384).
+    if (wait_ != nullptr) {
+        src_.fire = &socketcan_link_t::on_ready;
+        src_.ctx = this;
+        src_.fd.store(fd_);
+        attached_ = wait_->attach(src_);
+        if (attached_) return;
+        // A refused attach brings the link down, so ok() answers false: never a link that is
+        // up and silently never reads. Under the write lock, as the destructor resets fd_.
+        const std::lock_guard lock(write_m_);
+        ::close(fd_);
+        fd_ = -1;
+        return;
+    }
+    // Compiled out on a build without link threads, where the constructor refused a link
+    // with no module.
+    if constexpr (!kLinkThreads) return;
+    // A receive timeout lets the thread's loop poll stop_ for a clean shutdown.
+    timeval tv{.tv_sec = 0, .tv_usec = 100000};  // 100 ms
+    ::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     // The sync seam's thread (#3256): a hint below the platform floor leaves the default stack
     // in place rather than fail the spawn, and its boot record comes from the thread-stack
     // source, released as the thread begins.
@@ -82,6 +104,10 @@ void socketcan_link_t::start() {
 socketcan_link_t::~socketcan_link_t() {
     assert(!on_callback_thread() && "a link's destructor runs off every callback thread");
     stop_.store(true, std::memory_order_relaxed);
+    // The one join: off the module, which waits out this link's callback in flight, or of
+    // the receive thread.
+    if (attached_) wait_->detach(src_);
+    attached_ = false;
     thread_.join();
     // Reset the fd under the write lock before closing so an in-flight write_raw
     // never touches a closed/reused descriptor.
@@ -128,42 +154,49 @@ void socketcan_link_t::write_raw(const can_frame_data_t& frame) {
 
 void socketcan_link_t::run() {
     const callback_thread_scope_t delivering;  // a removal delivered here waits for nothing
-    while (!stop_.load(std::memory_order_relaxed)) {
-        canfd_frame f{};
-        const ssize_t n = ::read(fd_, &f, sizeof(f));
-        if (n < 0) continue;  // timeout / EAGAIN → re-check stop_
-        if (n != static_cast<ssize_t>(sizeof(can_frame)) &&
-            n != static_cast<ssize_t>(sizeof(canfd_frame)))
-            continue;
+    while (!stop_.load(std::memory_order_relaxed)) read_one(0);
+}
 
-        // The seam's ingress rule (#931). A CAN_RAW socket carries no filter by
-        // default, so 11-bit standard, remote-request and error frames all land
-        // here — and the masking below strips the very flags that told them apart,
-        // so an RTR frame would reach the reassembler as a data slice whose DLC
-        // promises bytes it never carried. Decode the flags, let the shared rule
-        // judge; twai_link_t asks the same question of its driver's header bits.
-        if (!can_rx_admissible((f.can_id & CAN_EFF_FLAG) != 0, (f.can_id & CAN_RTR_FLAG) != 0,
-                               (f.can_id & CAN_ERR_FLAG) != 0))
-            continue;
+void socketcan_link_t::on_ready(void* ctx, wait_source_t&, std::uint8_t ready) {
+    // One frame per readiness turn, as a datagram link reads: the wait reports the rest again.
+    if (readable(ready)) static_cast<socketcan_link_t*>(ctx)->read_one(MSG_DONTWAIT);
+}
 
-        can_frame_data_t out;
-        out.id = f.can_id & CAN_EFF_MASK;  // strip EFF/RTR/ERR flags → 29-bit id
-        out.fd = (n == static_cast<ssize_t>(sizeof(canfd_frame)));
-        out.len = f.len;
-        // Classic and FD share this union-shaped read, so the length is capped at
-        // the width the frame's OWN mode has — a classic read only filled
-        // sizeof(can_frame) bytes, and its tail is not payload.
-        const std::uint8_t cap = can_max_len(out.fd);
-        if (out.len > cap) out.len = cap;
-        std::memcpy(out.data.data(), f.data, out.len);
+void socketcan_link_t::read_one(int flags) {
+    canfd_frame f{};
+    const ssize_t n = ::recv(fd_, &f, sizeof(f), flags);
+    if (n < 0) return;  // nothing waiting, timeout or EAGAIN: the caller comes back
+    if (n != static_cast<ssize_t>(sizeof(can_frame)) &&
+        n != static_cast<ssize_t>(sizeof(canfd_frame)))
+        return;
 
-        rx_fn_t rx;
-        {
-            const std::lock_guard lock(m_);
-            rx = rx_;
-        }
-        if (rx) rx(out);
+    // The seam's ingress rule (#931). A CAN_RAW socket carries no filter by
+    // default, so 11-bit standard, remote-request and error frames all land
+    // here — and the masking below strips the very flags that told them apart,
+    // so an RTR frame would reach the reassembler as a data slice whose DLC
+    // promises bytes it never carried. Decode the flags, let the shared rule
+    // judge; twai_link_t asks the same question of its driver's header bits.
+    if (!can_rx_admissible((f.can_id & CAN_EFF_FLAG) != 0, (f.can_id & CAN_RTR_FLAG) != 0,
+                           (f.can_id & CAN_ERR_FLAG) != 0))
+        return;
+
+    can_frame_data_t out;
+    out.id = f.can_id & CAN_EFF_MASK;  // strip EFF/RTR/ERR flags → 29-bit id
+    out.fd = (n == static_cast<ssize_t>(sizeof(canfd_frame)));
+    out.len = f.len;
+    // Classic and FD share this union-shaped read, so the length is capped at
+    // the width the frame's OWN mode has — a classic read only filled
+    // sizeof(can_frame) bytes, and its tail is not payload.
+    const std::uint8_t cap = can_max_len(out.fd);
+    if (out.len > cap) out.len = cap;
+    std::memcpy(out.data.data(), f.data, out.len);
+
+    rx_fn_t rx;
+    {
+        const std::lock_guard lock(m_);
+        rx = rx_;
     }
+    if (rx) rx(out);
 }
 
 }  // namespace tr::net
