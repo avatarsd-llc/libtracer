@@ -316,14 +316,15 @@ struct subscriber_remote_t {
      * other field here.
      */
     std::uint16_t lane_depth = 1;
-    /** @brief The local vertex's §4.4 arm when this edge was admitted (see @ref lane_depth). */
-    bool lane_reliable = false;
+    /** @brief The local vertex's §4.4 arm when this edge was admitted (see @ref lane_depth). One
+     *         bit, like the two below: together they fill the tail padding and add no word. */
+    bool lane_reliable : 1 = false;
     /** @brief The record's `permanent` bit (RFC-0021 Amendment 3): no departure of @ref link
      *         ends the edge, only the removal of the link itself. */
-    bool permanent = false;
+    bool permanent : 1 = false;
     /** @brief The edge was made on a listener whose peers have no names, so its target path
      *         does not tell them apart and @ref caller is part of its identity. */
-    bool unnamed_peer = false;
+    bool unnamed_peer : 1 = false;
 
     /** @brief True iff this and @p o deliver to one target (RFC-0021 Amendment 3 rule 7): one
      *         link address and one route below it. On a listener whose peers have no names those
