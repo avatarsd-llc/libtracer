@@ -18,6 +18,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-30
+
+The package moved from `bindings/ros2/` to `cpp/platform/linux/ros2/` as a module of the linux platform (#3257). No other `rmw_tracer`-specific changes. Released in lockstep with core 0.25.0 (see core's 0.25.0 section).
+
 ## [0.24.1] — 2026-12-21
 
 No `rmw_tracer`-specific changes. Released in lockstep with core 0.24.1 (see core's 0.24.1 section).
