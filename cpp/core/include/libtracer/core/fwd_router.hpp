@@ -1619,6 +1619,10 @@ class fwd_router_t {
     static std::string_view name_in_effect(const child_registry_t::child_t& door,
                                            peer_handle_t peer, std::string_view own,
                                            std::span<char> scratch) noexcept;
+    /** @brief The same for a frame's arrival, by its receive context; @p own without one, and for
+     *         a frame of no session. */
+    static std::string_view name_in_effect(const child_rx_ctx_t* ctx, peer_handle_t peer,
+                                           std::string_view own, std::span<char> scratch) noexcept;
     /** @brief Give a listener whose peers are sessions the table of their lasting names. */
     void install_names(child_rx_ctx_t& ctx, bus_link_t& bus);
     /** @brief The answer for a subscriber target that names a mount nothing can be delivered

@@ -1766,6 +1766,14 @@ std::string_view fwd_router_t::name_in_effect(const child_registry_t::child_t& d
     return own;
 }
 
+std::string_view fwd_router_t::name_in_effect(const child_rx_ctx_t* ctx, peer_handle_t peer,
+                                              std::string_view own,
+                                              std::span<char> scratch) noexcept {
+    if constexpr (kNames)
+        if (ctx != nullptr) return name_in_effect(*ctx->entry, peer, own, scratch);
+    return own;
+}
+
 void fwd_router_t::install_names(child_rx_ctx_t& ctx, bus_link_t& bus) {
     // They live as long as the ctx, across every re-add (#3513).
     [&](auto& names) {
@@ -2324,10 +2332,9 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
     // A session is spelled by its name in effect, so the route outlives its connection when that
     // is a lasting one (RFC-0031 Amendment 1).
     name_scratch_t scratch;
-    const std::string_view peer_seg =
-        from_peer       ? name_in_effect(*inbound_ctx->entry, peer, inbound_name, scratch)
-        : mount.empty() ? inbound_name
-                        : std::string_view{};
+    const std::string_view peer_seg = from_peer || mount.empty()
+                                          ? name_in_effect(inbound_ctx, peer, inbound_name, scratch)
+                                          : std::string_view{};
     // This hop's PAIR on a relayed REPLY (RFC-0029 §6.2): this node's own reference to the
     // connection vertex for the link the reply came back over. Handed to the rebuild as a
     // CLOSURE, not a value, and the laziness is the measurement: deciding here means asking

@@ -12,7 +12,8 @@
  *        handshake completes, under lwIP's recvmsg rule (`recvmsg` is wrapped to apply it).
  *        #3199: a connection owes its opening request within its own window, and one past
  *        `max_sockets` gets the busy response whole, under lwIP's close rule (`shutdown` is
- *        wrapped to apply it).
+ *        wrapped to apply it). #3501: the admission hook's answer binds a subject, through the
+ *        one check an ACCEPT's subject takes, and the `:acl` judges the session under it.
  */
 
 #include <arpa/inet.h>
@@ -38,15 +39,22 @@
 #include <thread>
 #include <vector>
 
+#include "fwd_frame_builder.hpp"
+#include "graph_sinks.hpp"
 #include "libtracer/core/config.hpp"
 #include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/security_acl.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/platform/wait.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
+#include "test_values.hpp"
 
 namespace {
 
+using tr::net::ws_admission_result_t;
 using tr::net::ws_admission_t;
 using tr::net::ws_auth_result_t;
 using tr::net::ws_auth_verdict_t;
@@ -224,8 +232,11 @@ bool eventually(P pred) {
     return pred();
 }
 
-/** @brief The application: an admission verdict, a credential "let-me-in", and a record of
- *         what reached the graph. */
+/** @brief The header a request names its admission subject in, for @ref app_t::admit. */
+constexpr std::string_view kSubjectHeader = "X-Subject: ";
+
+/** @brief The application: an admission verdict and subject, a credential "let-me-in", and a
+ *         record of what reached the graph. */
 struct app_t {
     ws_admission_t verdict = ws_admission_t::ADMIT;
     std::atomic<int> admissions{0};
@@ -233,13 +244,22 @@ struct app_t {
     std::atomic<int> delivered{0};
     std::string subject = "user:alice";
     std::string name;
+    std::string admit_subject;  // the admission's subject, unless the request names one
     std::string request;
 
-    static ws_admission_t admit(void* ctx, int, std::span<const std::byte> req) {
+    /** @brief The verdict, with @ref admit_subject or, when the request carries
+     *         @ref kSubjectHeader, that header's value as a slice of the lent request. */
+    static ws_admission_result_t admit(void* ctx, int, std::span<const std::byte> req) {
         auto& a = *static_cast<app_t*>(ctx);
         a.request.assign(reinterpret_cast<const char*>(req.data()), req.size());
         a.admissions.fetch_add(1);
-        return a.verdict;
+        const std::string_view text(reinterpret_cast<const char*>(req.data()), req.size());
+        const std::size_t at = text.find(kSubjectHeader);
+        if (at == std::string_view::npos)
+            return {.verdict = a.verdict, .subject = a.admit_subject, .name = a.name};
+        const std::string_view value = text.substr(at + kSubjectHeader.size());
+        return {
+            .verdict = a.verdict, .subject = value.substr(0, value.find("\r\n")), .name = a.name};
     }
     static ws_auth_result_t auth(void* ctx, int, std::span<const std::byte> payload) {
         auto& a = *static_cast<app_t*>(ctx);
@@ -398,9 +418,10 @@ void test_lasting_name() {
         app.name = "cam";
         tr::net::ws_server_config_t cfg = config_of(app);
         cfg.peer_named = true;
-        ws_server_transport_t server{0, cfg};
+        // The server is destroyed first: its loop calls into the router until it stops.
         tr::graph::graph_t graph;
         tr::net::fwd_router_t router{graph};
+        ws_server_transport_t server{0, cfg};
         check(router.attach_link("ws", server), "the server is mounted");
         const auto names = [&] {
             std::vector<std::string> out;
@@ -439,6 +460,16 @@ void test_lasting_name() {
         bad.send_binary("let-me-in");
         check(bad.close_code() == ws_server_transport_t::kCloseAuthFailed,
               "an illegal name is a REJECT");
+        // The same from the admission, for a session served at its 101.
+        app.verdict = ws_admission_t::ADMIT_AUTHENTICATED;
+        app.name = "door";
+        client_t door{server.local_port()};
+        check(door.upgraded() &&
+                  eventually([&] { return names() == std::vector<std::string>{"door"}; }),
+              "an admission brings one too");
+        client_t late{server.local_port()};
+        check(!late.upgraded() && server.stats().peers_refused == 1,
+              "and a second one is refused before its 101");
     }
 }
 
@@ -484,6 +515,165 @@ void test_admit_authenticated_skips_the_frame() {
     check(eventually([&] { return app.delivered.load() == 1; }),
           "its first frame reaches the graph");
     check(app.auths.load() == 0, "the auth hook was never asked");
+}
+
+/** @brief The subject the one served session of @p server is listed with. */
+std::string listed_subject(const ws_server_transport_t& server) {
+    std::string subject;
+    server.enumerate_peer_stats(
+        [&](const ws_server_transport_t::peer_stats_t& p) { subject = p.subject; });
+    return subject;
+}
+
+void test_admission_binds_a_subject() {
+    std::printf("-- ADMIT_AUTHENTICATED binds the admission's subject, as ACCEPT binds one\n");
+    app_t header;
+    header.verdict = ws_admission_t::ADMIT_AUTHENTICATED;
+    header.admit_subject = "node:b";
+    ws_server_transport_t by_header{0, config_of(header)};
+    client_t a{by_header.local_port()};
+    check(eventually([&] { return listed(by_header) == 1; }), "served at the 101");
+    check(listed_subject(by_header) == "node:b", "under the subject the admission bound");
+    check(header.auths.load() == 0, "with no credential frame");
+
+    app_t frame;
+    frame.subject = "node:b";
+    ws_server_transport_t by_frame{0, config_of(frame)};
+    client_t b{by_frame.local_port()};
+    b.send_binary("let-me-in");
+    check(eventually([&] { return listed(by_frame) == 1; }), "an ACCEPT serves the other");
+    check(listed_subject(by_frame) == listed_subject(by_header),
+          "and the two doors bind the same string the same way");
+
+    app_t named;
+    named.verdict = ws_admission_t::ADMIT_AUTHENTICATED;
+    ws_server_transport_t by_name{0, config_of(named)};
+    client_t c{by_name.local_port()};
+    check(eventually([&] { return listed(by_name) == 1; }), "an empty subject is served");
+    std::string name;
+    by_name.enumerate_peer_stats(
+        [&](const ws_server_transport_t::peer_stats_t& p) { name = p.name; });
+    check(listed_subject(by_name) == name, "under its own name");
+}
+
+void test_accept_replaces_the_admission_subject() {
+    std::printf("-- a pending session's ACCEPT replaces the admission's subject\n");
+    for (const bool empty : {false, true}) {
+        app_t app;  // ADMIT with an auth hook: pending until its credential
+        app.admit_subject = "hook:a";
+        app.subject = empty ? "" : "frame:b";
+        ws_server_transport_t server{0, config_of(app)};
+        client_t c{server.local_port()};
+        check(c.upgraded() && listed(server) == 0, "  pending after the 101");
+        c.send_binary("let-me-in");
+        check(eventually([&] { return listed(server) == 1; }), "  ACCEPT serves it");
+        std::string name;
+        server.enumerate_peer_stats(
+            [&](const ws_server_transport_t::peer_stats_t& p) { name = p.name; });
+        check(listed_subject(server) == (empty ? name : std::string("frame:b")),
+              empty ? "  an empty ACCEPT subject leaves its name, not hook:a"
+                    : "  under the ACCEPT's subject, not hook:a");
+    }
+}
+
+void test_admission_subject_from_the_request() {
+    std::printf("-- a subject sliced from the lent request is bound whole\n");
+    app_t app;
+    app.verdict = ws_admission_t::ADMIT_AUTHENTICATED;
+    ws_server_transport_t server{0, config_of(app)};
+    std::string req(kUpgrade.substr(0, kUpgrade.size() - 2));
+    req.append(kSubjectHeader).append("node:hdr\r\n\r\n");
+    client_t c{server.local_port(), req};
+    check(c.upgraded(), "upgraded");
+    check(eventually([&] { return listed(server) == 1; }), "served at the 101");
+    check(listed_subject(server) == "node:hdr", "under the header's value");
+}
+
+void test_illegal_admission_subject_refuses() {
+    std::printf("-- an admission subject that fails ACCEPT's check refuses the handshake\n");
+    const std::string longest(ws_server_transport_t::kMaxSubjectChars, 'x');
+    for (const std::string& bad : {longest + "x", std::string("a\nb"), std::string("a\x7f")}) {
+        app_t app;
+        app.verdict = ws_admission_t::ADMIT_AUTHENTICATED;
+        app.admit_subject = bad;
+        ws_server_transport_t server{0, config_of(app)};
+        client_t c{server.local_port()};
+        check(!c.upgraded() && c.head.empty(), "  no 101 was written");
+        check(eventually([&] { return server.stats().peers_refused == 1; }),
+              "  counted as refused");
+        check(listed(server) == 0, "  never listed");
+    }
+    app_t app;
+    app.verdict = ws_admission_t::ADMIT_AUTHENTICATED;
+    app.admit_subject = longest;
+    ws_server_transport_t server{0, config_of(app)};
+    client_t c{server.local_port()};
+    check(eventually([&] { return listed(server) == 1; }) && listed_subject(server) == longest,
+          "one of exactly kMaxSubjectChars is bound");
+}
+
+/** @brief One inheritable ALLOW ACE for @p subject over WRITE. */
+tr::graph::ace_t allow_write(std::string_view subject) {
+    return tr::graph::ace_t{
+        .type = tr::graph::ace_type_t::ALLOW,
+        .flags = tr::graph::kAceInherit,
+        .subject = std::as_bytes(std::span(subject.data(), subject.size())),
+        .access_mask = static_cast<std::uint32_t>(tr::graph::acl_right_t::WRITE),
+        .expires_ns = 0,
+    };
+}
+
+void test_admission_subject_is_judged() {
+    std::printf("-- the :acl judges a header-admitted session under its admission subject\n");
+    for (const bool bind : {true, false}) {
+        app_t app;
+        app.verdict = ws_admission_t::ADMIT_AUTHENTICATED;
+        if (bind) app.admit_subject = "node:b";
+        tr::graph::graph_t graph;
+        graph.set_hook(&tr::graph::graph_hooks_t::subject_lookup,
+                       {&tr::testing::caller_is_subject_into, nullptr});
+        std::atomic<int> landed{0};
+        tr::graph::handlers_t h;
+        h.on_write = {[](void* c, const tr::graph::value_t&,
+                         const tr::graph::write_ctx_t&) -> tr::graph::result_t<void> {
+                          static_cast<std::atomic<int>*>(c)->fetch_add(1);
+                          return {};
+                      },
+                      &landed};
+        (void)graph.register_vertex(tr::graph::path_t("/sink"), tr::graph::role_t::HANDLER, h);
+        const tr::graph::ace_t grant = allow_write("node:b");
+        const std::vector<std::byte> acl =
+            tr::graph::encode_acl(std::span<const tr::graph::ace_t>(&grant, 1));
+        check(graph.write(tr::graph::path_t("/sink:acl"), tr::testing::make_value(acl)).has_value(),
+              "  WRITE on /sink is granted to node:b alone");
+        tr::net::fwd_router_t router(graph);
+        ws_server_transport_t server{0, config_of(app)};
+        check(router.attach_link("web", server), "  the router attached");
+        client_t c{server.local_port()};
+        check(c.upgraded() && eventually([&] { return listed(server) == 1; }),
+              "  served at the 101");
+        const std::byte one{0x5A};
+        std::vector<std::byte> value;
+        tr::wire::emit_tlv(value, tr::wire::type_t::VALUE, tr::wire::opt_t{},
+                           std::span<const std::byte>(&one, 1));
+        const std::vector<std::byte> write =
+            tr::testing::b_fwd(tr::graph::fwd_op_t::WRITE, tr::testing::b_path({"sink"}),
+                               tr::testing::b_path({}), {}, value);
+        c.send_binary(std::string_view(reinterpret_cast<const char*>(write.data()), write.size()));
+        if (bind) {
+            check(eventually([&] { return landed.load() == 1; }),
+                  "  with the subject bound, its WRITE lands");
+        } else {
+            // The session's frames are read in order: once the PING behind the WRITE is
+            // answered, the WRITE has been judged.
+            c.send_frame(0x9, "ping");
+            std::uint8_t op = 0;
+            while (op != 0xA && op != 0xFF) op = c.next().op;
+            check(op == 0xA && landed.load() == 0,
+                  "  with none, its WRITE is refused under its name");
+        }
+        (void)router.remove_child("web");
+    }
 }
 
 void test_pending_cap() {
@@ -1060,6 +1250,7 @@ void test_cap_and_busy_counted_apart() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #2152: WebSocket admission and in-band authentication ==\n");
     test_admission_refuses();
     test_refuse_after_upgrade();
@@ -1070,6 +1261,11 @@ int main() {
     test_illegal_subject_is_a_reject();
     test_lasting_name();
     test_admit_authenticated_skips_the_frame();
+    test_admission_binds_a_subject();
+    test_accept_replaces_the_admission_subject();
+    test_admission_subject_from_the_request();
+    test_illegal_admission_subject_refuses();
+    test_admission_subject_is_judged();
     test_pending_cap();
     test_deadline_through_the_sweep();
     test_sweep_from_another_thread();

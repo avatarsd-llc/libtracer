@@ -78,6 +78,34 @@ std::span<const std::byte> as_bytes(std::string_view s) noexcept {
     return {reinterpret_cast<const std::byte*>(s.data()), s.size()};
 }
 
+/**
+ * @brief Bind @p subject into @p buf, a slot's handshake buffer, as the session's subject: the
+ *        one check and copy both doors take, the admission hook's answer and an ACCEPT (#3501).
+ *
+ * @p admitted is the hook's own verdict: an admitting verdict, or an ACCEPT. A session the
+ * hook did not admit binds nothing, so each door judges its verdict and its subject in this
+ * one step. The subject is copied into a block of exactly its size, drawn from the buffer's
+ * source, and the old block is given back only after the copy, so a subject that is a slice of
+ * the request the buffer still holds is read whole. An empty subject leaves the buffer empty,
+ * holding no block.
+ *
+ * @retval false Not @p admitted; or the subject is longer than `kMaxSubjectChars`, holds a
+ *               control character (below 0x20, or 0x7F), or its block was refused. The buffer
+ *               is unchanged and the caller refuses the session, so a subject is never
+ *               shortened into another one.
+ */
+bool bind_subject(mem::bytes_t& buf, std::string_view subject, bool admitted) noexcept {
+    mem::bytes_t bound(buf.source());
+    if (!admitted || subject.size() > ws_server_transport_t::kMaxSubjectChars ||
+        std::ranges::any_of(
+            subject, [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == '\x7f'; }) ||
+        !bound.resize_for_overwrite(subject.size()))
+        return false;
+    std::ranges::copy(as_bytes(subject), bound.data());
+    buf = std::move(bound);
+    return true;
+}
+
 /** @brief A fixed text buffer filled by appending — the handshake's request/response, built
  *         on the stack (#1780). @c ok turns false when a piece does not fit. */
 template <std::size_t N>
@@ -318,7 +346,8 @@ ws_server_transport_t::ws_server_transport_t(std::uint16_t bind_port,
     // Unset, every handshake is admitted: the one hook the handshake calls, never a null test.
     if (admission_.fn == nullptr)
         admission_.fn = [](void*, int, std::span<const std::byte>) {
-            return ws_admission_t::ADMIT;
+            return ws_admission_result_t{
+                .verdict = ws_admission_t::ADMIT, .subject = {}, .name = {}};
         };
     auth_ = config.auth;
     max_sockets_ = config.max_sockets;
@@ -546,18 +575,9 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
         http_.fn(http_.ctx, fd, std::span<const std::byte>(s.hs_buf.data(), s.hs_buf.size()));
         return read_end_t::CLOSED;
     }
-    // The admission hook sees the request before any reply; unset, every handshake is admitted.
-    const ws_admission_t verdict =
-        admission_.fn(admission_.ctx, fd, std::span<const std::byte>(s.hs_buf.data(), hdr_end + 4));
-    if (verdict == ws_admission_t::REFUSE) {
-        refused_.fetch_add(1, std::memory_order_relaxed);
-        return read_end_t::CLOSED;
-    }
-    // Served at its 101 unless it owes a credential, or is refused after the upgrade.
-    const bool serve = verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
-                       (verdict == ws_admission_t::ADMIT && auth_.fn == nullptr);
     // Built on the stack: the reply is fixed text plus the 28-character accept value, and
-    // the buffer is sized from exactly those pieces, so it cannot come up short.
+    // the buffer is sized from exactly those pieces, so it cannot come up short. Built before
+    // the subject is bound, which gives back the request the key is read from.
     static constexpr std::string_view kHead =
         "HTTP/1.1 101 Switching Protocols\r\n"
         "Upgrade: websocket\r\n"
@@ -567,14 +587,26 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     text_buf_t<kHead.size() + ws::kAcceptKeyChars + kTail.size()> resp;
     resp << kHead << ws::accept_key(key) << kTail;
     const std::span<const std::byte> bytes = resp.bytes();
+    // The admission hook sees the request before any reply; unset, every handshake is admitted.
+    // The request leaves the slot's buffer before the session opens: an open session's buffer
+    // holds only the subject a credential binds, which peer_subject reads off this thread. A
+    // subject that fails the check refuses the handshake as REFUSE does.
+    const ws_admission_result_t admitted =
+        admission_.fn(admission_.ctx, fd, std::span<const std::byte>(s.hs_buf.data(), hdr_end + 4));
+    // Served at its 101 unless it owes a credential, or is refused after the upgrade. Only a
+    // session served now takes its name now.
+    const bool serve = admitted.verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
+                       (admitted.verdict == ws_admission_t::ADMIT && auth_.fn == nullptr);
+    if (!bind_identity(s, admitted.subject, admitted.name,
+                       admitted.verdict != ws_admission_t::REFUSE, serve)) {
+        refused_.fetch_add(1, std::memory_order_relaxed);
+        return read_end_t::CLOSED;
+    }
     // The reply is the session's FIRST frame: its egress opens with the 101 held on the
     // wire, so no frame can go ahead of it, and `open` is stored before the reply is
     // written, so every send that follows a peer which has read it finds the slot open.
     // The write never waits: a reply the socket cuts short finishes on writability.
-    // The request leaves the slot's buffer before the session opens: an open session's buffer
-    // holds only the subject a credential binds, which peer_subject reads off this thread.
-    s.hs_buf = mem::bytes_t(s.hs_buf.source());
-    const bool first_open = open_session(s, bytes, serve);
+    const bool first_open = open_named(s, bytes, serve);
     // The seam that makes the line above testable: here the response is out AND the slot
     // is published, so a send that lands in this instant must reach the peer. Move the
     // store below this point and the same probe reads an empty socket — that is the
@@ -585,7 +617,7 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // first read still sees its arrival announced ahead of its departure. A pending session
     // announces itself when its credential is accepted.
     if (serve) publish_peer_up(s, first_open);
-    if (verdict == ws_admission_t::REFUSE_AFTER_UPGRADE) {
+    if (admitted.verdict == ws_admission_t::REFUSE_AFTER_UPGRADE) {
         refused_.fetch_add(1, std::memory_order_relaxed);
         close_with(s, admission_.refusal_close_code, true, admission_.refusal_close_reason);
         return read_end_t::DRAINED;  // torn down once the 101 and the CLOSE are out
@@ -644,9 +676,10 @@ void ws_server_transport_t::on_closed(const egress_closed_t& lost, bool error) n
 
 std::string_view ws_server_transport_t::peer_subject(peer_handle_t peer,
                                                      std::span<char> scratch) const {
-    // The bound subject lives in the slot's handshake buffer, empty past the 101 until an
-    // ACCEPT fills it, and written before the session is served: asked on the driving thread
-    // or under peers_m_ for a served session, it is never written meanwhile.
+    // The bound subject lives in the slot's handshake buffer, bound at the 101 by the
+    // admission hook's answer and again by an ACCEPT, and written before the session is
+    // served: asked on the driving thread or under peers_m_ for a served session, it is never
+    // written meanwhile.
     if (peer.valid() && peer.index < slots_.size()) {
         const session_t& s = static_cast<const session_t&>(*slots_[peer.index]);
         if (s.handle == peer && !s.hs_buf.empty())
@@ -697,6 +730,26 @@ void ws_server_transport_t::on_closing(session_base_t& base, bool expired) {
     close_with(static_cast<session_t&>(base), expired ? kCloseAuthTimeout : kCloseRevoked, false);
 }
 
+bool ws_server_transport_t::bind_identity(session_t& s, std::string_view subject,
+                                          std::string_view name, bool admitted, bool serve) {
+    // The name first: it may be a slice of the request, which binding the subject gives back. It
+    // is the session's before it is served, so a subscription that waits for the name delivers
+    // ahead of the session's first frame.
+    if (admitted && (!serve || name.empty() || name_session(s.handle, name)) &&
+        bind_subject(s.hs_buf, subject, admitted))
+        return true;
+    (void)name_session(s.handle, {});
+    return false;
+}
+
+bool ws_server_transport_t::open_named(session_t& s, std::span<const std::byte> first, bool serve) {
+    const peer_handle_t handle = s.handle;  // cleared by an open that a shut-down refuses
+    const bool first_open = open_session(s, first, serve);
+    // Such a session announces no departure, so its name is taken back here.
+    if (!s.open.load(std::memory_order_acquire)) (void)name_session(handle, {});
+    return first_open;
+}
+
 void ws_server_transport_t::authenticate(session_t& s, tr::view::rope_t message) {
     // One whole message, at most kWsPendingMaxMessage bytes; a refused flatten is a shed
     // message like any other, and the session stays pending.
@@ -712,26 +765,12 @@ void ws_server_transport_t::authenticate(session_t& s, tr::view::rope_t message)
     }
     if (r.verdict == ws_auth_verdict_t::CONTINUE) return;
     // An ACCEPT binds its subject into the slot's handshake buffer before the session is
-    // served; one too long, holding a NUL, or refused by the store is answered as a REJECT,
-    // so a subject is never shortened into another one.
-    const bool bound =
-        r.verdict == ws_auth_verdict_t::ACCEPT && r.subject.size() <= kMaxSubjectChars &&
-        std::ranges::none_of(
-            r.subject,
-            [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == '\x7f'; }) &&
-        s.hs_buf.resize_for_overwrite(r.subject.size());
-    // The name last, once nothing else can refuse the session, and before it is served, so a
-    // subscription waiting for the name delivers ahead of the session's first frame.
-    const peer_handle_t handle = s.handle;
-    if (!bound || (!r.name.empty() && !name_session(handle, r.name))) {
+    // served; one that fails the check is answered as a REJECT, as is a name it may not have.
+    if (!bind_identity(s, r.subject, r.name, r.verdict == ws_auth_verdict_t::ACCEPT, true)) {
         rejected_.fetch_add(1, std::memory_order_relaxed);
         return close_with(s, kCloseAuthFailed);
     }
-    std::memcpy(s.hs_buf.data(), r.subject.data(), r.subject.size());
-    const bool first_open = open_session(s, {}, true);
-    // Shut down meanwhile: a session that never opened announces no departure.
-    if (!s.open.load(std::memory_order_acquire)) (void)name_session(handle, {});
-    publish_peer_up(s, first_open);
+    publish_peer_up(s, open_named(s, {}, true));
 }
 
 // ---------------------------------------------------------------------------
