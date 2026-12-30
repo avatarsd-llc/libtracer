@@ -217,6 +217,8 @@ Roadmap <docs/roadmap>
 :maxdepth: 1
 
 Performance & conformance <docs/performance>
+Performance history <docs/performance-history>
+Test & benchmark methodology <docs/methodology>
 Test report <docs/test-report>
 Consumption manifest <docs/consumption-manifest>
 Consumption figures <docs/consumption-figures>
