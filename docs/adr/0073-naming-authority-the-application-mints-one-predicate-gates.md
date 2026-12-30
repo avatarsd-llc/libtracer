@@ -79,11 +79,11 @@ The amendment's only gain — node-assigned naming — now exists where it is co
 
 The rest of §2 stands. The slot is still the identity the transport uses internally: the slot part (`net::session_slot_of`) keys what is bounded by the slot, such as the session anchor ([ADR-0044](0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md) amendment). The full name keys what belongs to one session, such as edges, labels, pending awaits and the peer-link lookup. A name with a stale generation, or with no generation, resolves to no open session. The `src` bytes grow by the generation's digits, which is the cost the §2 rationale weighed; the shortest-name argument now yields to "a name is never inherited by a later session".
 
-## Amendment (2026-12-30, proposed): a session may carry a lasting name
+## Amendment (2026-12-30): a session may carry a lasting name
 
-*Proposed for [#3513](https://github.com/avatarsd-llc/libtracer/issues/3513) with
+*Accepted for [#3513](https://github.com/avatarsd-llc/libtracer/issues/3513) with
 [RFC-0031](../spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md) Amendment 1, which
-holds the rule. Not accepted yet.*
+holds the rule. Not implemented yet.*
 
 §2 gains a middle tier. A session with no creator is named, in this order, by:
 

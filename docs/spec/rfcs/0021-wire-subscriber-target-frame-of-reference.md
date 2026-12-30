@@ -391,7 +391,7 @@ though no data ever crossed that browser's connection. The record shows neither.
    a peer whose name the listener made up for one connection. Such a target takes a temporary entry.
 
    > **Forward note.** [RFC-0031](0031-bus-session-anchors-are-children-of-their-door.md)
-   > Amendment 1 (proposed 2026-12-30) defines which peer names last beyond a connection.
+   > Amendment 1 (accepted 2026-12-30) defines which peer names last beyond a connection.
 7. **One entry per target; the last write wins.** This replaces rule 5 of Amendment 2. An append whose
    resolved target equals a live entry's MUST NOT install a second entry:
    - **The same `delivery_policy`,** compared without bit 9 (`suspended`,

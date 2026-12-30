@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0031 |
 | **Title** | Bus-session anchors are child vertices under their door: one walk and one gate reach a session, send-through is directed |
-| **Status** | **accepted** (2026-10-07; proposed the same day), maintainer-approved with every §14 recommendation; comment window waived by default and not invoked. The direction of §§5–6 was **ruled** on 2026-10-07 in [#1938](https://github.com/avatarsd-llc/libtracer/issues/1938) (§"Addendum: stages 5 and 6", "all rec"). This document turns that ruling into normative text, and §14 lists the choices the ruling left open, each with a recommendation. **Amendment 1** (proposed 2026-12-30, [#3513](https://github.com/avatarsd-llc/libtracer/issues/3513)) lets a session carry a name that lasts beyond its connection. It is not accepted yet. |
+| **Status** | **accepted** (2026-10-07; proposed the same day), maintainer-approved with every §14 recommendation; comment window waived by default and not invoked. The direction of §§5–6 was **ruled** on 2026-10-07 in [#1938](https://github.com/avatarsd-llc/libtracer/issues/1938) (§"Addendum: stages 5 and 6", "all rec"). This document turns that ruling into normative text, and §14 lists the choices the ruling left open, each with a recommendation. **Amendment 1** (accepted 2026-12-30, [#3513](https://github.com/avatarsd-llc/libtracer/issues/3513)) lets a session carry a name that lasts beyond its connection. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-10-07 |
 | **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). Invoke it explicitly if outside input is wanted. At drafting, `docs/implementations.md` still lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -666,11 +666,11 @@ Per [GOVERNANCE.md](../../../.github/GOVERNANCE.md), the comment window is waive
 project is solo-maintained, and it is not invoked here. Sustained objections and their resolution are
 recorded in this section as they arrive.
 
-## Amendment 1 (2026-12-30, proposed) — a session can carry a lasting name ([#3513](https://github.com/avatarsd-llc/libtracer/issues/3513))
+## Amendment 1 (2026-12-30, accepted) — a session can carry a lasting name ([#3513](https://github.com/avatarsd-llc/libtracer/issues/3513))
 
-**Status:** **proposed.** The maintainer settled the direction on #3513, not this text. The comment
-window is waived by default while the project is solo-maintained
-([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). Not implemented. The field on the wire needs the
+**Status:** **accepted** by the maintainer on 2026-12-30. The comment window is waived by default
+while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **Not
+implemented yet.** The field on the wire needs the
 anchor to be a child of its door (§11.1 slice 5a,
 [#1948](https://github.com/avatarsd-llc/libtracer/issues/1948)).
 

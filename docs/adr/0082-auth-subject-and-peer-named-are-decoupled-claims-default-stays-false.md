@@ -84,11 +84,11 @@ The failure mode this guidance exists to prevent is treating a peer *name* as an
 - **The ACL subject table keys off the subject alone.** It never needs to consult `peer_named`, and a subject-table entry is not a routing fact.
 - **Reference docs carry the two-claims sentence** so an integrator meets it where they meet the session subject — see [`docs/reference/16-websocket-session-auth.md`](../reference/16-websocket-session-auth.md) §The subject.
 
-## Amendment (2026-12-30, proposed): one check may supply both a subject and a name
+## Amendment (2026-12-30): one check may supply both a subject and a name
 
-*Proposed for [#3513](https://github.com/avatarsd-llc/libtracer/issues/3513) with
+*Accepted for [#3513](https://github.com/avatarsd-llc/libtracer/issues/3513) with
 [RFC-0031](../spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md) Amendment 1, which
-holds the rule. Not accepted yet.*
+holds the rule. Not implemented yet.*
 
 The two claims stay two, and "neither implies the other" stands. What is new is that one
 authentication check may answer both questions, in two separate results:
