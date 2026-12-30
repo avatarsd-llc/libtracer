@@ -134,8 +134,8 @@ Without `fetch_zenoh.sh`, only the libtracer numbers appear.
 over the loopback kernel path) via `run_net.sh`, which launches a two-process pub/sub pair
 — `bench_transports` (libtracer) and `bench_zenoh_net` (Zenoh) — for each engine and
 protocol, the **same two-process topology** so the comparison is fair; each subscriber
-emits `net-<proto>` RESULT rows. The payloads are 16, 256, 1024 and 8192 B, plus 64 KiB on
-the stream transports (TCP, WebSocket; `bench::net::sizes_for`, #1907): a 64 KiB datagram
+emits `net-<proto>` RESULT rows. The payloads are 16 B and every power of two from 64 B to
+32 KiB, plus 64 KiB on the stream transports (TCP, WebSocket; `bench::net::sizes_for`, #1907): a 64 KiB datagram
 is over the IPv4 UDP limit, so neither engine's UDP run carries it. (WebSocket is built but held: libtracer's WS transport
 shows order-of-magnitude single-run latency jitter under this bench. QUIC needs msquic + a
 TLS cert and the `-DLIBTRACER_WITH_QUIC` module, gated like the dedicated `quic` CI job.)
@@ -231,9 +231,12 @@ python3 test_compose_guard.py      # the wire-use guard's own tests, both direct
 ./build/test_compose_record        # the receiver's guards: the nonce and the sample floor
 ```
 
-**Nothing here is charted.** Re-adding the comparison chart is
-[#568](https://github.com/avatarsd-llc/libtracer/issues/568)'s fifth criterion and is gated
-on maintainer sign-off of the published number, so this script prints rows and stops.
+**Where it is charted.** The script prints rows and stops. `docs.yml`'s comparison step runs
+it after `run_net.sh`, on the same runner, and appends its rows to the comparison file;
+`render_compare.py` draws the `compose-udp` RESULT rows as the composed-throughput chart (x =
+K, y = values per second at the receiver), only when both engines have every width
+([#3424](https://github.com/avatarsd-llc/libtracer/issues/3424)). perf.yml's `compose-audit`
+leg runs the audit pass alone (`COMPOSE_AUDIT_ONLY=1`) and takes no rate.
 
 ## Many-core contention microbenchmarks (Wave 0e, ADR-0032)
 

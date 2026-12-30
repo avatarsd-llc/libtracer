@@ -238,6 +238,89 @@ class LadderFamiliesAreCharted(_NoGit):
             self.assertEqual(pvs, [float(s) for s in self.LADDER], fam)
 
 
+def _compose_rows(widths: dict[str, tuple[int, ...]],
+                  no_loss: tuple[tuple[str, int], ...] = ()) -> list[dict]:
+    """@brief run_compose.sh's rows: a RESULT, RESULT_TAIL, RESULT_COMPOSE and COMPOSE_LOSS
+    per engine and K, with no COMPOSE_LOSS line for the (engine, K) pairs in @p no_loss."""
+    import render_compare as rc
+    lines = []
+    for sys_, ks in widths.items():
+        for k in ks:
+            lines.append(f"RESULT\t{sys_}\tcompose-udp\t64\t{k}\t1\t{1000 * k}\t{9000 * k}"
+                         f"\t{0.576 * k}\t5000\t9000\t6000")
+            lines.append(f"RESULT_TAIL\t{sys_}\tcompose-udp\t64\t{k}\t1\t4000\t5000\t9000"
+                         "\t12000\t20000\t1")
+            lines.append(f"RESULT_COMPOSE\t{sys_}\tcompose-udp\t{k}\t64\t1\t{k}\t1.0\t1.0\t1")
+            if (sys_, k) in no_loss:
+                continue
+            seen = 400000 if sys_ == "libtracer" else (340000 if k == ks[0] else 344000)
+            lines.append(f"COMPOSE_LOSS\t{sys_}\t{k}\tsent=400000\tobserved={seen}"
+                         f"\tloss={1 - seen / 400000:.4f}")
+    return rc.parse("\n".join(lines))
+
+
+class ComposedThroughputChart(unittest.TestCase):
+    """@brief The composed network throughput chart (#3424): both engines or none."""
+
+    def _chart(self, rows):
+        import render_compare as rc
+        out = rc.build(rows)
+        return next((c for c in out["charts"] if c["id"] == "ltz-net-compose-udp"), None), out
+
+    def test_drawn_with_both_engines_at_every_width(self):
+        chart, _ = self._chart(_compose_rows({"libtracer": (1, 8, 64, 256),
+                                              "zenoh": (1, 8, 64, 256)}))
+        self.assertIsNotNone(chart)
+        self.assertEqual([s["key"] for s in chart["series"]], ["libtracer", "zenoh"])
+        for s in chart["series"]:
+            # x = K, y = values per second at the receiver (the `deliv` column).
+            self.assertEqual(s["pts"], [[k, 9000.0 * k] for k in (1, 8, 64, 256)])
+        self.assertNotIn("hist", chart)
+
+    def test_absent_when_one_engine_lacks_a_width(self):
+        chart, out = self._chart(_compose_rows({"libtracer": (1, 8, 64, 256),
+                                                "zenoh": (1, 8, 64)}))
+        self.assertIsNone(chart)
+        self.assertTrue(any("K=256" in n for n in out["net_notes"]))
+
+    def test_absent_when_one_engine_has_no_rows(self):
+        chart, out = self._chart(_compose_rows({"libtracer": (1, 8)}))
+        self.assertIsNone(chart)
+        self.assertTrue(any("Composed throughput" in n for n in out["net_notes"]))
+
+    def test_the_caption_says_what_is_composed(self):
+        chart, _ = self._chart(_compose_rows({"libtracer": (1, 8), "zenoh": (1, 8)}))
+        cond = chart["cond"]
+        for phrase in ("K values of 64 B per group",
+                       "libtracer sends a group as ONE composite datagram",
+                       "Zenoh has no composite send, so it sends K messages",
+                       "two processes per engine over loopback UDP",
+                       "the rate is counted by the receiver on its own clock",
+                       "every point passed the wire-use audit"):
+            self.assertIn(phrase, cond)
+        self.assertEqual(chart["ylabel"], "values / second at the receiver")
+
+    def test_the_caption_states_each_engines_delivery(self):
+        # Zenoh's observed counts are 340 000 and 344 000 of 400 000 (85 % and 86 %).
+        chart, _ = self._chart(_compose_rows({"libtracer": (1, 8), "zenoh": (1, 8)}))
+        self.assertIn("libtracer delivered 100 % of the values sent; "
+                      "Zenoh delivered 85–86 % of the values sent", chart["cond"])
+
+    def test_the_delivered_share_is_an_exact_integer_floor(self):
+        import render_compare as rc
+        for seen, pct in ((29, 29), (57, 57), (58, 58), (999, 99), (100, 100)):
+            rows = rc.parse("RESULT\tzenoh\tcompose-udp\t64\t1\t1\t1\t1\t1\t1\t1\t1\n"
+                            f"COMPOSE_LOSS\tzenoh\t1\tsent={1000 if seen == 999 else 100}"
+                            f"\tobserved={seen}\tloss=0")
+            self.assertEqual(rows[0]["delivered"], pct, seen)
+
+    def test_a_point_without_its_loss_line_says_so(self):
+        import render_compare as rc
+        rows = _compose_rows({"libtracer": (1, 8), "zenoh": (1, 8)}, no_loss=(("zenoh", 8),))
+        cond = next(c for c in rc.build(rows)["charts"] if c["id"] == "ltz-net-compose-udp")["cond"]
+        self.assertIn("Zenoh's delivery was not reported at every width", cond)
+
+
 def _sweep_store(moved: float = 2.0) -> dict:
     """@brief Three commits of the banked fan and payload sweeps, both engines, both suites.
 
@@ -319,6 +402,29 @@ class ComparisonHistoryPicker(_NoGit):
         self.assertIsNone(rc.history(None))
         rows = rc.parse("RESULT\tlibtracer\tinproc\t64\t1\t1\t1\t1\t1\t1\t1\t1")
         self.assertNotIn("hist", rc.build(rows, None))
+
+    def test_the_card_opens_on_this_builds_pass(self):
+        """@brief Both engines over the same x values by default, never a partial banked
+        pick (#3424); the compare pick still defaults to a banked release."""
+        body = JS.read_text()
+        self.assertIn("var pa = -1, pb = -1, cmp = false;", body)
+        self.assertNotIn("pa = have.lastIndexOf(true)", body)
+
+    def test_a_store_banked_with_both_engines_offers_both_at_every_pick(self):
+        """@brief On a store where every banked run also banked a Zenoh point (#3424, when
+        the best-effort Zenoh leg succeeds), no pick offers one engine alone."""
+        import render_compare as rc
+        hist = rc.history(_sweep_store(moved=1.0))
+        n = len(hist["picks"])
+        for cid, lines in hist["charts"].items():
+            for key in ("libtracer", "zenoh"):
+                self.assertEqual([lines[key]["v"][k] is not None for k in range(n)],
+                                 [True] * n, f"{cid} {key}")
+
+    def test_the_compare_default_prefers_a_pick_with_both_engines(self):
+        body = JS.read_text()
+        self.assertIn("if (both[k0] && H[k0].rel) pb = k0;", body)
+        self.assertIn("if (pb < 0) pb = both.lastIndexOf(true);", body)
 
     def test_renderer_draws_the_compare_pick_dashed(self):
         body = JS.read_text()

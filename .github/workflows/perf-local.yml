@@ -422,6 +422,20 @@ jobs:
             bench_forward_demux bench_chain_delivery \
             bench_conn_ram bench_ram_census_tcp bench_store_sweep bench_peer_counts -j "$(nproc)"
 
+      # The Zenoh control arm, fetched and compiled HERE, before the quiescence wait and the
+      # timed legs, so no compile sits between the A/A pair. Optional: a failed vendor fetch
+      # or build must never cost the commit its history point; the run step below then finds
+      # no binary and says so.
+      - name: Build the Zenoh control arm (optional)
+        run: |
+          if bash cpp/bench/fetch_zenoh.sh; then
+            cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
+            cmake --build cpp/bench/build --target bench_zenoh -j "$(nproc)" || \
+              echo "::warning::bench_zenoh did not build — no Zenoh point this commit"
+          else
+            echo "::warning::the Zenoh fetch failed — no Zenoh point this commit"
+          fi
+
       # QUIESCENCE (#1236). The build above just ran `-j$(nproc)` and the 1-minute load
       # average is still carrying it, so this WAITS for the machine rather than checking
       # it — a bare check placed here would refuse every run. A host that never settles
@@ -504,19 +518,17 @@ jobs:
       # the HOST changing (thermal, neighbour), not the code — on a fixed machine the
       # control is what turns "the series moved" into a diagnosis. Optional: a failed
       # vendor fetch must never cost the commit its history point.
-      # NIGHTLY ONLY (#2466): the scheduled catch-up and a manual dispatch run it, a push
-      # does not (3 min of the bench machine per push). The zenoh ÷ libtracer ratio view
-      # therefore draws only the points those runs bank.
+      # EVERY RUN THAT BANKS A POINT runs it (#3424), best effort: a banked libtracer point
+      # gets a Zenoh point from the same pass when this step succeeds, and a failure here
+      # banks the libtracer point alone, with a warning. The `zenoh-pairing` job below goes
+      # red after three unpaired banked runs. About 3 min of the bench machine per run, and
+      # a landing batch measures once, not once per push. Until #3424 it ran nightly only
+      # (#2466).
       - name: Run the Zenoh comparison bench (control series, optional)
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
-          if bash cpp/bench/fetch_zenoh.sh; then
-            cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
-            # Compile-only on the un-quota'd bench runner; keeps `nproc` (#1637, see above).
-            if cmake --build cpp/bench/build --target bench_zenoh -j "$(nproc)"; then
-              python3 cpp/bench/bench_conditions.py run --out cpp/bench/bench_zenoh_raw.txt \
-                -- ./cpp/bench/build/bench_zenoh || true
-            fi
+          if [ -x ./cpp/bench/build/bench_zenoh ]; then
+            python3 cpp/bench/bench_conditions.py run --out cpp/bench/bench_zenoh_raw.txt \
+              -- ./cpp/bench/build/bench_zenoh || true
           fi
           [ -s cpp/bench/bench_zenoh_raw.txt ] || \
             echo "::warning::no Zenoh transcript — the control series will not be recorded this commit"
@@ -976,6 +988,42 @@ jobs:
   # repository (a fork PR's head is not), so fork code still never runs on the bench machine.
   # Commands are argv, never a shell string: the first word names a cpp/bench target and the
   # rest are passed to it as arguments.
+  # ZENOH PAIRING TRIPWIRE (#3424). The Zenoh control series is best effort: a failed
+  # fetch, build or run banks the libtracer point with a warning, and that pass has no
+  # Zenoh line in the comparison's history. So that this cannot thin the comparison out
+  # silently, this job counts off the SETTLED store, after bench-local has pushed (no new
+  # state), how many of the newest banked runs carry no Zenoh point. At three it goes red
+  # and opens or comments on ONE tracking issue with a fixed title; a paired newest run
+  # closes it. Only commits that contain zenoh_pairing.py count: the store's older entries
+  # predate per-run pairing. It is its own job so that a trip never skips a bench-local
+  # step; docs.yml's page rebuild keys on bench-local's own conclusion, not the run's.
+  # Hosted, like `density`: it reads the store and the tracker and never touches the
+  # bench host.
+  zenoh-pairing:
+    needs: bench-local
+    if: always() && (needs.bench-local.result == 'success' || needs.bench-local.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    # A checkout, one gh-pages fetch and two gh calls: well under a minute. 10 = headroom
+    # for a slow fetch.
+    timeout-minutes: 10
+    steps:
+      # Full history without blobs: the eligibility test reads each banked commit's tree.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: Three unpaired banked runs = red, one tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags --depth=1 origin gh-pages
+          python3 cpp/bench/store_load.py mirror --ref FETCH_HEAD --dir dev/bench-local --out "$RUNNER_TEMP"
+          python3 cpp/bench/zenoh_pairing.py --data "$RUNNER_TEMP/data.js" \
+            --since-path cpp/bench/zenoh_pairing.py --file-issue
+
   ab-bench:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&

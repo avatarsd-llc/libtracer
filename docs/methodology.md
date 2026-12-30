@@ -640,8 +640,9 @@ Details that make these trustworthy:
   Every data-path family is swept over 64 B, 984 B, 985 B, 1 KiB, 4 KiB, 16 KiB and 64 KiB:
   `inproc`, `inproc-borrow`, the four `lkv-*` rows, `eptype-stream`, both `chain-*` arms
   and `fwd-demux-value`, and the pooled-backend `inproc-pool`, `inproc-pool-borrow` and `inproc-pool-batch` rows. The two-process network
-  rows (`net-tcp`, `net-ws`) gain a 64 KiB row on both engines; UDP keeps its four sizes,
-  because a 64 KiB datagram is over the IPv4 limit. 984 and 985 B sit either side of the heap's one-block boundary (984 B
+  rows sweep every power of two from 64 B to 32 KiB, and 16 B, on both engines; the stream
+  transports (`net-tcp`, `net-ws`) add 64 KiB, which UDP cannot carry because a 64 KiB
+  datagram is over the IPv4 limit. 984 and 985 B sit either side of the heap's one-block boundary (984 B
   plus the 48 B segment header is glibc's 1032 B per-thread-cache ceiling). Ladder rows run
   after a family's other rows, so they do not move them. Above 8 KiB the
   operation budget shrinks in proportion to the payload, and the `chain-*` and
@@ -824,22 +825,27 @@ of work per operation*.
 - **ACL is disabled in the comparison rows.** No subject resolver is installed, so
   the access gate is a single null check. The *cost of enforcement* is measured
   separately (the `acl-inherit` rows), never hidden inside the comparison.
-- **No network throughput comparison is published.** A valid one needs a real subscriber
-  in a second process on **both** sides, with deliveries counted at the receiver rather
-  than sends counted at the publisher — an engine whose publisher has no peer emits
-  nothing to the wire at all, and a per-send rate multiplied by a composition width is
-  arithmetic, not a measurement. That bench **exists** (`cpp/bench/run_compose.sh`): two
-  processes per engine over real loopback UDP, the composition width K swept on both
-  sides, and every rate taken from the subscriber's own count over the subscriber's own
-  clock. It carries two guards, and reports nothing unless both hold — the receiver emits
-  no row at all when it observed no values, any malformed record, or fewer throughput
-  datagrams than the sample floor the driver hands it, and a **wire-use audit** runs the
-  publisher under `strace` and fails the point below a send-syscall floor (`COMPOSE_SEND_FLOOR`,
-  default 50), so an engine that has only emitted scouting beacons reports no rate. What is
-  absent is
-  the **chart**: publishing this comparison is a claim, so it is a separate, reviewed step,
-  and until it is taken the chapter states the gap rather than showing a number.
-- **Network latency is the surviving network comparison**, and it is fair: a
+- **The network throughput comparison is composed throughput** (`cpp/bench/run_compose.sh`,
+  charted since #3424). A valid one needs a real subscriber in a second process on **both**
+  sides, with deliveries counted at the receiver rather than sends counted at the publisher —
+  an engine whose publisher has no peer emits nothing to the wire at all, and a per-send rate
+  multiplied by a composition width is arithmetic, not a measurement; the chart that did
+  that was withdrawn (#568). This harness runs two processes per engine over real loopback
+  UDP and sweeps the composition width K: each group is K values of 64 B, which libtracer
+  sends as **one composite datagram** and Zenoh, having no composite send, as **K
+  messages**. Every rate is the subscriber's own count over the subscriber's own clock. It
+  carries two guards, and reports nothing unless both hold — the receiver emits no row at
+  all when it observed no values, any malformed record, or fewer throughput datagrams than
+  the sample floor the driver hands it, and a **wire-use audit** runs the publisher under
+  `strace` and fails the point below a send-syscall floor (`COMPOSE_SEND_FLOOR`, default
+  50), so an engine that has only emitted scouting beacons reports no rate. The docs job
+  runs it in the same step and on the same runner as the other comparison rows, after
+  `run_net.sh`, once per build (not best of rounds). The chart is drawn only when both
+  engines have the same widths, so a failed point never leaves one engine alone on the
+  axes. Its caption states each engine's share of the sent values that the receiver counted
+  (the harness's `COMPOSE_LOSS` line), because a rate taken over a lossy stream is a rate of
+  what arrived. It keeps no history, because the store banks no compose rows.
+- **Network latency is the other network comparison**, and it is fair: a
   single-value, two-process, same-clock measurement over the real loopback kernel path,
   identical topology for both engines. **p50**, the **p99 tail** and the **p999 deep
   tail** are charted per transport — for a latency-first substrate the tail is the
@@ -1274,7 +1280,15 @@ it is what the trend charts and the soft alert read from.
 The history is two stores. **bench-local** (`dev/bench-local/data.js`, one pinned
 self-hosted CPU) is the **trend instrument**, and the trend charts open on it: every point
 is the same silicon, and both arms of each libtracer-vs-Zenoh point come from the same
-pass, so the zenoh ÷ libtracer ratio is computed there and only there. The ratchet store
+pass, so the zenoh ÷ libtracer ratio is computed there and only there. Every run that banks
+a libtracer point there also runs the Zenoh control series, best effort: a Zenoh failure
+banks the libtracer point with a warning, and the comparison's default pick prefers one with
+both engines. A tripwire keeps that from thinning the comparison out silently
+(`cpp/bench/zenoh_pairing.py`, #3424). Its own job reads the settled store after the bench
+job and counts the newest banked runs without a Zenoh point, from the commits that carry the
+tripwire onward, so the store's older nightly-only entries do not count. At three,
+perf-local goes red and one tracking issue with a fixed title is opened or updated; the next
+paired run closes it. The ratchet store
 (`dev/bench/data.js`) kept the best of three GitHub-hosted runners per series until #2433;
 their consecutive points swing by up to about 50%, bimodally, so a 2× step in one row is
 lost in them. Since #2433 a push records one repeat on the pinned bench host (the nightly
