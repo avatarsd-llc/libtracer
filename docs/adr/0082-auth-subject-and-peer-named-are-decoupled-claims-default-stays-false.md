@@ -83,3 +83,23 @@ The failure mode this guidance exists to prevent is treating a peer *name* as an
 - **The Part 2 car ([#375](https://github.com/avatarsd-llc/libtracer/issues/375) Part 2 fused with [#1266](https://github.com/avatarsd-llc/libtracer/issues/1266)) inherits an explicit requirement**: the subject it derives from `peer_handle_t` must be available at `peer_named=false`. A realization that only produces a subject on a bus link would re-couple the two claims and contradicts this ADR.
 - **The ACL subject table keys off the subject alone.** It never needs to consult `peer_named`, and a subject-table entry is not a routing fact.
 - **Reference docs carry the two-claims sentence** so an integrator meets it where they meet the session subject — see [`docs/reference/16-websocket-session-auth.md`](../reference/16-websocket-session-auth.md) §The subject.
+
+## Amendment (2026-12-30, proposed): one check may supply both a subject and a name
+
+*Proposed for [#3513](https://github.com/avatarsd-llc/libtracer/issues/3513) with
+[RFC-0031](../spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md) Amendment 1, which
+holds the rule. Not accepted yet.*
+
+The two claims stay two, and "neither implies the other" stands. What is new is that one
+authentication check may answer both questions, in two separate results:
+
+- **The subject is never proposed as a name.** One subject may hold several sessions, such as two
+  tabs of one user, and a name belongs to one. An application that wants them equal returns the same
+  text in both results.
+- **A name never becomes a subject.** The ACL does not judge the name in effect, so setting one
+  grants nothing. A session with no authenticated subject keeps `p<slot>~<gen>` as its token.
+- **Some names now attest something.** "It attests to nothing about the far end" holds for a session
+  name. A lasting name says that a proven key, the application or the owner vouches for the device.
+  It decides where a paused subscription resumes, and never what the peer may do.
+
+`peer_named` keeps its default, `false`. A flat listener has no names to propose.

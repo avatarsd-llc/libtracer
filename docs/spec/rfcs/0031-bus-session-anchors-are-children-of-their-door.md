@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0031 |
 | **Title** | Bus-session anchors are child vertices under their door: one walk and one gate reach a session, send-through is directed |
-| **Status** | **accepted** (2026-10-07; proposed the same day), maintainer-approved with every §14 recommendation; comment window waived by default and not invoked. The direction of §§5–6 was **ruled** on 2026-10-07 in [#1938](https://github.com/avatarsd-llc/libtracer/issues/1938) (§"Addendum: stages 5 and 6", "all rec"). This document turns that ruling into normative text, and §14 lists the choices the ruling left open, each with a recommendation. |
+| **Status** | **accepted** (2026-10-07; proposed the same day), maintainer-approved with every §14 recommendation; comment window waived by default and not invoked. The direction of §§5–6 was **ruled** on 2026-10-07 in [#1938](https://github.com/avatarsd-llc/libtracer/issues/1938) (§"Addendum: stages 5 and 6", "all rec"). This document turns that ruling into normative text, and §14 lists the choices the ruling left open, each with a recommendation. **Amendment 1** (proposed 2026-12-30, [#3513](https://github.com/avatarsd-llc/libtracer/issues/3513)) lets a session carry a name that lasts beyond its connection. It is not accepted yet. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-10-07 |
 | **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). Invoke it explicitly if outside input is wanted. At drafting, `docs/implementations.md` still lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -665,3 +665,159 @@ shown to fail with its change ablated:
 Per [GOVERNANCE.md](../../../.github/GOVERNANCE.md), the comment window is waived by default while the
 project is solo-maintained, and it is not invoked here. Sustained objections and their resolution are
 recorded in this section as they arrive.
+
+## Amendment 1 (2026-12-30, proposed) — a session can carry a lasting name ([#3513](https://github.com/avatarsd-llc/libtracer/issues/3513))
+
+**Status:** **proposed.** The maintainer settled the direction on #3513, not this text. The comment
+window is waived by default while the project is solo-maintained
+([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). Not implemented. The field on the wire needs the
+anchor to be a child of its door (§11.1 slice 5a,
+[#1948](https://github.com/avatarsd-llc/libtracer/issues/1948)).
+
+**Instrument: amendment.** It adds a `:` field and changes which paths a producer accepts and where
+a returning peer appears. A conforming peer can observe each. No TLV, type code, op, right or error
+code is added.
+
+**What it replaces.** §5.1 and §5.3 rules 1 and 2, where they tie the anchor to the peer name. It
+defines the "name lasting beyond its connection" of
+[RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3 rule 6, and relaxes
+Amendment 2 rule 3 of that RFC for the owner. The rest of this RFC stands.
+
+### Why
+
+An accepted session is named `p<slot>~<gen>`, and every reconnect gets a new name. That is safe,
+because no later session inherits a route. It also means that the node that accepts has no address
+for a device that dials in. A `permanent` subscription toward that device has nothing to wait for,
+so RFC-0021 Amendment 3 refuses it.
+
+### The rule
+
+**Normative.**
+
+1. **Two kinds of name.** A session has one **name in effect**, its NAME segment under the door.
+   - A **session name** contains `~` and ends in the session's generation. No later session gets
+     it. `p<slot>~<gen>` is the fallback, and every session has it.
+   - A **lasting name** contains no `~`. The next session of the same device gets it again.
+2. **Who proposes.** When a link admits a session it MAY propose a name. The router uses the result
+   and knows no transport kind.
+
+   | The link knows | It proposes | Kind of name |
+   | --- | --- | --- |
+   | a name the application's admission or authentication result supplies | that name | lasting |
+   | a static key the handshake proved | a fingerprint of the key, at least 128 bits of it | lasting |
+   | only a remote IP or MAC address | `<address>~<gen>`, for example `ip-10-0-0-5~41` | session |
+   | nothing | nothing: the fallback | session |
+
+   A link MUST NOT propose a lasting name from a fact that nobody proved, such as an address. It
+   MUST NOT propose the authenticated subject. It MUST NOT propose by itself a key that may hold
+   several sessions at once, as the client family of
+   [RFC-0038](0038-identity-credential-and-noise-identity-patterns.md) does. A census peer keeps
+   the name its bus gives it (`n<node-id>`), and a flat listener's sessions have no names.
+3. **`:name` reads and sets it.** `<door>/<peer>:name` is one NAME TLV.
+   - **Read:** the name in effect, under READ like every field. On a connection a creator made, it
+     is the name the creator chose.
+   - **Write:** sets a lasting name for this session, over whatever was proposed. Only the
+     **owner** may write it, as for `:acl`
+     ([RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.3). Any other caller is
+     refused `tr::access::denied`, whatever its ACEs. The name set lasts as long as the session.
+   - A creator-made connection has no `:name` write surface. There, and on a vertex that is no
+     connection, the answer is `tr::schema::not_found`.
+4. **What a lasting name must be.** One legal segment (`graph::valid_segment`) with no `~`. A node
+   MUST accept 32 bytes and MAY refuse more. A `:name` write that breaks this is refused
+   `tr::path::invalid`, and one that is not a NAME `tr::schema::type_mismatch`. An illegal name
+   from the application refuses the session.
+5. **A name in use refuses the newcomer.** Lasting names are unique among the live sessions of one
+   door. A session that arrives with one in use MUST be refused before it is served, and counted. A
+   `:name` write of one is refused `tr::path::in_use`. The holder is never evicted and its name
+   never changes. The application MAY end the old session itself.
+6. **A rename moves the name, not the session.** The anchor, its generation, the session's edges
+   and its pending replies stay. Every edge keeps delivering, and its listed target shows the new
+   name. The fallback name keeps resolving to the session until it ends, so a route that was
+   spelled with it still works. An earlier lasting name stops resolving at once.
+7. **One anchor per slot.** The anchor is allocated once per `(door, slot)` and answers to the name
+   in effect, so the number of anchors stays bounded by `max_peers`, however many names pass
+   through. Its generation still moves at every departure: a pair cached against the old session is
+   refused under a lasting name too, and the origin falls back to the path, which now works.
+8. **Permanent entries wait for a lasting name.** RFC-0021 Amendment 3 rule 6 admits a `permanent`
+   entry through a session exactly when the session's name in effect is lasting. When the session
+   ends, the entry pauses and keeps its target path. It resumes when a session **of the same door**
+   gets that name, in any slot, by arrival or by a `:name` write, and before any frame of an
+   arriving session is delivered. A session name never resumes an entry.
+   - A rename also renames the target of the session's permanent entries. A node that cannot store
+     the new path refuses the rename `tr::flow::backpressure`.
+   - A rename can give one source vertex a paused and a live entry with one target. The paused one
+     resumes and the live one is removed.
+   - The **owner** MAY write a permanent entry for a lasting name that no session holds yet. It
+     starts paused. From a peer that write is refused `tr::path::invalid`, as today.
+9. **A name is not a subject.** The name in effect MUST NOT become the caller's subject, and no ACL
+   judges it. A session with no authenticated subject keeps its fallback name as its token.
+
+**No timers.** Every step follows an event: an arrival, a departure or a write.
+
+### Who can claim a paused name
+
+A paused entry sends its data to whoever holds the name next, and its rights are those of the
+subject that wrote it, not of the arriving session. So the name is the only guard. Three parties
+can give one out, and each vouches for the device:
+
+- the handshake, to a peer that proves the same key;
+- the application's admission, which answers for its own check. An application that copies a name
+  out of an unchecked request header gives the data to anyone who sends that header;
+- the owner, at `:name`.
+
+An address vouches for nothing: it is reassigned, shared behind a NAT, and can be forged. That is
+why its name carries the generation. Without it, the next host at that address would receive the
+deliveries that other nodes still send to the last one
+([#1223](https://github.com/avatarsd-llc/libtracer/issues/1223)). WRITE on a door is only the right
+to forward writes through it, so it must not let a peer rename itself into another device's data.
+
+### Example
+
+Board B dials board A's listener `/net/ws-server/main`, and A's admission names it `boardB`.
+
+| Step | On A |
+| --- | --- |
+| B connects in slot 0 | `/net/ws-server/main/boardB`; `…/p0~7` also reaches it |
+| B subscribes itself to `/temp`, `permanent` = 1, no `PATH` | listed as `/net/ws-server/main/boardB/<src>` |
+| B's connection drops | the entry pauses; the path is still listed |
+| a stranger connects in slot 0 | it is `p0~8`; the entry stays paused |
+| B connects in slot 3 | the entry resumes toward slot 3 |
+| B dials again while its old connection lingers | the new connection is refused until the old one ends |
+
+### Compatibility
+
+- A node that proposes nothing and sets nothing changes no byte, except that `:name` answers a
+  read.
+- Names are opt-in at build time. A build without them answers `:name` with
+  `tr::schema::not_found`, as a node that predates this amendment does.
+- **RAM:** a session stores a name's bytes only when the name is not its fallback, within the 256 B
+  per-peer budget. A flat listener pays nothing.
+- A route that another node holds through a lasting name works again after the device returns, as a
+  route through a dialled connection does.
+
+### Text that changes with the implementation
+
+- [reference/05](../../reference/05-protocol-tlvs.md), a normative annex: a new record `:name`, and
+  "Where it appears" of `0x02` NAME.
+- [reference/23](../../reference/23-noise-link-binding.md) §10, a normative annex: "Subject" stays
+  true, and gains the key fingerprint as the proposed name.
+- [reference/13](../../reference/13-network-formation.md) §Departure,
+  [reference/16](../../reference/16-websocket-session-auth.md) "The subject",
+  [reference/18](../../reference/18-composition-over-the-network.md) (a target below a bus peer)
+  and [reference/19](../../reference/19-transports-are-vertices.md) §Pitfalls.
+- [CONTEXT.md](../../../CONTEXT.md): "Session" and "Naming authority".
+- The notes of the same date in
+  [ADR-0073](../../adr/0073-naming-authority-the-application-mints-one-predicate-gates.md) and
+  [ADR-0082](../../adr/0082-auth-subject-and-peer-named-are-decoupled-claims-default-stays-false.md).
+
+### Conformance vectors
+
+| Vector | Change |
+| --- | --- |
+| `field/name-read` | new: the NAME reply for a lasting name and for a fallback name |
+| `field/name-write-not-owner` | new: a peer's write draws `tr::access::denied` |
+| `subscriber/permanent-unnamed-peer` | extended: `ip-10-0-0-5~41` is refused as `p0~7` is |
+| `subscriber/permanent-named-peer` | new: the same record through a lasting name is admitted |
+
+Collision, rename, resume in another slot and the stranger in the old slot are behaviour tests, on
+the wire of a real listener.

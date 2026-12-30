@@ -79,3 +79,28 @@ The amendment's only gain — node-assigned naming — now exists where it is co
 
 The rest of §2 stands. The slot is still the identity the transport uses internally: the slot part (`net::session_slot_of`) keys what is bounded by the slot, such as the session anchor ([ADR-0044](0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md) amendment). The full name keys what belongs to one session, such as edges, labels, pending awaits and the peer-link lookup. A name with a stale generation, or with no generation, resolves to no open session. The `src` bytes grow by the generation's digits, which is the cost the §2 rationale weighed; the shortest-name argument now yields to "a name is never inherited by a later session".
 
+## Amendment (2026-12-30, proposed): a session may carry a lasting name
+
+*Proposed for [#3513](https://github.com/avatarsd-llc/libtracer/issues/3513) with
+[RFC-0031](../spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md) Amendment 1, which
+holds the rule. Not accepted yet.*
+
+§2 gains a middle tier. A session with no creator is named, in this order, by:
+
+1. the owner, who writes the session's `:name`;
+2. the link, from a name the application's admission result supplies or from a key the handshake
+   proved;
+3. the fallback `p<slot>~<gen>`, unchanged.
+
+**What stays.** The application still decides: it writes `:name`, it supplies the admission result,
+or it chooses a link that proves keys. §1's predicate still gates every name, and a lasting name
+also refuses `~`. That character is the whole difference between the tiers: a name with `~` belongs
+to one session, a name without it may return.
+
+**What §2 rejected stays rejected.** A sanitized address "lies about stability across slot
+recycling". A link may now show an address in a session name, but with the generation behind it
+(`ip-10-0-0-5~41`), so it promises no more than `p0~41` does.
+
+**Keys inside the node do not move.** Edges, awaits, labels and the anchor stay keyed by the slot
+and the generation. Where the 2026-10-20 amendment says that the full name keys what belongs to one
+session, read the fallback name, whatever name is in effect.
