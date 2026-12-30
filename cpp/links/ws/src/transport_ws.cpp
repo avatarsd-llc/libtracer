@@ -62,7 +62,8 @@ static_assert(kFramesPerRead + static_cast<int>(graph::config_t::kMaxAwaitsPerLi
  * turn, as before. The driving thread has flushed any held frame on that turn already, so with
  * room in the peer's window the reply goes out whole at once; behind a frame the window still
  * holds, it is dropped with the connection rather than held for a peer that is not reading.
- * Neither core end sends a CLOSE of its own, so no CLOSE is ever answered twice.
+ * A CLOSE an end sends of its own ends its connection too, so an answer to one is not waited
+ * for.
  */
 std::span<const std::byte> ws_close_echo(std::span<const std::byte> payload) noexcept {
     return payload.size() >= 2 ? payload.first(2) : std::span<const std::byte>{};
@@ -257,17 +258,25 @@ struct ws_server_transport_t::framing_t {
      *         what stops a declared 64-bit length from naming the receiver's memory, so it
      *         must be the live answer, not a snapshot. */
     [[nodiscard]] std::size_t cap() const {
-        const std::size_t live =
-            length_prefix_framer_t::effective_cap(*link.backend_, link.max_frame_);
-        // A pending session carries only its credential (#2152).
-        return s.pending.load(std::memory_order_relaxed) ? std::min(live, kWsPendingMaxMessage)
-                                                         : live;
+        return length_prefix_framer_t::effective_cap(*link.backend_, limit());
     }
-    /** @brief Count a frame that broke the rules; a pending session's in its own counter. */
-    void malformed() const {
-        link.drops_.count_malformed_rx();
-        link.oversize_.fetch_add(s.pending.load(std::memory_order_relaxed) ? 1U : 0U,
-                                 std::memory_order_relaxed);
+    /** @brief The most this session may announce, whatever the backend can hold: `max_frame`,
+     *         and a pending session, which carries only its credential, less (#2152). */
+    [[nodiscard]] std::size_t limit() const {
+        return s.pending.load(std::memory_order_relaxed)
+                   ? std::min<std::size_t>(link.max_frame_, kWsPendingMaxMessage)
+                   : link.max_frame_;
+    }
+    /** @brief Count a frame that broke the rules (#872, #1060). */
+    void malformed() const { link.drops_.count_malformed_rx(); }
+    /** @brief Count a frame or message of @p bytes over @ref cap (#3534): malformed past
+     *         @ref limit, else one the backend cannot hold, which is backpressure (#932). */
+    void oversize(std::size_t bytes) const {
+        link.oversize_.fetch_add(1, std::memory_order_relaxed);
+        if (bytes > limit())
+            malformed();
+        else
+            dropped();
     }
     /** @brief Count a body the source refused, the link's and the session's. */
     void dropped() const {
@@ -284,7 +293,8 @@ struct ws_server_transport_t::framing_t {
     }
     /** @brief Answer a PING with a PONG carrying its payload. */
     void pong(std::span<const std::byte> payload) const { reply(ws::opcode_t::PONG, payload); }
-    /** @brief Answer a CLOSE with a CLOSE (RFC 6455 §5.5.1, #3126): see @ref ws_close_echo. */
+    /** @brief Send a CLOSE with the status code @p payload starts with: the answer to a CLOSE
+     *         (RFC 6455 §5.5.1, #3126), or this end's own (#3534). See @ref ws_close_echo. */
     void closing(std::span<const std::byte> payload) const {
         reply(ws::opcode_t::CLOSE, ws_close_echo(payload));
     }
@@ -984,6 +994,14 @@ struct ws_client_transport_t::framing_t {
     }
     /** @brief Count a frame that broke the rules (#872, #1060). */
     void malformed() const { link.drops_.count_malformed_rx(); }
+    /** @brief Count a frame or message of @p bytes over @ref cap (#3534): malformed past
+     *         `max_frame`, else one the backend cannot hold, which is backpressure (#932). */
+    void oversize(std::size_t bytes) const {
+        if (bytes > link.max_frame_)
+            malformed();
+        else
+            dropped();
+    }
     /** @brief Count a body the source refused (receiver pays). */
     void dropped() const { link.drops_.count_dropped_rx(); }
 
@@ -1006,7 +1024,8 @@ struct ws_client_transport_t::framing_t {
     }
     /** @brief Answer a PING with a PONG carrying its payload. */
     void pong(std::span<const std::byte> payload) const { reply(ws::opcode_t::PONG, payload); }
-    /** @brief Answer a CLOSE with a CLOSE (RFC 6455 §5.5.1, #3126): see @ref ws_close_echo. */
+    /** @brief Send a CLOSE with the status code @p payload starts with: the answer to a CLOSE
+     *         (RFC 6455 §5.5.1, #3126), or this end's own (#3534). See @ref ws_close_echo. */
     void closing(std::span<const std::byte> payload) const {
         reply(ws::opcode_t::CLOSE, ws_close_echo(payload));
     }

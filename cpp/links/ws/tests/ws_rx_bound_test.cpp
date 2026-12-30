@@ -36,6 +36,9 @@
  *    refused long before its payload nears the cap;
  *  - with an rx source that is not the heap, assembling a message draws nothing from the
  *    heap per fragment (a global `operator new` counter, so this TU is its own binary);
+ *  - every over-cap close carries 1009 and ticks `rx_dropped_oversize`, classified by which
+ *    limit it passed (`malformed_rx` or `dropped_rx`), and a protocol breach carries 1002 and
+ *    ticks `malformed_rx` alone (#3534);
  *  - a bounded backend's exhaustion is `dropped_rx` backpressure, not a dead connection;
  *  - the effective cap is `min(max_frame, backend.max_segment_size())` — the bound comes
  *    from the two injected resources, never a literal;
@@ -218,6 +221,17 @@ std::vector<std::byte> read_until(int fd, Done done, std::chrono::milliseconds b
     return buf;
 }
 
+/** @brief Whether the server's next bytes are one CLOSE carrying @p code alone, and then the
+ *         stream ends (#3534). */
+bool ends_with_close(int fd, std::uint16_t code) {
+    bool closed = false;
+    const std::vector<std::byte> got =
+        read_until(fd, [](const std::vector<std::byte>&) { return false; }, 2s, &closed);
+    const std::vector<std::byte> want{std::byte{0x88}, std::byte{2}, std::byte(code >> 8),
+                                      std::byte(code & 0xFFU)};
+    return closed && got == want;
+}
+
 /** @brief The fixed masking key every client frame this TU builds uses (RFC 6455 §5.3). */
 constexpr std::array<std::uint8_t, 4> kMask{0x37, 0xFA, 0x21, 0x3D};
 
@@ -390,9 +404,8 @@ void test_oversize_declared_length_is_refused_and_bounded() {
     check(wait_until([&] { return server.drop_stats().malformed_rx == 1; }, 2s),
           "malformed_rx ticked exactly once");
     check(server.drop_stats().dropped_rx == 0, "and nothing was counted as backpressure");
-    bool closed = false;
-    (void)read_until(cfd, [](const std::vector<std::byte>& b) { return !b.empty(); }, 2s, &closed);
-    check(closed, "the server failed the connection");
+    check(server.stats().rx_dropped_oversize == 1, "a served session's over-cap close is counted");
+    check(ends_with_close(cfd, ws::kCloseMessageTooBig), "the server closed it with 1009");
     check(wait_until([&] { return open_peers(server) == 0; }, 2s), "and recycled the peer's slot");
     ::close(cfd);
 }
@@ -531,10 +544,9 @@ void test_fragments_cannot_walk_past_the_cap() {
           "fragment 3 (its payload alone takes the total past the cap) written");
     check(wait_until([&] { return server.drop_stats().malformed_rx == 1; }, 2s),
           "the over-cap TOTAL is malformed");
+    check(server.stats().rx_dropped_oversize == 1, "and counted as one over-cap frame is");
     check(sink.count() == 0, "and no message was delivered");
-    bool closed = false;
-    (void)read_until(cfd, [](const std::vector<std::byte>& b) { return !b.empty(); }, 2s, &closed);
-    check(closed, "the connection was failed");
+    check(ends_with_close(cfd, ws::kCloseMessageTooBig), "the connection was closed with 1009");
     ::close(cfd);
 }
 
@@ -566,9 +578,7 @@ void test_tiny_fragments_are_charged_their_segment() {
     check(wait_until([&] { return server.drop_stats().malformed_rx == 1; }, 2s),
           "the charged cost passed the cap and the message is malformed");
     check(sink.count() == 0, "and no message was delivered");
-    bool closed = false;
-    (void)read_until(cfd, [](const std::vector<std::byte>& b) { return !b.empty(); }, 2s, &closed);
-    check(closed, "the connection was failed");
+    check(ends_with_close(cfd, ws::kCloseMessageTooBig), "the connection was closed with 1009");
     ::close(cfd);
 }
 
@@ -685,8 +695,9 @@ void test_effective_cap_is_the_min_of_the_two_seams() {
 }
 
 /**
- * @brief A frame over the rx backend's capacity is over the link's cap: counted in
- *        `malformed_rx`, nothing delivered, and the connection fails.
+ * @brief A frame over the rx backend's capacity but within `max_frame` is over the link's cap:
+ *        the connection closes with 1009, and it is counted as backpressure (`dropped_rx`), not
+ *        as malformed (#3534, the rule #932 gives every framed transport).
  *
  * `max_frame` is left wide, so the only bound the 1 KiB-slot pool can impose is its
  * `max_segment_size`, which the cap takes as `min(max_frame, max_segment_size())`. A
@@ -708,14 +719,64 @@ void test_header_above_receive_capacity_fails_the_connection() {
     const std::vector<std::byte> header =
         masked_client_header(ws::opcode_t::BINARY, pool.max_segment_size() + 1);
     check(write_bytes(cfd, header), "a header declaring one byte above the capacity was written");
-    check(wait_until([&] { return server.drop_stats().malformed_rx == 1; }, 2s),
-          "malformed_rx ticked exactly once");
-    check(server.drop_stats().dropped_rx == 0, "and nothing was counted as backpressure");
+    check(wait_until([&] { return server.drop_stats().dropped_rx == 1; }, 2s),
+          "dropped_rx ticked exactly once");
+    check(server.drop_stats().malformed_rx == 0, "and nothing was counted as malformed");
+    check(server.stats().rx_dropped_oversize == 1, "the over-cap close is counted");
     check(sink.count() == 0, "nothing was delivered");
-    bool closed = false;
-    (void)read_until(cfd, [](const std::vector<std::byte>& b) { return !b.empty(); }, 2s, &closed);
-    check(closed, "the server failed the connection");
+    check(ends_with_close(cfd, ws::kCloseMessageTooBig), "the server closed it with 1009");
     ::close(cfd);
+}
+
+/**
+ * @brief Fragments are classified by the same two limits (#3534): a message whose cost passes
+ *        the backend's capacity but not `max_frame` is `dropped_rx`, and closes with 1009.
+ */
+void test_fragments_above_receive_capacity_are_backpressure() {
+    std::printf("ws server — fragments summing past the rx backend's capacity alone:\n");
+    std::vector<std::byte> slab(8u * (1024u + 512u));
+    tr::mem::pool_t pool(slab, /*slot_payload=*/1024);
+    frame_sink_t sink;
+    tr::net::ws_server_transport_t server(0, {.memory = {.rx = &pool}, .max_frame = 1u << 20});
+    server.set_receiver(sink);
+    const int cfd = tcp_connect(server.local_port());
+    check(cfd >= 0 && raw_handshake(cfd), "raw client handshaken");
+    // The first fragment fits with its own cost; the second takes the total past 1 KiB.
+    const std::vector<std::byte> half(600, std::byte{0x2D});
+    check(write_bytes(cfd, masked_client_frame(ws::opcode_t::BINARY, half, /*fin=*/false)) &&
+              write_bytes(cfd, masked_client_frame(ws::opcode_t::CONT, half, /*fin=*/true)),
+          "two fragments written");
+    check(ends_with_close(cfd, ws::kCloseMessageTooBig), "closed with 1009");
+    check(server.stats().rx_dropped_oversize == 1 && server.drop_stats().dropped_rx == 1 &&
+              server.drop_stats().malformed_rx == 0,
+          "counted as over the cap and as backpressure, not as malformed");
+    check(sink.count() == 0, "nothing was delivered");
+    ::close(cfd);
+}
+
+/** @brief A protocol breach on a served session is `malformed_rx` alone and closes with 1002:
+ *         a reserved opcode, and a control frame over 125 bytes (#3534). */
+void test_protocol_breach_is_not_oversize() {
+    std::printf("ws server — a protocol breach closes with 1002, not counted as oversize:\n");
+    const struct {
+        const char* what;
+        ws::opcode_t op;
+        std::uint64_t len;
+    } cases[] = {{"a reserved opcode", static_cast<ws::opcode_t>(0x3), 0},
+                 {"a PING over 125 bytes", ws::opcode_t::PING, 126},
+                 {"a PING over 125 bytes and over the cap", ws::opcode_t::PING, 1u << 20}};
+    for (const auto& k : cases) {
+        std::printf("  %s\n", k.what);
+        tr::net::ws_server_transport_t server(0, {.max_frame = 4096});
+        const int cfd = tcp_connect(server.local_port());
+        check(cfd >= 0 && raw_handshake(cfd), "raw client handshaken");
+        check(write_bytes(cfd, masked_client_header(k.op, k.len)), "the header was written");
+        check(ends_with_close(cfd, ws::kCloseProtocolError), "closed with 1002");
+        check(server.drop_stats().malformed_rx == 1 && server.drop_stats().dropped_rx == 0,
+              "malformed_rx ticked once, and nothing else");
+        check(server.stats().rx_dropped_oversize == 0, "rx_dropped_oversize did not move");
+        ::close(cfd);
+    }
 }
 
 /**
@@ -902,10 +963,11 @@ void test_refused_materialize_is_counted(bool peer_named) {
 // ---------------------------------------------------------------------------
 
 /** @brief Accept one client, complete the server side of the RFC 6455 handshake, then send
- *         a frame header declaring @p declared_len and dribble body bytes at it. */
-void hostile_ws_server(int lfd, std::uint64_t declared_len) {
+ *         a frame header declaring @p declared_len and dribble body bytes at it.
+ *  @return Whether the client's last word was one masked CLOSE with 1009. */
+bool hostile_ws_server(int lfd, std::uint64_t declared_len) {
     const int cfd = ::accept(lfd, nullptr, nullptr);
-    if (cfd < 0) return;
+    if (cfd < 0) return false;
     const auto req = read_until(
         cfd,
         [](const std::vector<std::byte>& b) {
@@ -917,7 +979,7 @@ void hostile_ws_server(int lfd, std::uint64_t declared_len) {
     const std::size_t kpos = text.find("Sec-WebSocket-Key: ");
     if (kpos == std::string_view::npos) {
         ::close(cfd);
-        return;
+        return false;
     }
     const std::size_t vstart = kpos + std::string_view("Sec-WebSocket-Key: ").size();
     const std::string key(text.substr(vstart, text.find("\r\n", vstart) - vstart));
@@ -950,12 +1012,20 @@ void hostile_ws_server(int lfd, std::uint64_t declared_len) {
         while (std::chrono::steady_clock::now() < deadline)
             if (!write_bytes(cfd, body)) break;
     }
+    const auto end = read_until(cfd, [](const std::vector<std::byte>&) { return false; }, 2s);
     ::close(cfd);
+    return end.size() == 8 && end[0] == std::byte{0x88} && end[1] == std::byte{0x82} &&
+           (end[6] ^ end[2]) == std::byte{0x03} && (end[7] ^ end[3]) == std::byte{0xF1};
 }
 
-/** @brief The client refuses an over-cap declared length from the server it dialled. */
-void test_client_refuses_an_oversize_server_frame() {
-    std::printf("ws client — a hostile server's 1 TiB frame is refused and counted:\n");
+/** @brief The client refuses an over-cap declared length from the server it dialled, tells it
+ *         1009, and counts it by the limit it passed (#3534): 1 TiB is over `max_frame`, and with
+ *         @p pooled a length within `max_frame` is over the rx backend's 1 KiB segments. */
+void test_client_refuses_an_oversize_server_frame(bool pooled) {
+    std::printf("ws client — a hostile server's %s frame is refused and counted:\n",
+                pooled ? "over-capacity" : "1 TiB");
+    std::vector<std::byte> slab(4u * (1024u + 512u));
+    tr::mem::pool_t pool(slab, /*slot_payload=*/1024);
     const int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
     check(lfd >= 0, "raw listener created");
     const int one = 1;
@@ -970,17 +1040,25 @@ void test_client_refuses_an_oversize_server_frame() {
     socklen_t blen = sizeof(bound);
     ::getsockname(lfd, reinterpret_cast<sockaddr*>(&bound), &blen);
 
-    std::thread hostile([lfd] { hostile_ws_server(lfd, std::uint64_t{1} << 40); });
+    bool told = false;
+    std::thread hostile([&] {
+        told = hostile_ws_server(lfd, pooled ? std::uint64_t{2048} : std::uint64_t{1} << 40);
+    });
 
-    tr::net::ws_client_transport_t client("127.0.0.1", ntohs(bound.sin_port),
-                                          {.max_frame = kSmallCap});
+    tr::net::ws_client_config_t cfg{.max_frame = kSmallCap};
+    if (pooled) cfg.memory.rx = &pool;
+    tr::net::ws_client_transport_t client("127.0.0.1", ntohs(bound.sin_port), cfg);
     check(client.ok(), "the client dialled");
     client.start_receiving();
-    check(wait_until([&] { return client.drop_stats().malformed_rx == 1; }, 5s),
-          "the client counted the over-cap frame as malformed");
-    check(client.drop_stats().dropped_rx == 0, "and counted nothing as backpressure");
+    const auto counted = [&] {
+        const auto d = client.drop_stats();
+        return d.malformed_rx == (pooled ? 0 : 1) && d.dropped_rx == (pooled ? 1 : 0);
+    };
+    check(wait_until(counted, 5s), pooled ? "the client counted it as backpressure, alone"
+                                          : "the client counted it as malformed, alone");
 
     hostile.join();
+    check(told, "and sent a masked CLOSE with 1009");
     ::close(lfd);
 }
 
@@ -998,10 +1076,13 @@ int main() {
     test_assembly_draws_no_heap_per_fragment();
     test_effective_cap_is_the_min_of_the_two_seams();
     test_header_above_receive_capacity_fails_the_connection();
+    test_fragments_above_receive_capacity_are_backpressure();
+    test_protocol_breach_is_not_oversize();
     test_backend_exhaustion_is_counted_backpressure();
     test_delivered_rope_table_comes_from_the_rx_source();
     test_refused_materialize_is_counted(false);
     test_refused_materialize_is_counted(true);
-    test_client_refuses_an_oversize_server_frame();
+    test_client_refuses_an_oversize_server_frame(false);
+    test_client_refuses_an_oversize_server_frame(true);
     return tr::testing::summary("ws_rx_bound");
 }

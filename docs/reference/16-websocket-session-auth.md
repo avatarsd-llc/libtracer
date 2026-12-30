@@ -199,7 +199,8 @@ never makes the check leaves such a session until it departs.
   assembles at most `kWsPendingMaxMessage` bytes as one message (4096 by default;
   `CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE` on ESP-IDF), unfragmented or fragmented
   alike, judged off the frame header before any receive buffer is drawn. Past it the session
-  closes and the frame is counted in `stats_t::rx_dropped_oversize`.
+  closes with `1009` and is counted in `stats_t::rx_dropped_oversize`, the counter of every
+  session closed for a message over the receive cap.
 
 ### Calling the check
 
@@ -226,6 +227,12 @@ The third is not an authentication verdict at all — it is the administrative t
 `close_peer` performs, and it is listed here because it shares the wire surface and a client
 that cannot tell it from the other two behaves wrongly in the most expensive direction: a
 revoked controller reading its close as a network fault reconnects forever.
+
+Any session, authenticated or not, may also be closed with two of RFC 6455's own codes: `1009`
+when it sends a frame or a fragmented message over the receive cap, and `1002` when it breaks
+the framing rules (a reserved opcode, a control frame over 125 bytes or in fragments). The
+dial-out client closes on the same two. The rest of the refused frame is not read, so a stack
+that resets a connection closed with unread bytes can still cost the peer the code.
 
 The code is written to the peer **before** the socket is shut down. A close that shut the
 socket first would deliver no code at all, and a client left to infer the reason from a bare

@@ -347,11 +347,23 @@ inline constexpr std::size_t kMaxControlPayload = 125;
  */
 inline constexpr std::size_t kNoPayloadCap = ~std::size_t{0};
 
-/** @brief The three outcomes of decoding one frame off a peer's byte stream. */
+/**
+ * @name RFC 6455 §7.4.1 close codes a link sends of its own.
+ * @{
+ */
+/** @brief The peer broke the protocol: a reserved opcode or a §5.5 control-frame breach. */
+inline constexpr std::uint16_t kCloseProtocolError = 1002;
+/** @brief The peer's message is over the receive cap. */
+inline constexpr std::uint16_t kCloseMessageTooBig = 1009;
+/** @} */
+
+/** @brief The outcomes of decoding one frame off a peer's byte stream. */
 enum class decode_status_t : std::uint8_t {
     OK,             /**< @brief A complete, well-formed frame was decoded. */
     NEED_MORE,      /**< @brief The buffer does not yet hold a whole frame. */
     PROTOCOL_ERROR, /**< @brief The peer violated RFC 6455 — FAIL the connection. */
+    OVER_CAP,       /**< @brief A frame of a legal shape declares more than the receive cap: the
+                                connection fails too, but the peer broke no protocol rule. */
 };
 
 /** @brief One @ref decode_frame_checked outcome: a status, and (on `OK`) the frame. */
@@ -371,7 +383,7 @@ struct header_t {
     bool fin = false;                                    /**< @brief FIN bit. */
     bool masked = false;                                 /**< @brief MASK bit. */
     std::array<std::uint8_t, 4> mask_key{}; /**< @brief Masking key, on `OK` when @ref masked. */
-    std::size_t len = 0;                    /**< @brief Declared payload length, on `OK`. */
+    std::size_t len = 0; /**< @brief Declared payload length, on `OK` and `OVER_CAP`. */
     /** @brief The header's size in bytes: on `OK` the bytes it took, on `NEED_MORE` the bytes
      *         the header needs in all, as far as the bytes so far tell (2 before the second). */
     std::size_t size = 2;
@@ -513,8 +525,14 @@ inline void xor_mask(std::span<std::byte> data, const std::array<std::uint8_t, 4
     // 64-bit length, which is a peer naming the receiver's memory budget.
     const bool control_breach =
         fail_on_violation && is_control_opcode(h.op) && (len > kMaxControlPayload || !h.fin);
-    if (control_breach || len > max_payload) {
+    if (control_breach) {
         h.status = decode_status_t::PROTOCOL_ERROR;
+        return h;
+    }
+    if (len > max_payload) {
+        // Held to what a size_t can say, so a 64-bit length never wraps into a small one.
+        h.len = static_cast<std::size_t>(std::min<std::uint64_t>(len, kNoPayloadCap));
+        h.status = decode_status_t::OVER_CAP;
         return h;
     }
 
@@ -574,9 +592,10 @@ inline void xor_mask(std::span<std::byte> data, const std::array<std::uint8_t, 4
  * `-fno-exceptions` profile.
  *
  * **The DATA path is bounded the same way** (#872): a frame whose declared length exceeds
- * @p max_payload is `PROTOCOL_ERROR` off the HEADER too. The two rules are separate — §5.5
+ * @p max_payload is `OVER_CAP` off the HEADER too. The two rules are separate — §5.5
  * is a fixed RFC constant about CONTROL frames, @p max_payload is the deployment's injected
- * receive cap about every frame — and neither substitutes for the other.
+ * receive cap about every frame — and neither substitutes for the other, so each has its own
+ * outcome (#3534): a control frame that breaks §5.5 is `PROTOCOL_ERROR` whatever its length.
  *
  * **§5.2's OPCODE half is enforced here too** (#1060; the RSV-bit half of §5.2 is not —
  * nothing here examines `b0 & 0x70`): an opcode outside the six @ref opcode_t
@@ -593,8 +612,9 @@ inline void xor_mask(std::span<std::byte> data, const std::array<std::uint8_t, 4
  *            forgets to name its bound is exactly the defect this parameter closes, so
  *            omitting it must not compile.
  * @return `NEED_MORE` while @p buf is short of a whole frame, `PROTOCOL_ERROR` on an
- *         RFC 6455 violation or an over-cap declared length (the caller must fail the
- *         connection, RFC 6455 §7.1.7), else `OK` with the frame and the bytes consumed.
+ *         RFC 6455 violation, `OVER_CAP` on an over-cap declared length (the caller must fail
+ *         the connection on either, RFC 6455 §7.1.7), else `OK` with the frame and the bytes
+ *         consumed.
  */
 [[nodiscard]] inline decode_result_t decode_frame_checked(std::span<std::byte> buf,
                                                           std::size_t max_payload) noexcept {

@@ -613,9 +613,16 @@ void test_pending_cap() {
     ws_server_transport_t server{0, config_of(app)};
     client_t c{server.local_port()};
     c.send_binary(std::string(tr::net::kWsPendingMaxMessage + 1, 'x'));
-    check(c.close_code() == 0 && c.closed(), "closed, the frame unread");
+    check(c.close_code() == 1009 && c.closed(), "closed with 1009, the frame unread");
     check(app.auths.load() == 0, "the hook never saw it");
-    check(server.stats().rx_dropped_oversize == 1, "counted in rx_dropped_oversize");
+    check(server.stats().rx_dropped_oversize == 1 && server.drop_stats().malformed_rx == 1,
+          "counted in rx_dropped_oversize and malformed_rx");
+    // A pending session's framing-rule breach is not an over-cap frame (#3534).
+    client_t broke{server.local_port()};
+    broke.send_frame(0x3, "x");
+    check(broke.close_code() == 1002 && broke.closed(), "a reserved opcode closes with 1002");
+    check(server.stats().rx_dropped_oversize == 1 && server.drop_stats().malformed_rx == 2,
+          "counted in malformed_rx alone");
     // The same size from a served session is a plain message.
     app_t open_app;
     ws_server_transport_t open_server{0, config_of(open_app, false)};

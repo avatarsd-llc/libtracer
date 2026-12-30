@@ -409,9 +409,10 @@ void test_reserved_frame_between_fragments_fails_the_connection() {
     write_bytes(cfd, masked_client_frame(ws::opcode_t::CONT, tail, mask, /*fin=*/true));
 
     bool closed = false;
-    auto back =
-        read_until(cfd, [](const std::vector<std::byte>& b) { return !b.empty(); }, 2s, &closed);
-    check(back.empty() && closed, "nothing came back, and the server FAILED the connection");
+    auto back = read_until(cfd, [](const std::vector<std::byte>&) { return false; }, 2s, &closed);
+    const std::vector<std::byte> want{std::byte{0x88}, std::byte{2}, std::byte{0x03},
+                                      std::byte{0xEA}};
+    check(back == want && closed, "only a CLOSE with 1002 came back, and the server FAILED it");
     check(fut.wait_for(500ms) != std::future_status::ready,
           "the fragments were NOT stitched around the reserved frame");
     check(server.drop_stats().malformed_rx == 1,
@@ -1654,6 +1655,13 @@ control_breach_outcome_t drive_control_breach(std::span<const std::byte> breach)
     return out;
 }
 
+/** @brief Whether all the client wrote back is one masked CLOSE with 1002 (#3534). */
+bool only_protocol_error_close(const control_breach_outcome_t& got) {
+    const std::vector<std::byte>& b = got.reply;
+    return b.size() == 8 && b[0] == std::byte{0x88} && b[1] == std::byte{0x82} &&
+           (b[6] ^ b[2]) == std::byte{0x03} && (b[7] ^ b[3]) == std::byte{0xEA};
+}
+
 /**
  * @brief #1010 — a 125-byte PING from the server we dialled is answered with a PONG that is
  *        byte-exact AND masked, and the link survives it.
@@ -1788,20 +1796,16 @@ void test_client_answers_a_control_frame_at_the_bound_masked() {
  * length is checked off the HEADER, so the 4 KiB never has to be buffered — and it is never
  * reflected, which is what stops a dialled-out link from being an amplifier.
  *
- * Which assertion carries the weight, stated plainly: the "no PONG" line is PASSIVE here.
- * With the §5.5 gate ablated the client decodes the 4 KiB PING as legal and calls
- * `encode_client_control`, which returns 0 for a payload past the bound — so nothing goes out
- * either way and that line stays green in both states. The three that redden are the ones
- * about what the client did INSTEAD of answering: the teardown, the departure seam, and the
- * counter. (In the fragmented case below the same line is load-bearing — an 8-byte payload
- * encodes fine, so a client with no gate really does reply.)
+ * What it does write is one CLOSE with 1002 (#3534), so the reply is compared whole: with the
+ * §5.5 gate ablated no CLOSE goes out, and the teardown, the departure seam and the counter
+ * redden with it.
  */
 void test_client_fails_the_connection_on_an_oversize_control_frame() {
     std::printf(
         "transport_ws client — a hostile server's 4 KiB PING fails the connection (#1010):\n");
     auto got = drive_control_breach(oversize_server_control(ws::opcode_t::PING, 4096));
     check(got.handshaken, "the client completed its opening handshake");
-    check(got.reply.empty(), "no PONG came back — and so no 4 KiB reflection");
+    check(only_protocol_error_close(got), "a CLOSE with 1002 alone: no PONG, no reflection");
     check(got.peer_closed, "the client FAILED the connection: its end of the socket went away");
     check(got.link_down, "and it reported the link down through the departure seam");
     check(got.malformed_after > got.malformed_before,
@@ -1830,7 +1834,7 @@ void test_client_fails_the_connection_on_a_fragmented_control_frame() {
 
     auto got = drive_control_breach(frame);
     check(got.handshaken, "the client completed its opening handshake");
-    check(got.reply.empty(), "no PONG came back for a non-final control frame");
+    check(only_protocol_error_close(got), "a CLOSE with 1002 alone: no PONG came back");
     check(got.peer_closed, "the client FAILED the connection: its end of the socket went away");
     check(got.link_down, "and it reported the link down through the departure seam");
     check(got.malformed_after > got.malformed_before,
@@ -1890,7 +1894,7 @@ void drive_client_reserved_opcode(std::uint8_t op, const char* label) {
 
     auto got = drive_control_breach(frame);
     check(got.handshaken, "the client completed its opening handshake");
-    check(got.reply.empty(), "the client wrote nothing back");
+    check(only_protocol_error_close(got), "the client wrote back a CLOSE with 1002 alone");
     check(got.peer_closed, "the client FAILED the connection: its end of the socket went away");
     check(got.link_down, "and it reported the link down through the departure seam");
     check(got.malformed_after > got.malformed_before,
