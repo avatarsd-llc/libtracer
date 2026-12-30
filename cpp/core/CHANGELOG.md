@@ -14,6 +14,737 @@ reference implementation is pre-1.0; the first cut release is `[0.3.0]`, in [CHA
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-30
+
+**Speed, counted in software.** The bench host that runs the performance gate was offline for this
+release, so its hardware measurement did not run. Instead, instructions per operation were
+counted under valgrind's callgrind on x86-64 and compared with 0.24.1. Some operations cost more.
+Of the 32 single-threaded gated rows, 15 are higher, 3 lower and 14 within 0.5 %:
+
+- **Higher:** forwarding a frame (`chain-forward`, 64 B and 16 KiB) +5.1 %; a write fanning out to
+  8 local targets +3.5 % (stored) and +3.3 % (handler); a plain graph write +2.1 % (NARROW) and
+  +1.6 % (WIDE); nine more rows between +0.6 % and +1.5 %.
+- **Lower:** a write fanning out to 1024 local subscribers -3.4 %; a forwarded frame at its
+  terminus -1.9 %; a plain graph read -0.6 % (NARROW).
+- **Why:** most of the largest rises come from two correctness fixes: a stale vertex handle acts
+  on nothing (#3428), and a forwarded operation is judged under its peer's own subject (#3347).
+  #3629 tracks winning the cost back.
+- **Not measured:** time, cycles, cache effects, contention, and the three multi-threaded rows.
+
+### Added
+
+- **Noise link: the verifier-policy seam (#1994, key plus credential become a subject token).**
+  `libtracer/noise/verifier.hpp` declares the library surface of RFC-0038 §6.9 and §6.10:
+  - an opaque credential;
+  - `verify(static_key, credential)`, answering a `noise::subject_t` or a refusal;
+  - `noise::link_list_t::revoke(static_key)`.
+
+  A link host that answers `verify` and names its `link_list()` is a `noise::identity_host`. A
+  link of such a host provides:
+  - **a hand-off point** that asks the policy with a proven static key, counting a refusal in
+    `noise_identity_refused`. The identity patterns call it (#3336); before them, no handshake in
+    the library proves a static key, so nothing asks it;
+  - **the subject captured with each decrypted frame**, answered through
+    `transport_t::peer_subject` while that frame is delivered, so the terminus hands it to
+    `subject_lookup` and the ACL judges it. A frame with no subject is not delivered and is counted
+    in `noise_stale`;
+  - **held refused**: a DIAL link whose policy refused its peer, or whose peer was revoked, stays
+    `dormant` and makes no attempt until the application calls `release_refused()`;
+  - **`revoke`**: it ends every session bound to the key.
+
+  The library ships the seam and no policy; trust on first use, pins and anchors are the
+  application's. A host that is not an identity host builds the link exactly as before: no
+  subject, never held refused, the same ten `noise_*` nouns and the same size. A node with no
+  `subject_lookup` hook stays open (`acl_enforced()` false), which is no access control, not trust
+  on first use.
+- **A CWT verifier policy module, optional and outside core (#1995, CWT/COSE_Sign1 Ed25519
+  verifier).** `tr::net::cwt::verifier_t<B, Cap>`, in `cpp/policies/cwt`
+  (`libtracer/cwt/cwt_verifier.hpp`, target `libtracer::cwt`, built with
+  `-DLIBTRACER_CWT_VERIFIER=ON` over the Noise crypto backend `B`), meets the Noise link's `verifier_policy`
+  (#1994). It accepts a CWT signed with COSE_Sign1 under Ed25519 whose `cnf` names the peer's
+  proven static key, whose `iss` is in an issuer set and whose key is not on a revocation list
+  (both graph data, changed by ordinary writes), and whose `nbf` and `exp` (unsigned integers)
+  bracket the application's `now`; it answers the RFC 8392 `sub` claim as the subject token (a choice of this module; issuer
+  names are at most 8 bytes, also its choice). Its `revoke_listed` sink, subscribed to the
+  revocation list with `verifier_config_t::links` set, makes one write both refuse the key's next
+  handshake and end its live sessions (`link_list_t::revoke`, RFC-0038 §6.10). `judge` gives the refusal's reason.
+  `Cap` is the credential receive cap, 256 by default and at most 512. Core links no crypto and
+  no CBOR, and the module no crypto library of its own.
+- **Ed25519 verify in the Noise crypto seam (#1995, maintainer decision 2026-12-25).** A backend gains
+  `B::ed25519_verify` (libsodium's and OpenSSL's own; on psa the vendored Monocypher 4.0.2, since
+  mbedTLS has none), always called through `tr::net::noise::ed25519_verify<B>`
+  (`libtracer/noise/ed25519.hpp`), which applies one acceptance policy first: `S < L`, canonical
+  `R` and `A` that each decode canonically to a point of prime order. Every
+  backend then accepts exactly the same signatures, checked against RFC 8032 and every Wycheproof
+  Ed25519 vector. See docs/modules/cwt-verifier.md.
+- **A Noise link over UDP can be created from a connection SPEC (#2064, Noise link factory on
+  host and ESP-IDF).** `tr::net::noise_transport_factory<Carrier>(host, carrier_config)`, in
+  `libtracer/noise/transport_noise.hpp`, is the transport factory of the RFC-0033 Noise link over
+  a datagram carrier (`udp_transport_t` with its `udp_config_t`, whose memory and wait module
+  every link it builds uses). Register it under a kind name of your choice with
+  `transport_vertex_t::register_transport_type`. The link runs the RFC-0038 patterns: an XXpsk3
+  first contact, then IKpsk2 (see the #3336 entry for the handshake and the host seams it needs).
+  The factory reads one kind-private key, `psk` (NAME, required): the key-store name the host
+  resolves, never the key. A SPEC without it answers `TYPE_MISMATCH`, and a name the store does
+  not hold answers `TRANSPORT_DOWN`. The node key, the peer key and the verifier are the host's,
+  never SPEC keys. The deadlines are not SPEC keys either: they come from the host's `timing()`
+  seam, in the units of the `now` passed to `transport_vertex_t::sweep`, and a SPEC that carries
+  a removed deadline key is refused with `SCHEMA_NOT_FOUND` (#3412). The universal `max_frame` is
+  the largest Tracer frame, and the carrier admits `max_frame + 25` bytes. The shared connection
+  settings gain no field. A `noise::mark_store` host is refused at compile time, because it would
+  keep the PSK name longer than the raw config lives; build such a link directly. Builds without
+  a Noise crypto backend compile none of this.
+- **The lwip-raw block: the socket and wait seams over lwIP's raw pcbs, driven from the
+  application's main loop with `NO_SYS` 1 (#2149, NO_SYS wait adapter).** A target with lwIP
+  and no RTOS runs the socket links unchanged. Their BSD calls reach the block's descriptor
+  table, whose size is the build setting `LIBTRACER_LWIP_RAW_SOCKETS` (default 8). The block's
+  wait adapter is one pass on the application's loop: `wait_module_t::run_once` fires every
+  ready socket and never waits, so it does not read its timeout, and libtracer runs no thread,
+  keeps no timer and reads no clock. TCP bytes stay in lwIP's pbuf chain until a read takes
+  them, so a reader that stops reading closes the peer's window. A datagram socket holds one
+  datagram and drops and counts the next. A connection that finds no free record is reset and
+  counted on its listener. A build binds `kListedWaitSources` and `tr::inline_sync_t`. On a
+  Linux host, `-DLIBTRACER_LINUX_LWIP_RAW=ON` builds the linux platform on lwIP's Unix port
+  with `NO_SYS` 1 and routes the process's IPv4 socket calls to the table, for tests.
+- **`tr::inline_sync_t`, a compile-time sync policy for a single-executor build (#2596, inline sync
+  policy, S2).** The new inline block's header, `<libtracer/platform/inline_sync.hpp>`, defines
+  `tr::inline_sync_t` for the existing `config_t::sync_t` slot. It is for a build where one context
+  runs all libtracer work. Its mutex and shared mutex are empty types whose lock and unlock do
+  nothing. A condition wait whose predicate already holds returns at once. A wait whose predicate is
+  false, or a wait with no predicate, asserts, and aborts where asserts are compiled out, because no
+  other context exists to end it; core's drain and contention waits find their predicate true on one
+  executor. On such a build `graph_t::await` does not wait: an unchanged vertex answers `TIMEOUT` at
+  once, and so does the synchronous AWAIT of an `op_resolver_t` with no await-defer sink. Nothing in
+  it allocates or reads a clock. Bind it in your override fragment with `using sync_t =
+  ::tr::inline_sync_t;`. The linux platform puts the header on the include path. The policy declares
+  `kSingleExecutor`, which core reads as `tr::kSingleExecutor`. A single-executor build may set
+  `kParkStripes = 0`, which was refused before, and the park table then shrinks to one stripe of
+  empty types. `kParkStripes = 0` with any other policy is refused at compile time. On a
+  single-executor build, `tr::net::kLinkThreads` is false, so a socket link given no wait module is
+  refused (`start` returns false), as on the lwIP adapter, instead of running a thread of its own.
+  The footprint sentinels' configuration now binds the policy with `kParkStripes = 0`. On a
+  single-executor build, the control plane's re-entry checks
+  (`tr::net::transport_vertex_t::kReentryStops`) stop the program in every build type, not only
+  where `assert` is compiled in: with no-op locks a re-entered transaction would otherwise run on
+  over half-changed state instead of hanging.
+- **`tr::net::more_follows_t`: a producer's "more follows" hint for stream links (#3225,
+  coalesce back-to-back frames).** While one is alive on a thread, each write the TCP and
+  WebSocket links make on that thread asks the socket to hold its bytes for the write that
+  follows (`MSG_MORE`); the first write without it sends them. A burst sent with the hint on
+  every frame but the last goes out in full segments on Linux, with Nagle's algorithm off; the
+  burst must end with an unhinted write to the same sockets. Bytes a burst leaves held on Linux wait
+  for the kernel's probe timer, at least 200 ms; lwIP sends them at once, since its
+  `MSG_MORE` only leaves the PSH bit off, and it leaves PSH off on every write of more than
+  one entry, such as a WebSocket data frame, hinted or not. The bytes wait in the socket's own
+  send queue: no timer, no clock read and no library buffer. UDP and the HTTP responder do
+  not read it.
+- **The lwIP blocks run on a Linux host, against lwIP's Unix port (#3258).** The linux platform
+  takes `-DLIBTRACER_LINUX_LWIP=ON`: its socket and wait seams then come from the lwip-sockets
+  block (the lwIP wait adapter and the socket write a chip compiles), over lwIP's Unix port
+  fetched at configure time from the commit ESP-IDF v6.0.3 pins and built as ESP-IDF runs lwIP
+  (`NO_SYS` 0, the core lock taken by the calling thread). The build needs a fragment that binds
+  `kListedWaitSources`, and it is a build-tree test configuration: it installs nothing. The same
+  block builds lwIP with `NO_SYS` 1 (`lwip_unix_nosys`) for a raw-pcb block's tests. A platform
+  that links a library of its own names it in `LIBTRACER_PLATFORM_LINK_LIBRARIES`.
+- **`config_t::kHotPathIram`: build the hot path for placement by a linker fragment (#3283, one
+  out-of-line definition of the QSBR read-side entry).** A linker fragment places a function by
+  its symbol, so each function it names needs exactly one definition. With the knob on, the QSBR
+  read-side entry is one out-of-line function, `detail_qsbr::enter_placed`, defined in
+  `qsbr.cpp`, and CI checks that a build with the knob on holds exactly one definition of it.
+  Off by default: the entry stays inline, which saves a call per bracket on a host.
+- **`wire::plain_value_payload` reads a plain `VALUE` from a span (#3286).** It returns the
+  payload of exactly one opaque `VALUE` TLV through the grammar's one header parse, with the same
+  acceptance and refusals as `tlv_node_t::over` on opaque TLVs, and `SCHEMA_TYPE_MISMATCH` for a
+  well-formed TLV that is not a plain `VALUE`. It skips the walk stack `over` sets up for children
+  an opaque TLV cannot have.
+- **A u64 config key can be read and written (#3336, Noise identity patterns).**
+  `config_reader_t::u64(key)` reads an 8-byte `VALUE`, as `u32` reads a 4-byte one, and
+  `conn_spec_t::u64(key, value)` appends one. The two widths do not alias: an 8-byte `VALUE` is no
+  u32, and a 4-byte one no u64.
+- **A stream link's direct write can take the shared frame's builder (#3353, lwIP send by
+  reference).** `stream_endpoint_t::write_gather(fd, vec, frame)` is an overload of the existing
+  `write_gather(fd, vec)`, taking the `egress_once_t` (or any callable returning
+  `egress_frame_t*`) the send already builds its shared frame with; the TCP and WebSocket links
+  pass it. With the policy off it is `write_gather(fd, vec)` itself (the direct write's new
+  builder argument is in 3353.changed-breaking). Every write still copies, and nothing else changes, unless the platform sets
+  `LIBTRACER_SEND_BY_REF_MIN`, the compile-time by-reference policy, off by default: a record at
+  that size is then built once as one whole wire frame, header and payload, in the link's egress
+  block, and every session's socket write holds it by reference until its peer acknowledges it.
+  The lwip-raw block's TCP write (`cpp/platform/blocks/lwip-raw/src/tcp_send.hpp`) is the first
+  such write: a frame larger than lwIP's free send buffer goes by reference in pieces as the
+  window frees, a per-session count of pinned frames (`LIBTRACER_LWIP_PINS`, default 4) skips and
+  counts a frame only when every pin is held, and a build that sets the policy with lwIP's
+  `LWIP_NETIF_TX_SINGLE_PBUF=1` fails to compile. No platform turns it on yet; the block's wait
+  side (#2149) wires it in.
+- **`sub_event_t` carries `subject` and `generation` (#3459).** `subject` is the subject the
+  subscribe gate approved, borrowed for the callback like `producer` and `target`, and empty for
+  the trusted owner. `generation` is the entry's generation, the one a guarded
+  `:subscribers[N]` clear accepts (RFC-0030 §9.7), never 0 since every edge carries one
+  (#3429). Both are filled for every door.
+- **`graph_t::retire_room_t`, a rollback room on `register_vertex_key`, and
+  `graph_t::unseal` (#3486, a refused connection creation rolls back completely).**
+  `register_vertex_key` takes an optional `retire_room_t*` as a new last argument. When one is
+  given, it draws, under the lock that publishes the vertex, what a later `retire` of that
+  vertex needs: room for its rendered key, one subscriber-table entry per vertex of the
+  subtree already at the address (levels from an earlier life included), and one park entry
+  per value seam registered below it, given back when the room goes if no retire took them. It also seals the
+  vertex: every registration below it answers `BACKPRESSURE` until `unseal(vh)` or the
+  vertex's retirement, so the subtree cannot outgrow the room. `retire` takes the room as a
+  new optional third argument and then draws nothing. The transport vertex registers a
+  connection's identity vertex this way and lifts the seal when the creation call returns. So
+  when a later step of the creation is refused (the connection table, the router's registry,
+  or the link's receive start), the rollback's retire always succeeds, and the address never
+  outlives the refused creation. The room is held only for the creation call, and the seal
+  is a state of the existing registration byte, so neither adds RAM at rest.
+
+### Changed
+
+- **A single-piece owning frame no longer pays the rope tier's stack (#2342).** A link that
+  delivers ropes hands a one-link frame to the span tier from its receiver, so the rope tier's
+  frame is no longer beneath it. On esp32c6 the WebSocket client's owning receive path for a
+  single-piece frame needs 624 B less stack (7,024 to 6,400 B), within 32 B of borrowed
+  delivery. A frame of several pieces needs 16 B more (7,648 to 7,664 B), for the receiver's
+  own frame.
+- **A self-healed link keeps its drop counts across a re-dial (#2816, #2788).**
+  `self_heal_link_t` adds each socket's `dropped_rx`, `malformed_rx` and `dropped_tx` to its own
+  tally when it retires the socket, so `drop_stats()` no longer resets at a reconnect.
+  `ws_client_transport_t` builds for ESP-IDF chip targets, on lwIP's sockets: its per-frame
+  masking key is drawn from 32-bit state, which a chip's atomics take without a library call.
+- **Every WebSocket socket turns Nagle's algorithm off (#3225, TCP_NODELAY on WebSocket
+  sockets).** `ws_server_transport_t` sets `TCP_NODELAY` on every session it accepts and
+  `ws_client_transport_t` on the socket it dials, on POSIX and on lwIP, through the setter the
+  TCP link and the HTTP responder use. A reply larger than one segment, or a frame sent right
+  behind an unacknowledged one, leaves without waiting on the peer's delayed ACK (tens of
+  milliseconds on Linux defaults). Each frame leaves as it is written, so a producer that
+  bursts frames without `more_follows_t` sends one segment per small frame: on loopback, a
+  blast to one subscriber takes 0.87 segments per 64 B frame and 0.52 per 1 KiB frame, where
+  Nagle's algorithm took 0.027 and 0.041, at one send call per frame either way. Its
+  wall-clock blast throughput falls with it (figures pending the quiet-host bench). A producer
+  that holds every write but the last with `more_follows_t` gets full segments back: 0.006 and
+  0.034 segments per frame.
+- **A gated operation whose cached ACL merge is current takes no lock (#3281, lock-free read of
+  the effective-ACE merge).** `vertex_t::with_effective_aces` pins the merge with the thread's
+  edge pin and checks the cache word on both sides of the pointer load, so it no longer locks
+  the vertex stripe mutex on every gated read, write and fan-in delivery. Where the process has
+  `membarrier`, the pin is a plain store and a rebuild pays one `membarrier` instead. A rebuild publishes the
+  merge by pointer (`acl_state_t::eff`, an `acl_merge_t` in its own block, where
+  `acl_state_t::eff_aces` held the table inline) and frees the merge it displaced at once, unless
+  another thread is evaluating it; that one is freed by the next gate or rebuild on the vertex.
+  The ADR-0078 publish CAS is unchanged.
+- **The HANDLER-target fast path for trusted edges is withdrawn before release (#3287).** It
+  cost ESP32-C6 fan-out and target delivery more than it saved on handler delivery, measured on
+  IRAM-placed builds. A trusted edge's delivery to a HANDLER target is unchanged from v0.24.1.
+- **Seven core files no longer include `<chrono>`, which none of them used (#3437, dead includes
+  deleted).** Among them are the installed headers `graph.hpp`, `vertex.hpp`, `lkv_slot.hpp`
+  and `op_resolve.hpp`. Code that reached `std::chrono` only through one of them includes
+  `<chrono>` itself.
+
+### Fixed
+
+- **A shut TCP or WebSocket link delivers nothing more (#2951, delivery after shut_down).**
+  `shut_down` leaves the socket open for the destructor, so the frames a read had already
+  pulled in behind the one whose receive callback shut the link down, or was in flight across
+  the owner's `shut_down`, were still handed to the receiver once that callback returned. The
+  TCP dialler and listener, the TCP stream server and both WebSocket ends now drop a frame
+  framed after the link is shut.
+- **A stream server session whose peer leaves while other threads send to it is torn down
+  (#3270, teardown race under concurrent broadcast).** A frame a sender left in a session's lane
+  while another thread held its writer role could wait with no writer and no request for
+  writability, when the driving thread's flush had found nothing to write and withdrawn the
+  request; the session's paused reads then never saw its peer leave. The stream endpoint now
+  keeps write interest while the session's egress is busy (`egress_peer_t::busy`): while
+  another thread holds the writer role, or a frame waits, held or in a lane.
+- **A delivery over an owner-wired edge is no longer dropped while the subject lookup is being
+  re-installed (#3285, delivery subject at every wire door).** The fan-in gate read the lookup's
+  slot before it checked for the owner's empty caller context, so a delivery that overlapped a
+  `set_hook` republish of `graph_hooks_t::subject_lookup` could be counted as denied although the owner's verdict never
+  depends on the lookup. The gate now checks the caller first: a trusted delivery calls no lookup
+  and walks no ACL.
+- **Noise: a handshake's ephemeral key is released after its last message; a crypto backend's
+  key pair gains `clear()` (#3336, Noise identity patterns).** `handshake_t` clears its ephemeral
+  X25519 pair as the pattern's last message is written or read, so on the psa-crypto backend its
+  key slot is free before the link keys the new session: a rekey holds at most four PSA keys per
+  end. `noise::crypto_backend` now requires `B::dh_key_t::clear()`, which the three backends
+  provide, with `aead_t::swap()`: a finished handshake's session is promoted by exchanging keys
+  with the current one, not by importing them again, so promotion takes no key slot and cannot
+  fail, and the handshake slot no longer keeps the raw transport keys (64 B less per
+  handshake). A handshake whose side cannot take a key (a full PSA key-slot table) is refused and
+  counted in `noise_handshake_failed` on either side, the dialer's included; a link whose rekey
+  is refused keeps its current session, and the links already up keep working.
+- **A forwarded operation is judged at the mount's door under the same subject the terminus
+  uses (#3347, door gate judges the per-peer subject).** On a relaying node the door gate
+  (`fwd_router_t::door_allows`) judged a hop by the inbound link's name, while the terminus judged
+  the same operation by its subject (`op_resolver_t::subject_for`): the per-peer subject on a
+  link that mints one (a shared link, or one whose verifier returned a subject), and the link
+  name otherwise. On such a link one peer's operation could get one verdict applied locally and
+  another forwarded through a mount. The door gate now derives its subject through the same
+  `subject_for`, so both verdicts agree. Links with no per-peer subject are judged under their
+  name, as before. `op_resolver_t::subject_for` is now public.
+- **A stream link's driving thread no longer spins while another thread holds a session's writer
+  role (#3396, write interest handed to the role's holder).** After a flush that found the role
+  taken, the driver kept write interest armed, so a level-triggered wait (`epoll`, lwIP) reported
+  the writable socket on every pass until the holder let go. On one core with priorities, a
+  driver above the holder never let it run again. The driver now leaves the request to the
+  holder: it disarms, then marks the held role, and the holder's release finds the mark in the
+  same read-modify-write that lets the role go and asks for writability again. Nothing is left
+  waiting with nobody asking for the socket, and the release path gains no load.
+  `egress_t::condemn_held` takes the link's `arm` callback, as `egress_t::send` does.
+- **An installed non-default package now ships its configuration fragment, and a consumer
+  compiled against a different `config_t` fails to link (#3436, config fragment installed,
+  mismatch is a link error).** As ADR-0068 says, the install step now puts the
+  `libtracer/config_override.hpp` the build found (on its `CMAKE_CXX_FLAGS` include path) beside
+  `config.hpp`. Before, it shipped only the defaults, so a library built with a fragment and a
+  consumer built without it laid out `vertex_t`, the stripe tables and `graph_t` differently and
+  ran anyway. `graph_t`'s constructor takes a trailing `config_stamp_t<config_t>`, defaulted and
+  empty, so its symbol names the configuration. A consumer whose configuration differs from the
+  library's, in either direction, fails at link time and the error names it. Existing calls
+  compile unchanged.
+- **A subscriber edge is the same whichever door made it (#3447, one door for subscriber
+  edges).** The owner's own `:subscribers[]` write, and `graph_t::subscribe(src, target)`,
+  now look a target up among the mounts as a network write does: a target under
+  `/net/<link>/…` binds the mount and delivers the residual to the remote, where it used to
+  bind a local edge to a path no vertex holds. A target a mount cannot deliver to, a mount
+  named exactly with nothing below it or a bus listener's own name with a residual, answers
+  `INVALID_PATH` at every door (RFC-0021 §4.B.3, §F; RFC-0020). A wire subscribe naming a mount
+  exactly is now refused too; it used to keep its arrival session silently. A mount-routed edge reads back in
+  `:subscribers[]` with its full target `PATH`, byte for byte what the other doors store, so it
+  can be found and cleared by path like any other. An owner's mount-routed edge is gated as the
+  trusted owner, not as the mount's name. It costs one stored `SUBSCRIBER{PATH <key>}` per
+  mount-routed edge in place of a 4-byte bare record; an edge with a local target is
+  unchanged. `subscribe_wire` and the field write share one tail, `graph_t::admit_record`.
+- **A self-heal link carries the connection token through sends and departure (#3496, self-heal
+  link connection token).** `self_heal_link_t` now draws an epoch for each connection it dials and
+  answers it from `link_epoch` and `inbound_reply_to` while it delivers that connection's frames;
+  elsewhere it answers the link itself. `send_on` and both `send_to` overloads take the token, and
+  drop and count (`dropped_tx`) a send whose token names a gone connection; 0 is the connection
+  now. Each connection's departure (a loss, or the last release) is reported through
+  `set_session_down_notifier` with its epoch, so the router releases the edges and deferred
+  `AWAIT`s made over that connection, while the edges bound on the link itself
+  (`subscribe_toward`) stay across a redial. `graph_t::evict_link_edges` for one connection's
+  epoch keeps the link's departure-index entry and returns each evicted edge's charge with a
+  session `RELEASE`; it fires no `END`, which the link's own departure still fires. A deferred
+  `AWAIT` on a link with an epoch is now filed under the delivering connection's epoch.
+- **The producer's owner can subscribe toward an inbound peer's vertex over that peer's own
+  session (#3512).** An owner subscription whose target is `/<listener>/<peer>/<vertex>` below
+  a peer-named listener now binds that peer's session instead of answering `INVALID_PATH`: the
+  push reaches that peer alone, and the edge leaves when the session ends. One connection then
+  serves both ways, so the node that accepted it can subscribe toward the dialer's vertices. A
+  bus-peer first hop binds only for the producer's owner: any other writer's subscribe or `[N]`
+  replace naming one is refused with `INVALID_PATH`, as before. The listener's own name with a
+  residual is still refused (RFC-0020). Only a link that answers a session for each peer takes
+  such an edge (the TCP and WebSocket servers); on a bus that keeps the default
+  `bus_link_t::peer_route`, CAN among them, the edge could only broadcast, so the subscribe still
+  answers `INVALID_PATH`. `wire_target_split_t` gains `peer_hop`. No RAM change.
+
+### Changed (breaking)
+
+- **The wait module's lwIP adapter runs on lwIP's own socket callbacks, and a build that
+  compiles it runs no link thread (#2148, wait adapter on lwIP callbacks).** `wait_lwip.cpp`
+  (the `LIBTRACER_SOURCES_WAIT_LWIP` group) replaces `wait_poll.cpp` (`LIBTRACER_SOURCES_WAIT_POLL`,
+  removed): each attached socket's netconn callback marks it pending and rings the driver once
+  per burst, and graph code runs on the driver, never in lwIP's tcpip task. A build that binds
+  `kListedWaitSources = true` (the lwIP adapter's) now also has `tr::net::kLinkThreads` false:
+  a socket link given no `wait_module_t` is refused (`ok()` false), and `posix_endpoint_t`
+  holds no fallback pointer there, 4 B less per socket link on a 32-bit chip. The `epoll`
+  adapter of a host build is unchanged and keeps the thread-per-link fallback. The adapter
+  needs lwIP's sockets and FreeRTOS: the PlatformIO package compiles it on `espressif32` only.
+- **A built-in udp, tcp or ws factory on a node with no wait module now refuses with `TYPE_MISMATCH`
+  on every build without link threads (#2596, inline sync policy).** That covers the lwIP adapter's
+  build (every ESP-IDF chip build), whether or not it binds `tr::inline_sync_t`, and a
+  single-executor build. Before, such a link came up inert and answered `TRANSPORT_DOWN`. Now the
+  factory answers `TYPE_MISMATCH` before it opens a socket, naming the cause. Migration: give the
+  node a wait module before creating socket links (the chip's lwIP wait adapter, or the
+  application's), or treat `TYPE_MISMATCH` as that cause.
+- **A link's I/O store defaults to `tr::mem::io_source()`, with an opt-in bounded pool (#3093,
+  link I/O source).** `link_memory_t::io`, `io_or_default()` and
+  `transport_t::egress_source()` default to the new `tr::mem::io_source()` instead of
+  `tr::mem::net_source()`. With the new `config_t::kLinkIoBytes` at its default, 0, it *is*
+  `net_source()`, so no build changes behaviour. On a static-arena build (`kSlabPool` `false`,
+  `kArenaBytes` nonzero) a nonzero `kLinkIoBytes` (a multiple of 64) carves that many bytes off
+  the front of the arena into a recycling pool of power-of-two classes from 64 B, with no
+  static byte added. **What enabling it means today:** a frame needs one block, so the largest
+  class is the per-frame ceiling, and a draw beyond it is refused, the frame dropped and
+  counted in the link's `dropped_tx` and `io_source().stats().refused`. Blocks never merge
+  across classes, so once the region is carved a draw of another class is refused even with
+  every block free, and a WebSocket client's large sends drop.
+  `transport_vertex_t`'s `egress_src` and the built-in `register_*_transport` factories'
+  `egress_src` now default to `nullptr`: the vertex's own tables stay on the net sub-pool, and
+  each built-in link keeps its own default, `io_source()`. **Migration:** none while
+  `kLinkIoBytes` is 0. A caller that wants link egress on the net sub-pool whatever the build
+  passes `&tr::mem::net_source()` as `egress_src`, or `.io = &tr::mem::net_source()`.
+- **The repository is laid out by implementation (#3250, top-level folders per implementation).**
+  The C++ implementation lives under `cpp/`: the library is `cpp/core/` (headers, sources, tests,
+  examples), with `cpp/bench/`, `cpp/backends/`, `cpp/integrations/` (ESP-IDF, PlatformIO,
+  ESPHome and the ROS 2 `rmw_tracer` package) and `cpp/tests/` (the packaging fixture and the
+  mesh testbed) beside it. The native Rust and TypeScript implementations are `rust/` and
+  `typescript/`, and the conformance vectors every implementation must pass, with their driver
+  and differential fuzzers, are `conformance/`. `bindings/` and the top-level `tests/` are gone.
+  Paths change, not contents: a build that names a path in the tree (`cmake -S core`,
+  `add_subdirectory(.../core)`, an `EXTRA_COMPONENT_DIRS` entry for the ESP-IDF component) takes
+  the new one, e.g. `cmake -S cpp/core`. Header names and the installed CMake package are
+  unchanged.
+- **The core is its own module and CMake target (#3251, graph, mem and wire as one module).**
+  The graph, vertices, subscribers, the FWD router and op resolver, ACL, the memory sources and
+  reclamation, and the wire codec build as `libtracer_core` (alias `libtracer::core`). Their
+  77 public headers are included as `<libtracer/core/...>`, e.g. `#include
+  <libtracer/core/graph.hpp>`; the old `<libtracer/graph.hpp>` spellings are gone, with no
+  forwarding headers. `libtracer` (alias `libtracer::libtracer`) is the library around core,
+  the connection vertex, the links and their platform adapters, and links `libtracer_core`
+  PUBLIC, so a target that links `libtracer::libtracer` still gets the whole node. The
+  umbrella `<libtracer/tracer.hpp>`, the link and platform headers, and the application's
+  `<libtracer/config_override.hpp>` keep their spellings. The installed package exports both
+  targets, and the core archive installs as `libtracer_core.a` beside `libtracer.a`.
+- **What every link shares is its own module and CMake target (#3252, links/common: link vertex,
+  self-heal, egress, ingress and framers).** The connection vertex, the self-heal engine, the
+  egress and ingress modules, the length-prefix framer, the transport factory and the connection
+  spec build as `libtracer_links_common` (alias `libtracer::links_common`) from
+  `cpp/links/common/`, against core alone. Their 7 public headers are included as
+  `<libtracer/common/...>`, e.g. `#include <libtracer/common/transport_vertex.hpp>`; the old
+  `<libtracer/transport_vertex.hpp>` spellings are gone, with no forwarding headers.
+  `libtracer` links `libtracer_links_common` PUBLIC, so `libtracer::libtracer` is still the
+  whole node. The vertex's default constructor, which registers the built-in links, is defined
+  with the generated built-in dispatcher in `libtracer`; a target that links only
+  `libtracer::links_common` constructs the vertex with `tr::net::slim_net`. The installed
+  package exports the new target and installs `libtracer_links_common.a`.
+- **The platform is one setting, and core and the links build on its seams (#3253, seam
+  contract, platform blocks and the linux platform).** `LIBTRACER_PLATFORM` (`linux`, the one
+  platform so far) selects `cpp/platform/<platform>/platform.cmake`, which composes the seams
+  every platform provides by the same header names under `libtracer/platform/`: `sync`,
+  `thread_id`, `socket`, `wait`, and optionally `bus` and `crypto`. A link whose seam the platform
+  lacks fails at configure time with a message naming the seam. Core and links/common include
+  these seam headers and no platform or thread header of their own. The pieces the platforms
+  compose live in `cpp/platform/blocks/` (std, freertos, posix-sockets, lwip-sockets, epoll,
+  socketcan, openssl, sodium, psa-crypto), with the seam contract suite (ctest label
+  `seam_contract`) beside them. The header spellings change, with no forwarding headers:
+  `<libtracer/core/wait.hpp>` becomes `<libtracer/platform/wait.hpp>`,
+  `<libtracer/posix_endpoint.hpp>` becomes `<libtracer/platform/posix_endpoint.hpp>`,
+  `<libtracer/thread_id.hpp>` becomes `<libtracer/platform/thread_id.hpp>`, and the three
+  `<libtracer/security_noise_{openssl,sodium,psa}.hpp>` backends become the `crypto` seam,
+  `<libtracer/platform/crypto.hpp>`, from the block `LIBTRACER_NOISE_CRYPTO` names; an
+  installed package carries the backend it was configured with.
+  `tr::std_sync_t` moves to the `sync` seam, with the new `tr::yield_thread`,
+  `tr::nap_thread`, `tr::process_single_threaded` (out of `tr::view::detail`) and the
+  `membarrier` fence. The new target `libtracer_platform` (alias `libtracer::platform`, archive
+  `libtracer_platform.a`) holds the platform's adapters that build against core alone, the
+  `epoll` wait on linux; `libtracer` links it PUBLIC, and the installed package exports it.
+- **Every link is a module of its own (#3254, link modules: tcp, udp, ws, http, can and noise).**
+  Each link lives in its own folder, `cpp/links/<module>/` (headers, sources and tests), and
+  builds as its own target: `libtracer_tcp`, `libtracer_udp`, `libtracer_http`, `libtracer_ws`,
+  `libtracer_can` (aliases and installed names `libtracer::tcp` and so on, archives
+  `libtracer_<module>.a`), and the header-only `libtracer_noise` (`libtracer::noise`) when
+  `LIBTRACER_NOISE_CRYPTO` names a backend. Each links links/common, and the socket links the
+  platform (and so core); ws links http, which stands alone, so an application serves HTTP with
+  `core` + `http` and no WebSocket. noise wraps any byte link and takes its crypto from the
+  platform's `crypto` seam. The new option `LIBTRACER_TRANSPORT_HTTP` (default `ON`) builds the
+  http module; `LIBTRACER_TRANSPORT_WS` needs it and fails the configure without it.
+  `libtracer` (the whole node) links every module the build makes and generates its config-string
+  link factory from the factory kinds of exactly those link targets. The installed package
+  exports every module target, and `libtracer::noise` with the crypto library it was configured
+  with. The header spellings change, with no forwarding headers: `<libtracer/transport_tcp.hpp>`
+  becomes `<libtracer/tcp/transport_tcp.hpp>`, `<libtracer/transport_udp.hpp>`
+  `<libtracer/udp/transport_udp.hpp>`, `<libtracer/http_responder.hpp>` and
+  `<libtracer/ws_http.hpp>` `<libtracer/http/...>`, `<libtracer/transport_ws.hpp>`, `ws.hpp`,
+  `ws_assembler.hpp` and `ws_framing.hpp` `<libtracer/ws/...>`, `<libtracer/can.hpp>`,
+  `can_framing.hpp`, `can_reassembly.hpp`, `can_tx_pool.hpp` and `transport_can.hpp`
+  `<libtracer/can/...>`, `<libtracer/security_noise.hpp>`, `security_noise_crypto.hpp` and
+  `transport_noise.hpp` `<libtracer/noise/...>`, and `<libtracer/builtin_transports.hpp>`
+  `<libtracer/common/builtin_transports.hpp>`. `tr::net::ws_http_seam_t` is declared in
+  `<libtracer/http/ws_http.hpp>`, so `http_responder.hpp` no longer includes the WebSocket link.
+  The static thread compiles into `libtracer_platform` beside the socket endpoint that starts it.
+- **The static thread is the `sync` seam's, and the CAN link includes no thread header (#3256,
+  the esp-idf platform).** `tr::static_thread_t` leaves the flat `<libtracer/static_thread.hpp>`
+  for the `sync` seam, `<libtracer/platform/sync.hpp>`, with no forwarding header: the std block
+  declares the POSIX thread (compiled into `libtracer_platform` on linux) and the FreeRTOS block
+  the static task an ESP-IDF chip spawns. `tr::net::socketcan_link_t` runs its receive loop on a
+  `tr::static_thread_t`, whose boot record it draws from `tr::mem::stack_source()`, so
+  `<libtracer/can/transport_can.hpp>` no longer includes `<pthread.h>`. The SocketCAN stub moves
+  from `cpp/core/src` to its own block, `cpp/platform/blocks/socketcan-stub/`, which every
+  platform without SocketCAN compiles (an ESP-IDF chip, every PlatformIO platform), and
+  `libtracer_can` links `libtracer_platform`, where the static thread is compiled.
+  `LIBTRACER_PLATFORM` also names `esp-idf`, which ESP-IDF builds through the component in
+  `cpp/platform/esp-idf/libtracer`.
+- **QUIC, WebTransport, ROS 2 and the GPU backend are modules of the linux platform (#3257,
+  linux-only modules under platform/linux).** Each lives in its own folder under
+  `cpp/platform/linux/`: `quic/`, `webtransport/`, `ros2/` and `cuda/` (headers, sources and
+  tests). QUIC and WebTransport are now two targets, `libtracer_quic` (`libtracer::quic`) and
+  `libtracer_webtransport` (`libtracer::webtransport`, built on quic); `LIBTRACER_WITH_QUIC`
+  configures both, and each links the platform (and so core) instead of the whole `libtracer`. A
+  program that uses WebTransport links `libtracer_webtransport`. The ROS 2 package (`rmw_tracer`)
+  and the GPU backend (`libtracer_cuda`) stay their own CMake projects over core, configured from
+  their new folders. None of the four is selectable for a platform that does not carry it: the
+  option or project fails the configure, naming the module. The header spellings change, with no
+  forwarding headers: `<libtracer/transport_quic.hpp>` becomes
+  `<libtracer/quic/transport_quic.hpp>`, `<libtracer/tls_profile.hpp>`
+  `<libtracer/quic/tls_profile.hpp>`, `<libtracer/transport_webtransport.hpp>`
+  `<libtracer/webtransport/transport_webtransport.hpp>` and `<libtracer/mem_cuda.hpp>`
+  `<libtracer/cuda/mem_cuda.hpp>`. The installed package no longer carries the QUIC,
+  WebTransport and TLS-profile headers, as it never carried their libraries. `cpp/backends/` is
+  gone.
+- **A `:settings.app.<name>` field read copies the stored bytes once, straight into the value
+  block it answers with (#3284, single-copy field read).** The read no longer stages the bytes
+  in a table-source buffer first, so a read of an N-byte field holds one N-byte block fewer
+  and does one N-byte copy fewer: a 16 KiB field written and then read holds two
+  18 KiB-class blocks at most, not three. A refused value block still answers BACKPRESSURE.
+  `vertex_t::app_field_get` takes the value backend and fills a `view::view_t`
+  (`app_field_get(name, backend, out)`) instead of filling a `mem::bytes_t`.
+- **A field write is lent its payload, not handed a stored-value copy (#3297, field write by
+  reference).** The terminus passes a `:field` WRITE's trailer-less payload bytes to the field
+  surface for the call, drawing no value block and copying nothing first; a payload with trailer
+  bits still takes the copy that clears them. The value `handlers_t::on_app_field_admit` and
+  `handlers_t::on_app_field_write` receive is therefore borrowed for the call, and its view may
+  reference a segment on the writer's stack: copying the view no longer keeps it. A hook that
+  keeps or later applies the value copies its bytes, e.g. `value_ref_t::copy(value.bytes(), src)`.
+  A `:subscribers[]` or `:subscribers[N]` write keeps its own copy of the SUBSCRIBER record, drawn
+  from the graph's value backend, instead of a reference to the value it was handed, so a
+  `graph_t::write` caller's bytes need only outlive the call.
+  `rope_t::subrope` takes an optional block source its link chain spills into; the terminus
+  passes the receiving link's, so a field payload a peer split across many links is charged to
+  that link.
+- **Noise link: device to device is an XXpsk3 first contact, then IKpsk2; NNpsk0 is deleted
+  (#3336, Noise identity patterns, RFC-0038).** A Noise link now authenticates each peer on its
+  own static key, the node's `:identity` ed25519 key in X25519 form, behind the fleet PSK. A
+  dialer whose host holds the responder's key links up with `Noise_IKpsk2_25519_ChaChaPoly_SHA256`;
+  one that does not makes a `Noise_XXpsk3_25519_ChaChaPoly_SHA256` first contact, with no
+  automatic downgrade from one to the other. Every rekey is IKpsk2 with the same static keys and
+  no credential. Every first message ends in the initiator counter, now in clear, and a 16-byte
+  HMAC-SHA-256 keyed from the PSK, which the responder checks before any Diffie-Hellman, so a
+  sender without the PSK, or a replay, still costs no public-key work and no memory. Each side asks
+  the verifier once per handshake; the opaque credential rides in the handshake payload.
+  NNpsk0, its type codes `0x01` and `0x02`, its 58- and 50-byte messages and its conformance case
+  `noise/nnpsk0-appendix-a` are gone, with no compatibility path: an NNpsk0 peer and a peer on
+  this binding share no type code. Host API changes:
+  - `noise::link_host<Host, B>` requires `node_key()` (a `noise::node_key_t<B>`, installed with
+    `install_ed25519(seed, public_key)` or `install_x25519(priv)`, which also holds the credential
+    the node presents), `peer_key(peer_address, key)`, and the verifier seam's `verify` and
+    `link_list()`. Every Noise link carries identity: a host without `verify` does not compile,
+    so there is no default policy and no open fallback.
+  - `noise::ed25519_to_x25519(key)` maps a peer's ed25519 key the way RFC-0038 §6.2 pins it,
+    refusing a key that does not decode, has small order or lies outside the prime-order subgroup.
+  - `handshake_t<B>` is one side of any of the three patterns (`pattern_t`), token by token, with
+    `write`, `read` and `split`; `first_mac_key`, `seal_first_mac` and `check_first_mac` are the
+    first-message MAC. `psk_state`, `first_payload_t`, `encode_first_payload`, `kProtocolName`,
+    `kFirstMessageBytes` and `kSecondMessageBytes` are removed.
+  - `noise_link_t` draws a handshake slot from `memory.state` per handshake (after the MAC and
+    counter on a responder) and returns it when the session is promoted, so a link holds only its
+    rest block between handshakes. A credential above `LIBTRACER_NOISE_CREDENTIAL_CAP` (256 by
+    default, at most 512) is refused at the size check. `remote_static()` answers the session's
+    peer key; `release_refused()` releases a link held refused; the eleventh `:stats.link` noun is
+    `noise_identity_refused`. `pending_expiry` now runs from the first message, covering an
+    XXpsk3 handshake's wait for its third message. The initiator confirms every new session at
+    once with an empty transport message.
+  - The key store seam `resolve_psk(ref, key)` is replaced by `psk(ref)`, which answers a
+    pointer to the application's `noise::psk_t` (the PSK and its first-message MAC key, filled
+    once with `psk_t::set<B>(key)`), or null for an unknown name. The host holds it at a stable
+    address for the link's life; the link borrows it and keeps no copy of the key.
+  - A link keeps one session at rest. The new session of a handshake lives in the handshake slot
+    until it is promoted, and no previous session is kept after a rekey switches: a frame still in
+    flight under the old keys is lost, counted in `noise_stale`. `noise_config_t::previous_expiry`
+    and the factory key `previous_expiry` are deleted. `session_t` carries no peer address (one
+    per link), and `noise_link_t::state_bytes()` answers the size of the block at rest.
+  - The crypto backend contract gains `hash(a, b, out)`, SHA-256 over two parts, in place of the
+    one-part `hash`, and `hash512(in, out)`; `hmac_from_hash` is replaced by `hmac_sha256`, which
+    takes any message length.
+  The `ws-*` conformance cases are re-based on `ikpsk2-link-up`. The separate NNpsk0 crypto
+  harness (`bench_noise_crypto`, `cpp/bench/esp_noise_crypto`) is deleted; `bench_noise_link` has
+  an IKpsk2 arm and an XXpsk3 arm.
+- **An egress direct write is handed the send's frame builder (#3353).** The direct callable of
+  `egress_t::send` was `egress_step_t()` and is now
+  `egress_step_t(function_ref_t<egress_frame_t*()> frame)`, and the `Direct` of
+  `stream_endpoint_t::egress_send` was `egress_step_t(int fd)` and is now
+  `egress_step_t(int fd, function_ref_t<egress_frame_t*()> frame)`. A link now writes its direct
+  write as `[&](int fd, function_ref_t<egress_frame_t*()> frame) { return write_gather(fd, rec,
+  frame); }`; `frame` is the builder the send was given, by value, and a write that sends by
+  reference builds the shared frame through it. Migration: add the builder parameter to each
+  direct lambda, `[&](function_ref_t<egress_frame_t*()>)` for `egress_t::send` and
+  `[&](int fd, function_ref_t<egress_frame_t*()>)` for `egress_send`, unused where the write
+  copies.
+- **A built-in link wires its own egress store from `memory.io` (#3359, stream servers draw
+  egress from memory.io).** A TCP or WebSocket server built directly drew a send's gather
+  temporary and its `::iovec` overflow from the base default, `mem::io_source()`, whatever
+  `memory.io` it was given, because only the factories called `set_egress_source`. Every
+  built-in link (the TCP and WebSocket servers, the TCP dialler and listener, the WebSocket
+  client and UDP) now sets its base's egress store to `memory.io` in its constructor, so one
+  `io` bounds all of a link's egress. `tr::net::with_egress_source` is removed: a built-in
+  factory now passes its egress store as the link's `memory.io` (`builtin_link_memory` always
+  sets it), and an out-of-tree factory does the same, or calls
+  `transport_t::set_egress_source` itself. On a `transport_vertex_t` given its own
+  `egress_src` and no node-wide default, a built-in stream link's frames and rings now draw
+  from that `egress_src` too, where they drew from `mem::io_source()`.
+- **`sub_event_t::link` now carries the link name its doc promised, and a new
+  `sub_event_t::session` names the admission session (#3376, subscription event link and
+  session).** `link` used to carry the op's caller context, which since #1846 is the
+  subscriber's bound subject when a link binds one, so several links could report one string.
+  It now carries this node's name for the link the op arrived over; an op no link carried (an
+  embedder's `graph_t::write` naming its inbound link as the caller) still reports that caller.
+  `session` is the session the edge is charged to: the string the session-admission hook's
+  `ADMIT` and `END` carry for it. On a `REMOVED` it is the removed edge's session, which after a
+  `[N]` replace or clear by another party is not the caller's. It is empty for an edge the
+  owner made locally, and in every event of a build without `config_t::kSessionAdmission`, which
+  charges no session. Both are borrowed for the callback, like the other fields.
+  Migration: an observer that read `link` as the caller's subject reads it from its own
+  admission hook's `ADMIT` (`session_event_t::caller`); one that paired each event with the
+  `ADMIT` before it, to learn the session, reads `session` instead and keys its per-session
+  edge count by it, dropping that session's entries on its `END`.
+- **A build bound to `reclaim_strict_t` runs no link thread (#3383, strict reclaim refuses
+  own-thread links).** `reclaim_strict_t` requires that no second thread runs inside a dispatch
+  frame, and the thread-per-link fallback of a TCP, WebSocket or UDP link given no wait module
+  is such a thread: a plane torn down while it delivered freed the receiver under it. On such a
+  build `tr::net::kLinkThreads` is now false, as on the lwIP adapter: the fallback is compiled
+  out, `posix_endpoint_t` holds no fallback pointer (one pointer less per socket link), and a
+  socket link given no `wait_module_t` is refused at start (`ok()` false, no thread started).
+  Builds on the default `reclaim_qsbr_t` are unchanged. **Migration:** give every socket link
+  the node's wait module (`tcp_config_t::wait`, `tcp_server_config_t::wait`,
+  `ws_client_config_t::wait`, `ws_server_config_t::wait`, `udp_config_t::wait`, or the `wait`
+  argument of `transport_vertex_t`) and drive it from the application's one thread with
+  `wait_module_t::run_once` or `wait_module_t::run`.
+- **A SocketCAN link can wait on the node's wait module, and a build bound to
+  `reclaim_strict_t` requires it (#3384, CAN reads on the app's thread under strict reclaim).**
+  `socketcan_link_t` takes a `wait_module_t*` as its third constructor argument, and
+  `can_transport_factory` takes one as its third argument. Given one, the link puts its socket
+  on it and owns no thread: every frame is read and delivered by the application's thread
+  inside `wait_module_t::run_once`, one frame per readiness turn. Given none, it reads on a
+  receive thread of its own as before, except on a build without link threads
+  (`tr::net::kLinkThreads`, any build bound to `reclaim_strict_t`): that policy rules out a
+  second thread inside a dispatch frame, and a CAN receive thread delivering while a plane was
+  torn down could leave the router freeing the receiver's context under it. There a
+  `socketcan_link_t` given no module is refused (`ok()` false, no socket, no thread), and a
+  CAN connection whose factory has none fails with `TRANSPORT_DOWN`. The `can` link module now
+  links the platform's wait adapter. Builds on the default `reclaim_qsbr_t` are unchanged.
+  **Migration (strict-reclaim builds):** register
+  `can_transport_factory(reasm_src, rx_backend, &wait)` with the node's wait module, or pass
+  it to `socketcan_link_t(ifname, recv_stack, &wait)`, and drive it from the application's one
+  thread with `wait_module_t::run_once`.
+- **Noise link: the deadlines are the host's, one set per module, and a link at rest is smaller
+  (#3412, Noise per-link RAM).** `tr::net::noise_config_t` loses `retry`, `retry_cap`,
+  `attempt`, `pending_expiry`, `rekey_after` and `reject_after`. They move to the new
+  `tr::net::noise::timing_t`, which a link host answers from a new required seam,
+  `timing() const`. Every link of the host reads that one immutable set, so no link keeps a
+  copy. A host that returns a `static constexpr` set lets the build fold the spans into the code.
+  `noise_transport_factory` no longer takes the `retry`, `retry_cap`, `attempt`,
+  `pending_expiry`, `rekey_after` and `reject_after` SPEC keys, and it refuses a SPEC that still
+  carries any of them, under any value type, with `SCHEMA_NOT_FOUND`. To migrate, move the six
+  values from each `noise_config_t` (or SPEC) into the host's `timing()`. A link also stops
+  holding a copy of the retry interval and pointers to its two sessions: it derives them. Its
+  attempt and pending deadlines share one word, because a link only ever holds one of them. Its
+  block at rest shrinks from 112 to 104 B on esp32c6 with the psa backend. A link's
+  Noise-attributable RAM at rest there goes from 428 to 332 B on a build with blocking locks,
+  and to 252 B with `CONFIG_LIBTRACER_INLINE_SYNC=y`, where the lock takes no byte. The 84 B left
+  over the budget on a blocking build is the link's mutex, needed because an application thread
+  may send on the link while its receive executor decrypts. Behaviour on the wire is unchanged.
+- **`quic` and `webtransport`: a retired `ca`, `cert` or `key` SPEC key is now refused with
+  `SCHEMA_NOT_FOUND`, not `TYPE_MISMATCH` (#3412).** The three factories that refuse a
+  retired key (`noise`, `quic`, `webtransport`) now answer it the same way: the key is not in
+  the kind's schema. A `tls` name the app's profile table does not hold still answers
+  `TYPE_MISMATCH`, because that key is known and only its value names nothing. A caller that
+  matched `TYPE_MISMATCH` to detect a stale TLS path key must match `SCHEMA_NOT_FOUND`.
+- **A `vertex_handle_t` names one registration: a handle kept across a retire acts on nothing
+  (#3428, stale vertex handle).** `retire` empties a vertex in place and a later registration at
+  the same path reuses it, so a handle kept from before the retire used to read, write, await
+  and subscribe on the new owner's vertex. The handle now carries the retirement generation it
+  was minted under, and every `graph_t` door that takes one (the wire subscribe door and the
+  subtree read included, ahead of any gate) compares it with the vertex's own, with
+  `retire_generation` and `key_of`, which read no state of the registration, the exceptions:
+  a handle from an earlier registration
+  answers `NOT_FOUND`, as an unregistered vertex does, and never touches the new tenant. `retire` through such a handle is the idempotent no-op a
+  second retire always was. Two handles compare equal only for the same registration, so a
+  handle from before a retire no longer equals the one a re-registration returns; the new
+  `same_vertex(a, b)` answers whether two handles address the same vertex. The handle is
+  two words instead of one (8 B instead of 4 B on a 32-bit target, 16 B instead of 8 B on a
+  64-bit one) and stays trivially copyable (ADR-0056 amendment). Nothing has to compare
+  `retire_generation` by hand any more; it stays as a diagnostic read of the vertex's current
+  generation. To migrate, use the handle `register_vertex` returns for each registration.
+- **A subscription handle names one entry by its slot and generation: a stale unsubscribe
+  clears nothing (#3429, entry generation).** `subscription_t` named a subscription by its
+  producer and slot alone, so a second or stale `unsubscribe` cleared whichever edge had since
+  reused the slot, and with a release hook released that edge's context. Every admitted edge,
+  an owner's local one included, now carries a generation minted at admission, and
+  `subscription_t` holds the producer and the entry (`subscriber_entry_t`, slot and
+  generation, read with `subscription_t::entry()`). `unsubscribe`, `set_suspended` and
+  `is_suspended` act only on the edge of that generation and answer `NOT_FOUND` otherwise, and
+  `subscription_at` names the edge the slot holds when it is called. The target-form
+  `graph_t::subscribe(src, target)` returns `result_t<subscriber_entry_t>` instead of
+  `result_t<void>`, so an owner's edge has a generation a guarded `:subscribers[N]` clear or
+  replace can name. A `:subscribers[N]` clear or replace now compares the entry's generation,
+  not its callback, target and cold half, to know it lands on the edge it checked.
+  `target_key_t`'s `same_record` friend is removed with that comparison, and `target_key_t`
+  is now one pointer: the key's length moved into the key block, so the generation takes the
+  word it freed. Sizes: the published entry stays 56 B on a 64-bit target and 32 B on a 32-bit
+  one; a target key block grows 4 B on a 32-bit target (+0 on a 64-bit one, where the length
+  rides the head's padding); the cold half shrinks 4 B on a 32-bit target (56 to 52 B); and
+  `subscription_t` grows 4 B on a 32-bit target (8 to 12 B). On a 32-bit target a local edge
+  with a key block of its own is net +4 B and a remote edge +0. `subscriber_t` shrinks 80 to
+  72 B and `edge_view_t` 48 to 40 B on a 64-bit target.
+- **The subscription observer reports every door (#3447, ADR-0076 Amendment 1).**
+  `graph_hooks_t::subscription_observer` now fires for the owner's own `:subscribers[]` writes,
+  both `subscribe()` sugars, `unsubscribe()`, the owner's `[N]` clear and
+  `graph_t::expire_subscriptions()`, which used to be silent. The expiry sweep now reports one
+  `REMOVED` per edge it clears, under the owner's empty subject, so an app that mirrors the
+  observer no longer re-reads `:subscribers[]` after it. `sub_event_t::link` is empty for an op no link carried. An app that wants only what
+  others caused filters on the event's `subject`, which is empty for the owner. A link's
+  departure is still reported once, as the admission hook's `END`.
+- **A subscriber target naming a mount exactly is refused at every door (#3447, RFC-0021
+  §4.B.3).** A `SUBSCRIBER{PATH}` whose target is a mount's own name, with nothing below it,
+  answers `INVALID_PATH` from a wire subscribe, a `:subscribers[]` write and
+  `graph_t::subscribe` alike; the wire door used to keep its arrival session for it silently.
+  Migration: omit PATH, or name a path that is not a mount; a SUBSCRIBER{PATH} naming a mount exactly now answers INVALID_PATH (0x0021).
+- **A router's unset planes take its graph's net plane (#3486, router planes default to the
+  graph).** Every `router_planes_t` member now defaults to null, and `fwd_router_t` fills each
+  null one from the graph it is bound to: `link_src` and `rx` from `graph_t::net_source()`,
+  `flat` and `egress` from the new `graph_t::net_backend()`. On a default graph that is the
+  process net sub-pool, as before. On a graph built over an injected root it is that root, so
+  `graph_t g(root); fwd_router_t r(g);` keeps the router's link state, receive scratch,
+  flattens and reply egress in `root`, where they used to go to the process net pool unless
+  four planes were named. A node that wants a plane outside its root still names it. Code that
+  read a default-constructed `router_planes_t` member as `&mem::net_source()` reads null now.
+- **The WebSocket server's admission hook can bind a subject (#3501, admission subject).**
+  `ws_admission_seam_t::fn_t` returns a `ws_admission_result_t { verdict, subject }` instead
+  of a bare `ws_admission_t`; the verdict value-initialises to `REFUSE`, so a hook that
+  forgets fails closed. On a verdict that admits, the subject is bound before the 101 and the
+  session's frames reach the `:acl` gates and a handler's `write_ctx_t::subject` under it, so
+  a peer admitted by a header credential (`ADMIT_AUTHENTICATED`) is judged under the identity
+  it proved, not its per-connection `p<slot>~<gen>` name. The subject passes the same check an
+  ACCEPT's does (at most `kMaxSubjectChars`, 127, bytes and no control character) through the
+  same bind step; one that fails it refuses the handshake and is counted in `peers_refused`.
+  It may be a slice of the request the hook was lent. A pending session's ACCEPT binds its
+  own subject in its place. No per-session state is added: the subject lives in the buffer an
+  ACCEPT's already uses.
+  Migration: return `{.verdict = v}` where the hook returned `v`, and add `.subject` where a
+  header credential names the peer.
+- **Terminus rope growth refuses instead of aborting, and the receiving link pays for it (#3589, refusing rope growth).**
+  `rope_t::subrope(off, len)` now returns `std::optional<rope_t>`: a window whose chain cannot
+  be drawn answers `std::nullopt`, not a shorter rope and not the end of the process. The window
+  draws from the rope's own source, and the `src` parameter is gone. `tlv_view_t::body()`
+  returns `std::optional<rope_t>`, and a refused child ends `children()` with
+  `FLOW_BACKPRESSURE`. New: `rope_t::try_append`, `rope_t::try_copy(src)`,
+  `rope_t::subrope_at(li, intra, len)` and `tlv_view_t::try_copy(src)`. The rope-tier terminus
+  copies the request onto the receiving link's source, so every subrope its walk carves is that
+  link's. A refused one drops the request as `BACKPRESSURE`, counted as `assemble_dropped` and
+  answered from the stack. Migration: unwrap the optional (`*r.subrope(off, len)` where the
+  window fits inline, or handle `std::nullopt`), and drop any `src` argument.
+
+### Removed (breaking)
+
+- **`frame_ingress_t` has no read-ahead (#2816, one WebSocket dialer).** Its `ReadAhead`
+  template parameter and `kIngressReadAheadBytes` are removed: a read between frames offers the
+  header slot alone, so a body is never copied and the driving task's stack carries no 1,152 B
+  scratch. The WebSocket client reads this way, as the WebSocket and TCP servers already did; a
+  lone small frame costs two reads (its header, then its body). Spell `frame_ingress_t<N>` for
+  `frame_ingress_t<N, 0>`. `frame_ingress_t::read_with`, the single-buffer read, is removed too:
+  a link with a socket calls `read`, and one whose bytes were read elsewhere hands them to
+  `feed`.
+- **`fwd_router_t::subscribe_toward` is removed (#3447, one door for subscriber edges).**
+  Migration: write SUBSCRIBER{PATH target} to the producer's :subscribers[] (the owner's local write resolves mounts now).
+  `graph_t::subscribe(producer, target)` writes exactly that record. A target under a mount
+  binds the mount, and a mount named exactly answers `INVALID_PATH`. Unlike
+  `subscribe_toward`, a target that names no mount binds a local edge rather than answering
+  `INVALID_PATH`. The router's `flat` plane no longer funds a subscription's records: they
+  draw from the graph's value backend, as every other door's do.
+- **`conn_spec_t::keepalive_ms` is gone, and a `keepalive` config key is an unknown key (#3485,
+  ignored keepalive key deleted).** The key was accepted and ignored so that old configs kept
+  parsing, a compatibility shim nothing read. A config that still carries a `keepalive` pair
+  gets what any unknown key gets: today it is dropped. A caller of `keepalive_ms` deletes the
+  call; a kind that needs a keepalive parses its own key from its own config.
+
 ## [0.24.1] — 2026-12-21
 
 ### Added

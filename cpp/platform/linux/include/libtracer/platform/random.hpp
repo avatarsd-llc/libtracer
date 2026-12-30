@@ -21,6 +21,10 @@ namespace tr {
 
 /**
  * @brief Fill @p out from the platform's random number generator, without blocking.
+ *
+ * For bytes that only have to vary, such as a WebSocket client's masking keys. Not a
+ * cryptographic source as far as the library is concerned: never key material. Noise keys and
+ * nonces come from what the application injects (reference/23 §2).
  * @return Whether every byte was filled. False leaves @p out unspecified: the kernel has no
  *         entropy yet (early in boot) or no such call. A request of up to 256 bytes is never
  *         filled in part.
