@@ -580,16 +580,18 @@ template <class N>
  * the request carried. Each byte is copied once per place it is kept, trailer-sliced, and every
  * later delivery clones a refcount (ADR-0041 §2).
  *
+ * `noinline`: inlined, its locals sit in the frame of `resolve` for every op, and a value write
+ * carries them down the deepest receive chain (128 B of the esp32c6 rx stack).
+ *
  * @param back Filled with the windows that follow the record; @ref return_address_t::route stays
  *             empty for a record that names its own target.
  * @return The record, or an empty view when the source refused.
  */
 template <class N>
-[[nodiscard]] view::view_t keep_subscriber(const parsed_fwd_t<N>& req, std::string_view inbound,
-                                           const graph::carried_link_t& carried,
-                                           const std::optional<wire::path_ref_element_t>& own,
-                                           bool composed, mem::mem_backend_t& retained,
-                                           graph::return_address_t& back) {
+[[nodiscard, gnu::noinline]] view::view_t keep_subscriber(
+    const parsed_fwd_t<N>& req, std::string_view inbound, const graph::carried_link_t& carried,
+    const std::optional<wire::path_ref_element_t>& own, bool composed, mem::mem_backend_t& retained,
+    graph::return_address_t& back) {
     const N& record = *req.payload;
     const std::size_t record_n = record.wire_size();
     if (!composed) {
