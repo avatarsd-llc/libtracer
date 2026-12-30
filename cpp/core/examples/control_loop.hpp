@@ -171,7 +171,7 @@ class lent_value_t {
     /** @brief Make the segment, from @p backend's source. False when that source refused. */
     [[nodiscard]] bool lend(tr::mem::borrowed_backend_t& backend) {
         tr::wire::store_header(bytes_, tr::wire::type_t::VALUE, {}, sizeof(float));
-        tr::view::segment_ptr_t segment = tr::view::borrow_const(bytes_, backend);
+        tr::view::segment_ptr_t segment = tr::view::borrow(bytes_, backend);
         if (!segment) return false;
         view_ = tr::view::view_t::over(std::move(segment));
         return true;
