@@ -24,6 +24,12 @@ one direction per suite:
   * `--out-bigger` (customBiggerIsBetter): per-point throughput in natural
     deliveries/s, so throughput trends read in their own direction and unit.
 
+Every point that printed a `RESULT_PMU` line (#3559) also records two more smaller-is-better
+series beside its time series: `<tag> instructions/op` (user-mode instructions, the figure the
+perf gate decides on) and `<tag> cycles/op` (user-mode core cycles; not TSC ticks). They are
+NEW names: every time series keeps its name, unit and history unchanged. A row whose counter
+was unavailable records neither (a missing point, never a zero).
+
 Medians the repeated RESULT rows, exactly as the gate does, so run-to-run jitter
 does not move the recorded point. `--raw` consumes a pre-captured bench transcript
 instead of re-running the binary, and **may repeat**: CI runs the bench on THREE
@@ -82,6 +88,20 @@ def parse_rows(out: str) -> list[tuple]:
     return rows
 
 
+def parse_pmu(out: str) -> dict[tuple, tuple[float, float]]:
+    """@brief `RESULT_PMU` lines (#3559) -> {(system, mode, size, fan, ep): (instructions/op,
+    cycles/op)}, the median of a point's repeated lines; a line whose counter was unavailable
+    is skipped. bench_store_sweep's capitalised arm is keyed lower-case, as its row is."""
+    got: dict[tuple, list[tuple[float, float]]] = {}
+    for line in out.splitlines():
+        f = line.split("\t")
+        if len(f) == 9 and f[0] == "RESULT_PMU" and f[8] != "unavailable":
+            got.setdefault((f[1], f[2], int(f[3]), int(f[4]), int(f[5])), []).append(
+                (float(f[6]), float(f[7])))
+    return {k: (statistics.median(i for i, _ in v), statistics.median(c for _, c in v))
+            for k, v in got.items()}
+
+
 def points(rows: list[tuple]) -> list[tuple]:
     """Every distinct (system, mode, size, fan, ep) the run produced, in first-seen
     order — ALL bench rows feed the tracker, not a hand-picked subset."""
@@ -103,11 +123,15 @@ def series_tag(system: str, mode: str, size: int, fan: int, ep: int) -> str:
     return f"{head} {size}B/fan{fan}/{ep}ep"
 
 
-def median_point(rows: list[tuple], key: tuple):
+def median_point(rows: list[tuple], key: tuple, pmu: dict | None = None):
     sel = [r for r in rows if r[:5] == key]
     if not sel:
         return None
+    counts = (pmu or {}).get(key)
     return {
+        # The same runner's counts for the point (#3559), so the tuple stays one machine's.
+        "instr": counts[0] if counts else None,
+        "cycles": counts[1] if counts else None,
         # Kept to the picosecond, never truncated to whole ns (#1804): a batch row's latency
         # is a fraction of a nanosecond-grained quantity, and int() would re-quantize it.
         "p50_ns": round(statistics.median(r[6] for r in sel), 3),
@@ -207,6 +231,7 @@ def main() -> int:
     if not texts:
         texts = [run_bench(pathlib.Path(args.bench).resolve())]
     per_runner = [parse_rows(t) for t in texts]
+    per_runner_pmu = [parse_pmu(t) for t in texts]
     all_rows = [r for rows in per_runner for r in rows]
     smaller: list[dict] = []
     bigger: list[dict] = []
@@ -214,7 +239,8 @@ def main() -> int:
         system, mode, size, fan, ep = key
         # Best runner: each runner contributes its own median for the point, and the
         # best one's WHOLE tuple is recorded — p50, p99 and throughput from one machine.
-        v = best_tuple([m for m in (median_point(rows, key) for rows in per_runner) if m])
+        v = best_tuple([m for m in (median_point(rows, key, pmu)
+                                    for rows, pmu in zip(per_runner, per_runner_pmu)) if m])
         tag = series_tag(system, mode, size, fan, ep)
         # A zero p50 means a bulk-only row (`lkv-*`, #1804): its one metric is throughput,
         # recorded below, and a constant-zero latency series would not be a measurement.
@@ -235,6 +261,12 @@ def main() -> int:
                            "value": round(v["deliv_s"], 1)})
             smaller.append({"name": f"{tag} ns/delivery",
                             "unit": "ns", "value": round(1e9 / v["deliv_s"], 3)})
+        # The counts beside the time (#3559): new series, recorded only where counted.
+        if v["instr"] is not None:
+            smaller.append({"name": f"{tag} instructions/op", "unit": "instructions",
+                            "value": round(v["instr"], 3)})
+            smaller.append({"name": f"{tag} cycles/op", "unit": "cycles",
+                            "value": round(v["cycles"], 3)})
 
     if args.zeroheap_raw and pathlib.Path(args.zeroheap_raw).exists():
         zh = pathlib.Path(args.zeroheap_raw).read_text()
