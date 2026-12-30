@@ -985,9 +985,12 @@ template <class N, class ReplyError>
         // nothing copied here. A payload whose opt byte carries trailer bits cannot be
         // lent, since what a door stores must be trailer-less and the frame's opt byte is
         // not ours to patch; it takes the copy below, which clears them.
-        typename N::lender_t lent;  // empty on the rope tier
-        stored_tlv_t value;
-        graph::return_address_t back;
+        //
+        // The rope is MOVED in: `write` takes it by value, and copying a chain split across many
+        // links would grow it again with no way to refuse. The arrival link's catalog identity
+        // (#1650) rides the token seam the walk already carries into this frame: no parameter
+        // of its own, no lookup, no branch. (A field write interns its link's token as a
+        // subscribe would; the link's departure releases it.)
         if (subscribe) {
             // A SUBSCRIBE is a standing request for future frames, so "no reply requested" and
             // "subscribe" are contradictory asks on one frame. It is MALFORMED for the same
@@ -1011,26 +1014,25 @@ template <class N, class ReplyError>
                 composed && chain - 1u < 0xFFFFu - wire::kPathPairRecordBytes
                     ? reverse_ref_fn(reverse_ref_ctx, inbound_link)
                     : std::nullopt;
-            back.link = carried.link;
-            back.token = carried.token;
-            back.unnamed_peer = composed & carried.unnamed_peers;
-            value.rope = view::rope_t{
-                keep_subscriber(req, inbound_link, carried, own, composed, retained, back)};
-        } else if (!field.empty() && trailer_less(payload_node)) {
-            value.rope = payload_node.lend_wire(lent);
+            graph::return_address_t back{.link = carried.link,
+                                         .token = carried.token,
+                                         .unnamed_peer = composed & carried.unnamed_peers};
+            view::view_t kept =
+                keep_subscriber(req, inbound_link, carried, own, composed, retained, back);
+            if (kept.empty()) return reply_error(status_t::BACKPRESSURE);
+            w = graph.write(v, field, view::rope_t{std::move(kept)}, subject, link_token.link_kind,
+                            inbound_link, &back, &id);
         } else {
-            value = share_or_copy_tlv(payload_node, frame_view, graph.share_hint(v),
-                                      graph.value_source(), flat);
+            typename N::lender_t lent;  // empty on the rope tier
+            stored_tlv_t value =
+                !field.empty() && trailer_less(payload_node)
+                    ? stored_tlv_t{payload_node.lend_wire(lent), value_ref_t{}}
+                    : share_or_copy_tlv(payload_node, frame_view, graph.share_hint(v),
+                                        graph.value_source(), flat);
+            if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);
+            w = graph.write(v, field, std::move(value.rope), subject, link_token.link_kind,
+                            inbound_link, nullptr, &id);
         }
-        if (value.rope.total_length() == 0) return reply_error(status_t::BACKPRESSURE);
-
-        // The arrival link's catalog identity (#1650) rides the token seam the walk already
-        // carries into this frame — no parameter of its own, no lookup, no branch. (A field
-        // write interns its link's token as a subscribe would; the link's departure releases it.)
-        // The rope is MOVED in: `write` takes it by value, and copying a chain split
-        // across many links would grow it again with no way to refuse.
-        w = graph.write(v, field, std::move(value.rope), subject, link_token.link_kind,
-                        inbound_link, subscribe ? &back : nullptr, &id);
         std::array<std::byte, 4 + wire::kPairBytes> identity;  // written whole just below
         wire::store_header(identity, type_t::VALUE, wire::opt_t{}, wire::kPairBytes);
         wire::pair_store_le(std::span<std::byte>(identity).subspan(4),
