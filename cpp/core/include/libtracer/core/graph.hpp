@@ -3789,11 +3789,11 @@ class graph_t {
     // filed under, and the carried interned identity of that name (#1417). A target under a
     // mount replaces all of it with the mount's.
     struct record_route_t {
-        view::view_t route;        // a PATH TLV; empty for an edge that stays on this node
-        view::view_t reverse;      // empty for a canonical-only subscribe
-        std::string_view session;  // empty for an owner's local edge, which has no session
-        link_pair_t pair;          // the edge's stored session (#1941)
-        link_id_t token;           // forwarded to `admit_subscriber`
+        view::view_t route{};        // a PATH TLV; empty for an edge that stays on this node
+        view::view_t reverse{};      // empty for a canonical-only subscribe
+        std::string_view session{};  // empty for an owner's local edge, which has no session
+        link_pair_t pair{};          // the edge's stored session (#1941)
+        link_id_t token{};           // forwarded to `admit_subscriber`
     };
     // The one SUBSCRIBER door's tail (#3447), shared by `subscribe_wire` and the
     // `:subscribers[]` field write (append and `[N]` replace), so a record means one edge
