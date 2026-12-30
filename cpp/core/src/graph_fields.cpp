@@ -563,12 +563,13 @@ struct subscription_key_t {
     return k;
 }
 
-/** @brief Whether @p edge is the entry @p field names: any edge when the address carries no
- *         generation, else only a live edge with that generation (RFC-0030 §9.7). No entry is
- *         minted generation 0 (an edge without a cold half reports it), so 0 names nothing. */
-[[nodiscard]] bool names_entry(const field_path_t& field, const edge_view_t& edge) noexcept {
+/** @brief Whether the edge of generation @p held is the entry @p field names: any edge when the
+ *         address carries no generation, else only a live edge with that generation (RFC-0030
+ *         §9.7). No entry is minted generation 0, and a cleared slot holds 0 (#3429), so 0 names
+ *         nothing. */
+[[nodiscard]] bool names_entry(const field_path_t& field, std::uint32_t held) noexcept {
     const std::optional<std::uint32_t> want = field.steps.generation();
-    return !want || (*want != 0 && !edge.empty() && edge.generation() == *want);
+    return !want || (*want != 0 && held == *want);
 }
 
 }  // namespace
@@ -688,7 +689,8 @@ struct graph_t::field_surface_t {
         const std::string_view arrivals[] = {ctx.subject, ctx.session};
         const std::string_view link = arrivals[!ctx.session.empty()];
         std::optional<std::size_t> slot;
-        edge_view_t edge;  // the edge the `[N]` gate checked; the slot verb lands only on it
+        edge_view_t edge;            // the edge the `[N]` gate checked
+        std::uint32_t edge_gen = 0;  // its generation (#3429): the slot verb lands only on it
         // The registration a `[N]` write resolved (RFC-0009 §B.6.1). The slot verb is pinned to
         // `edge`, which a retire clears, so a `[N]` write that overlaps a retire and a new
         // registration lands nothing; the gate's, the clear's and the admission's refusals then
@@ -707,9 +709,9 @@ struct graph_t::field_surface_t {
             // a cleared slot included, is NOT_FOUND for the clear and the replace alike. One
             // refusal, indexed: the gate's verdict first (DENIED, or NOT_FOUND once the
             // registration moved), so the generation tells a caller without the rights nothing.
-            const bool allowed = g.may_write_slot(v, *slot, ctx.subject, edge);
+            const bool allowed = g.may_write_slot(v, *slot, ctx.subject, edge, edge_gen);
             const std::size_t refusal = !allowed * (1u + (v->retire_gen() != gen)) +
-                                        allowed * 2u * !names_entry(field, edge);
+                                        allowed * 2u * !names_entry(field, edge_gen);
             if (refusal != 0) {
                 // Entry 0 is never read: it is the admitted case.
                 constexpr status_t kRefused[] = {status_t::NOT_FOUND, status_t::PERMISSION_DENIED,
@@ -727,10 +729,10 @@ struct graph_t::field_surface_t {
                 // Clear-and-report through the ONE slot-clear door `unsubscribe` also runs: the
                 // observer's view is taken before the clear, the RFC-0005 counters unwind, and
                 // only a slot that WAS active is reported as a removal. Clearing a slot the gate
-                // saw empty, of the registration it resolved, answers OK and clears nothing: an
-                // empty `edge` matches no live slot, so an edge added to it since is left alone.
+                // saw empty, of the registration it resolved, answers OK and clears nothing: its
+                // generation 0 matches no live slot, so an edge added to it since is left alone.
                 const bool cleared =
-                    g.clear_subscriber_slot(v, *slot, ctx.subject, link, nullptr, &edge);
+                    g.clear_subscriber_slot(v, *slot, edge_gen, ctx.subject, link, nullptr);
                 constexpr result_t<void> kCleared[] = {{}, std::unexpected(status_t::NOT_FOUND)};
                 return kCleared[!cleared && v->retire_gen() != gen];
             }
@@ -762,7 +764,8 @@ struct graph_t::field_surface_t {
         // The shared door parse (ADR-0049, #869): decode, type check, parse and retain — the
         // same steps `subscribe_wire` runs. On `[N]` it sits AFTER the slot gate and AFTER the
         // sentinel discrimination above, which are that arm's alone. A record with no PATH
-        // child names no local target, and this door has nowhere else to deliver.
+        // child names no target, here or under a mount, and this door has nowhere else to
+        // deliver.
         if (const auto parsed = parse_wire_subscriber(value, s, g.table_source()); !parsed)
             return std::unexpected(parsed.error());
         // The record is lent for the call (`lent_bytes_t`, #3297), and the entry outlives it:
@@ -777,29 +780,21 @@ struct graph_t::field_surface_t {
             return std::unexpected(kRefused[refused]);
         }
         s.source_view = std::move(*kept);
-        // The fan-in gate context for this edge's deliveries (#81); the empty (local)
-        // context needs no cold half. The edge's SESSION — the name its departure evicts it
-        // by (`vertex_t::evict_link_edges`) — is the link a write carried in, stored as
-        // `subscriber_remote_t::link`'s PAIR (#1941) with NO route (#2135): the edge fans out
-        // to a LOCAL target, and `edge_view_t::has_remote_leg` tests the route, so the stored
-        // pair adds no remote leg. The departure asks the link object for its name, off the
-        // delivery path. The subject is not that key: since #1846 an authenticated session's
-        // subject is its bound identity, which two sessions can share and which no departure
-        // evicts by. A write no link carried (an embedder's `graph_t::write` naming its inbound
-        // link as the caller, with no pair) stores none, and its departure finds the edge by
-        // the caller (#943).
+        // The edge's SESSION — the name its departure evicts it by (`vertex_t::evict_link_edges`)
+        // — is the link a write carried in, stored as its PAIR (#1941) with NO route (#2135).
+        // The subject is not that key: since #1846 an authenticated session's subject is its
+        // bound identity, which two sessions can share and which no departure evicts by. A
+        // write no link carried (an embedder's `graph_t::write` naming its inbound link as the
+        // caller, with no pair) stores none, and its departure finds the edge by the caller
+        // (#943). Only an edge with a cold half has a session (#2814): an owner's local edge is
+        // handed none, so the admission step never offers it to the session seam nor indexes it.
+        // A target under a mount replaces all of this with the mount's (`admit_record`).
         //
-        // Reachability, as of this commit: the ONE in-tree wire door
-        // (`op_resolve_walk.hpp`'s WRITE case) routes a remote `:subscribers[]` append
-        // bearing a SUBSCRIBER to `subscribe_wire` instead (its `remote_sub` test), and
-        // any other payload fails the TYPE_MISMATCH above — so a non-empty caller on an
-        // append is reached only through the public `graph_t::write(v, field, value, caller)`,
-        // which an embedder may drive with an inbound link name. `[N]` has no such diversion
-        // and IS reached from the wire.
-        //
-        // Only an edge with that cold half has a session (#2814): a local edge is handed none,
-        // so the admission step never offers it to the session seam nor indexes it, even when
-        // the write carried a link.
+        // Reachability: the one in-tree wire door (`op_resolve_walk.hpp`'s WRITE case) routes a
+        // remote `:subscribers[]` append bearing a SUBSCRIBER to `subscribe_wire` instead, so a
+        // non-empty caller on an append is reached only through the public
+        // `graph_t::write(v, field, value, caller)`. `[N]` has no such diversion and IS reached
+        // from the wire.
         //
         // A write that names the link it arrived over and carries no pair for it is refused,
         // as `subscribe_wire` refuses a subscribe with none: the transport plane answers no
@@ -807,30 +802,21 @@ struct graph_t::field_surface_t {
         // name no departure evicts. `named > paired` is that one combination.
         const bool named = !ctx.session.empty();
         if (named > ctx.session_link.valid()) return std::unexpected(status_t::INVALID_PATH);
-        std::string_view session;
-        // The entry's identity (RFC-0030 §9.7): minted into its cold half, and 0 for an owner's
-        // edge, which has none.
-        std::uint32_t generation = 0;
-        if (!ctx.subject.empty()) {
-            subscriber_remote_t* const r = s.make_remote(g.table_source(), ctx.subject);
-            if (r == nullptr) return std::unexpected(status_t::BACKPRESSURE);
-            generation = r->generation = g.mint_entry_generation();
-            r->link = ctx.session_link;
-            const std::string_view keys[] = {ctx.subject, ctx.session};
-            session = keys[ctx.session_link.valid()];
-        }
-        // The single admission step (ADR-0049): READ gate → append (or replace at
-        // `slot` — §D.1's "admitted through the same admission door") → latch. A field-write
-        // subscribe returns no host handle — discard it.
-        // An append or a replace that installs an edge names it (§9.7 items 1 and 3): its slot and
-        // its generation, a duplicate's when the append was one.
-        const auto r = g.admit_subscriber(v, std::move(s), ctx.subject, slot, {}, &edge, session,
-                                          link, &generation);
+        const std::string_view keys[] = {ctx.subject, ctx.session};
+        const std::string_view session =
+            ctx.subject.empty() ? std::string_view{} : keys[ctx.session_link.valid()];
+        // The one door's tail (#3447): the mount lookup, the cold half and the single admission
+        // step (ADR-0049), under the writer's subject, empty for the trusted owner. An append
+        // or a replace that installs an edge names it (§9.7 items 1 and 3): its slot and the
+        // generation the admission minted, a duplicate's when the append was one.
+        const auto r =
+            g.admit_record(v, v->retire_gen(), std::move(s), ctx.subject,
+                           graph_t::record_route_t{.session = session, .pair = ctx.session_link},
+                           link, slot, edge_gen, entry);
         if (!r) {
             const status_t refused[] = {r.error(), status_t::NOT_FOUND};
             return std::unexpected(refused[slot && v->retire_gen() != gen]);
         }
-        entry = {.slot = static_cast<std::uint32_t>(r->slot_), .generation = generation};
         return {};
     }
 
@@ -927,7 +913,7 @@ struct graph_t::field_surface_t {
         const field_sel_t sel = field_selector(field);
         if (sel != field_sel_t::WHOLE && sel != field_sel_t::APPEND)
             return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-        return g.read_children_folded(vertex_handle_t{v}, walk, reg);
+        return g.read_children_folded(handle_of(v), walk, reg);
     }
 
     /**
@@ -1271,6 +1257,7 @@ result_t<value_ref_t> graph_t::read_field_composed(vertex_handle_t vh, const fie
     if (row == nullptr) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
     if (field_surface_t::names_no_entry(*row, field)) return std::unexpected(status_t::NOT_FOUND);
     vertex_t* const v = vh.get();
+    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
     const bool checked = subject_lookup_.installed() && !caller.empty();
     // The generation is read only when a re-test is due.
     const reg_read_t reg{.gen = checked ? v->retire_gen() : 0, .checked = checked};
@@ -1573,12 +1560,12 @@ result_t<view::view_t> graph_t::read_acl(vertex_t* v) const {
 }
 
 bool graph_t::may_write_slot(vertex_t* v, std::size_t slot, std::string_view caller,
-                             edge_view_t& edge) const {
+                             edge_view_t& edge, std::uint32_t& generation) const {
     // The edge the slot verb is checked against, the owner's included. Its shares keep every
     // record it names, and so the identity the verb compares, alive. Nothing is disclosed
     // before READ. The slot verb lands only on `edge`, which a retire clears: the slot verb is
     // this write's re-test, so the registration READ was judged on is not tested again here.
-    edge = v->edge_at(slot);
+    edge = v->edge_at(slot, generation);
     reg_read_t reg{.gen = 0};
     return may_subscribe(v, true, edge.callback != nullptr, edge.target_key, edge.remote.get(),
                          caller, reg);
@@ -1639,13 +1626,14 @@ result_t<std::size_t> graph_t::expire_subscriptions() {
             // with no cold half was made by the owner in process, and an empty stored context
             // is the owner's too (the gate allows it). Only a definite refusal clears: an edge
             // whose subject the gate reached no answer for is judged again by the next call.
-            const edge_view_t admitted = v->edge_at(slot);
+            std::uint32_t generation = 0;
+            const edge_view_t admitted = v->edge_at(slot, generation);
             if (admitted.remote == nullptr ||
                 acl_judge(v, admitted.caller(), acl_right_t::READ) != gate_verdict_t::REFUSED)
                 continue;
             // As the owner: the empty context, so the counters unwind and the admission is
             // released exactly as a `:subscribers[N]` clear by the owner does it.
-            cleared += clear_subscriber_slot(v, slot, {}, {}, nullptr, &admitted);
+            cleared += clear_subscriber_slot(v, slot, generation, {}, {}, nullptr);
         }
     }
     return cleared;

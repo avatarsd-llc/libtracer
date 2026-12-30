@@ -133,7 +133,7 @@ class HistoricalGenreTest(unittest.TestCase):
     def test_the_three_dated_genres_are_historical(self):
         for rel in ("docs/adr/0078-acl-cache-coherence.md",
                     "docs/spec/rfcs/0024-bound-paths.md",
-                    "docs/research/2026-07-04-architecture-deepening-review.md"):
+                    "docs/research/2026-07-11-tlv-graph-folding-structure.md"):
             self.assertTrue(cdc.is_historical(rel), rel)
 
     def test_a_changelog_of_released_entries_is_historical(self):

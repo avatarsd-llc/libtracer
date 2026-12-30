@@ -759,7 +759,9 @@ enum class op_t { WRITE, READ };
     }
     std::vector<std::vector<std::size_t>> by_stripe(tr::graph::kVertexLockStripes);
     for (std::size_t i = 0; i < pool.size(); ++i)
-        by_stripe[tr::graph::vertex_stripe_index(std::bit_cast<vertex_t*>(pool[i]))].push_back(i);
+        by_stripe[tr::graph::vertex_stripe_index(
+                      std::bit_cast<std::array<vertex_t*, 2>>(pool[i])[0])]
+            .push_back(i);
     if (topo == topo_t::STRIPE1) {
         for (const auto& bucket : by_stripe) {
             if (bucket.size() >= T) return {bucket.begin(), bucket.begin() + T};

@@ -113,10 +113,6 @@ class conn_spec_t {
     /** @brief `addr` — NAME; the peer address (IPv4 dotted-quad) a DIAL connects to. */
     conn_spec_t& addr(std::string_view value) { return text("addr", value); }
 
-    /** @brief `keepalive` — VALUE u32, in ms. Accepted and IGNORED by the core parse (#1666);
-     *         kept so existing configs still spell it. */
-    conn_spec_t& keepalive_ms(std::uint32_t value) { return u32("keepalive", value); }
-
     /** @brief `max_frame` — VALUE u32; the per-connection inbound frame cap, in bytes. */
     conn_spec_t& max_frame(std::uint32_t value) { return u32("max_frame", value); }
 
@@ -157,6 +153,13 @@ class conn_spec_t {
 
     /** @brief Append an arbitrary VALUE u32 pair — see @ref text. */
     conn_spec_t& u32(std::string_view key, std::uint32_t value) {
+        wire::emit_name(cfg_, key);
+        wire::emit_value_le(cfg_, value);
+        return *this;
+    }
+
+    /** @brief Append an arbitrary VALUE u64 pair — see @ref text. */
+    conn_spec_t& u64(std::string_view key, std::uint64_t value) {
         wire::emit_name(cfg_, key);
         wire::emit_value_le(cfg_, value);
         return *this;

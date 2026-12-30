@@ -37,6 +37,38 @@ static_assert(kSelfHealLinks,
 
 using wire::tlv_node_t;
 
+namespace {
+
+/** @brief The connection whose frame this thread is delivering, and the engine it belongs to:
+ *         what `link_epoch` answers inside a receive callback. */
+struct delivering_t {
+    const void* engine = nullptr;
+    std::uint32_t epoch = 0;
+};
+thread_local delivering_t t_delivering{};
+
+/** @brief Marks the calling thread as delivering a frame of one connection for its lifetime.
+ *         The previous mark comes back after it, for a delivery made inside another. */
+class delivering_scope_t {
+   public:
+    delivering_scope_t(const void* engine, std::uint32_t epoch) noexcept : saved_(t_delivering) {
+        t_delivering = {.engine = engine, .epoch = epoch};
+    }
+    ~delivering_scope_t() { t_delivering = saved_; }
+    delivering_scope_t(const delivering_scope_t&) = delete;
+    delivering_scope_t& operator=(const delivering_scope_t&) = delete;
+
+   private:
+    delivering_t saved_;
+};
+
+/** @brief The handle of epoch @p epoch: never a session slot's (`link_epoch_t::kIndex`). */
+peer_handle_t epoch_handle(std::uint32_t epoch) noexcept {
+    return peer_handle_t{wire::pair_t{.index = link_epoch_t::kIndex, .generation = epoch}};
+}
+
+}  // namespace
+
 self_heal_link_t::self_heal_link_t(transport_factory_t factory, conn_settings_t settings,
                                    std::span<const std::byte> raw_config, bool inner_delivers_ropes,
                                    mem::block_source_t& src)
@@ -82,6 +114,16 @@ void self_heal_link_t::shut_down() { stop(); }
 void self_heal_link_t::set_liveness_publisher(liveness_publish_fn_t fn) {
     const std::lock_guard l(m_);
     publish_ = fn;
+}
+
+void self_heal_link_t::set_session_down_notifier(session_down_fn_t fn, void* ctx) noexcept {
+    const std::lock_guard l(m_);
+    down_fn_ = fn;
+    down_ctx_ = ctx;
+}
+
+peer_handle_t self_heal_link_t::link_epoch() const noexcept {
+    return t_delivering.engine == this ? epoch_handle(t_delivering.epoch) : peer_handle_t{};
 }
 
 std::optional<link_state_t> self_heal_link_t::born() {
@@ -250,6 +292,7 @@ std::optional<link_state_t> self_heal_link_t::release() {
     redial_ = false;
     retry_at_ = 0;  // and so is any wait on the app's clock
     set_state_locked(link_state_t::DORMANT);
+    if (inner_) departed_ = inner_->epoch;  // reported by `born`, with the owner's lock down
     close_locked(l, std::move(inner_));
     return drive_locked(l, true);
 }
@@ -264,6 +307,8 @@ void self_heal_link_t::stop() {
     {
         const std::lock_guard l(m_);
         stop_ = true;
+        // No departure is reported from here: the owner removed the link from the router
+        // first, and that removal took every edge and AWAIT of every connection.
         park_locked(std::move(inner_));
         dead = std::exchange(corpses_, nullptr);
         live_gen_ = 0;
@@ -279,33 +324,50 @@ void self_heal_link_t::send(std::span<const std::byte> frame) {
     send(std::span<const std::span<const std::byte>>(one));
 }
 
-void self_heal_link_t::send(std::span<const std::span<const std::byte>> iov) {
-    if (const sock_ref_t s = ready_socket()) {
+void self_heal_link_t::send(std::span<const std::span<const std::byte>> iov) { send_to(0, iov); }
+
+void self_heal_link_t::send(std::span<const std::span<const std::byte>> head,
+                            const graph::value_t& value, const graph::delivery_lane_t& lane) {
+    send_to(0, head, value, lane);
+}
+
+void self_heal_link_t::send_on(std::uint64_t to, std::span<const std::span<const std::byte>> iov) {
+    send_to(to, iov);
+}
+
+void self_heal_link_t::send_to(std::uint64_t reply_to,
+                               std::span<const std::span<const std::byte>> iov) {
+    if (const sock_ref_t s = ready_socket(reply_to)) {
         s->link->send(iov);
         return;
     }
     engine_drops_.count_dropped_tx();
 }
 
-void self_heal_link_t::send(std::span<const std::span<const std::byte>> head,
-                            const graph::value_t& value, const graph::delivery_lane_t& lane) {
+void self_heal_link_t::send_to(std::uint64_t to, std::span<const std::span<const std::byte>> head,
+                               const graph::value_t& value, const graph::delivery_lane_t& lane) {
     // The whole delivery, unchanged (#2238): the inner link picks the vertex's ring from the
     // lane and keeps the value by reference. The base lowering would flatten it onto the
     // inner link's control lane.
-    if (const sock_ref_t s = ready_socket()) {
+    if (const sock_ref_t s = ready_socket(to)) {
         s->link->send(head, value, lane);
         return;
     }
     engine_drops_.count_dropped_tx();
 }
 
-self_heal_link_t::sock_ref_t self_heal_link_t::ready_socket() {
+self_heal_link_t::sock_ref_t self_heal_link_t::ready_socket(std::uint64_t to) {
+    // The connection the token names; 0 is the connection now.
+    const std::uint32_t want = peer_handle_t::from_bits(to).generation;
     std::unique_lock l(m_);
     if (stop_) return {};
     // A state a refused publish left owed goes out first: a socket already up at adoption
     // sends no up report that would carry it.
     if (owed_ != kNothingOwed) (void)drive_locked(l, false);
     if (stop_) return {};
+    // A frame for a connection that has gone is dropped, and kicks nothing: no dial brings
+    // that connection back.
+    if (want != 0 && (!inner_ || inner_->epoch != want)) return {};
     if (state_ == link_state_t::UP && inner_) return inner_;
     // Every other state is link-down, answered at once (RFC-0014 Amendment 5): the op never
     // waits, its frame is the caller's counted drop, and the link is kicked toward UP: the
@@ -371,8 +433,8 @@ std::optional<link_state_t> self_heal_link_t::drive_locked(std::unique_lock<tr::
             // waits for nothing.
             const liveness_publish_fn_t fn = publish_;
             l.unlock();
-            bool done = true;
-            if (fn) {
+            bool done = false;
+            {
                 const callback_thread_scope_t delivering;
                 done = fn(s);
             }
@@ -381,6 +443,22 @@ std::optional<link_state_t> self_heal_link_t::drive_locked(std::unique_lock<tr::
             // driver, as the dial's own report.
             if (!done) owed_ = s;
             may_publish = done;
+            continue;
+        }
+        // A departed connection is reported next, as `transport_t`'s session departure, and
+        // before the next dial, so the one slot is free for that dial's own. With `m_` RELEASED,
+        // as the publish above: its eviction gives back link holds, which take the owner's lock.
+        // So the owner's calls under that lock never get here with one owed: a departure they
+        // make (`release`) owes a state, which they hand out first, and `born` reports it.
+        // `RECONNECTING` is published before this eviction: safe, as both precede any delivery
+        // on the next connection.
+        if (departed_ != 0) {
+            const peer_handle_t gone = epoch_handle(std::exchange(departed_, 0));
+            const session_down_fn_t fn = down_fn_;
+            void* const ctx = down_ctx_;
+            l.unlock();
+            fn(ctx, gone, {}, 0);
+            l.lock();
             continue;
         }
         // An attempt is due only with no socket: a demand or the app's `now` remembers itself
@@ -414,6 +492,7 @@ bool self_heal_link_t::wire_socket(sock_t& sock) {
         sock.link->set_rope_receiver(
             [](void* c, view::rope_t frame) {
                 auto* const s = static_cast<sock_t*>(c);
+                const delivering_scope_t delivering(s->self, s->epoch);
                 s->self->engine_drops_.count_dropped_rx(
                     static_cast<std::size_t>(!s->self->rx_.deliver_rope(std::move(frame))));
             },
@@ -422,6 +501,7 @@ bool self_heal_link_t::wire_socket(sock_t& sock) {
         sock.link->set_receiver(
             [](void* c, std::span<const std::byte> frame) {
                 auto* const s = static_cast<sock_t*>(c);
+                const delivering_scope_t delivering(s->self, s->epoch);
                 s->self->rx_.deliver_borrowed(frame);
             },
             &sock);
@@ -454,6 +534,7 @@ void self_heal_link_t::on_socket_down(sock_t& sock) {
 
 void self_heal_link_t::lose_locked() {
     const bool was_up = state_ == link_state_t::UP;
+    departed_ = inner_->epoch;  // reported by the driver, before the heal's next dial
     park_locked(std::move(inner_));
     live_gen_ = 0;
     // Loss while in use → self-heal (refcount > 0); loss with nothing bound → dormant,
@@ -499,6 +580,7 @@ bool self_heal_link_t::attempt_locked(std::unique_lock<tr::mutex_t>& l) {
         sock->self = this;
         sock->src = &src_;
         sock->gen = gen_ctr_.fetch_add(1, std::memory_order_relaxed) + 1;
+        sock->epoch = draw_generation();
         // Sinks + notifier + start, BEFORE the socket is adopted: a kind whose receive
         // thread starts in its constructor is already draining, and the sinks route into
         // this engine's rx_, which the router wired at add_child — frames have somewhere

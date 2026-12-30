@@ -309,7 +309,7 @@ void test_delivery_iov_on_the_seam() {
     const auto p = path_t::parse("/sensor/temp");
     auto v = g.register_vertex(*p, role_t::STORED_VALUE);
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
-                      b_field_subscribers_append(), b_subscriber(b_path({"client"}))));
+                      b_field_subscribers_append(), b_subscriber(b_path({"display"}))));
     (void)link.take();  // discard the subscribe REPLY
 
     // A single-link value: head + route + empty src + 1 payload span, all by reference.

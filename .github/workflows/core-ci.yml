@@ -40,7 +40,8 @@
 # there is no preinstalled tool set. Every migrated job therefore runs inside the CI
 # base image `ghcr.io/avatarsd-llc/libtracer-ci` — `ubuntu:24.04` plus the jobs' tool set,
 # baked once (.github/ci-image/Dockerfile, published by ci-image.yml) instead of
-# apt-installed per job. Steps run as root (no `sudo` anywhere). The container applies on
+# apt-installed per job. Steps run as root (no `sudo` in a container job; a host step
+# may use sudo only on a GitHub-hosted VM, docs/agents/pr-review.md). The container applies on
 # BOTH routes, so the hosted fallback compiles in exactly the same environment — hermetic
 # parity, not a second configuration. The image tag is the Dockerfile's content hash, and
 # tools/check_ci_image_tag.py (run by `ci-paths`) fails the build if a reference drifts.
@@ -109,8 +110,12 @@
 # join runners-ci.slice (that needs privilege the runner user does not hold); it runs in
 # its runner's unit under runners.slice, and counts itself into the adaptive BUILD_JOBS.
 # It keeps its own compiler cache under the runner user's home, because the shared
-# /ccache holds root-owned entries from the containers. No core-ci job runs on a
-# GitHub-hosted runner: the arm64 leg was dropped by owner ruling (#2348).
+# /ccache holds root-owned entries from the containers. With CI_SELF_HOSTED=false (owner
+# decision 2026-12-29: the public repository's hosted minutes are free) the same jobs run
+# on the ubuntu-24.04 VM itself. There `setarch -R` works as it does on the host (no
+# seccomp in the way; it also sidesteps the image kernel's 32 mmap_rnd_bits that make
+# gcc-13's TSan abort), the VM's own g++-13, cmake and python3 build, and ccache is
+# apt-installed when missing. The vcan legs run in `fallback` mode there.
 # The host legs set LIBTRACER_VCAN_NS=required (#2523): ctest runs transport_can_vcan on a
 # private vcan0 in its own user + network namespace, and a host that can no longer make one
 # fails the leg, named, instead of passing on the shared vcan0 or as a skip.
@@ -136,6 +141,17 @@
 # user under a rootless one (#2765). Every writer is a container's root, so that is
 # harmless, and they live OUTSIDE the workspace the cleanup step chowns.
 # perf-local.yml / perf.yml / bench builds are untouched: they do not set the launcher.
+#
+# HOSTED ROUTE (2026-12-29). A GitHub-hosted VM has no /ccache. Each compiling job there
+# runs "Compiler cache on a hosted runner", which sets the same CCACHE_* settings with
+# CCACHE_DIR under $RUNNER_TEMP, and restores it from the Actions cache under the key
+# `ccache-<workflow>-<job>-<matrix index>-<run>`, falling back to the newest entry of that
+# leg. "Save the compiler cache (hosted)" writes it back only from main (the nightly and
+# main pushes): a pull request's cache entries are visible to that pull request alone, and
+# ~25 legs saved per batch would push main's entries out of the repository's 10 GB cache
+# quota, which GitHub evicts least-recently-used. 400M per leg keeps the whole set near that
+# quota. ccache keys on content, so a matrix index that names another leg after a matrix
+# change costs misses, never a wrong object.
 #
 # Each job logs its own hit rate (`CCACHE_STATSLOG`, printed by the "Compiler cache
 # statistics" step) — the cache's global counters are shared by every runner at once.
@@ -192,7 +208,8 @@
 # the binding limit — the heaviest TUs peak at ~0.55 GB RSS (graph.cpp, measured
 # RelWithDebInfo), so even 5 jobs x 4 compilers would stay near 11 GB, under the 24 GB
 # slice. Hosted runs keep
-# `nproc`.
+# `nproc` (4 on the ubuntu-24.04 image), and CTEST_PARALLEL_LEVEL (below) is a fixed 4
+# on both routes, so neither counts local containers there.
 #
 # ── TIMEOUT CEILINGS (the tree-wide policy; the fuller explanation lives here) ──────
 # Every job in this repo carries a `timeout-minutes`, and this file is where the policy
@@ -207,6 +224,11 @@
 # A ceiling does not make the hang less likely; it converts "wedged forever, and
 # indistinguishable from running" into "red in N minutes, named, and retryable". Same
 # treatment docs.yml's `build` got in #1403.
+#
+# CONTENTION (2026-12-28). The self-hosted runners share one 12-core host with other projects; at load
+# ~80 jobs ran 3-5x slower and the long legs died at their ceilings (a timed-out 1h15 TSan shard is a full
+# waste). The build-test, variant, closed-module, sanitizer and TSan ceilings are doubled until the
+# ruling-417 landing set cuts per-landing load; revisit them then.
 #
 # HOW THE NUMBERS WERE PICKED. Per-job runtimes were measured from the Actions REST API
 # (40 successful runs per workflow, per-job and per-step timings), and each ceiling is
@@ -315,8 +337,7 @@ name: core-ci
 # DOCS-ONLY PULL REQUESTS (#2348). A changed `*.md` file never makes core-ci relevant
 # (nothing core-ci builds reads one), so a PR of docs/ and Markdown alone skips every
 # job here and the required `build-test` verdict reports success on the skips. The
-# path-filtered C++ workflows exclude `**/*.md` the same way; doc-citations, docs and
-# mermaid-lint still run.
+# path-filtered C++ workflows exclude `**/*.md` the same way; lint and docs still run.
 #
 # FOCUSED DISPATCH. A manual dispatch with no inputs runs the full nightly set, as before.
 # Its `tier` input picks another shape without a pull request: `landing` runs exactly what a
@@ -328,6 +349,16 @@ name: core-ci
 # relevant=false for it, so every other job skips and the `build-test` verdict is green on the
 # skips; `focused` reports its own result. Like every sanitizer leg it is a host job on
 # ci-local and runs ctest under `setarch -R` (TSan is fatal under ASLR on this host).
+# A dispatch that names `noise_crypto` runs ONE leg instead: build-test-noise for that crypto
+# backend, in its container (the host has no PSA headers), with `test_regex` narrowing its
+# noise suites (`-R`) and `repeat` looping them until the first failure. `changes` reports
+# relevant=false for it too, and `focused` does not run.
+#
+# NOISE PATHS. A pull request whose diff touches the Noise link, a crypto backend block, the key
+# headers, the noise conformance vectors or the verifier policies (the `changes` job's NOISE_PATHS,
+# kept by hand) runs the build-test-noise psa leg with its quick set, `-L '^noise$'`, so a change
+# to keys or crypto is never approved without the PSA backend having built and passed on its
+# head. A batch/* pull request runs all three legs as before; the verdict requires the leg.
 on:
   push:
     branches: [main]
@@ -348,7 +379,7 @@ on:
       config:
         description: 'Focused leg: preset under cpp/core/tests/presets (default = acl_full=OFF, single_writer_slot_t)'
         type: choice
-        options: [default, wide, narrow, acl-full, hazard-slot, heap-root, reclaim-strict, lwip-unix, inline]
+        options: [default, wide, narrow, acl-full, hazard-slot, heap-root, reclaim-strict, lwip-unix, lwip-raw, inline]
         default: default
       sanitizer:
         description: 'Focused leg: none (RelWithDebInfo), asan (ASan+UBSan) or tsan'
@@ -368,6 +399,11 @@ on:
         type: choice
         options: [nightly, landing, quick]
         default: nightly
+      noise_crypto:
+        description: 'Noise leg: run ONLY build-test-noise for this crypto backend, with test_regex (-R, within the noise suites) and repeat. off: no noise leg of its own.'
+        type: choice
+        options: ['off', openssl, sodium, psa]
+        default: 'off'
 
 # ── CTEST PARALLELISM (#2448) ───────────────────────────────────────────────────────
 # Every ctest call in this file reads CTEST_PARALLEL_LEVEL, so no ctest line names `-j`.
@@ -407,13 +443,36 @@ jobs:
         cpp/core/**
         cpp/links/**
         cpp/platform/**
+        cpp/policies/**
         cpp/tests/packaging/**
         tools/ctest_shard.py
         tools/refuse_membarrier.c
         tools/tests/test_ctest_shard.py
         .github/workflows/core-ci.yml
+      # HAND-KEPT, not derived (header, NOISE PATHS): a pull request whose diff touches one of
+      # these runs the build-test-noise psa leg in its quick set. The Noise link, the crypto
+      # backend blocks, the key headers, the noise conformance vectors, the verifier policies,
+      # and the suites and wiring of the `noise_suites` target and `noise` label, which
+      # cpp/core/tests/CMakeLists.txt derives from what links libtracer_noise (#3024): a suite
+      # that gains a Noise link there belongs here too. `<dir>/**` or exact paths only, as
+      # CORE_CI_PATHS (gen_ci_paths.py --check).
+      NOISE_PATHS: |
+        conformance/vectors/v1/noise/**
+        cpp/core/CMakeLists.txt
+        cpp/core/include/libtracer/core/key_view.hpp
+        cpp/core/tests/CMakeLists.txt
+        cpp/core/tests/key_view_test.cpp
+        cpp/core/tests/noise_link_test.cpp
+        cpp/links/noise/**
+        cpp/platform/blocks/openssl/**
+        cpp/platform/blocks/psa-crypto/**
+        cpp/platform/blocks/sodium/**
+        cpp/policies/**
+        cpp/tests/packaging/udp_noise_main.cpp
+        .github/workflows/core-ci.yml
     outputs:
       relevant: ${{ steps.decide.outputs.relevant }}
+      noise: ${{ steps.decide.outputs.noise }}
       # false on a branch push (main), on a pull request whose head is not `batch/*` and on a
       # dispatch of tier `quick`: run the quick set only (header, QUICK SET).
       full: ${{ ((github.event_name == 'push' && github.ref_type == 'branch') || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'batch/')) || (github.event_name == 'workflow_dispatch' && inputs.tier == 'quick')) && 'false' || 'true' }}
@@ -451,6 +510,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
           FOCUS: ${{ inputs.test_regex }}
+          NOISE: ${{ inputs.noise_crypto }}
           REF: ${{ github.ref }}
           GH_TOKEN: ${{ github.token }}
         # Every uncertain branch answers `true` (run everything): a needless build costs
@@ -460,6 +520,7 @@ jobs:
         run: |
           set -euo pipefail
           relevant=true
+          noise=false
           changed="$RUNNER_TEMP/changed"
           if [ "$EVENT" = "pull_request" ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
             git diff --name-only -z HEAD^1 HEAD > "$changed"
@@ -485,8 +546,26 @@ jobs:
               done
             done < "$changed"
             [ "$relevant" = true ] || echo "no changed path matches CORE_CI_PATHS; core-ci's jobs are skipped"
+            # A pull request on the Noise link, crypto or keys runs the psa leg (header, NOISE PATHS).
+            if [ "$EVENT" = "pull_request" ]; then
+              mapfile -t npatterns <<< "$NOISE_PATHS"
+              while IFS= read -r -d '' file; do
+                [[ "$file" == *.md ]] && continue
+                for pat in "${npatterns[@]}"; do
+                  [ -n "$pat" ] || continue
+                  # shellcheck disable=SC2053  # $pat is a glob on purpose
+                  if [[ "$file" == $pat ]]; then
+                    echo "noise path: $file  (pattern $pat): the psa leg runs"
+                    noise=true
+                    break 2
+                  fi
+                done
+              done < "$changed"
+            fi
           else
             echo "event '$EVENT' has no comparable base; running everything"
+            # Fail closed: a pull request with no merge commit to diff runs the psa leg too.
+            if [ "$EVENT" = "pull_request" ]; then noise=true; fi
           fi
           # A main push whose tree a batch head of this repository passed the full matrix on runs nothing (header,
           # A LANDED TREE RUNS ONCE). Any doubt (an API error, no match) leaves the decision above.
@@ -517,8 +596,14 @@ jobs:
             relevant=false
             echo "focused dispatch (test_regex=$FOCUS): only the focused job runs (header, FOCUSED DISPATCH)"
           fi
+          if [ "$EVENT" = "workflow_dispatch" ] && [ -n "$NOISE" ] && [ "$NOISE" != off ]; then
+            relevant=false
+            echo "noise dispatch (crypto=$NOISE): only its build-test-noise leg runs (header, FOCUSED DISPATCH)"
+          fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "relevant=$relevant"
+          echo "noise=$noise" >> "$GITHUB_OUTPUT"
+          echo "noise=$noise"
       - name: Choose the matrix legs for this tier
         id: legs
         env:
@@ -587,7 +672,7 @@ jobs:
     # BUILD_JOBS=4) plus ~1.5 min ctest, and was cut at the old 20-min ceiling with
     # 331/331 passed (#2833). A warm cache does it in ~2.7 min. 40 = ~2x the partial-miss
     # build + ctest, and still turns a real wedge red far inside GitHub's 6-hour default.
-    timeout-minutes: 40
+    timeout-minutes: 80  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     # Build + ctest under BOTH ACL policy configs: the default ALLOW-only MCU
     # subset (acl_full=OFF) and the full security_acl host policy with DENY
     # (acl_full=ON). The checked-in preset cpp/core/tests/presets/acl-full binds
@@ -647,6 +732,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # NOT tidiness. checkout's POST step calls `removeAuth()` unconditionally,
@@ -694,6 +802,12 @@ jobs:
           cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="$preset"
           cmake --build cpp/core/build --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build --output-on-failure
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -738,7 +852,7 @@ jobs:
     # BUILD_JOBS=4) plus ~1.5 min ctest, and was cut at the old 20-min ceiling with
     # 331/331 passed (#2833). A warm cache does it in ~2.7 min. 40 = ~2x the partial-miss
     # build + ctest, and still turns a real wedge red far inside GitHub's 6-hour default.
-    timeout-minutes: 40
+    timeout-minutes: 80  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     # Build + ctest under BOTH ACL policy configs: the default ALLOW-only MCU
     # subset (acl_full=OFF) and the full security_acl host policy with DENY
     # (acl_full=ON). The checked-in preset cpp/core/tests/presets/acl-full binds
@@ -755,7 +869,9 @@ jobs:
     # One leg at a time (#2975): each leg's tree is several GB on the shared runner
     # workspace; legs only wait, nothing is cancelled.
     strategy:
-      max-parallel: 1
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 1 }}
       matrix:
         # WIDE = acl_full=ON + hazard_slot_t (presets/wide); NARROW = root=heap + reclaim=strict
         # (presets/narrow); nightly adds acl-full, hazard-slot and heap-root (the heap-rooted MCU
@@ -809,6 +925,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # NOT tidiness. checkout's POST step calls `removeAuth()` unconditionally,
@@ -862,6 +1001,12 @@ jobs:
           ctest --test-dir cpp/core/build --output-on-failure ${{ matrix.ctest_args }}
           # The binding this whole suite ran under, printed (the full run hides passing output).
           ctest --test-dir cpp/core/build -R '^config_binding$' -V
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -905,7 +1050,7 @@ jobs:
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
     # Measured healthy max 2.97 min. Held at the build-test group's 20 rather than
     # tightened: same container + apt step, same wedge surface.
-    timeout-minutes: 20
+    timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -939,6 +1084,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1014,6 +1182,12 @@ jobs:
         run: |
           cmake --build cpp/core/build-core-alone --target libtracer_can_tests --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build-core-alone -L '^can$' --output-on-failure
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1069,7 +1243,7 @@ jobs:
       # guard is the `runs-on` one verbatim, so hosted and fork runs get no mount.
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
     # Same container + apt step as the group above; held at its 20-minute wedge bound.
-    timeout-minutes: 20
+    timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1103,6 +1277,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1151,6 +1348,12 @@ jobs:
         run: |
           ctest --test-dir cpp/core/build-bus-closed --output-on-failure \
             -R '^(edge_eviction|send_stall|session_anchor|tcp|ws_transport)$'
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1191,7 +1394,7 @@ jobs:
       # guard is the `runs-on` one verbatim, so hosted and fork runs get no mount.
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
     # Same container + apt step as the group above; held at its 20-minute wedge bound.
-    timeout-minutes: 20
+    timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1225,6 +1428,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1281,6 +1507,12 @@ jobs:
             exit 1
           fi
           echo "ok: no self_heal_link_t code in libtracer.a"
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1323,7 +1555,7 @@ jobs:
       # guard is the `runs-on` one verbatim, so hosted and fork runs get no mount.
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
     # Same container + apt step as the group above; held at its 20-minute wedge bound.
-    timeout-minutes: 20
+    timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1357,6 +1589,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1415,6 +1670,12 @@ jobs:
             exit 1
           fi
           echo "ok: no self_heal_link_t code in libtracer.a"
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1454,7 +1715,7 @@ jobs:
     # Measured healthy max 4.68 min (5.17 on the incident day), when the job still added
     # the PPA and installed g++-15 at run time (p50 1.55 min of it). The CI image now
     # carries g++-15 (#2627), so that is an upper bound. 20 = ~3.9x.
-    timeout-minutes: 20
+    timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     env:
       # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
@@ -1495,6 +1756,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1534,6 +1818,12 @@ jobs:
             -DCMAKE_C_COMPILER=gcc-15 -DCMAKE_CXX_COMPILER=g++-15
           cmake --build cpp/core/build-gcc15 --parallel "$BUILD_JOBS"
           ctest --test-dir cpp/core/build-gcc15 --output-on-failure
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1566,16 +1856,20 @@ jobs:
     needs: changes
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true')
+      ((needs.changes.outputs.relevant == 'true' && needs.changes.outputs.full == 'true') ||
+       (github.event_name == 'workflow_dispatch' && inputs.noise_crypto != 'off') ||
+       (github.event_name == 'pull_request' && needs.changes.outputs.noise == 'true'))
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
       # Same container budget and compiler-cache mount as build-test (see there).
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
-    timeout-minutes: 20
+    timeout-minutes: 40  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     strategy:
       matrix:
-        crypto: [openssl, sodium, psa]
+        # A noise dispatch (header, FOCUSED DISPATCH) runs its one backend, and a quick-set pull
+        # request on a noise path (header, NOISE PATHS) the psa leg; every other run all three.
+        crypto: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.noise_crypto != 'off' && format('["{0}"]', inputs.noise_crypto) || (github.event_name == 'pull_request' && needs.changes.outputs.full != 'true') && '["psa"]' || '["openssl","sodium","psa"]') }}
     name: build-test-noise (crypto=${{ matrix.crypto }})
     steps:
       - name: Check the runner workspace has room
@@ -1604,6 +1898,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1612,8 +1929,10 @@ jobs:
       - uses: ./.github/actions/apt-setup
       - name: Install the crypto library (${{ matrix.crypto }})
         timeout-minutes: 10
+        env:
+          CRYPTO: ${{ matrix.crypto }}
         run: |
-          case "${{ matrix.crypto }}" in
+          case "$CRYPTO" in
             openssl) pkgs=libssl-dev ;;
             sodium) pkgs=libsodium-dev ;;
             psa) pkgs="" ;;
@@ -1622,17 +1941,18 @@ jobs:
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $pkgs
           fi
-          if [ "${{ matrix.crypto }}" = "psa" ]; then
+          if [ "$CRYPTO" = "psa" ]; then
             # The pinned mbedtls source is baked into the CI image (#2667): no download here.
             v=3.6.5
             cp -a "/opt/mbedtls-src/mbedtls-$v" "$RUNNER_TEMP/"
             # The installed config header carries what the backend needs (#2072): exclusive
             # buffers (no copy per call) and static key slots (no allocation per key import,
             # which the dynamic key store excludes); the psa-crypto backend refuses without
-            # them. Slots are 32 B, the documented size. The count is 14, the fewest the
-            # suites pass with: a test process runs both ends of a link, each at the
-            # documented 6 during a rekey (#2074), and the generation test holds extra peers.
-            # A one-link image needs the documented 6.
+            # them. Slots are 32 B, the documented size. The count is a test-process budget,
+            # not a device's: minimum = 17, from noise_link's generation_rule, which holds 5
+            # hosts' node static keys (5) + 3 sessions (6) + 3 handshake ends in flight at
+            # once (6: the second dialer's two ends and the third dialer's), 2 keys each under
+            # the documented rule (1 per node key, 2 per link, 2 per concurrent handshake).
             cfg="$RUNNER_TEMP/mbedtls-$v/include/mbedtls/mbedtls_config.h"
             for o in MBEDTLS_PSA_ASSUME_EXCLUSIVE_BUFFERS MBEDTLS_PSA_STATIC_KEY_SLOTS; do
               sed -i "s|^//#define $o\$|#define $o|" "$cfg"
@@ -1640,9 +1960,9 @@ jobs:
             done
             sed -i 's|^#define MBEDTLS_PSA_KEY_STORE_DYNAMIC$|//#define MBEDTLS_PSA_KEY_STORE_DYNAMIC|' "$cfg"
             if grep -q '^#define MBEDTLS_PSA_KEY_STORE_DYNAMIC' "$cfg"; then exit 1; fi
-            sed -i -e 's|^//#define MBEDTLS_PSA_KEY_SLOT_COUNT 32$|#define MBEDTLS_PSA_KEY_SLOT_COUNT 14|' \
+            sed -i -e 's|^//#define MBEDTLS_PSA_KEY_SLOT_COUNT 32$|#define MBEDTLS_PSA_KEY_SLOT_COUNT 17|' \
               -e 's|^//#define MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE  *256$|#define MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE 32|' "$cfg"
-            grep -q '^#define MBEDTLS_PSA_KEY_SLOT_COUNT 14$' "$cfg"
+            grep -q '^#define MBEDTLS_PSA_KEY_SLOT_COUNT 17$' "$cfg"
             grep -q '^#define MBEDTLS_PSA_STATIC_KEY_SLOT_BUFFER_SIZE 32$' "$cfg"
             cmake -S "$RUNNER_TEMP/mbedtls-$v" -B "$RUNNER_TEMP/mbedtls-build" -DCMAKE_BUILD_TYPE=Release \
               -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF \
@@ -1652,12 +1972,33 @@ jobs:
             echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/mbedtls" >> "$GITHUB_ENV"
           fi
       - name: Configure + build the Noise suites + ctest
+        # The sodium leg also builds the CWT verifier policy module (#1995), which verifies
+        # through the Noise crypto backend, and runs its suite (label `cwt`).
+        env:
+          NOISE_DISPATCH: ${{ github.event_name == 'workflow_dispatch' && inputs.noise_crypto != 'off' }}
+          TEST_REGEX: ${{ inputs.test_regex }}
+          REPEAT: ${{ inputs.repeat }}
+          CRYPTO: ${{ matrix.crypto }}
         run: |
+          cwt=OFF; cwt_target=''; labels='^noise$'
+          if [ "$CRYPTO" = sodium ]; then cwt=ON; cwt_target=libtracer_cwt_tests; labels='^(noise|cwt)$'; fi
           cmake -S cpp/core -B cpp/core/build-noise -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DLIBTRACER_NOISE_CRYPTO=${{ matrix.crypto }}
-          # Every suite that links libtracer_noise, derived in cpp/core/tests/CMakeLists.txt (#3024).
-          cmake --build cpp/core/build-noise --parallel "$BUILD_JOBS" --target noise_suites
-          ctest --test-dir cpp/core/build-noise --output-on-failure --no-tests=error -L '^noise$'
+            -DLIBTRACER_NOISE_CRYPTO="$CRYPTO" -DLIBTRACER_CWT_VERIFIER="$cwt"
+          # Every suite that links libtracer_noise, derived in cpp/core/tests/CMakeLists.txt (#3024),
+          # and on sodium the CWT verifier's (word-split on purpose: empty adds no target).
+          # shellcheck disable=SC2086
+          cmake --build cpp/core/build-noise --parallel "$BUILD_JOBS" --target noise_suites $cwt_target
+          # A noise dispatch narrows the suites (-R) and repeats them; every other run takes them all
+          # once. POSIX sh: the container's default shell is not bash.
+          set -- -L "$labels"
+          if [ "$NOISE_DISPATCH" = true ]; then
+            case "$REPEAT" in ''|0*|*[!0-9]*) echo "::error::repeat must be a positive integer, got '$REPEAT'"; exit 1 ;; esac
+            set -- "$@" --repeat "until-fail:$REPEAT"
+            [ -z "$TEST_REGEX" ] || set -- "$@" -R "$TEST_REGEX"
+          fi
+          ctest --test-dir cpp/core/build-noise --output-on-failure --no-tests=error "$@"
+          # The verifier's per-handshake latency line, for the record (the suite prints it on success).
+          [ "$cwt" = OFF ] || ctest --test-dir cpp/core/build-noise -R '^cwt_verifier$' -V | grep -F '[INFO]'
       - name: core + udp + noise alone, from the installed package (#3253, #3254)
         # The install carries the backend this build named as libtracer/platform/crypto.hpp, which
         # security_noise.hpp includes, and exports `libtracer::noise` with its crypto library. The
@@ -1665,15 +2006,23 @@ jobs:
         # two Noise links over UDP handshake and carry a frame. The psa leg's mbedtls prefix comes
         # from CMAKE_PREFIX_PATH in the environment. The package is configured as a consumer's is,
         # without the test build's preset fragment, so the app and the archives agree on config_t.
+        env:
+          CRYPTO: ${{ matrix.crypto }}
         run: |
           cmake -S cpp/core -B cpp/core/build-noise-install -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
-            -DLIBTRACER_NOISE_CRYPTO=${{ matrix.crypto }}
+            -DLIBTRACER_NOISE_CRYPTO="$CRYPTO"
           cmake --build cpp/core/build-noise-install --parallel "$BUILD_JOBS"
           cmake --install cpp/core/build-noise-install --prefix "${RUNNER_TEMP}/noise-prefix"
           cmake -S cpp/tests/packaging -B "${RUNNER_TEMP}/noise-consumer" \
             -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/noise-prefix"
           cmake --build "${RUNNER_TEMP}/noise-consumer" --parallel "$BUILD_JOBS" --target udp_noise_app
           "${RUNNER_TEMP}/noise-consumer/udp_noise_app"
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1693,14 +2042,18 @@ jobs:
   # #3258 — the lwIP blocks on lwIP's Unix port: the linux platform built with LIBTRACER_LINUX_LWIP,
   # which fetches lwIP at the commit ESP-IDF v6.0.3 pins (the block's lwip-unix.cmake), with the
   # lwip-unix preset (kListedWaitSources, the lwIP wait adapter's). It runs the seam contract suite,
-  # the wait module's suite (tcp and udp on the module) and the HTTP responder's on lwIP's own
-  # sockets, the lwip-sockets block's suites (tcp, udp and WebSocket frames on lwIP's sendmsg among
-  # them), the Unix port's NO_SYS 1 build, and PSH on a write's last segment (the gathered case pins
-  # lwIP's known missing PSH; see its CMakeLists), and the lwip-raw block's TCP write by reference
+  # the wait module's suite (tcp and udp on the module), the HTTP responder's and the held writer
+  # role's (#3396) on lwIP's own sockets, the lwip-sockets block's suites (tcp, udp and WebSocket
+  # frames on lwIP's sendmsg among them), the Unix port's NO_SYS 1 build, and PSH on a write's last
+  # segment (the gathered case pins lwIP's known missing PSH; see its CMakeLists), and the lwip-raw block's TCP write by reference
   # on the NO_SYS 1 build with its build refusal on the NO_SYS 0 options (#3353). lwIP's sendmsg is
-  # the chip's here, so a stream write that hands it an entry with no base fails a suite (#3235).
-  # Part of the quick set (header, QUICK SET): it took over the lwIP adapter's suites the default
-  # leg ran on a host model.
+  # the chip's here, so a stream write that hands it an entry with no base fails a suite (#3235). A
+  # second build runs the lwip-raw block's suites (#2149) on the Unix port built NO_SYS 1, the linux
+  # platform with LIBTRACER_LINUX_LWIP_RAW and the lwip-raw preset (one executor, inline_sync_t):
+  # the wait contract with readiness from lwIP's raw callbacks, teardown, the refusals and the
+  # pinned writes through #3353's send side. Part of
+  # the quick set (header, QUICK SET): it took over the lwIP adapter's suites the default leg ran on
+  # a host model.
   build-test-lwip-unix:
     needs: changes
     if: >-
@@ -1713,7 +2066,7 @@ jobs:
       options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice -v /srv/libtracer-ccache:/ccache -v /sys/fs/cgroup:/host-cgroup:ro' || '--memory 10g' }}
     # Not yet measured: core, the socket links and lwIP's ~40 C files, then ten suites of which
     # the HTTP responder's is the longest (~1 min). 30 leaves a cold compiler cache room.
-    timeout-minutes: 30
+    timeout-minutes: 60  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     name: build-test-lwip-unix
     steps:
       - name: Check the runner workspace has room
@@ -1742,6 +2095,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -1757,11 +2133,30 @@ jobs:
             -DCMAKE_CXX_FLAGS="-I$PWD/cpp/core/tests/presets/lwip-unix"
           cmake --build cpp/core/build-lwip-unix --parallel "$BUILD_JOBS" --target \
             libtracer_seam_contract_tests libtracer_lwip_sockets_tests libtracer_lwip_unix_tests libtracer_lwip_raw_tests \
-            wait_module_test http_responder_test
-          tests='^(seam_contract|thread_id|seam_refusal|wait_module|http_responder|wait_lwip_doorbell|wait_lwip_refusal|lwip_socket_write|lwip_unix_nosys_loopback|lwip_unix_psh_single|lwip_unix_psh_gathered|lwip_raw_tcp_send|lwip_raw_send_by_ref_refusal)$'
+            wait_module_test http_responder_test ws_held_role_test
+          tests='^(seam_contract|thread_id|seam_refusal|wait_module|http_responder|ws_held_role|wait_lwip_doorbell|wait_lwip_refusal|lwip_socket_write|lwip_unix_nosys_loopback|lwip_unix_psh_single|lwip_unix_psh_gathered|lwip_raw_tcp_send|lwip_raw_send_by_ref_refusal)$'
           n=$(ctest --test-dir cpp/core/build-lwip-unix -R "$tests" -N | sed -n 's/^Total Tests: //p')
-          [ "$n" = 13 ] || { echo "::error::expected the 13 lwIP suites to match, found ${n:-none}; update the -R list"; exit 1; }
+          [ "$n" = 14 ] || { echo "::error::expected the 14 lwIP suites to match, found ${n:-none}; update the -R list"; exit 1; }
           ctest --test-dir cpp/core/build-lwip-unix -R "$tests" --output-on-failure --no-tests=error
+      - name: Configure on lwIP's Unix port with NO_SYS 1 + build + the lwip-raw suites
+        # The second build tree (and its own fetch of lwIP) is in the checkout too, so the
+        # cleanup step deletes it on every outcome. Keep the -R list in step with
+        # cpp/platform/blocks/lwip-raw/tests; a renamed or dropped suite fails the count.
+        run: |
+          cmake -S cpp/core -B cpp/core/build-lwip-raw -DBUILD_TESTING=ON \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DLIBTRACER_LINUX_LWIP_RAW=ON \
+            -DCMAKE_CXX_FLAGS="-I$PWD/cpp/core/tests/presets/lwip-raw"
+          cmake --build cpp/core/build-lwip-raw --parallel "$BUILD_JOBS" --target libtracer_lwip_raw_tests
+          tests='^(lwip_raw_wait|lwip_raw_refusal|lwip_raw_pin)$'
+          n=$(ctest --test-dir cpp/core/build-lwip-raw -R "$tests" -N | sed -n 's/^Total Tests: //p')
+          [ "$n" = 3 ] || { echo "::error::expected the 3 lwip-raw suites to match, found ${n:-none}; update the -R list"; exit 1; }
+          ctest --test-dir cpp/core/build-lwip-raw -R "$tests" --output-on-failure --no-tests=error
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -1796,7 +2191,7 @@ jobs:
     # Measured healthy max 7.98 min, p50 7.4-7.6 on a warm cache. 60 (2026-11-01 ruling) is a
     # margin for a COLD cache: a new per-leg ccache dir, or one evicted, rebuilds the whole
     # sanitized Debug tree on a shared ci-local runner before ctest starts.
-    timeout-minutes: 60
+    timeout-minutes: 120  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     # A landing runs the default slot and WIDE (hazard_slot_t with acl_full=ON,
     # presets/wide); the nightly, a tag and a dispatch add the plain hazard_slot_t leg
     # (header, LANDING VERSUS NIGHTLY; #2449). `changes` lists the legs (`sanitizer_legs`).
@@ -1805,7 +2200,9 @@ jobs:
     # A leg runs as shards that each build only the targets their tests run (header,
     # SHARDED SANITIZER LEGS), so two shards at once hold about one leg's tree.
     strategy:
-      max-parallel: 2
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 2 }}
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.sanitizer_legs) }}
     name: sanitizers (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }} shard ${{ matrix.shard }}/${{ matrix.shards }}
@@ -1861,6 +2258,29 @@ jobs:
           else jobs="$(nproc)"; fi
           echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
           echo "BUILD_JOBS=$jobs"
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - name: Host toolchain (asserted, not assumed)
         # A host job builds with what the host carries (core-ci.yml's header, HOST JOBS);
         # a missing tool fails here, named, instead of halfway through the build.
@@ -1929,6 +2349,12 @@ jobs:
           path: ${{ runner.temp }}/shard/plan.json
           retention-days: 1
           if-no-files-found: error
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only (the stats log is per job). Absent on the hosted route.
         if: always() && env.CCACHE_DIR != ''
@@ -1962,7 +2388,7 @@ jobs:
     # incident day. 75 (2026-11-01 ruling) is a margin for a COLD cache on top of that: a
     # new or evicted per-leg ccache dir rebuilds the whole TSan tree before ctest starts.
     # Deliberately loose, because a false red on a sanitizer leg is read as flakiness.
-    timeout-minutes: 75
+    timeout-minutes: 150  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     # A landing runs the default slot and WIDE (hazard_slot_t with acl_full=ON,
     # presets/wide); the nightly, a tag and a dispatch add the plain hazard_slot_t leg
     # (header, LANDING VERSUS NIGHTLY; #2449). `changes` lists the legs (`sanitizer_legs`).
@@ -1970,7 +2396,9 @@ jobs:
     # workspace; legs only wait, nothing is cancelled.
     strategy:
       # Two shards at once hold about one leg's tree (header, SHARDED SANITIZER LEGS).
-      max-parallel: 2
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 2 }}
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.sanitizer_legs) }}
     name: tsan (slot=${{ matrix.lkv_slot }})${{ matrix.acl_full == 'ON' && ' acl_full=ON' || '' }} shard ${{ matrix.shard }}/${{ matrix.shards }}
@@ -2026,6 +2454,29 @@ jobs:
           else jobs="$(nproc)"; fi
           echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
           echo "BUILD_JOBS=$jobs"
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - name: Host toolchain (asserted, not assumed)
         # A host job builds with what the host carries (core-ci.yml's header, HOST JOBS);
         # a missing tool fails here, named, instead of halfway through the build.
@@ -2097,6 +2548,12 @@ jobs:
           path: ${{ runner.temp }}/shard/plan.json
           retention-days: 1
           if-no-files-found: error
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only (the stats log is per job). Absent on the hosted route.
         if: always() && env.CCACHE_DIR != ''
@@ -2124,7 +2581,7 @@ jobs:
   focused:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name == 'workflow_dispatch' && inputs.test_regex != '')
+      (github.event_name == 'workflow_dispatch' && inputs.test_regex != '' && inputs.noise_crypto == 'off')
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     # The TSan full build is the slow case (the tsan job's 75); the repeats add the rest.
     timeout-minutes: 120
@@ -2162,6 +2619,29 @@ jobs:
           else jobs="$(nproc)"; fi
           echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
           echo "BUILD_JOBS=$jobs"
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - name: Host toolchain (asserted, not assumed)
         run: |
           g++ --version | head -1
@@ -2222,6 +2702,12 @@ jobs:
           cmake --build cpp/core/build-focused --parallel "$BUILD_JOBS" ${targets[@]:+--target "${targets[@]}"}
           setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-focused --output-on-failure \
             --no-tests=error -R "$TEST_REGEX" --repeat "until-fail:$REPEAT"
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         if: always() && env.CCACHE_DIR != ''
         run: ccache --show-log-stats -v || true
@@ -2247,7 +2733,9 @@ jobs:
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     strategy:
       # Its shards, two at once (header, SHARDED SANITIZER LEGS).
-      max-parallel: 2
+      # Hosted route: every job is its own VM with its own disk, so the shared-workspace
+      # limit does not apply there (CI_SELF_HOSTED=false, 2026-12-29).
+      max-parallel: ${{ vars.CI_SELF_HOSTED == 'false' && 16 || 2 }}
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.membarrier_shards) }}
     name: tsan (fence=membarrier) shard ${{ matrix.shard }}/${{ matrix.shards }}
@@ -2255,7 +2743,7 @@ jobs:
     # membarrier refused, which was qsbr-fenced.yml's own 90-min job). 75 is the
     # cold-cache margin for one build and one pass (2026-11-01 ruling); the second pass
     # adds about 6 min quiet (380 s measured in qsbr-fenced) and more under load.
-    timeout-minutes: 90
+    timeout-minutes: 180  # 2x for host contention (2026-12-28); revisit after the ruling-417 landing set
     env:
       # Build on the runner user's disk, not the shared work tmpfs (#2983, BUILD ON DISK
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
@@ -2308,6 +2796,29 @@ jobs:
           else jobs="$(nproc)"; fi
           echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
           echo "BUILD_JOBS=$jobs"
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - name: Host toolchain (asserted, not assumed)
         # A host job builds with what the host carries (core-ci.yml's header, HOST JOBS);
         # a missing tool fails here, named, instead of halfway through the build.
@@ -2415,6 +2926,12 @@ jobs:
           path: ${{ runner.temp }}/shard/plan.json
           retention-days: 1
           if-no-files-found: error
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only (the stats log is per job). Absent on the hosted route.
         if: always() && env.CCACHE_DIR != ''
@@ -2485,6 +3002,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -2551,6 +3091,45 @@ jobs:
           "${RUNNER_TEMP}/consumer/links_common_app"
           "${RUNNER_TEMP}/consumer/platform_app"
           "${RUNNER_TEMP}/consumer/http_app"
+      - name: An installed non-default package carries its fragment, and its consumers link
+        # #3436, ADR-0068: the hot-path-iram tree above was configured with a fragment on its
+        # CMAKE_CXX_FLAGS include path; its install ships that fragment beside config.hpp, and a
+        # consumer of the package binds the same config_t (graph_t's constructor names it).
+        run: |
+          cmake --build cpp/core/build-hot-path-iram --parallel "$BUILD_JOBS"
+          cmake --install cpp/core/build-hot-path-iram --prefix "${RUNNER_TEMP}/prefix-fragment"
+          cmp cpp/core/tests/presets/hot-path-iram/libtracer/config_override.hpp \
+            "${RUNNER_TEMP}/prefix-fragment/include/libtracer/config_override.hpp"
+          [ ! -e "${RUNNER_TEMP}/prefix/include/libtracer/config_override.hpp" ] || {
+            echo "ERROR: the default package installed a fragment" >&2; exit 1; }
+          cmake -S cpp/tests/packaging -B "${RUNNER_TEMP}/consumer-fragment" \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/prefix-fragment"
+          cmake --build "${RUNNER_TEMP}/consumer-fragment" --target links_common_app \
+            --parallel "$BUILD_JOBS"
+          "${RUNNER_TEMP}/consumer-fragment/links_common_app"
+      - name: A consumer that adds a fragment to the default package fails to link
+        # #3436: an expected failure. The consumer's own fragment comes first on its include
+        # path, so its config_t differs from the default the library was built with, and the
+        # link of graph_t's constructor fails naming the configuration (config_stamp_t).
+        run: |
+          cmake -S cpp/tests/packaging -B "${RUNNER_TEMP}/consumer-mismatch" \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/prefix" \
+            -DCMAKE_CXX_FLAGS="-I$PWD/cpp/core/tests/presets/acl-full"
+          if cmake --build "${RUNNER_TEMP}/consumer-mismatch" --target links_common_app \
+               >"${RUNNER_TEMP}/mismatch.log" 2>&1; then
+            echo "ERROR: a consumer with a different config_t linked against the package" >&2
+            exit 1
+          fi
+          grep -F 'config_stamp_t<tr::graph::ci_acl_full_config_t>' "${RUNNER_TEMP}/mismatch.log" || {
+            cat "${RUNNER_TEMP}/mismatch.log"
+            echo "ERROR: the build failed, but not on the configuration stamp" >&2; exit 1; }
+          echo "ok: the mismatch failed at link time, on the configuration stamp"
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -2625,6 +3204,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -2634,6 +3236,12 @@ jobs:
         run: |
           cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
           cmake --build cpp/bench/build --parallel "$BUILD_JOBS"
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -2714,6 +3322,29 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "ccache: ON (/ccache)"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # See the WORKSPACE OWNERSHIP header: without this, checkout's post step
@@ -2736,6 +3367,12 @@ jobs:
       # truncates the name — which it did, on the first cut.
       - name: "Allocation escape gate (guard) — #848"
         run: ./cpp/bench/build-census/bench_failable_census guard
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
@@ -2803,7 +3440,7 @@ jobs:
       # The #1538 gate. It rides in `ci-paths` because this job's subject already is
       # "core-ci's own wiring is coherent". It sweeps EVERY workflow file, not just this
       # one, so a self-hosted container job added anywhere in the tree is caught the next
-      # time core-ci runs — which is nearly every PR. doc-citations.yml runs the same
+      # time core-ci runs — which is nearly every PR. lint.yml runs the same
       # check as its own step, because its `paths:` include itself and core-ci's do not:
       # between the two, an edit to either of the workflows that carry such jobs today
       # fires the gate on the commit that made the edit.
@@ -2860,7 +3497,7 @@ jobs:
         timeout-minutes: 8
         run: |
           mapfile -t files < <(find cpp/core/include cpp/core/src cpp/core/tests cpp/core/examples cpp/links cpp/platform \
-            cpp/tests/packaging -name '*.hpp' -o -name '*.cpp')
+            cpp/policies cpp/tests/packaging -name '*.hpp' -o -name '*.cpp')
           clang-format --dry-run --Werror "${files[@]}"
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
@@ -2991,6 +3628,8 @@ jobs:
           RELEVANT: ${{ needs.changes.outputs.relevant }}
           FULL: ${{ needs.changes.outputs.full }}
           NIGHTLY: ${{ needs.changes.outputs.nightly }}
+          NOISE_DISPATCH: ${{ github.event_name == 'workflow_dispatch' && inputs.noise_crypto != 'off' }}
+          NOISE_PR: ${{ github.event_name == 'pull_request' && needs.changes.outputs.noise == 'true' }}
         # Python, not jq: the CI image carries python3 and no jq (#2348).
         run: |
           python3 - <<'PY'
@@ -3013,7 +3652,12 @@ jobs:
                 f"nightly-only jobs '{late}', the rest '{rest}'")
           smoke = {"build-test", "build-test-lwip-unix", "ci-paths", "format"}
           nightly_only = {"build-test-bus-closed", "build-test-self-heal-closed"}
+          # A noise dispatch (header, FOCUSED DISPATCH) runs build-test-noise alone, and a pull
+          # request on a noise path (header, NOISE PATHS) runs it too: either way it must pass.
+          noise = os.environ["NOISE_DISPATCH"] == "true" or os.environ["NOISE_PR"] == "true"
           def required(k):
+              if noise and k == "build-test-noise":
+                  return "success"
               return want if k in smoke else late if k in nightly_only else rest
           bad = [f"{k}={v['result']} (want {required(k)})"
                  for k, v in needs.items()
@@ -3044,5 +3688,5 @@ concurrency:
   # with the same key (2026-12-25): re-dispatching the same focused leg on a branch
   # supersedes the stale one, while two dispatches that differ in any input (another
   # regex, sanitizer, preset or repeat count) never touch each other.
-  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1},{2},{3},{4},{5},{6},{7}', github.ref_name, toJSON(inputs.test_regex), toJSON(inputs.repeat), toJSON(inputs.config), toJSON(inputs.sanitizer), toJSON(inputs.cmake_options), toJSON(inputs.targets), toJSON(inputs.tier)) || github.sha }}
+  group: core-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || github.event_name == 'workflow_dispatch' && format('dispatch-{0}-{1},{2},{3},{4},{5},{6},{7},{8}', github.ref_name, toJSON(inputs.test_regex), toJSON(inputs.repeat), toJSON(inputs.config), toJSON(inputs.sanitizer), toJSON(inputs.cmake_options), toJSON(inputs.targets), toJSON(inputs.tier), toJSON(inputs.noise_crypto)) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}

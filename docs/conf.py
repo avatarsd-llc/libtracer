@@ -129,15 +129,13 @@ include_patterns = [
     "docs/spec/v1.md",
     "docs/spec/index.md",
     "CONTEXT.md",
-    # The intent-routed entry funnel (#1382). Appended rather than filed next to
-    # getting-started.md so a parallel doc car adding its own entry conflicts on one
-    # line at most.
-    "docs/start-here.md",
     # One public description of the whole protocol and node model (#2728).
     "docs/plane.md",
     "docs/start-here-mcu.md",
     "docs/spec/rfcs/**",
     "docs/adr-rfc-index.md",
+    # The roadmap by branch of work (#3455), hand-kept, under Decisions.
+    "docs/roadmap.md",
     # The diagram vocabulary's smoke page (#2378): an orphan page that renders every
     # class, so a Mermaid upgrade that breaks the styling shows on one page.
     "docs/style/**",

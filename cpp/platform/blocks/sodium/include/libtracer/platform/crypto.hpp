@@ -10,16 +10,18 @@
  *
  * Meets @ref tr::net::noise::crypto_backend over libsodium's stateless calls on caller
  * memory: a cipher is its 32-byte key, a key pair its private scalar, and HKDF is built over
- * `crypto_hash_sha256` with the shared stack HMAC (1.0.18, the version Ubuntu 24.04 ships, has
- * no HKDF call). Nothing allocates, in the handshake or per frame.
+ * the incremental `crypto_hash_sha256` with the shared stack HMAC (1.0.18, the version Ubuntu
+ * 24.04 ships, has no HKDF call). Nothing allocates, in the handshake or per frame.
  */
 #pragma once
 
 #include <sodium.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 
 #include "libtracer/noise/security_noise_crypto.hpp"
 
@@ -33,18 +35,47 @@ struct sodium_crypto_t {
     /** @brief `sodium_init`; idempotent, false only if the library cannot run here. */
     [[nodiscard]] static bool init() { return sodium_init() >= 0; }
 
-    /** @brief SHA-256 of @p in. */
-    [[nodiscard]] static bool hash(std::span<const std::byte> in, key32_t& out) {
-        return crypto_hash_sha256(reinterpret_cast<unsigned char*>(out.data()),
+    /** @brief SHA-256 of `a || b`, on a stack state. */
+    [[nodiscard]] static bool hash(std::span<const std::byte> a, std::span<const std::byte> b,
+                                   key32_t& out) {
+        crypto_hash_sha256_state st;
+        const bool ok =
+            crypto_hash_sha256_init(&st) == 0 &&
+            crypto_hash_sha256_update(&st, reinterpret_cast<const unsigned char*>(a.data()),
+                                      a.size()) == 0 &&
+            crypto_hash_sha256_update(&st, reinterpret_cast<const unsigned char*>(b.data()),
+                                      b.size()) == 0 &&
+            crypto_hash_sha256_final(&st, reinterpret_cast<unsigned char*>(out.data())) == 0;
+        sodium_memzero(&st, sizeof(st));
+        return ok;
+    }
+
+    /** @brief SHA-512 of @p in. */
+    [[nodiscard]] static bool hash512(std::span<const std::byte> in,
+                                      std::array<std::byte, 64>& out) {
+        return crypto_hash_sha512(reinterpret_cast<unsigned char*>(out.data()),
                                   reinterpret_cast<const unsigned char*>(in.data()),
                                   in.size()) == 0;
+    }
+
+    /**
+     * @brief libsodium's Ed25519 verify (RFC 8032). Call it through `noise::ed25519_verify`,
+     *        which applies the shared acceptance policy first (`libtracer/noise/ed25519.hpp`).
+     */
+    [[nodiscard]] static bool ed25519_verify(const key32_t& public_key,
+                                             std::span<const std::byte> message,
+                                             std::span<const std::byte, 64> signature) {
+        return crypto_sign_verify_detached(
+                   reinterpret_cast<const unsigned char*>(signature.data()),
+                   reinterpret_cast<const unsigned char*>(message.data()), message.size(),
+                   reinterpret_cast<const unsigned char*>(public_key.data())) == 0;
     }
 
     /** @brief Noise HKDF over @ref hash, through the shared stack HMAC. */
     [[nodiscard]] static bool hkdf(const key32_t& ck, std::span<const std::byte> ikm,
                                    std::span<std::byte> out) {
         return hkdf_from_hmac([](const key32_t& k, std::span<const std::byte> d,
-                                 key32_t& o) { return hmac_from_hash(&hash, k, d, o); },
+                                 key32_t& o) { return hmac_sha256(&hash, k, d, o); },
                               ck, ikm, out);
     }
 
@@ -62,6 +93,9 @@ struct sodium_crypto_t {
                                           reinterpret_cast<const unsigned char*>(priv_.data())) ==
                    0;
         }
+
+        /** @brief Wipe the private key: the pair holds nothing until the next @ref set. */
+        void clear() noexcept { sodium_memzero(priv_.data(), priv_.size()); }
 
         /** @brief X25519 with @p peer; libsodium refuses an all-zero result itself. */
         [[nodiscard]] bool agree(const key32_t& peer, key32_t& out) const {
@@ -89,6 +123,9 @@ struct sodium_crypto_t {
 
         /** @brief Wipe the key. */
         void clear() { sodium_memzero(key_.data(), key_.size()); }
+
+        /** @brief Exchange keys with @p other: a key moves without being copied anew. */
+        void swap(aead_t& other) noexcept { std::swap(key_, other.key_); }
 
         /** @brief Seal @p pt under nonce @p n; @p out takes `pt.size() + kTagLen` bytes. */
         [[nodiscard]] bool seal(std::uint64_t n, std::span<const std::byte> ad,

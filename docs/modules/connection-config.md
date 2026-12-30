@@ -61,7 +61,7 @@ rules from the shared reader apply to every key on this page:
 - **A wrong-typed value is ignored** as though the key were absent; so is a `VALUE`
   payload whose size is not exactly the width this table gives (an empty payload
   being that rule's trivial case). A u16 `port` sent as four bytes reads as absent
-  rather than silently dropping its high bytes, and a u32 `keepalive` sent as two
+  rather than silently dropping its high bytes, and a u32 `max_frame` sent as two
   reads as absent rather than zero-extending (#928).
 - **A repeated key resolves to its last well-formed occurrence.**
 - **A child that is not a `NAME` where a key belongs stops the walk.** Every key
@@ -157,15 +157,6 @@ factory receives the parsed record alongside the raw config TLV.
 
 <!-- config-keys:end -->
 
-### `keepalive` — accepted, ignored
-
-A `keepalive` pair (`VALUE` u32, ms) is **accepted**, so a config that spells it parses
-and creates, and `conn_spec_t::keepalive_ms` emits it. Nothing reads it: it is an unknown
-pair to the universal parse, dropped like any other ([#1666](https://github.com/avatarsd-llc/libtracer/issues/1666)), and no
-`conn_settings_t` field stores it. UDP is connectionless, TCP has its own, WS handles
-PING/PONG at the protocol layer — a kind that ever needs a keepalive knob parses it from
-its own config, like any kind-private key.
-
 ### Refusals the endpoint owns, not a key
 
 One creation refusal is not any single key's: it is a property of the SPEC *as a
@@ -232,7 +223,7 @@ true](#how-this-page-is-kept-true).
 
 Of the six transport factories in this tree, `can` is the only one that ignores
 `conn_settings_t` outright — its lambda takes the record as an unnamed parameter — so
-`addr`, `port`, `keepalive` and `max_frame` do nothing on a `can` connection. (`kind`
+`addr`, `port` and `max_frame` do nothing on a `can` connection. (`kind`
 still matters — it is consumed by the connection vertex itself, to select this factory
 and to cross-check the module the SPEC was written to. A bus has no dial/listen
 asymmetry, so `can` is ONE module for both roles.)
@@ -256,27 +247,27 @@ asymmetry, so `can` is ONE module for both roles.)
 The two count caps and the `pmr` resource behind them are the ingress-bounding seam;
 the byte-level story is on [can](can.md).
 
-### `noise` — the PSK name and the deadlines
+### `noise` — the PSK name
 
 The Noise link has no built-in registration: the application registers
 `noise_transport_factory<Carrier>(host, carrier)` under a kind name it picks
 ([security & Noise](security-noise.md)). It reads `addr`, `port` and `max_frame` from the shared
-settings: `max_frame` is the largest Tracer frame, and the carrier admits 25 bytes more. Its own
-keys are below. The deadlines are in the units of the `now` passed to
-`transport_vertex_t::sweep`.
+settings: `max_frame` is the largest Tracer frame, and the carrier admits 25 bytes more. Its one
+key is below, with the six deadline keys #3412 removed, which are refused. The deadlines are not
+keys: they are the host's `timing()`, one `noise::timing_t` for every link the factory builds, in
+the units of the `now` passed to `transport_vertex_t::sweep`.
 
 <!-- config-keys:begin cpp/links/noise/include/libtracer/noise/transport_noise.hpp -->
 
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
-| `psk` | `NAME` utf-8 | both | — (required) | The PSK's key-store name, resolved through the host's `resolve_psk`. Never the key itself. Absent answers `TYPE_MISMATCH`; a name the store does not hold answers `TRANSPORT_DOWN`. |
-| `retry` | `VALUE` u32 | DIAL | `0` | The first retransmit interval, doubling up to `retry_cap`. `0` never retransmits. |
-| `retry_cap` | `VALUE` u32 | DIAL | `0` | The largest retransmit interval. `0` keeps every interval at `retry`. |
-| `attempt` | `VALUE` u32 | DIAL | `0` | The attempt deadline, from the attempt's start. `0` is never due. |
-| `pending_expiry` | `VALUE` u32 | LISTEN | `0` | How long a pending session waits for its confirmation. `0` is never due. |
-| `rekey_after` | `VALUE` u32 | DIAL | `0` | The session age at which a rekey starts. `0` is never due. |
-| `reject_after` | `VALUE` u32 | both | `0` | The session age at which the session is discarded and the link goes down. `0` is never due. |
-| `previous_expiry` | `VALUE` u32 | both | `0` | How long a replaced session keeps receiving. `0` keeps it until the next handshake needs its phase. |
+| `psk` | `NAME` utf-8 | both | — (required) | The PSK's key-store name, resolved through the host's `psk(ref)`, which answers the key store's `psk_t`. Never the key itself. Absent answers `TYPE_MISMATCH`; a name the store does not hold answers `TRANSPORT_DOWN`. |
+| `retry` | any (refused) | — | — | Removed by #3412: the deadlines are the host's `timing()`. A SPEC that carries it, under any value type, answers `SCHEMA_NOT_FOUND`: the key is not in this kind's schema. The status does not name which key; that is #3551. |
+| `retry_cap` | any (refused) | — | — | Removed by #3412, refused as `retry` is. |
+| `attempt` | any (refused) | — | — | Removed by #3412, refused as `retry` is. |
+| `pending_expiry` | any (refused) | — | — | Removed by #3412, refused as `retry` is. |
+| `rekey_after` | any (refused) | — | — | Removed by #3412, refused as `retry` is. |
+| `reject_after` | any (refused) | — | — | Removed by #3412, refused as `retry` is. |
 
 <!-- config-keys:end -->
 
@@ -302,6 +293,9 @@ literals costs no RAM at all. The SPEC can at most *name* one of those profiles:
 | --- | --- | --- | --- | --- |
 | `tls` | `NAME` utf-8 | DIAL + LISTEN | empty ⇒ the profile named `""` | The app profile this link uses. A name the app's table does not hold answers `TYPE_MISMATCH` before any file is opened. A LISTEN serves the profile's `cert_file`/`key_file`, and with no profile — or one that leaves either empty — answers `TYPE_MISMATCH`; files msquic will not load answer `TRANSPORT_DOWN` (the listener did not come up). A DIAL verifies the peer against the profile's `ca_file`, or the system trust store when there is no profile or it names no bundle. |
 | `insecure` | `VALUE` u8 (flag) | DIAL | `0` | **DEV ONLY, and requires the build capability `config_t::kAllowInsecureTls`** (default `false`). With it, non-zero skips server-certificate validation entirely. Without it, non-zero is refused at creation with `PERMISSION_DENIED` on either role and counted in `quic_insecure_refusals()`; `0` is accepted. |
+| `ca` | any (refused) | — | — | Retired (a filesystem path through v0.16): answers `SCHEMA_NOT_FOUND`, never skipped; see below. |
+| `cert` | any (refused) | — | — | Retired, refused as `ca` is. |
+| `key` | any (refused) | — | — | Retired, refused as `ca` is. |
 
 <!-- config-keys:end -->
 
@@ -317,14 +311,17 @@ one with a resource to name and the only one with an H3 handshake to bound:
 | `insecure` | `VALUE` u8 (flag) | DIAL | `0` | **DEV ONLY, and requires `config_t::kAllowInsecureTls`.** With it, skips server-certificate validation; without it, non-zero is refused with `PERMISSION_DENIED` and counted in `webtransport_insecure_refusals()`. |
 | `max_handshake` | `VALUE` u32 | DIAL + LISTEN | `0` | Bytes. The **pre-auth** HTTP/3 handshake budget (#1408): the most a peer that has completed a QUIC handshake and nothing else — no session, no ACL, no subscription, no router — may make this node accumulate before its H3 material is refused. `0` = the 16 KiB `webtransport_transport_t::kMaxHandshakeBytes` default, and the key is **tighten-only**: a larger value is clamped to that default (`webtransport_transport_t::handshake_cap`), because a config-writable key must never *raise* a pre-auth bound. On a **LISTEN** it bounds per-stream classification / HEADERS accumulation *and* the **declared** length of a HEADERS or unknown/GREASE frame, so an over-declaration is refused before one body byte is buffered; on a **DIAL** it bounds the CONNECT response's field section the same way. Over budget is a statement about the *peer*, so the connection is shut down with the bad-request code — distinct from the two exhaustion dispositions, which are stream-scoped (#919) or count-then-close (`refused_sessions()`, #934) and are unchanged by this key. It does not bound frame-channel bytes; those are under `max_frame`. |
 | `path` | `NAME` utf-8 | DIAL | `/` | The extended CONNECT `:path` — which resource the WebTransport session is opened on (`new WebTransport("https://host:port/here")`). Empty is normalised to `/`. **This is an HTTP URL path, not a libtracer graph path**, and it is *not* the `can` kind's `path` key (an advertised group path): kind-private namespaces do not collide, but the two spellings are identical, so read the section heading before copying a row. The LISTEN side of this kind serves every path — it validates `:method`/`:protocol` only — so the key matters when dialing someone else's server (#1023). The accepted shape is **origin-form**: absent, empty (⇒ `/`), or `/`-prefixed. A non-empty value that does not begin with `/` answers `TYPE_MISMATCH` at creation, before any socket or TLS work, because an `https` request's `:path` is `/`-prefixed in origin-form (RFC 9114 §4.3.1 / RFC 9113 §8.3.1) — nothing beyond that leading `/` is judged (#1039). |
+| `ca` | any (refused) | — | — | Retired (a filesystem path through v0.16): answers `SCHEMA_NOT_FOUND`, never skipped; see below. |
+| `cert` | any (refused) | — | — | Retired, refused as `ca` is. |
+| `key` | any (refused) | — | — | Retired, refused as `ca` is. |
 
 <!-- config-keys:end -->
 
 `tools/gen-dev-cert.sh` emits a self-signed pair for a profile's LISTEN side.
 
 There are no `ca`, `cert` or `key` keys. A SPEC that carries any of them is
-**refused** with `TYPE_MISMATCH` — the same answer as an unknown profile, before
-any file is opened — rather than skipped like an unknown pair: skipping would move a
+**refused** with `SCHEMA_NOT_FOUND`, as the removed `noise` deadline keys are, before
+any file is opened, rather than skipped like an unknown pair: skipping would move a
 stale dial that pinned a private CA onto the system trust store without a word.
 Migration: move
 `ca`/`cert`/`key` into the app's link config — a `tls_profile_t` table passed to the
@@ -413,8 +410,6 @@ out of the raw config TLV it already receives, and in a block on this page. Not 
   connection comes up looking healthy.
 - **`can` ignores the universal keys.** Setting `port` or `max_frame` on a `can`
   connection changes nothing; its identity is `ifname` + `node`.
-- **`keepalive` is accepted and ignored.** It is not stored anywhere (#1666); no
-  transport in the tree reads it.
 - **`connect_timeout` is kept, and nothing on the send path waits on it.** It parses and
   lands in `conn_settings_t` (RFC-0014 Amendment 5);
   [#2304](https://github.com/avatarsd-llc/libtracer/issues/2304) makes it the `:settings`
@@ -479,6 +474,9 @@ tools/check_config_keys.py --list     # the derived inventory, one key per line
 - The `keepalive` pair used to be stored in `conn_settings_t::keepalive_ms`, a field with no
   consumer that every transport vertex carried; that field is gone
   ([#1666](https://github.com/avatarsd-llc/libtracer/issues/1666), delete the keepalive field).
+  The key itself was then accepted and ignored until it went too, with
+  `conn_spec_t::keepalive_ms` ([#3485](https://github.com/avatarsd-llc/libtracer/issues/3485),
+  delete the ignored keepalive key); it is now an unknown key like any other.
 - Before S7 retired the `/net:children[]` creation door, an absent `kind` meant "resolve the module
   from the staging", so the missing-`kind` refusal read as "no staging matched".
 - Through v0.16 the keys `ca`, `cert` and `key` carried filesystem paths straight from the SPEC.

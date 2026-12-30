@@ -223,7 +223,7 @@ class quic_transport_t final : public transport_t {
  * universal keys (the ADR-0043 §5 leanness ruling). Missing fields fail creation with
  * `TYPE_MISMATCH`; a socket that failed to come up fails with `TRANSPORT_DOWN` — the
  * TRANSIENT status, because the address resolved and it was the link that did not come
- * up (#929). `keepalive` is ignored (#66 owns link lifecycle).
+ * up (#929).
  *
  * **TLS material is app-owned.** A SPEC can arrive from any writer, so it never carries
  * a file path: the certificate, key and CA bundle come from @p profiles, the app's table
