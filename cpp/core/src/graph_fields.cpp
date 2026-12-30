@@ -1355,8 +1355,11 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
     // The single admission step (ADR-0049): READ gate → append (or replace at `slot`) → latch.
     // It answers the entry's identity, the generation it minted (#3429), or the live entry's
     // when the append changed nothing.
-    return admit_subscriber(v, gen, std::move(s), gate, slot, split.token, expect, split.link, link)
-        .transform([&entry](const subscription_t& made) { entry = made.entry(); });
+    const auto made =
+        admit_subscriber(v, gen, std::move(s), gate, slot, split.token, expect, split.link, link);
+    if (!made) return std::unexpected(made.error());
+    entry = made->entry();
+    return {};
 }
 
 bool graph_t::respell_peer(view::view_t& record, link_pair_t link) const {
