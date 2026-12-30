@@ -5,8 +5,6 @@
 
 #include "libtracer/ws/transport_ws.hpp"
 
-#include <sys/random.h>
-
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -24,16 +22,12 @@
 #include "libtracer/core/iov_table.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/rope.hpp"
+#include "libtracer/platform/random.hpp"
 #include "libtracer/platform/socket.hpp"
 #include "libtracer/ws/ws.hpp"
 #include "libtracer/ws/ws_assembler.hpp"
 #include "libtracer/ws/ws_framing.hpp"
 #include "socket_send.hpp"
-
-// ESP-IDF's getrandom never blocks and defines no flag for it; the C library's needs one.
-#ifndef GRND_NONBLOCK
-#define GRND_NONBLOCK 0
-#endif
 
 namespace tr::net {
 
@@ -842,13 +836,12 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     // no more trusted with our pre-auth memory than a peer that dialled us.
     max_handshake_ = ws_server_transport_t::handshake_cap(config.max_handshake);
     // Seed the per-frame masking-key stream with something that varies between
-    // connections: one OS entropy read per dial, mixed with this address (#2305). Not
+    // connections: one read of the platform's RNG per dial, mixed with this address (#2305). Not
     // crypto-strong — RFC 6455 masking exists for proxy/cache safety, not to defend against
-    // a peer. A failed read (ENOSYS, or EAGAIN early in boot) leaves the address-only mix;
+    // a peer. A failed read (no entropy yet, early in boot) leaves the address-only mix;
     // there is no clock fallback, because the library reads no clock.
     std::uint64_t seed = 0;
-    if (::getrandom(&seed, sizeof(seed), GRND_NONBLOCK) != static_cast<ssize_t>(sizeof(seed)))
-        seed = 0;
+    if (!tr::random_fill(std::as_writable_bytes(std::span(&seed, 1)))) seed = 0;
     seed ^= reinterpret_cast<std::uintptr_t>(this);
     mask_state_.store(static_cast<std::uint32_t>(seed ^ (seed >> 32)), std::memory_order_relaxed);
 
