@@ -75,6 +75,7 @@ on:
       - "cpp/core/tests/footprint/**"
       - "cpp/core/examples/first.cpp" # the ladder app compiles these (#3419)
       - "cpp/core/examples/ladder_*.cpp"
+      - "cpp/core/examples/control_loop.hpp" # the control_loop app compiles it (#3570)
       - ".github/workflows/esp-idf.yml"
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
   # A plain dispatch runs the nightly set. Two dispatch paths run ONE job instead and skip
@@ -1163,7 +1164,7 @@ jobs:
       # in core-ci.yml's header). Self-hosted route only; elsewhere the flag is empty and
       # the job builds in its checkout as before.
       CI_BUILD_ON_DISK: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '' }}
-      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build cpp/platform/esp-idf/examples/ladder/build
+      CI_BUILD_LINKS: cpp/platform/esp-idf/examples/concepts/minimal/build cpp/platform/esp-idf/examples/concepts/arena_sizing/build cpp/platform/esp-idf/examples/concepts/single_threaded/build cpp/platform/esp-idf/examples/concepts/one_link/build cpp/platform/esp-idf/examples/concepts/stats_subpools/build cpp/platform/esp-idf/examples/concepts/noise_link/build cpp/platform/esp-idf/examples/ladder/build cpp/platform/esp-idf/examples/control_loop/build
     steps:
       - name: Check the runner workspace has room
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
@@ -1195,7 +1196,7 @@ jobs:
           { echo "CI_BUILD_DIR=$d"; echo "CI_SRC=$d/src"; echo "CCACHE_BASEDIR=$d"; echo "TMPDIR=$d/tmp"; } >> "$GITHUB_ENV"
           df -h "$root" | tail -n 1
 
-      - name: Build the six concepts examples and the ladder programs for esp32c6
+      - name: Build the six concepts examples, the ladder programs and control_loop for esp32c6
         # Every example is built even after one fails (what fail-fast: false gave the
         # matrix), and the step fails at the end naming each one that did.
         shell: bash
@@ -1221,8 +1222,13 @@ jobs:
             ( "${idf[@]}" set-target esp32c6 && "${idf[@]}" build && "${idf[@]}" size ) || failed="$failed ladder/$step"
             echo "::endgroup::"
           done
+          # The control loop (#3570). Built here only: its two tasks cannot run on the linux
+          # target (its app_main.cpp says why), and the host twin runs the same loop under ctest.
+          echo "::group::control_loop"
+          ( cd ../control_loop && idf.py set-target esp32c6 && idf.py build && idf.py size ) || failed="$failed control_loop"
+          echo "::endgroup::"
           if [ -n "$failed" ]; then
-            echo "::error::concepts examples that failed to build for esp32c6:$failed"
+            echo "::error::examples that failed to build for esp32c6:$failed"
             exit 1
           fi
       - name: Remove this job's build directories from disk

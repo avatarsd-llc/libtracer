@@ -46,6 +46,7 @@ runs, with its expected output on the page, and each adds one thing to the one b
 | [A HANDLER vertex](graph-handler-vertex.md) | L4 graph | the role decides what a write means: `on_write` executes, `on_read` computes |
 | [A STREAM vertex](graph-stream.md) | L4 graph | the bounded history ring and its owner-declared depth (no wire surface) |
 | [One batch, four spellings](graph-batch.md) | L2/L3 + L4 graph | one BATCH record framed or packed, standalone (`0x80`) or folded (`0x01`), pushed by `propagate` and `propagate` FOLD |
+| [A control loop with a test signal](control-loop.md) | L4 graph | four callback edges with no draw on the loop, a stepped sine, and a complete capture; the same loop on ESP-IDF |
 | [Subscribe to one vertex](sub-callback.md) | L4 graph | `subscribe(src, callable)`, the `subscription_t` handle, and the inline delivery contract |
 | [One edge, a whole subtree](sub-subtree.md) | L4 graph | RFC-0005 vertical bubbling; `own_subs` vs `has_subscribers`; provenance rides in the data |
 | [Delivery terminates at the target](sub-terminal-delivery.md) | L4 graph | RFC-0007: `A → B` plus `B → C` does not relay; a cycle cannot loop |
@@ -147,13 +148,14 @@ $ ./build/examples/tree_of_ropes
 Or run them the way CI does — as ctest smoke tests that self-check and fail on any
 mismatch: `ctest --test-dir build -R example_`.
 
-Ten targets need the FWD routing plane and exist only when
+Eleven targets need the FWD routing plane and exist only when
 `LIBTRACER_NET_PLANE` is on: `two_node_fwd` and `tree_of_ropes` are declared inside
 `if(LIBTRACER_NET_PLANE)` blocks (`cpp/core/examples/CMakeLists.txt:add_executable(two_node_fwd two_node_fwd.cpp)`, `cpp/core/examples/CMakeLists.txt:add_executable(tree_of_ropes tree_of_ropes.cpp)`), and so are
-their test registrations (`cpp/core/examples/CMakeLists.txt:if(BUILD_TESTING)`); the eight `route_*` targets sit
-inside a third such block at the end of the file. The option defaults to
+their test registrations (`cpp/core/examples/CMakeLists.txt:if(BUILD_TESTING)`); `first`,
+`two_nodes_one_value`, `ladder_two_nodes` and the six `route_*` targets sit inside later blocks
+of the same kind. The option defaults to
 `ON` (`cpp/core/CMakeLists.txt:option(LIBTRACER_NET_PLANE`), so the recipe above builds every example. Configured with
-`-DLIBTRACER_NET_PLANE=OFF`, those ten binaries are never produced. For the
+`-DLIBTRACER_NET_PLANE=OFF`, those eleven binaries are never produced. For the
 `route_*` group that absence is not a choice: `fwd_router_t` and `op_resolve`
 are the net plane, so at `-DLIBTRACER_NET_PLANE=OFF` the types those examples name do not exist
 and there is nothing to compile, let alone to skip.
@@ -167,9 +169,10 @@ than as a group, because each one's subject is a different option: `net_kind_cat
 example, which is exactly the build that wants it. Only `net_transport_seam` is unconditional —
 `transport_t` and the loopback channel are the required core.
 
-**The count is the mitigation, and it is exact.** The full default build has **70** examples. The
-minimal module set (`-DLIBTRACER_NET_PLANE=OFF` plus all four transports off) runs **53**, so
-`ctest --test-dir build -R example_` there is short by **seventeen**: the ten above and the seven
+**The count is the mitigation, and it is exact.** The full default build has **76** examples,
+`control_loop` included. The minimal module set (`-DLIBTRACER_NET_PLANE=OFF` plus all four
+transports off) runs **58**, so
+`ctest --test-dir build -R example_` there is short by **eighteen**: the eleven above and the seven
 just listed. Both numbers are written down here so that a *further* disappearance is visible
 rather than indistinguishable from a clean run — which no ctest output distinguishes on its own.
 
@@ -248,8 +251,9 @@ skip is a thing ctest *reports* rather than a pass nobody can tell apart. The ra
 time, exiting 77 so ctest says `Skipped`** → never a bare `return 0`.
 `bindings` is the fifth case, and the first row built by a **job** rather than a target. The ten
 binding examples are not CMake targets, so they are absent from every ctest run above — absent
-by build, with the count recorded here: **70** C++ examples under ctest, plus **5** Rust and
-**5** TypeScript, **80** in all. Each binding's own toolchain job builds and runs its five:
+by build, with the count recorded here: **76** C++ examples under ctest (`control_loop`
+included), plus **5** Rust and **5** TypeScript, **86** in all. Each binding's own toolchain job
+builds and runs its five:
 
 - **Rust** — `conformance.yml`. Its `cargo test` step compiles every file under
   `rust/examples/` (that is cargo's default), and the step after it runs the five by
@@ -271,12 +275,14 @@ The ranking reads unchanged for the C++ rows, and adds one rung for a binding: *
 by its own toolchain job, with the list explicit and the count recorded here**.
 `esp-idf` is the sixth case, and the first row that needs a **second toolchain and a board**.
 Its five examples are ESP-IDF projects under `cpp/platform/esp-idf/examples/concepts/`, absent
-from every ctest run above, so the count is **70** C++ examples under ctest, **5** Rust, **5**
-TypeScript and **5** ESP-IDF, **85** in all. `esp-idf.yml` carries them twice. The `concepts`
+from every ctest run above, so the count is **76** C++ examples under ctest (`control_loop`
+included), **5** Rust, **5** TypeScript and **5** ESP-IDF, **91** in all. `esp-idf.yml` carries them twice. The `concepts`
 job builds each one for `esp32c6`, one matrix leg per example, which is the compile gate on the
 chip toolchain. The `concepts-host` job builds and **runs** all five on the ESP-IDF `linux`
 target, where each one exits non-zero on a failed check; on a chip an example only prints its
-verdict, because an exit there is a reset. Both lists are explicit (the matrix and the loop), so
+verdict, because an exit there is a reset. The `concepts` job also builds the ESP-IDF half of
+[the control loop](control-loop.md) for `esp32c6`; it is not counted again, because its loop is the
+host example's own header. Both lists are explicit (the matrix and the loop), so
 a sixth project nobody adds to them is not built. What neither job can do is put the image on
 silicon: flashing and monitoring, and anything that needs a network peer, are **board-only steps,
 named on each page** rather than skipped silently. One example has a step the `linux` run
@@ -312,6 +318,7 @@ Retirement <graph-retire>
 A HANDLER vertex <graph-handler-vertex>
 A STREAM vertex <graph-stream>
 One batch, four spellings <graph-batch>
+A control loop with a test signal <control-loop>
 Subscribe to one vertex <sub-callback>
 One edge, a whole subtree <sub-subtree>
 Delivery terminates at the target <sub-terminal-delivery>
