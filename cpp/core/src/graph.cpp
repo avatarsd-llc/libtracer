@@ -58,9 +58,7 @@ inline constexpr std::size_t kFanoutFrameBytes = 8 * vertex_t::kInlineFanout * s
 
 /**
  * @brief The link an edge's cold half DELIVERS over — the one it holds (#1816); not valid for
- *        an edge with no cold half or a `:subscribers[]` field-write edge, which delivers
- *        locally and stores no route even when it stores its arrival link as its session
- *        (#2135).
+ *        an edge with no cold half or one into a vertex of this node, which stores no route.
  */
 link_pair_t delivery_link(const remote_ptr_t& remote) noexcept {
     return remote && !remote->return_route.empty() ? remote->link : link_pair_t{};

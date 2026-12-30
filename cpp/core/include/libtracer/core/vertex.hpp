@@ -2405,10 +2405,9 @@ class vertex_t {
      *              @ref edge_replace_t::EDGE_CHANGED.
      * @param latch Optional durability latch; snapshotted iff the REPLACING subscriber
      *              requested durability (RFC-0022 §3.A) and the vertex holds an LKV.
-     * @param displaced_remote Optional out-parameter receiving the displaced edge's cold
-     *              `remote` half (#1816), moved out under the lock. A cleared slot holds none,
-     *              so it stays empty unless a live remote edge was displaced.
-
+     * @param displaced Optional out-parameter receiving the displaced edge's cold half (#1816),
+     *              its record and its generation. Untouched by a refusal; empty for a cleared
+     *              slot.
      * @return Which case applied — see @ref edge_replace_t.
      */
     // Inlined into its one caller (`graph_t::admit_subscriber`) on every build: GCC 15 outlined
@@ -2591,8 +2590,8 @@ class vertex_t {
      * let any link speak for another's edges — both keys are required, and the route compare
      * is BYTE-equal on the stored PATH TLV (the same bytes `deliver_remote` emits as the
      * delivery `dst`, which are the bytes the refusing hop echoes back — see
-     * `reject_bus_name_hop`'s swap). Only `subscribe_wire`-door edges qualify: a field-write
-     * edge stores no route, and `route` never compares equal to its empty view. A @p link
+     * `reject_bus_name_hop`'s swap). Only routed edges qualify: an edge into this node
+     * stores no route, and `route` never compares equal to its empty view. A @p link
      * that is not valid, or an EMPTY @p route, matches nothing, as in @ref evict_link_edges
      * (#1056).
      *

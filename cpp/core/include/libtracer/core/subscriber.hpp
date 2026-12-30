@@ -209,7 +209,7 @@ struct subscriber_remote_t {
     /**
      * @brief The caller context this edge was created under (#81, ADR-0026 fan-in gate).
      *
-     * The inbound link NAME for a remote subscribe, empty for a locally-wired edge. A
+     * The subject of the write that made it, empty for the owner's own edge. A
      * fan-out re-dispatch into a LOCAL target vertex is gated by the TARGET's `:acl` WRITE
      * right under this context — the subscription's creator is the "writer" the target
      * authorizes. It is not who may clear the edge: any party with READ on the producer and

@@ -378,8 +378,7 @@ struct sub_event_t {
      * removed edge was charged to, which on a `[N]` replace or clear is not necessarily the
      * caller's own. It differs from @ref link when the edge delivers over another link than
      * the one the op arrived on (a subscribe whose target descends a mount). EMPTY for an edge
-     * with no session: one the owner made locally, which a peer's `[N]` clear can still
-     * remove. A field-write edge no link carried is charged its caller (#943), and reports it.
+     * with no session: one into a vertex of this node, whoever wrote it.
      * EMPTY in every event of a build without `config_t::kSessionAdmission`, which charges no
      * session.
      *
@@ -578,10 +577,10 @@ using stats_sampler_fn_t = bool (*)(void* ctx, std::string_view seam_class,
  *
  * "Routed through" means the edge DELIVERS over the link: its stored delivery link, which
  * is the link the subscribe arrived on, or the mount a `SUBSCRIBER`'s `PATH` target routes
- * through (RFC-0021). A `:subscribers[]` field-write edge, which delivers to a LOCAL target,
- * is not routed through any link and is never reported. Each edge is reported exactly
- * twice over its life — once `true` when it is admitted, once `false` when it is cleared,
- * replaced, or evicted — so the receiver can keep a plain reference count and nothing else.
+ * through (RFC-0021). An edge that delivers to a LOCAL target is not routed through any link and is
+ * never reported. Each edge is reported exactly twice over its life — once `true` when it is
+ * admitted, once `false` when it is cleared, replaced, or evicted — so the receiver can keep a
+ * plain reference count and nothing else.
  *
  * @param ctx  The caller-owned context installed beside the function.
  * @param link The pair of the link (`%link_pair_t`) — the connection vertex the edge
@@ -2040,8 +2039,8 @@ class graph_t {
      *
      * Expected to be SMALL and bounded, not zero. It counts one per link that has never been
      * interned (the transport plane's lazy mint goes through `intern_link`, so that is not
-     * counted), one per admission whose key is not the arrival link — a mount-routed target,
-     * a `field_write` admission, which carries no token — and one per `subscribe_wire` reached with
+     * counted), one per admission whose key is not the arrival link (a mount-routed
+     * target) and one per `subscribe_wire` reached with
      * no transport plane behind it, which is every host-side caller and every test that binds an
      * edge directly. The purely LOCAL `subscribe()` doors never reach here at all: they admit
      * no `remote`, so there is no link to index them under. A count that GROWS with traffic on
@@ -3119,15 +3118,16 @@ class graph_t {
      * @brief The wire `:subscribers[]` APPEND — the same admission door as the local
      *        sugars and field-writes (ADR-0049), plus the remote delivery binding.
      *
-     * Called by the FWD resolver on an inbound `:subscribers[]` WRITE (#59/#136); it
-     * replaces the retired `add_remote_subscriber` parallel API. @p source_view (the
+     * For a caller that has the return address in parts; the FWD resolver writes the field
+     * itself and reaches the same admission. @p source_view (the
      * SUBSCRIBER TLV, an owned copy) is parsed ONCE here — the delivery policy comes from
      * this parse (the resolver no longer parses it in parallel) and the view is
-     * retained zero-copy so a `:subscribers[]` read serves it back. A PATH child, if
-     * present, names the consumer at ITS origin and is deliberately NOT bound as a local
-     * re-dispatch target — remote delivery rides @p return_route (a view over a refcounted
+     * retained zero-copy so a `:subscribers[]` read serves it back. A record with no PATH
+     * child names its writer: delivery rides @p return_route (a view over a refcounted
      * segment — the ONE copy of the route; every later delivery clones the refcount,
-     * ADR-0041 §2) over @p link via the remote sink. Admission is the single ADR-0049
+     * ADR-0041 §2) over @p link via the remote sink. A PATH child is a place on this node, or
+     * through one of its mounts, exactly as in the owner's own record, and @p return_route is
+     * then unused (RFC-0021 Amendment 2). Admission is the single ADR-0049
      * step: subscribe (READ) gate on @p v's `:acl` under @p link (#81, ADR-0026,
      * `PERMISSION_DENIED` on denial) → slot append → durability latch (if the parsed
      * `delivery_policy_t` sets `durability_request` and @p v holds a value, the LKV is
@@ -3135,18 +3135,17 @@ class graph_t {
      *
      * It writes the entry's identity, its slot and generation (RFC-0030 §9.7), to @p entry when
      * it is given, which the wire door returns as the append's result; a refusal leaves it as
-     * it was. An append that names the same subscription as a live
-     * entry (the same return route over the same link, the same record target and the same
-     * delivery policy) installs nothing and answers that entry, so a retry after a lost reply
-     * adds no second edge.
+     * it was. One target has one entry (RFC-0021 Amendment 3
+     * rule 7): an append of a live entry's target with the same delivery policy installs nothing
+     * and answers that entry, so a retry after a lost reply adds no second edge; with another
+     * policy it replaces the entry in its slot.
      *
      * @p return_route and @p link MUST both be non-empty — either empty is `INVALID_PATH`
      * (#1055, #2135). This door is the only one that binds a route for delivery, so it is where
      * the two fields are held to ONE meaning: an edge that carries a route carries the link to
      * deliver it over. The fan-out body (`dispatch_edge`) therefore tests the route alone and
      * hands the sink the link unchecked, which is what keeps that deliberately-inlinable
-     * per-edge test at one comparison. A field-write edge stores a link with no route (its
-     * session, #2135), so a link alone does not make an edge remote; admitting a routeless
+     * per-edge test at one comparison. Admitting a routeless
      * edge here once bought a `FWD{WRITE}` with a zero-byte `dst` on every publish. The in-tree
      * caller already satisfies this (the resolver rejects a failed route copy as
      * `BACKPRESSURE`), so the door narrowed to what the wire already produced. A target under a
@@ -3180,8 +3179,7 @@ class graph_t {
      * the default is "no token", which is byte-identical to every pre-carry caller, and a
      * token that does not name a slot holding the key the index is about to use is ignored
      * rather than trusted. That is deliberate — the key is not always @p link (a mount-routed
-     * target rebinds it to the mount's, and a `field_write` admission is keyed on its arrival
-     * link with no token, or on its `caller` when no link carried it, #943 / #2135), and a token
+     * target rebinds it to the mount's), and a token
      * silently indexing under the wrong link is exactly the leaked subscriber edge #1071 exists to
      * prevent.
      *
@@ -3897,7 +3895,7 @@ class graph_t {
     [[nodiscard]] std::string_view edge_session(const remote_ptr_t& remote,
                                                 std::span<char> scratch) const;
     // Report @p n routed edges over `link` established or torn down through the
-    // `link_hold` seam (#1816). A `link` that is not valid — a local edge, a field-write edge,
+    // `link_hold` seam (#1816). A `link` that is not valid — a local edge,
     // or no edge at all — reports nothing. Called with NO graph lock held.
     // Out of line and cold on purpose: it runs on subscribe and teardown only, and letting it
     // inline at its six call sites re-partitioned this TU's budget onto the fan-out copy
@@ -4030,8 +4028,8 @@ class graph_t {
     // owner's alone; with no resolver every caller passes; otherwise WRITE on the local target
     // vertex `key` names or, for an edge with no local target, READ on the connection vertex its
     // `remote` cold half delivers through (RFC-0014 Amendment 6; refused when that vertex
-    // retired). A local target that does not exist yet passes here and is judged by the
-    // delivery gate once it binds.
+    // retired). A local target that does not exist yet passes here; the admission then refuses
+    // it NOT_FOUND to anyone but the owner.
     [[nodiscard]] bool may_subscribe(vertex_t* v, bool read, bool callback, const target_key_t& key,
                                      const subscriber_remote_t* remote, std::string_view caller,
                                      reg_read_t& reg) const;
