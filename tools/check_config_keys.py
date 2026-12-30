@@ -106,15 +106,7 @@ READER_REF = re.compile(r"\bconfig_reader_t\s*&\s*([A-Za-z_]\w*)\b")
 # must not share its name with a documented one in the same translation unit.
 NOT_CONFIG = re.compile(r"config-keys:\s*not-connection-config")
 # `cfg.flag("insecure")` -> (receiver, accessor, key).
-ACCESSOR = re.compile(r"\b([A-Za-z_]\w*)\s*\.\s*(name|u8|u16|u32|u64|flag)\s*\(\s*\"([^\"]*)\"\s*\)")
-# A key-forwarding lambda over a reader: `const auto deadline = [&reader](std::string_view key)
-# { return reader.u64(key).value_or(reader.u32(key).value_or(0)); };`, called as
-# `deadline("retry")`. Its accessors on the parameter, in order, are each call's read.
-FORWARDER = re.compile(
-    r"\b([A-Za-z_]\w*)\s*=\s*\[([^\]]*)\]\s*\(\s*(?:const\s+)?std::string_view\s+([A-Za-z_]\w*)\s*\)"
-    r"[^{;]*\{"
-)
-FORWARDED = re.compile(r"\b([A-Za-z_]\w*)\s*\.\s*(name|u8|u16|u32|u64|flag)\s*\(\s*([A-Za-z_]\w*)\s*\)")
+ACCESSOR = re.compile(r"\b([A-Za-z_]\w*)\s*\.\s*(name|u8|u16|u32|u64|flag|has)\s*\(\s*\"([^\"]*)\"\s*\)")
 
 # How the page must spell the wire value each accessor reads. The accessor IS the
 # type declaration — `flag` is `u8` read as nonzero-is-true, which the page has to
@@ -125,9 +117,25 @@ VALUE_SPELLING = {
     "u16": "`VALUE` u16",
     "u32": "`VALUE` u32",
     "u64": "`VALUE` u64",
-    "u64/u32": "`VALUE` u64 or u32",
     "flag": "`VALUE` u8 (flag)",
+    # `cfg.has("ca")` with no typed read of the key: a REMOVED key the factory refuses under
+    # any value type (#3412, and quic's `ca`/`cert`/`key`). The page lists it, so a retired
+    # key stays documented as refused rather than vanishing from the reference.
+    "has": "any (refused)",
 }
+
+
+# A list of removed keys a factory refuses, marked on its declaration line:
+# `inline constexpr std::array<std::string_view, 6> kRemoved = {  // config-keys: refused`
+# then the literals up to the closing brace. Each key counts as read with `has`.
+REFUSED_LIST = re.compile(r"\{[^\n{}]*config-keys:\s*refused[^\n]*\n([^{}]*)\}")
+LITERAL = re.compile(r"\"([^\"\\\n]*)\"")
+
+
+def record(keys, key, accessor):
+    """Note that @p key is read with @p accessor; a typed read outranks a bare `has`."""
+    if accessor != "has" or key not in keys:
+        keys[key] = accessor
 
 # `<!-- config-keys:begin cpp/platform/linux/quic/src/transport_quic.cpp cpp/platform/linux/quic/src/msquic_endpoint.hpp -->`
 # … `<!-- config-keys:end -->`: the kind's own file first, then the shared files it reads
@@ -171,22 +179,12 @@ def derive_keys(text):
     if not readers:
         return {}
     keys = {}
+    for body in REFUSED_LIST.findall(text):
+        for key in LITERAL.findall(body):
+            record(keys, key, "has")
     for recv, accessor, key in ACCESSOR.findall(text):
         if recv in readers:
-            keys[key] = accessor
-    for m in FORWARDER.finditer(text):
-        name, captures, param = m.groups()
-        end = _match(text, m.end() - 1, "{", "}")
-        body = text[m.end() : end] if end > 0 else ""
-        # The reader reaches the body by name (`[&reader]`) or by a default capture (`[&]`).
-        default = captures.strip().split(",")[0].strip() in ("&", "=")
-        visible = readers if default else readers & set(re.findall(r"[A-Za-z_]\w*", captures))
-        read = [a for r, a, k in FORWARDED.findall(body) if k == param and r in visible]
-        if not read:
-            continue
-        accessor = "/".join(dict.fromkeys(read))
-        for key in re.findall(r"\b" + re.escape(name) + r"\s*\(\s*\"([^\"]*)\"\s*\)", text):
-            keys[key] = accessor
+            record(keys, key, accessor)
     return keys
 
 
@@ -276,7 +274,7 @@ def shared_functions(text):
         for param, body in defs:
             for recv, accessor, key in ACCESSOR.findall(body):
                 if recv == param:
-                    keys[key] = accessor
+                    record(keys, key, accessor)
     resolved, reach = {}, {}
     for fn in bodies:
         keys, seen, todo = {}, set(), [fn]
@@ -285,7 +283,8 @@ def shared_functions(text):
             if cur in seen:
                 continue
             seen.add(cur)
-            keys.update(direct[cur])
+            for key, accessor in direct[cur].items():
+                record(keys, key, accessor)
             for _, body in bodies[cur]:
                 body = strip_literals(body)
                 todo.extend(callee for callee in bodies if calls(body, callee))
@@ -304,7 +303,7 @@ def shared_functions(text):
     unattributed = {}
     for m in ACCESSOR.finditer(code):
         if m.group(1) in readers and m.start() not in covered:
-            unattributed[m.group(3)] = m.group(2)
+            record(unattributed, m.group(3), m.group(2))
     return resolved, unattributed, reach
 
 
