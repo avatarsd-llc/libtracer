@@ -65,6 +65,7 @@
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
 #include "link_seam_suite.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -719,6 +720,7 @@ void run_self_heal() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("link seam suite: one case set over the fake link and today's stream links\n");
     tally_counts_three_independent_words();
     run_suite(make_fake);
