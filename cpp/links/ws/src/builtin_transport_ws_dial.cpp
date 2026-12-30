@@ -110,7 +110,7 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
             const auto max_peers = static_cast<std::size_t>(cfg.u32("max_peers").value_or(0));
             const auto max_handshake =
                 static_cast<std::size_t>(cfg.u32("max_handshake").value_or(0));
-            auto link = dial_or_listen(
+            return dial_or_listen(
                 s, wait,
                 [&] {
                     // DEFERRED recv thread (#1025): the connection is dialled and handshaken here,
@@ -120,18 +120,9 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
                     // flight through that whole window, and a recv thread running inside it would
                     // decode it into an empty sink and drop it with no counter moving. The vertex
                     // calls `start_receiving()` once the link is fully wired.
-                    //
-                    // The egress store goes in HERE, not through `with_egress_source` below:
-                    // the client's masked-frame buffer is a `block_array_t` member that binds
-                    // its source at construction (#873), so a setter applied afterwards would
-                    // leave that one buffer on the process heap. `with_egress_source` still
-                    // runs — it is what wires the LISTEN arm and the base gather — and this
-                    // argument is what makes the DIAL arm's own buffer agree with it.
-                    link_memory_t memory = builtin_link_memory(rx_backend, egress, node);
-                    memory.io = egress;
                     return make_checked<ws_client_transport_t>(
                         src, s.addr, s.port,
-                        ws_client_config_t{.memory = memory,
+                        ws_client_config_t{.memory = builtin_link_memory(rx_backend, egress, node),
                                            .max_frame = s.max_frame,
                                            .wait = wait,
                                            .max_handshake = max_handshake});
@@ -148,9 +139,6 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
                                          .peer_named = peer_named,
                                          .max_handshake = max_handshake});
                 });
-            // The ADR-0079 egress store, wired before the link is handed to the router
-            // (#873).
-            return with_egress_source(std::move(link), egress);
         },
         kBuiltinPointToPointTraits);
 }
