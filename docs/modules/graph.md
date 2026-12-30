@@ -117,6 +117,7 @@ struct graph_hooks_t {        // the graph-wide seams as ONE aggregate (RFC-0028
     graph_hook_t<session_admission_fn_t> session_admission;     // per-session subscribe check
                               // + teardown event (#1841); needs config_t::kSessionAdmission
     graph_hook_t<link_name_fn_t>        link_name;              // the router installs it (#1941)
+    graph_hook_t<peer_names_fn_t>       peer_names;             // the router installs it (#3513)
 };
 
 struct vertex_policy_t {      // everything the OWNER declares about one vertex (RFC-0028 D12)
@@ -742,6 +743,11 @@ the creator door by calling `attach(child_key)`.
 ```
 
 ```{doxygenstruct} tr::graph::graph_hook_t
+:project: libtracer
+:members:
+```
+
+```{doxygenstruct} tr::graph::peer_names_seam_t
 :project: libtracer
 :members:
 ```

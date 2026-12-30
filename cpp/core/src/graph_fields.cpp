@@ -631,10 +631,13 @@ struct graph_t::field_surface_t {
             return std::unexpected(status_t::PERMISSION_DENIED);
         if (sel != field_sel_t::SLOT) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         // An address with a generation names that entry only (RFC-0030 §9.7).
-        if (std::optional<view::view_t> sv =
-                v->edge_source(field.steps[0].index, field.steps.generation()))
-            return g.composed_or_backpressure(view::rope_t{*sv});  // clone, no byte copy
-        return std::unexpected(status_t::NOT_FOUND);
+        link_pair_t link;
+        std::optional<view::view_t> sv = v->edge_source(
+            field.steps[0].index, field.steps.generation(), kLastingNames != 0 ? &link : nullptr);
+        if (!sv) return std::unexpected(status_t::NOT_FOUND);
+        if constexpr (kLastingNames != 0)
+            if (!g.respell_peer(*sv, link)) return std::unexpected(status_t::BACKPRESSURE);
+        return g.composed_or_backpressure(view::rope_t{*sv});  // clone, no byte copy
     }
 
     /**
@@ -1233,6 +1236,47 @@ result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_v
                         link, std::nullopt, 0, entry != nullptr ? *entry : unasked);
 }
 
+/**
+ * @brief The lasting name a permanent entry is made through (RFC-0031 Amendment 1 rule 8, #3513),
+ *        held while the entry is admitted.
+ *
+ * An entry through a session is made through its lasting name, so it waits there when the session
+ * leaves: it is an entry of the MOUNT, as one through a dialled connection is. The owner may name
+ * one that no session has yet. Until the entry is in the graph nothing shows that the name is
+ * used, so the net plane is told when it is.
+ */
+struct graph_t::name_hold_t {
+    /** @brief Move @p split from the session it names to that session's lasting name, and spell
+     *         @p record with it, for a @p permanent entry whose session has one. */
+    name_hold_t(const graph_t& g, wire_target_split_t& split, view::view_t& record, bool permanent,
+                bool owner)
+        : names(g.peer_names_.get()) {
+        const std::string_view name = split.absent;
+        const bool awaited = owner && !name.empty();
+        if (names.fn == nullptr || !permanent || !(awaited || split.pair.peer.valid())) return;
+        kept = names.fn->keep(names.ctx, split.pair, name);
+        refused = awaited;
+        if (!kept.named()) return;
+        split = {.link = names.fn->spell(names.ctx, {.conn = kept.conn}, {}), .pair = kept};
+        refused = !g.respell_peer(record, kept);
+    }
+    ~name_hold_t() {
+        if (kept.named()) names.fn->settle(names.ctx, kept);
+    }
+    name_hold_t(const name_hold_t&) = delete;
+    name_hold_t& operator=(const name_hold_t&) = delete;
+
+    tr::sink_slot_t<peer_names_fn_t>::snapshot_t names;
+    link_pair_t kept{};   /**< @brief The name; not `named` when the entry is made through none. */
+    bool refused = false; /**< @brief No room for the name, or for the spelling. */
+};
+
+/** @brief @ref graph_t::name_hold_t in a build without lasting names: nothing is held. */
+struct no_name_hold_t {
+    no_name_hold_t(const graph_t&, wire_target_split_t&, view::view_t&, bool, bool) noexcept {}
+    static constexpr bool refused = false; /**< @brief Never. */
+};
+
 result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_t s,
                                      std::string_view gate, std::string_view session,
                                      const return_address_t& back, std::string_view link,
@@ -1270,10 +1314,13 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
             route = *std::move(residual);
         }
     }
+    const bool permanent = s.policy.permanent();
+    const std::conditional_t<kLastingNames != 0, name_hold_t, no_name_hold_t> hold(
+        *this, split, s.source_view, permanent, gate.empty());
+    if (hold.refused) return std::unexpected(status_t::BACKPRESSURE);
     // RFC-0021 Amendment 3 rule 6: a permanent entry needs a target that can come back. A peer
     // of a nameless listener cannot, nor one whose name the listener made up for this one
     // connection: those carry the `~` no lasting name has (ADR-0073).
-    const bool permanent = s.policy.permanent();
     const bool fleeting = back.unnamed_peer |
                           (!split.pair.whole_link() & split.link.contains(net::kTenancySeparator));
     // §F: a target that names a mount it cannot deliver through is an error, never a silent
@@ -1319,6 +1366,46 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
     if (!made) return std::unexpected(made.error());
     entry = made->entry();
     return {};
+}
+
+bool graph_t::respell_peer(view::view_t& record, link_pair_t link) const {
+    const auto names = peer_names_.get();
+    if (names.fn == nullptr || link.whole_link()) return true;  // no peer in its path
+    std::array<char, net::kPeerNameChars> scratch;
+    const std::string_view name = names.fn->spell(names.ctx, link, scratch);
+    const std::string_view mount = names.fn->spell(names.ctx, {.conn = link.conn}, {});
+    // The mount is gone, and its edges with it; or its peers have no names, and it spells itself.
+    if (name.data() == mount.data() || name.empty()) return true;
+    const auto depth = static_cast<std::size_t>(std::ranges::count(mount, '/')) + 1;
+    mem::bytes_t body(*tables_);
+    bool same = false;
+    bool ok = true;
+    for (const tlv_node_t child : tlv_node_t::over(record)->children()) {
+        wire::key_view_t::record_cursor_t key(wire::key_view_t{
+            child.type() == type_t::PATH ? child.body() : std::span<const std::byte>{}});
+        const auto peer = key.at(depth);
+        if (!peer) {
+            ok &= body.append(child.wire().data(), child.wire().size());
+            continue;
+        }
+        same = detail::as_string_view(peer->payload) == name;
+        const std::span<const std::byte> path = child.body();
+        const auto at = static_cast<std::size_t>(peer->payload.data() - path.data());
+        mem::bytes_t spelled(*tables_);
+        const auto length = static_cast<std::byte>(name.size());
+        ok &= spelled.append(path.data(), at - 1) & spelled.append(&length, 1) &
+              spelled.append(reinterpret_cast<const std::byte*>(name.data()), name.size()) &
+              spelled.append(peer->payload.data() + peer->payload.size(),
+                             path.size() - at - peer->payload.size()) &
+              wire::emit_tlv(body, type_t::PATH, opt_t{}, mem::as_span(spelled));
+    }
+    if (same) return true;  // stored as it is spelled now, the usual case
+    mem::bytes_t out(*tables_);
+    ok = ok && wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, mem::as_span(body));
+    const std::optional<view::view_t> copy =
+        ok ? view::over_bytes(mem::as_span(out), *value_backend_) : std::nullopt;
+    if (copy) record = *copy;
+    return copy.has_value();
 }
 
 result_t<value_ref_t> graph_t::read_field_composed(vertex_handle_t vh, const field_path_t& field,

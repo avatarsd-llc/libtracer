@@ -1290,6 +1290,15 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(subscriber_target_test PRIVATE libtracer)
     libtracer_test_warnings(subscriber_target_test)
     add_test(NAME subscriber_target COMMAND subscriber_target_test)
+
+    # RFC-0031 Amendment 1 (#3513): a listener's sessions have lasting names, and a permanent
+    # entry made through one waits for the name to return. The table alone, then a node.
+    add_executable(lasting_names_test lasting_names_test.cpp)
+    target_link_libraries(lasting_names_test PRIVATE libtracer)
+    libtracer_test_warnings(lasting_names_test)
+    add_test(NAME lasting_names COMMAND lasting_names_test)
+    # A build that keeps no names states its skip from `main` (tr::testing::kSkipExitCode).
+    set_tests_properties(lasting_names PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # RFC-0009 §D extended to peer departure — subscriber-edge eviction on link teardown:

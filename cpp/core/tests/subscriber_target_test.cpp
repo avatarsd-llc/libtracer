@@ -224,6 +224,7 @@ class flat_link_t final : public fake_link_t {
 class named_link_t final : public transport_t, public tr::net::bus_link_t {
    public:
     fake_link_t peer;
+    std::string name = "p0~1";
     void send(std::span<const std::byte>) override {}
     void send(std::span<const std::span<const std::byte>>) override {}
     bus_link_t* bus() override { return this; }
@@ -235,14 +236,13 @@ class named_link_t final : public transport_t, public tr::net::bus_link_t {
         return {.link = &peer, .session = handle};
     }
     std::string_view peer_name(peer_handle_t p, std::span<char>) const override {
-        return p == handle ? name : std::string_view{};
+        return p == handle ? std::string_view{name} : std::string_view{};
     }
     void arrive() { notify_peer_up(handle, name); }
     void leave() { notify_peer_down(handle, name); }
     void inject(std::span<const std::byte> frame) { peer_rx_.deliver_borrowed(handle, frame); }
 
    private:
-    static constexpr std::string_view name = "p0~1";
     static constexpr peer_handle_t handle = peer_handle_t::from_bits(std::uint64_t{1} << 32);
 };
 
@@ -484,6 +484,10 @@ void test_permanent_unnamed_peer() {
         const answer_t fleeting = n.send(n.named, n.named.peer, frame);
         check(!fleeting.ok && fleeting.error == code(err_t::PATH_INVALID),
               "  nor one named for this connection only");
+        n.named.name = "ip-10-0-0-5~41";
+        check(n.send(n.named, n.named.peer, frame).error == code(err_t::PATH_INVALID),
+              "  also when the name shows an address");
+        n.named.name = "p0~1";
         const answer_t third =
             n.subscribe(n.a, b_subscriber(b_path({"net", "named", "p0~1", "ui"}), 0x0400));
         check(!third.ok && third.error == code(err_t::PATH_INVALID), "  whoever writes it");

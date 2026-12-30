@@ -553,6 +553,7 @@ graph_t::graph_t(mem::block_source_t& src, graph_hooks_t hooks,
     // so an install does not compile rather than being dropped. The generic lambda is what lets
     // the discarded arm name a member the closed build does not have.
     set_hook(&graph_hooks_t::link_name, hooks.link_name);
+    set_hook(&graph_hooks_t::peer_names, hooks.peer_names);
     [this](const auto& hook) {
         if constexpr (requires { hook.fn; }) session_admission_.set(hook.fn, hook.ctx);
     }(hooks.session_admission);
@@ -1465,7 +1466,8 @@ std::size_t graph_t::evict_link_edges(std::string_view link_name, link_pair_t li
     // One connection of a link whose connections follow one another under its name (its
     // epoch, `link_epoch_t`) is narrower than the name: the link's other edges stay, so the
     // entry is COPIED, as `evict_route_edges` copies it, and stays for the link's own departure.
-    const bool whole = link.peer.index != net::link_epoch_t::kIndex;
+    // Nor does one lasting name's edges end the link's others, which it shares the entry with.
+    const bool whole = link.peer.index != net::link_epoch_t::kIndex && !link.named();
     const mem::block_array_t<vertex_t*> candidates = link_index_.candidates(link_name, whole);
     std::size_t total = 0;
     std::size_t kept = 0;  // the permanent edges the link's next connection serves again
@@ -1539,6 +1541,46 @@ std::size_t graph_t::evict_route_edges(std::string_view link_name, link_pair_t l
     // charged to `link_name` as its session (#1841): both go back, one edge at a time.
     release_edges(link, link_name, nullptr, total);
     return total;
+}
+
+bool graph_t::delivers_through(std::string_view link_name,
+                               function_ref_t<bool(link_pair_t)> through) {
+    if constexpr (kLastingNames == 0) return false;  // only a lasting name asks
+    const mem::block_array_t<vertex_t*> candidates = link_index_.candidates(link_name, false);
+    // A refused copy says nothing about the edges, so it says yes.
+    if (candidates.empty()) return link_index_.candidate_count(link_name) != 0;
+    return std::ranges::any_of(candidates, [&](vertex_t* v) {
+        bool hit = false;
+        v->with_edges([&](std::span<const pub_edge_t> edges) {
+            hit = std::ranges::any_of(edges, [&](const pub_edge_t& e) {
+                return !e.cleared && e.remote != nullptr && through(e.remote->link);
+            });
+        });
+        return hit;
+    });
+}
+
+bool graph_t::find_twins(std::string_view link_name, function_ref_t<bool(link_pair_t)> stays,
+                         function_ref_t<bool(link_pair_t)> goes,
+                         mem::block_array_t<subscription_t>& out) {
+    if constexpr (kLastingNames == 0) return true;  // only a lasting name asks
+    const mem::block_array_t<vertex_t*> candidates = link_index_.candidates(link_name, false);
+    if (candidates.empty()) return link_index_.candidate_count(link_name) == 0;
+    bool ok = true;
+    for (vertex_t* const v : candidates)
+        v->with_edges([&](std::span<const pub_edge_t> edges) {
+            const auto routed = [](const pub_edge_t& e) { return !e.cleared && e.remote; };
+            for (const pub_edge_t& gone : edges) {
+                if (!routed(gone) || !goes(gone.remote->link)) continue;
+                const bool twin = std::ranges::any_of(edges, [&](const pub_edge_t& e) {
+                    return routed(e) && stays(e.remote->link) &&
+                           std::ranges::equal(e.remote->return_route.bytes(),
+                                              gone.remote->return_route.bytes());
+                });
+                if (twin) ok &= out.push_back(subscription_t{v, {gone.slot, gone.generation}});
+            }
+        });
+    return ok;
 }
 
 result_t<vertex_handle_t> graph_t::find_or_create(std::span<const std::byte> key,
@@ -3598,6 +3640,7 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     // the verb's lock (RFC-0021 Amendment 3 rule 7), a replace names its slot. Either way it
     // hands back the edge it displaced.
     vertex_t::edge_match_t match;
+    match.names = peer_names_.get();
     // The link hold (#1816): a clone of the admitted edge's cold half, so its delivery link
     // can be named after `s` is moved into the slot.
     const remote_ptr_t admitted = s.remote;
@@ -4671,10 +4714,20 @@ result_t<std::size_t> graph_t::read_subscribers(vertex_handle_t vh,
                                                 std::string_view caller) const {
     vertex_t* v = vh.get();
     if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
-    reg_read_t reg;
+    reg_read_t reg{};
     if (!acl_allows(v, caller, acl_right_t::READ, reg))  // control-surface read, like ":schema"
         return std::unexpected(status_t::PERMISSION_DENIED);
-    if (!v->edge_sources(out)) return std::unexpected(status_t::BACKPRESSURE);
+    if constexpr (kLastingNames == 0) {
+        if (!v->edge_sources(out)) return std::unexpected(status_t::BACKPRESSURE);
+    } else {
+        mem::block_array_t<link_pair_t> links(*tables_);
+        if (!v->edge_sources(out, &links)) return std::unexpected(status_t::BACKPRESSURE);
+        for (std::size_t i = 0; i < out.size(); ++i)
+            if (!respell_peer(out[i], links[i])) {
+                out.clear();
+                return std::unexpected(status_t::BACKPRESSURE);
+            }
+    }
     // The listing is the resolved registration's only (RFC-0009 §B.6.1).
     if (!reg.holds(v)) {
         out.clear();

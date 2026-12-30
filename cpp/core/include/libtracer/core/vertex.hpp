@@ -69,6 +69,7 @@
 #include "libtracer/core/path.hpp"
 #include "libtracer/core/path_pair.hpp"
 #include "libtracer/core/rope.hpp"
+#include "libtracer/core/sink_slot.hpp"
 #include "libtracer/core/status.hpp"
 #include "libtracer/core/subscriber.hpp"
 #include "libtracer/core/tlv.hpp"
@@ -2199,6 +2200,39 @@ class vertex_t {
         std::uint32_t generation = 0; /**< @brief Its generation (#3429: never 0 for an edge). */
         remote_ptr_t remote;          /**< @brief The cold half of the entry it replaced. */
         view::view_t record;          /**< @brief The record of the entry it replaced. */
+        /** @brief The installed lasting-names seam and its context. */
+        using names_ask_t = tr::sink_slot_t<peer_names_fn_t>::snapshot_t;
+        /** @brief Asked: the lasting name a link's pair stands for (`peer_names_seam_t::entry`),
+         *         which two pairs of one target share (RFC-0031 Amendment 1). Nothing is stored
+         *         in a build without lasting names. */
+        struct names_t {
+            names_ask_t seam{}; /**< @brief The ask. */
+            names_t() = default;
+            /** @brief Ask @p s. */
+            explicit(false) names_t(const names_ask_t& s) noexcept : seam(s) {}
+            /** @brief True iff @p a and @p b deliver to one lasting name by one route. */
+            [[nodiscard]] bool same_target(const subscriber_remote_t& a,
+                                           const subscriber_remote_t& b) const {
+                if (seam.fn == nullptr || a.link.conn != b.link.conn ||
+                    !std::ranges::equal(a.return_route.bytes(), b.return_route.bytes()))
+                    return false;
+                const link_pair_t name = seam.fn->entry(seam.ctx, a.link);
+                return name.named() && name == seam.fn->entry(seam.ctx, b.link);
+            }
+        };
+        /** @brief The type of @ref names in a build without lasting names: no name is shared. */
+        struct no_names_t {
+            no_names_t() = default;
+            /** @brief Nothing to ask. */
+            explicit(false) no_names_t(const names_ask_t&) noexcept {}
+            /** @brief No. */
+            [[nodiscard]] static constexpr bool same_target(const subscriber_remote_t&,
+                                                            const subscriber_remote_t&) noexcept {
+                return false;
+            }
+        };
+        /** @brief See @ref names_t; set by the graph before the append. */
+        [[no_unique_address]] std::conditional_t<kLastingNames != 0, names_t, no_names_t> names{};
     };
 
     /**
@@ -2753,9 +2787,11 @@ class vertex_t {
      *        read) — a refcount clone, no byte copy; `nullopt` for a missing / inactive /
      *        TLV-less (in-process sugar) slot, and, when @p generation is given, for an entry
      *        whose generation is another (RFC-0030 §9.7), compared under the same lock.
+     *        @p link receives the link the edge delivers over; none for a local edge.
      */
     [[nodiscard]] std::optional<view::view_t> edge_source(
-        std::size_t idx, std::optional<std::uint32_t> generation = std::nullopt) {
+        std::size_t idx, std::optional<std::uint32_t> generation = std::nullopt,
+        link_pair_t* link = nullptr) {
         const std::lock_guard lock(vertex_stripe_of(this).m);
         const edge_block_t* b = edges_locked();
         if (b == nullptr) return std::nullopt;
@@ -2765,6 +2801,8 @@ class vertex_t {
         // No entry is minted generation 0, so an address carrying 0 names nothing.
         if (generation && p->entries()[at].generation != *generation) return std::nullopt;
         const view::view_t& v = p->views()[at];
+        if constexpr (kLastingNames != 0)
+            if (link != nullptr) *link = link_of(p->entries()[at]);
         if (v.owner) return v;  // clone (refcount bump)
         return std::nullopt;
     }
@@ -2793,6 +2831,21 @@ class vertex_t {
             generation = b->published()[at].generation;
         }
         return out;
+    }
+
+    /** @brief The link @p e delivers over; none for a local edge. */
+    [[nodiscard]] static link_pair_t link_of(const pub_edge_t& e) noexcept {
+        return e.remote == nullptr ? link_pair_t{} : e.remote->link;
+    }
+
+    /** @brief Call @p fn with the published entries, cleared ones included, under the vertex
+     *         lock: for a question about several of them at once. @p fn takes no graph lock. */
+    template <class Fn>
+    void with_edges(Fn&& fn) {
+        const std::lock_guard lock(vertex_stripe_of(this).m);
+        const edge_block_t* b = edges_locked();
+        fn(b == nullptr ? std::span<const pub_edge_t>{}
+                        : std::span<const pub_edge_t>(b->published()));
     }
 
     /** @brief The generation of the edge in active slot @p idx (#3429), 0 for a slot past the
@@ -2831,19 +2884,26 @@ class vertex_t {
     }
 
     /** @brief @ref edge_sources into a core array (#1781): @p out is replaced by every active
-     *         slot's SUBSCRIBER view, in slot order.
+     *         slot's SUBSCRIBER view, in slot order, and @p links, when given, by the link each
+     *         delivers over (none for a local edge).
      *  @retval false The array's source refused the table; @p out is left empty. */
-    [[nodiscard]] bool edge_sources(tr::mem::block_array_t<view::view_t>& out) {
+    [[nodiscard]] bool edge_sources(tr::mem::block_array_t<view::view_t>& out,
+                                    tr::mem::block_array_t<link_pair_t>* links = nullptr) {
         out.clear();
         const std::lock_guard lock(vertex_stripe_of(this).m);
         const edge_block_t* b = edges_locked();
         if (b == nullptr) return true;
         const std::span<pub_edge_t> all = b->published();
-        if (!out.reserve(all.size())) return false;
+        if (!out.reserve(all.size()) ||
+            (kLastingNames != 0 && links != nullptr && !links->reserve(all.size())))
+            return false;
         const view::view_t* const views = b->published_views();
         for (std::size_t i = 0; i < all.size(); ++i) {
             const view::view_t& v = views[i];
-            if (!all[i].cleared && v.owner) (void)out.push_back(v);  // reserved
+            if (all[i].cleared || !v.owner) continue;
+            (void)out.push_back(v);  // reserved
+            if constexpr (kLastingNames != 0)
+                if (links != nullptr) (void)links->push_back(link_of(all[i]));
         }
         return true;
     }
@@ -4001,16 +4061,19 @@ class vertex_t {
         edge_match_t* match) noexcept {
         if (b == nullptr || same == nullptr || s.callback != nullptr) return kNoSlot;
         const std::span<const pub_edge_t> live = b->published();
-        const auto at = std::ranges::find_if(live, [&s](const pub_edge_t& e) {
+        const auto at = std::ranges::find_if(live, [&s, match](const pub_edge_t& e) {
             if (s.target_key)
                 return !e.cleared && e.target_key &&
                        std::ranges::equal(*e.target_key, *s.target_key);
-            return !e.cleared && e.remote != nullptr && s.remote->same_target(*e.remote.get());
+            return !e.cleared && e.remote != nullptr &&
+                   (s.remote->same_target(*e.remote.get()) ||
+                    match->names.same_target(*s.remote.get(), *e.remote.get()));
         });
         if (at == live.end()) return kNoSlot;
         match->found = true;
         match->generation = at->generation;
-        match->same = (s.target_key || at->remote->link.belongs_to(s.remote->link)) &&
+        match->same = (s.target_key || at->remote->link.belongs_to(s.remote->link) ||
+                       ((kLastingNames != 0) & at->remote->permanent & s.remote->permanent) != 0) &&
                       same(b->published_views()[at - live.begin()], s.source_view);
         return at->slot;
     }

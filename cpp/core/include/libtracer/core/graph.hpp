@@ -485,6 +485,13 @@ struct wire_target_split_t {
      *        peers have no names. RFC-0021 §B.3: the subscribe-write is REJECTED (§F).
      */
     bool unroutable = false;
+    /**
+     * @brief On an @ref unroutable answer, the lasting name that no session of the mount has
+     *        now, when that is all that is missing (RFC-0031 Amendment 1 rule 8); else empty.
+     *        @ref pair then names the mount and @ref residual the route below the name. The
+     *        owner may have a permanent subscription wait for it.
+     */
+    [[no_unique_address]] lasting_name_t absent{};
 };
 
 /**
@@ -861,6 +868,14 @@ struct graph_hooks_t {
      * the caller is not the link.
      */
     graph_hook_t<link_name_fn_t> link_name{};
+
+    /**
+     * @brief The LASTING-NAMES seam (@ref peer_names_seam_t); the router installs it.
+     *
+     * Declared in every build so the installer names it unconditionally; a graph built with
+     * `config_t::kLastingNames` 0 stores nothing for it and never asks it.
+     */
+    graph_hook_t<peer_names_fn_t> peer_names{};
 };
 
 /**
@@ -2078,6 +2093,24 @@ class graph_t {
      */
     std::size_t evict_route_edges(std::string_view link_name, link_pair_t link,
                                   std::span<const std::byte> route_wire);
+
+    /** @brief Whether an edge indexed under @p link_name delivers over a link @p through says yes
+     *         to (RFC-0031 Amendment 1): how the net plane learns that a paused name is no longer
+     *         used. Also true when the table source refuses the walk. @p through takes no lock. */
+    [[nodiscard]] bool delivers_through(std::string_view link_name,
+                                        function_ref_t<bool(link_pair_t)> through);
+
+    /**
+     * @brief The live entries that become a second one for their target when a session takes over
+     *        a paused name (RFC-0031 Amendment 1 rule 8): of each vertex holding an edge under
+     *        @p link_name, those over a link that @p goes, beside one over a link that @p stays
+     *        with the same route. Appended to @p out for @ref unsubscribe.
+     * @retval false The table source refused; @p out may be short.
+     */
+    [[nodiscard]] bool find_twins(std::string_view link_name,
+                                  function_ref_t<bool(link_pair_t)> stays,
+                                  function_ref_t<bool(link_pair_t)> goes,
+                                  mem::block_array_t<subscription_t>& out);
 
     /**
      * @brief The (mount, peer) a SESSION ANCHOR names, or nullopt for every ordinary vertex —
@@ -3911,6 +3944,12 @@ class graph_t {
     // held.
     void release_edges(link_pair_t link, std::string_view session, const vertex_t* v,
                        std::size_t n = 1) const;
+    // Spell the target path of a listed SUBSCRIBER with the name its peer has now (RFC-0031
+    // Amendment 1 rule 6): `record`, whose edge delivers over `link`, is replaced by a copy
+    // where the stored spelling is another. False: the value backend refused the copy.
+    [[nodiscard]] bool respell_peer(view::view_t& record, link_pair_t link) const;
+    // The lasting name a permanent edge is made through, held while it is admitted.
+    struct name_hold_t;
     // The ONE release of an edge's ADMISSION RECORD (#2814) — every charge `admit_subscriber`
     // took for it, given back whole when the edge ends one at a time: refused by the admission
     // step itself, displaced by a replace, cleared, or dropped by its producer's retirement.
@@ -4040,9 +4079,10 @@ class graph_t {
     [[nodiscard]] static auto& seam_slot(Self& self) noexcept {
         using slot_t =
             std::conditional_t<std::is_const_v<Self>, const seam_slot_t<Fn>, seam_slot_t<Fn>>;
-        return std::get<slot_t&>(std::tie(
-            self.remote_sink_, self.subject_lookup_, self.subscription_observer_, self.wire_target_,
-            self.stats_sampler_, self.link_hold_, self.session_admission_, self.link_name_));
+        return std::get<slot_t&>(
+            std::tie(self.remote_sink_, self.subject_lookup_, self.subscription_observer_,
+                     self.wire_target_, self.stats_sampler_, self.link_hold_,
+                     self.session_admission_, self.link_name_, self.peer_names_));
     }
     // Subtree-precise ADR-0050 cache invalidation: mark `v` and every descendant's
     // cached effective-ACE merge stale (release stores) after a :acl write on `v`,
@@ -4499,8 +4539,9 @@ class graph_t {
     // The routed-subscription hold (#1816): read only where a remote edge is admitted or
     // reclaimed, never on the write or delivery path.
     tr::sink_slot_t<link_hold_fn_t> link_hold_;
-    /** @brief A session-seam slot of a build without `config_t::kSessionAdmission`: it
-     *         stores nothing and reads back as the uninstalled seam. */
+    /** @brief The slot of a seam this build closed out (`config_t::kSessionAdmission`,
+     *         `config_t::kLastingNames`): it stores nothing and reads back as the uninstalled
+     *         seam. */
     template <class Fn>
     struct no_session_slot_t {
         /** @brief Store nothing. */
@@ -4521,13 +4562,19 @@ class graph_t {
     [[no_unique_address]] std::conditional_t<config_t::kSessionAdmission,
                                              tr::sink_slot_t<link_name_fn_t>,
                                              no_session_slot_t<link_name_fn_t>> link_name_;
-    /** @brief The slot type behind the seam whose function type is @p Fn (#2239): a session-plane
-     *         seam's slot stores nothing in a build without `config_t::kSessionAdmission`. */
+    // The lasting-names seam (#3513): read where a permanent edge is admitted, where an append
+    // looks for its duplicate, and on a `:subscribers` read; never on the write or delivery path.
+    [[no_unique_address]] std::conditional_t<config_t::kLastingNames != 0,
+                                             tr::sink_slot_t<peer_names_fn_t>,
+                                             no_session_slot_t<peer_names_fn_t>> peer_names_;
+    /** @brief The slot type behind the seam whose function type is @p Fn (#2239): a seam this
+     *         build closed out has a slot that stores nothing. */
     template <class Fn>
-    using seam_slot_t = std::conditional_t<!config_t::kSessionAdmission &&
-                                               (std::is_same_v<Fn, session_admission_fn_t> ||
-                                                std::is_same_v<Fn, link_name_fn_t>),
-                                           no_session_slot_t<Fn>, tr::sink_slot_t<Fn>>;
+    using seam_slot_t = std::conditional_t<
+        (!config_t::kSessionAdmission &&
+         (std::is_same_v<Fn, session_admission_fn_t> || std::is_same_v<Fn, link_name_fn_t>)) ||
+            (config_t::kLastingNames == 0 && std::is_same_v<Fn, peer_names_fn_t>),
+        no_session_slot_t<Fn>, tr::sink_slot_t<Fn>>;
     // The NODE's identity record, pre-serialized (#406, RFC-0011 §B): the complete
     // SETTINGS{kind,key} TLV, built once at install so every `:identity` read is a copy
     // of settled bytes rather than a re-emit — the "all vertices return byte-identical

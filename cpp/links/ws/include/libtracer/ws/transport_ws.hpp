@@ -62,6 +62,7 @@
 #include <string_view>
 
 #include "libtracer/common/length_prefix_framer.hpp"
+#include "libtracer/core/link_id.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/transport.hpp"
@@ -153,6 +154,11 @@ struct ws_admission_result_t {
      *         value), or must stay valid until the hook's next call
      *         (in its `ctx` or static storage, never on the hook's stack). */
     std::string_view subject;
+    /** @brief The session's lasting name, as @ref ws_auth_result_t::name, when a verdict serves
+     *         the session at its 101; a pending session takes one from its ACCEPT instead. A name
+     *         it may not have refuses the handshake as REFUSE does, before any 101. Read before
+     *         the hook's next call, as @ref subject is. */
+    [[no_unique_address]] graph::lasting_name_t name{};
 };
 
 /**
@@ -206,6 +212,16 @@ struct ws_auth_result_t {
      *         0x20, or 0x7F), else the ACCEPT is answered as a REJECT. Empty: the session keeps its
      * name as subject. */
     std::string_view subject;
+    /** @brief On ACCEPT, the lasting name of the session (RFC-0031 Amendment 1): the segment
+     *         below the listener that its next connection gets again, so a `permanent`
+     *         subscription toward it resumes. Empty: the session keeps `p<slot>~<gen>`.
+     *
+     * Whoever gets the name next gets the data that waits for it, so take it from what the
+     * credential proved, never from what the client merely says. One that is not a legal
+     * lasting name, or that a live session already has, closes this session as a REJECT does;
+     * the older one is not touched. Ignored by a server without `ws_server_config_t::peer_named`,
+     * and in a build whose `config_t::kLastingNames` is 0. */
+    [[no_unique_address]] graph::lasting_name_t name{};
 };
 
 /**
@@ -676,6 +692,14 @@ class ws_server_transport_t final : public stream_server_base_t {
      *         it down. */
     void close_with(session_t& s, std::uint16_t code, bool shut = true,
                     std::string_view reason = {});
+    /** @brief Give a session @p result's subject, and its lasting name when it is about to be
+     *         served (@p serve); false, with neither, when it is not @p admitted or may not have
+     *         that name. */
+    template <class Result>
+    [[nodiscard]] bool bind_identity(session_t& s, const Result& result, bool admitted, bool serve);
+    /** @brief `open_session`, for one that may have its name: a session that a shut-down keeps
+     *         closed gives the name back. */
+    bool open_named(session_t& s, std::span<const std::byte> first, bool serve);
     /** @brief One whole message of a pending session, for the auth hook. */
     void authenticate(session_t& s, tr::view::rope_t message);
 

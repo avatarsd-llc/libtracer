@@ -32,6 +32,7 @@
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/peer_handle.hpp"
+#include "libtracer/core/peer_names.hpp"
 #include "libtracer/core/receiver_slot.hpp"
 #include "libtracer/core/rope.hpp"
 #include "libtracer/core/value.hpp"
@@ -240,6 +241,23 @@ class bus_link_t {
      *       per-frame tier select reads its stored mode directly, never this virtual.
      */
     [[nodiscard]] virtual bool peer_named() const noexcept { return true; }
+
+    /** @brief Whether this kind's peers are SESSIONS, each with a handle of its own that
+     *         @ref peer_route answers, so that one may be given a lasting name (RFC-0031
+     *         Amendment 1). False for a bus whose peers are named by what they are (CAN). */
+    [[nodiscard]] bool names_sessions() const noexcept { return peer_names_.sessions(); }
+
+    /**
+     * @brief Install the lasting names of this link's sessions (#3513); the router does, for a
+     *        link that @ref names_sessions, and @p names must outlive every use of the link.
+     *
+     * From then on the link lists a named session by that name, resolves it, and gives a session
+     * the name its admission supplies before it is served. Nothing is stored in a build whose
+     * `config_t::kLastingNames` is 0.
+     */
+    void set_peer_names(peer_names_t* names) noexcept { peer_names_.set(names); }
+    /** @brief The lasting names of this link's sessions; null when it has none installed. */
+    [[nodiscard]] peer_names_t* peer_names() const noexcept { return peer_names_.get(); }
 
     /** @brief The peer-departure notifier fn: (ctx, the departed peer's HANDLE, its NAME, the
      *         frames its session still held as it closed, which it lost: #3154). The handle
@@ -452,6 +470,49 @@ class bus_link_t {
      *         twin is: the driving thread can accept while add_child is still wiring. */
     std::atomic<peer_up_fn_t> peer_up_fn_{nullptr};
     std::atomic<void*> peer_up_ctx_{nullptr}; /**< @brief Its caller-owned context. */
+    /** @brief The sessions' lasting names (@ref set_peer_names), and whether it has sessions. */
+    class peer_names_slot_t {
+       public:
+        /** @brief Install @p names. */
+        void set(peer_names_t* names) noexcept { names_.store(names, std::memory_order_release); }
+        /** @brief The installed names, or null. */
+        [[nodiscard]] peer_names_t* get() const noexcept {
+            return names_.load(std::memory_order_acquire);
+        }
+        /** @brief Its peers are sessions; said once, as the link is built. */
+        void mark_sessions() noexcept { sessions_ = true; }
+        /** @brief Whether they are. */
+        [[nodiscard]] bool sessions() const noexcept { return sessions_; }
+
+       private:
+        std::atomic<peer_names_t*> names_{nullptr};
+        bool sessions_ = false;
+    };
+    /** @brief Its type in a build without lasting names: it stores nothing. */
+    struct no_peer_names_t {
+        /** @brief Nothing. */
+        static constexpr void set(peer_names_t*) noexcept {}
+        /** @brief None. */
+        [[nodiscard]] static constexpr peer_names_t* get() noexcept { return nullptr; }
+        /** @brief Nothing. */
+        static constexpr void mark_sessions() noexcept {}
+        /** @brief No. */
+        [[nodiscard]] static constexpr bool sessions() noexcept { return false; }
+    };
+    /** @brief See @ref set_peer_names. */
+    [[no_unique_address]] std::conditional_t<graph::kLastingNames != 0, peer_names_slot_t,
+                                             no_peer_names_t> peer_names_{};
+
+    friend class session_bus_link_t;  // marks peer_names_
+};
+
+/** @brief A bus whose peers are SESSIONS (@ref bus_link_t::names_sessions): the base of one that
+ *         mints a handle per connection and answers it from `bus_link_t::peer_route`. */
+class session_bus_link_t : public bus_link_t {
+   protected:
+    session_bus_link_t() noexcept { peer_names_.mark_sessions(); }
+    /** @brief Never destroyed through this base. */
+    ~session_bus_link_t() = default;
 };
 
 /**

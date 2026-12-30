@@ -312,6 +312,14 @@ mount's link, and the orchestrator's own connection is no part of it:
 | through a mount, `permanent` set | stays | stays, pauses, and delivers again when the link is up |
 | to a vertex on the producer | stays | not affected: no link is in its path |
 
+A consumer that dials the producer has no lasting place in a path by itself: the listener names each
+connection `p<slot>~<gen>`, and a permanent edge through such a name is refused. Where the
+producer's application gives the device a **lasting name** (`/net/<module>/<listener>/<name>`), the
+edge waits for that name: it pauses when the device leaves, delivers nothing to whoever takes the
+connection's place, and resumes when the device is named again, on any connection
+([RFC-0031](../spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md)
+Amendment 1).
+
 So an orchestrator that wires two devices sets the `permanent` bit of `delivery_policy`, and it
 clears what it no longer wants. A `SUBSCRIBER` with **no** `PATH` means its writer: the producer
 takes the target from the request's return address, so that edge delivers to the orchestrator

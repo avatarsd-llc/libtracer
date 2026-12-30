@@ -228,6 +228,15 @@ its peers is refused with `tr::path::invalid`: the edge could only broadcast. Th
 listener share one name, so a spelled target through it is refused too; such a peer subscribes by
 omitting the `PATH`.
 
+The peer's segment is its name in effect. `p<slot>~<gen>` is one connection's, so an edge through it
+is temporary. A lasting name, which the application gives to a device that it has identified,
+is the same on the device's next connection, so a permanent edge through it pauses and resumes
+([RFC-0031](../spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md)
+Amendment 1; `cpp/core/include/libtracer/core/peer_names.hpp:peer_names_t`). A session keeps
+answering to `p<slot>~<gen>` as well. `:subscribers[]` and `:children[]` show the name in effect, so
+a rename changes what they show and ends no edge. The owner may write a permanent edge for a name
+that no session has yet; for a peer that target is refused.
+
 ### 4. There is no cross-node atomicity, and no cross-node order
 
 Ordering is **per-producer** and is carried by the producer's own monotonic

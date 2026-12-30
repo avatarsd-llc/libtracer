@@ -601,7 +601,7 @@ template <class N>
         return view::view_t{block, 0, record_n};
     }
     // A link registered with no mount run is one segment, its name.
-    const std::string_view seg = carried.mount.empty() ? inbound : carried.peer;
+    const std::string_view seg = carried.mount.empty() ? inbound : carried.peer_segment();
     const std::size_t head_n = carried.mount.size() + (seg.empty() ? 0 : 1 + seg.size());
     const std::span<const std::byte> src = req.src.body();
     const std::size_t path_n = head_n + src.size();
