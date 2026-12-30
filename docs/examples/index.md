@@ -274,16 +274,16 @@ translation unit is the `rmw_tracer` identity, which has nothing to demonstrate 
 The ranking reads unchanged for the C++ rows, and adds one rung for a binding: **built and run
 by its own toolchain job, with the list explicit and the count recorded here**.
 `esp-idf` is the sixth case, and the first row that needs a **second toolchain and a board**.
-Its five examples are ESP-IDF projects under `cpp/platform/esp-idf/examples/concepts/`, absent
+Its six examples are ESP-IDF projects under `cpp/platform/esp-idf/examples/concepts/`, absent
 from every ctest run above, so the count is **76** C++ examples under ctest (`control_loop`
-included), **5** Rust, **5** TypeScript and **5** ESP-IDF, **91** in all. `esp-idf.yml` carries them twice. The `concepts`
-job builds each one for `esp32c6`, one matrix leg per example, which is the compile gate on the
-chip toolchain. The `concepts-host` job builds and **runs** all five on the ESP-IDF `linux`
+included), **5** Rust, **5** TypeScript and **6** ESP-IDF, **92** in all. `esp-idf.yml` carries them twice. The `concepts`
+job builds each one for `esp32c6`, one after another, which is the compile gate on the
+chip toolchain. The `concepts-host` job builds and **runs** all six on the ESP-IDF `linux`
 target, where each one exits non-zero on a failed check; on a chip an example only prints its
 verdict, because an exit there is a reset. The `concepts` job also builds the ESP-IDF half of
 [the control loop](control-loop.md) for `esp32c6`; it is not counted again, because its loop is the
-host example's own header. Both lists are explicit (the matrix and the loop), so
-a sixth project nobody adds to them is not built. What neither job can do is put the image on
+host example's own header. Both lists are explicit (a loop in each job), so
+a seventh project nobody adds to them is not built. What neither job can do is put the image on
 silicon: flashing and monitoring, and anything that needs a network peer, are **board-only steps,
 named on each page** rather than skipped silently. One example has a step the `linux` run
 leaves off on purpose: `arena_sizing`'s init-exhaustion step aborts by design, so it sits behind
