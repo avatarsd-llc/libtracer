@@ -296,17 +296,12 @@ void run_ws_client_sends() {
                 std::this_thread::sleep_for(2ms);
             const std::size_t draws = src.draws.load(std::memory_order_relaxed) - n0;
             const std::size_t bytes = src.drawn.load(std::memory_order_relaxed) - b0;
-            // One block, or one per tr::mem::kLinkIoBlockBytes of the frame where the build's are
-            // narrower than it (#3505); on a host every size here is one.
-            const std::size_t wire = tr::net::ws::detail::client_frame_bytes(len);
-            const std::size_t room = tr::mem::kLinkIoBlockBytes - sizeof(tr::net::egress_frame_t);
-            const std::size_t blocks = (wire + room - 1) / room;
-            const std::size_t frame = blocks * sizeof(tr::net::egress_frame_t) + wire;
-            std::printf("ws-client send %zu B: %zu draw(s), %zu B drawn (%zu block(s): %zu B)\n",
-                        len, draws, bytes, blocks, frame);
+            const std::size_t frame =
+                sizeof(tr::net::egress_frame_t) + tr::net::ws::detail::client_frame_bytes(len);
+            std::printf("ws-client send %zu B: %zu draw(s), %zu B drawn (one frame: %zu B)\n", len,
+                        draws, bytes, frame);
             check(sink.frames.load() == sent, "the message reached the server");
-            check(draws == blocks && bytes == frame, "the send drew exactly its masked frame");
-            check(!tr::mem::kSlabPool || blocks == 1, "in one block on a host");
+            check(draws == 1 && bytes == frame, "the send drew exactly one masked frame");
             check(src.live.load(std::memory_order_relaxed) == before,
                   "and returned it once written");
         }

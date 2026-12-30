@@ -390,38 +390,45 @@ egress_step_t stream_endpoint_t::write_gather(int fd, std::span<const ::iovec> v
 }
 
 egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, std::size_t off) {
-    // Gathered writes from byte off: the bytes the frame copied, then a kept value's links
-    // straight from the published block (RFC-0028 §6.9) or through the frame's stage. A frame
-    // of more spans than the table, or a stage narrower than the value, takes several. Nothing
+    // Gathered from byte off: the head the frame copied, then a kept value's links straight from
+    // the published block (RFC-0028 §6.9), or a window of it through the frame's stage. Nothing
     // is drawn here, so no source can refuse a frame that is part-written (#3505).
-    const auto write = [&f, fd](std::span<const ::iovec> rec) {
-        if constexpr (detail::kSendByRefMin != SIZE_MAX) {
-            // A whole wire frame at the threshold (frame_of) goes by reference, pinned by the
-            // frame (#3353): the socket layer holds it until the peer acknowledges it.
-            if (f.value() == nullptr && f.size() >= detail::kSendByRefMin) {
-                const detail::send_pin_t pin{
-                    .owner = const_cast<egress_frame_t*>(&f),
-                    .retain = [](void* o) noexcept { static_cast<egress_frame_t*>(o)->retain(); },
-                    .release =
-                        [](void* o) noexcept {
-                            egress_frame_t::release(static_cast<egress_frame_t*>(o));
-                        }};
-                return write_iov(fd, rec, pin);
-            }
-        }
-        return write_all_iov(fd, rec);
-    };
     std::array<::iovec, kMaxInlineIov> vec;
-    const std::size_t size = f.size();
     const std::size_t from = off;
-    write_result_t r;
-    do {
-        const std::size_t n = f.spans_from(off, vec.data(), vec.size());
-        r = write(std::span<const ::iovec>(vec.data(), n));
+    std::size_t n = f.spans_from(off, vec.data(), vec.size());
+    // A frame of more spans than the table, or past its stage's window, takes several writes;
+    // each but the last is held for the next (#3225).
+    while (n == vec.size() || f.staged()) {
+        std::size_t bytes = 0;
+        for (std::size_t i = 0; i < n; ++i) bytes += vec[i].iov_len;
+        if (off + bytes == f.size()) break;
+        const more_follows_t more;
+        write_result_t r = write_all_iov(fd, std::span<const ::iovec>(vec.data(), n));
         off += r.moved;
-    } while (r.outcome == write_outcome_t::COMPLETE && off < size);
-    r.moved = off - from;
-    return step_of(r);
+        if (r.outcome != write_outcome_t::COMPLETE) {
+            r.moved = off - from;
+            return step_of(r);
+        }
+        n = f.spans_from(off, vec.data(), vec.size());
+    }
+    const std::span<const ::iovec> rec(vec.data(), n);
+    if constexpr (detail::kSendByRefMin != SIZE_MAX) {
+        // A whole wire frame at the threshold (frame_of) goes by reference, pinned by the frame
+        // (#3353): the socket layer holds it until the peer acknowledges it.
+        if (f.value() == nullptr && f.size() >= detail::kSendByRefMin) {
+            const detail::send_pin_t pin{
+                .owner = const_cast<egress_frame_t*>(&f),
+                .retain = [](void* o) noexcept { static_cast<egress_frame_t*>(o)->retain(); },
+                .release =
+                    [](void* o) noexcept {
+                        egress_frame_t::release(static_cast<egress_frame_t*>(o));
+                    }};
+            return step_of(write_iov(fd, rec, pin));
+        }
+    }
+    egress_step_t step = write_gather(fd, rec);
+    step.moved += off - from;
+    return step;
 }
 
 std::size_t stream_endpoint_t::retained_parts(std::span<std::span<const std::byte>> parts,

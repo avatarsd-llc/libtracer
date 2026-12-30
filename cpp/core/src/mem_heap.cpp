@@ -67,6 +67,9 @@ static_assert(kLinkIoBytes == 0 || kLinkIoBytes + graph::config_t::kSizeClasses[
 static_assert(std::inner_product(kLinkIoCounts.begin(), kLinkIoCounts.end(), kLinkIoClasses.begin(),
                                  std::size_t{0}) == kLinkIoBytes,
               "kLinkIoCounts, blocks per class times the class size, adds up to kLinkIoBytes");
+static_assert(std::ranges::max(kLinkIoCounts) <=
+                  split_pool_t<graph::guard_t, kLinkIoClasses.size()>::kMaxCount,
+              "a class of the link I/O pool holds at most 65535 blocks");
 
 /** @brief The thread-stack region (#2288), in `.bss` like the default root's. */
 alignas(

@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <new>
 #include <optional>
@@ -559,7 +560,7 @@ namespace detail {
 
 /** @brief The value of @ref tr::mem::kLinkIoBlockBytes . */
 [[nodiscard]] constexpr std::size_t link_io_block_bytes() noexcept {
-    std::size_t widest = kLinkIoBytes != 0 ? 0 : kSlabPool ? 65536 : kLinkIoClasses.back();
+    std::size_t widest = kLinkIoBytes != 0 ? 0 : SIZE_MAX;
     for (std::size_t i = 0; i < kLinkIoCounts.size(); ++i)
         if (kLinkIoCounts[i] != 0) widest = kLinkIoClasses[i];
     return widest;
@@ -568,10 +569,8 @@ namespace detail {
 }  // namespace detail
 
 /**
- * @brief The widest block a link draws at once for a frame it can cut into blocks (#3505).
- *
- * With a link I/O pool, its largest class, so every block of such a frame is one the pool can
- * serve. Without one, 4 KiB on an MCU build and 64 KiB on a host.
+ * @brief The widest draw @ref io_source can serve (#3505): with a link I/O pool, its largest
+ *        class; without one, no bound of its own (`SIZE_MAX`).
  */
 inline constexpr std::size_t kLinkIoBlockBytes = detail::link_io_block_bytes();
 

@@ -1,16 +1,16 @@
 /**
  * @file
- * @brief #3505: a WebSocket client's send draws no block wider than `mem::kLinkIoBlockBytes`,
- *        never writes the caller's bytes to mask them, and is refused whole.
+ * @brief #3505: a WebSocket client's send draws one block, masks each payload byte once however
+ *        slowly the socket takes it, and never writes the caller's bytes.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * Built twice: against the library, where a block is 64 KiB (`ws_mask_chunk`), and against the
- * link I/O pool preset, where it is the 4 KiB pool's largest class, 1 KiB
- * (`ws_mask_chunk_pool`), which also sends from the pool itself. The peer is a raw socket that
- * checks each frame byte for byte. A link-time wrap of the socket writes cuts the client's
- * frames short every few hundred bytes, so a long frame leaves over many write turns.
+ * Built twice: against the library (`ws_mask_chunk`), where the block is the frame, and against
+ * the link I/O pool preset (`ws_mask_chunk_pool`), where it is at most the 4 KiB pool's largest
+ * class, 1 KiB, and a longer published value is masked through it a window at a time. The peer is
+ * a raw socket that checks each frame byte for byte. A link-time wrap of the socket writes makes
+ * the peer take a set number of bytes per wake, so a long frame leaves over many write turns.
  */
 
 #include <arpa/inet.h>
@@ -45,17 +45,21 @@
 
 namespace {
 
-/** @brief While true, each write the client makes moves at most 509 bytes, and every other one
- *         finds the socket full. */
-std::atomic<bool> g_short{false};
-std::atomic<unsigned> g_calls{0};
+/** @brief Bytes the socket takes per wake, after which one write finds it full; 0: no limit. */
+std::atomic<std::size_t> g_wake{0};
+std::atomic<std::size_t> g_left{0};   /**< @brief Of those, what this wake still takes. */
+std::atomic<unsigned> g_last{0};      /**< @brief Writes made without the hold-for-more hint. */
+std::atomic<std::size_t> g_masked{0}; /**< @brief Payload bytes copied through the mask. */
 
 /** @brief The bytes a wrapped write may move now: 0 for a full socket. */
-std::size_t allowed(std::size_t want) {
-    if (!g_short.load(std::memory_order_relaxed)) return want;
-    return g_calls.fetch_add(1, std::memory_order_relaxed) % 2 != 0
-               ? 0
-               : std::min<std::size_t>(want, 509);
+std::size_t allowed(std::size_t want, int flags) {
+    if ((flags & MSG_MORE) == 0) g_last.fetch_add(1, std::memory_order_relaxed);
+    const std::size_t wake = g_wake.load(std::memory_order_relaxed);
+    if (wake == 0) return want;
+    const std::size_t left = g_left.load(std::memory_order_relaxed);
+    const std::size_t take = std::min(want, left);
+    g_left.store(left == 0 ? wake : left - take, std::memory_order_relaxed);
+    return take;
 }
 
 }  // namespace
@@ -64,15 +68,21 @@ extern "C" {
 ssize_t __real_send(int fd, const void* buf, std::size_t n, int flags);
 ssize_t __real_sendmsg(int fd, const msghdr* msg, int flags);
 
+/** @brief The counter `mask_copy` reports each copied piece to (`LIBTRACER_COUNT_MASK_COPY`). */
+void note_mask_copy(std::size_t n) noexcept { g_masked.fetch_add(n, std::memory_order_relaxed); }
+
 ssize_t __wrap_send(int fd, const void* buf, std::size_t n, int flags) {
-    const std::size_t take = allowed(n);
+    const std::size_t take = allowed(n, flags);
     if (take != 0 || n == 0) return __real_send(fd, buf, take, flags);
     errno = EAGAIN;
     return -1;
 }
 
 ssize_t __wrap_sendmsg(int fd, const msghdr* msg, int flags) {
-    if (!g_short.load(std::memory_order_relaxed)) return __real_sendmsg(fd, msg, flags);
+    if (g_wake.load(std::memory_order_relaxed) == 0) {
+        (void)allowed(0, flags);
+        return __real_sendmsg(fd, msg, flags);
+    }
     // One entry's worth, cut short: the caller resumes from any byte.
     return __wrap_send(fd, msg->msg_iov[0].iov_base, msg->msg_iov[0].iov_len, flags);
 }
@@ -84,8 +94,14 @@ using tr::mem::kLinkIoBlockBytes;
 using tr::testing::check;
 using namespace std::chrono_literals;
 
-/** @brief Frame bytes one block holds. */
-constexpr std::size_t kRoom = kLinkIoBlockBytes - sizeof(tr::net::egress_frame_t);
+/** @brief Whether a long published value goes out through a pool block. */
+constexpr bool kPool = tr::mem::kLinkIoBytes != 0;
+/** @brief The block the sizes sent are picked around: the pool's widest, else 64 KiB. */
+constexpr std::size_t kBlock = kPool ? kLinkIoBlockBytes : 65536;
+/** @brief Frame bytes that block holds. */
+constexpr std::size_t kRoom = kBlock - sizeof(tr::net::egress_frame_t);
+/** @brief A wake that cuts every block of either build short, at no boundary of either. */
+constexpr std::size_t kShortWake = 509;
 
 /** @brief The heap, counted: draws, the widest of them, bytes live; refuses one draw on
  *         request. */
@@ -246,7 +262,7 @@ struct link_t {
         peer.upgrade();
         check(tr::testing::wait_until_up(client), "ws client upgraded");
     }
-    ~link_t() { g_short = false; }
+    ~link_t() { g_wake = 0; }
     link_t(const link_t&) = delete;
     link_t& operator=(const link_t&) = delete;
 
@@ -283,7 +299,7 @@ void a_shared_value_is_masked_outside_it(bool cut_short) {
     check(returned(src), "the idle link holds nothing");
     const std::vector<std::byte> head = pattern(37, 5);
     for (const std::size_t len : {std::size_t{100}, kRoom - 37 - 14, kRoom - 37, std::size_t{16384},
-                                  std::size_t{65536}, 4 * kLinkIoBlockBytes + 777}) {
+                                  std::size_t{65536}, 4 * kBlock + 777}) {
         const std::vector<std::byte> bytes = pattern(len, 1);
         const tr::graph::value_ref_t value = publish(bytes);
         // Another subscriber's reference to the same published block, read all through the send.
@@ -293,16 +309,22 @@ void a_shared_value_is_masked_outside_it(bool cut_short) {
             while (!done.load()) intact = intact && reads_as(*held, bytes);
         });
         src.arm(0);
-        g_short = cut_short;
+        g_wake = cut_short ? kShortWake : 0;
+        g_masked = 0;
+        g_last = 0;
         link.send_value(head, *value);
         const bool arrived = link.peer.next() == joined(head, bytes);
-        g_short = false;
+        g_wake = 0;
         check(arrived, "the peer reads the message whole");
         done = true;
         other.join();
         check(intact && reads_as(*value, bytes), "the shared value's bytes never changed");
-        check(src.draws == 1 && src.widest <= kLinkIoBlockBytes,
-              "one block, no wider than a class");
+        const std::size_t frame = sizeof(tr::net::egress_frame_t) +
+                                  tr::net::ws::detail::client_frame_bytes(head.size() + len);
+        check(src.draws == 1 && src.widest == (kPool ? std::min(frame, kBlock) : frame),
+              "one block, no wider than the pool's widest");
+        check(g_masked == head.size() + len, "each byte is masked once");
+        check(cut_short || g_last == 1, "every write but the frame's last is held for the next");
         check(returned(src), "and it went back");
         for (int i = 0; i < 1000 && value->use_count() != 1; ++i) std::this_thread::sleep_for(1ms);
         check(value->use_count() == 1, "the link let the value go");
@@ -310,8 +332,8 @@ void a_shared_value_is_masked_outside_it(bool cut_short) {
     check(link.dropped() == 0, "nothing was dropped");
 }
 
-/** @brief A long send of borrowed bytes: as many blocks as it needs, each within a class. */
-void borrowed_bytes_go_in_blocks(bool cut_short) {
+/** @brief A send of borrowed bytes: one block, the masked frame, at every length. */
+void borrowed_bytes_take_one_block(bool cut_short) {
     std::printf("borrowed sends, the socket %s:\n", cut_short ? "cut short" : "open");
     gate_source_t src;
     link_t link(&src);
@@ -325,17 +347,16 @@ void borrowed_bytes_go_in_blocks(bool cut_short) {
             all.first(len / 3), {}, all.subspan(len / 3, len / 4), all.subspan(len / 3 + len / 4)};
         const std::size_t wire = tr::net::ws::detail::client_frame_bytes(len);
         src.arm(0);
-        g_short = cut_short;
+        g_wake = cut_short ? kShortWake : 0;
         link.client.send(std::span<const std::span<const std::byte>>(parts));
         const bool arrived = len == 0 || link.peer.next() == bytes;
         if (len == 0) (void)link.peer.next();
-        g_short = false;
+        g_wake = 0;
         check(arrived, "the peer reads the message whole");
         check(bytes == before, "the caller's bytes are untouched");
-        check(src.draws == static_cast<int>((wire + kRoom - 1) / kRoom) &&
-                  src.widest <= kLinkIoBlockBytes,
-              "one block per block's worth, none wider than a class");
-        check(returned(src), "and they went back");
+        check(src.draws == 1 && src.widest == sizeof(tr::net::egress_frame_t) + wire,
+              "one block, the frame");
+        check(returned(src), "and it went back");
     }
     check(link.dropped() == 0, "nothing was dropped");
 }
@@ -351,33 +372,54 @@ void a_refused_block_drops_the_frame_whole() {
     const std::vector<std::byte> head = pattern(11, 6);
     const tr::graph::value_ref_t value = publish(bytes);
     const std::uint32_t dropped0 = link.dropped();
-    for (int nth = 1; nth <= 4; ++nth) {
-        src.arm(nth);
-        link.client.send(bytes);
-        check(src.draws == nth, "the frame stops at the refused draw");
-        check(returned(src), "and gives back the blocks before it");
-        src.arm(0);
-        link.client.send(small);
-        check(link.peer.next() == small, "the next message follows on a stream in step");
-    }
+    src.arm(1);
+    link.client.send(bytes);
     src.arm(1);
     link.send_value(head, *value);
     check(value->use_count() == 1, "a refused retained send keeps nothing");
-    check(link.dropped() == dropped0 + 5, "each is one counted drop");
+    check(link.dropped() == dropped0 + 2, "each is one counted drop");
+    src.arm(0);
+    link.client.send(small);
+    check(link.peer.next() == small, "the next message follows on a stream in step");
 
     // Refused behind a frame part-written: that frame finishes, and the stream stays in step.
     src.arm(0);
-    g_short = true;
+    g_wake = kShortWake;
     link.send_value(head, *value);
-    src.arm(3);
+    src.arm(1);
     link.client.send(bytes);
     src.arm(0);
     link.client.send(small);
     check(link.peer.next() == joined(head, bytes), "the frame on the wire finishes whole");
     check(link.peer.next() == small, "and the next message follows it");
-    g_short = false;
-    check(link.dropped() == dropped0 + 6, "the refused one is one counted drop");
+    g_wake = 0;
+    check(link.dropped() == dropped0 + 3, "the refused one is one counted drop");
     check(link.client.link_up() && returned(src), "the link stays up and holds nothing");
+}
+
+/** @brief A peer that takes 8 KiB per wake: each byte of a published value is masked once, however
+ *         many write turns the frame takes (ADR-0087 §7: at most one copy per frame). */
+void a_slow_peer_costs_one_mask() {
+    std::printf("a peer that takes 8 KiB per wake:\n");
+    gate_source_t src;
+    link_t link(&src);
+    check(returned(src), "the idle link holds nothing");
+    const std::vector<std::byte> head = pattern(37, 5);
+    for (const std::size_t len :
+         {std::size_t{64}, std::size_t{1024}, std::size_t{16384}, std::size_t{1024} * 1024}) {
+        const std::vector<std::byte> bytes = pattern(len, 1);
+        const tr::graph::value_ref_t value = publish(bytes);
+        g_left = 0;
+        g_wake = 8192;
+        g_masked = 0;
+        link.send_value(head, *value);
+        check(link.peer.next() == joined(head, bytes), "the peer reads the message whole");
+        g_wake = 0;
+        std::printf("  %zu B: %zu bytes masked\n", len, g_masked.load());
+        check(g_masked == head.size() + len, "each byte is masked once");
+        check(returned(src), "the block went back");
+    }
+    check(link.dropped() == 0, "nothing was dropped");
 }
 
 /** @brief On the pool itself: long retained sends take one block of its largest class. */
@@ -397,21 +439,21 @@ void the_pool_serves_long_sends() {
             for (const std::size_t len : {std::size_t{16384}, std::size_t{65536}}) {
                 const std::vector<std::byte> bytes = pattern(len, 2);
                 const tr::graph::value_ref_t value = publish(bytes);
-                g_short = cut_short;
+                g_wake = cut_short ? kShortWake : 0;
                 link.send_value(head, *value);
                 check(link.peer.next() == joined(head, bytes), "the peer reads the message whole");
-                g_short = false;
+                g_wake = 0;
                 check(idle(), "the block went back");
             }
         }
         check(stats().peak == kLinkIoBlockBytes, "the pool's peak is one block");
         check(stats().refused == 0 && link.dropped() == 0, "nothing was refused");
 
-        // Borrowed bytes are copied: they fit in as many blocks as the class has, or not at all.
-        const std::vector<std::byte> fits = pattern(kRoom + 200, 7);
+        // Borrowed bytes are copied: a frame one block holds is served, a wider one is not.
+        const std::vector<std::byte> fits = pattern(kRoom - 8, 7);
         link.client.send(fits);
-        check(link.peer.next() == fits, "a borrowed send of two blocks is served");
-        check(idle(), "and gives them back");
+        check(link.peer.next() == fits, "a borrowed send of one block is served");
+        check(idle(), "and gives it back");
         const std::vector<std::byte> wide = pattern(16384, 8);
         link.client.send(wide);
         check(stats().refused == 1 && link.dropped() == 1,
@@ -429,8 +471,9 @@ int main() {
     the_pool_serves_long_sends();
     for (const bool cut_short : {false, true}) {
         a_shared_value_is_masked_outside_it(cut_short);
-        borrowed_bytes_go_in_blocks(cut_short);
+        borrowed_bytes_take_one_block(cut_short);
     }
+    a_slow_peer_costs_one_mask();
     a_refused_block_drops_the_frame_whole();
     return tr::testing::summary("ws_mask_chunk");
 }

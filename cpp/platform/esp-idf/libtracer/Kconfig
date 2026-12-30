@@ -534,12 +534,11 @@ menu "libtracer"
             and in io_source().stats().refused.
 
             A WebSocket client masks a published value through one block of
-            the largest class, whatever the value's length. A frame of
-            borrowed bytes (a forwarded request, a reply) is copied into as
-            many blocks as it needs, and is dropped whole when the pool
-            cannot give them all: 4096 has two of its largest class. A TCP
-            link's or a WebSocket server's frame of borrowed bytes that has
-            to wait still needs one block as wide as the frame.
+            the largest class, whatever the value's length. Any other frame
+            that is copied (a forwarded request or a reply from a WebSocket
+            client, a frame of borrowed bytes that has to wait on a TCP link
+            or a WebSocket server) needs one block as wide as the frame, and
+            is dropped when no class holds it.
 
             To choose the counts, bind config_t::kLinkIoCounts in a config
             fragment.
