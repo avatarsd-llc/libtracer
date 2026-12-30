@@ -282,8 +282,8 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "libtracer's composition-throughput arm: a publisher process ships a K-link rope as one "
         "`sendmsg(iovec)` and a subscriber process counts the values it observes arriving, swept "
         "over K. The rate is the receiver's own count over the receiver's own clock, and the run "
-        "is refused outright if it observed no values or any malformed record. Its numbers reach "
-        "no chart here: the comparison's publication is a separate, reviewed step.",
+        "is refused outright if it observed no values or any malformed record. Its rows feed the "
+        "composed-throughput chart in the Zenoh comparison, beside the Zenoh arm's.",
         "values/s and messages/s observed · values per message · ns one-way per K-value group"),
     instrument_t(
         "bench_zenoh_compose.cpp", "net", (),
@@ -1058,8 +1058,8 @@ Read the p99 and tail there with that count in mind; the methodology says why.
 libtracer is compiled from source at `-O3`; Zenoh is the upstream prebuilt `zenoh-c 1.10.0`
 release binary that `cpp/bench/fetch_zenoh.sh` downloads, so its optimization profile is
 upstream's rather than a flag this repo sets. Both are optimized builds. Which rows do equal
-work, why there is no network *throughput* comparison, and which transports are absent and
-why, are all below — as are the three **designated model boundaries**, which say what the
+work, what the composed network *throughput* chart composes, and which transports are
+absent and why, are all below — as are the three **designated model boundaries**, which say what the
 two engines are respectively buying with the costs these charts show, and the matched
 `topics-bound` / `topics-addr` decomposition of topic count."""
 
