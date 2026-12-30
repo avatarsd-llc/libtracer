@@ -175,8 +175,9 @@ bool posix_endpoint_t::start(std::size_t stack_size, mem::block_source_t& src) {
         wait_.store(node_, std::memory_order_seq_cst);  // before attach reads the mark
         return true;
     }
-    // A build without link threads (kLinkThreads: the lwIP adapter's, #2148, or a single
-    // executor's, #2596) runs none: a link waits on the node's module or not at all.
+    // A build without link threads (kLinkThreads: the lwIP adapter's, #2148, a single
+    // executor's, #2596, or one bound to reclaim_strict_t, #3383) runs none: a link waits on the
+    // node's module or not at all.
     if constexpr (!kLinkThreads) return false;
     // The fallback adapter: a private module, drawn from the stack plane with the thread's
     // stack, and one thread of the link's own to drive it.

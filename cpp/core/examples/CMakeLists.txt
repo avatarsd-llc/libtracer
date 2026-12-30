@@ -448,13 +448,22 @@ if(LIBTRACER_REGISTER_GRAPH_EXAMPLE_TESTS)
     if(TEST example_net_multi_peer_listener)
         set_property(TEST example_net_multi_peer_listener PROPERTY SKIP_RETURN_CODE 77)
     endif()
+    # The examples whose links wait on a thread of their own skip on a build without link
+    # threads, a reclaim_strict_t build (#3383), with the same code; each one's move to a wait
+    # module deletes it here and its skip in `main`.
+    foreach(example net_udp_datagram net_dial_and_listen net_tcp_stream_framing net_ws_upgrade)
+        if(TEST example_${example})
+            set_property(TEST example_${example} PROPERTY SKIP_RETURN_CODE 77)
+        endif()
+    endforeach()
 endif()
 
 # The first program and the ladder after it (#3419). Each program is one source whose entry is
 # `example_main()`; the platform is a separate file (`platform/linux/main.cpp` here, the ESP-IDF
 # twin under cpp/platform/esp-idf/examples/ladder), so one program runs unchanged on each.
 # `first` and `ladder_two_nodes` link two nodes through `fwd_router_t`, which is the net plane;
-# `ladder_two_nodes` also needs the UDP transport. Nothing here skips at run time.
+# `ladder_two_nodes` also needs the UDP transport, and it alone skips at run time: its links wait
+# on threads of their own, which a reclaim_strict_t build refuses (#3383).
 set(LIBTRACER_LADDER_EXAMPLES
     ladder_pubsub   # step 1: a callback, a vertex as the target, unsubscribe
     ladder_handler  # step 2: a write runs code, a read is computed
@@ -485,6 +494,9 @@ if(LIBTRACER_REGISTER_GRAPH_EXAMPLE_TESTS)
     foreach(example IN LISTS LIBTRACER_LADDER_EXAMPLES)
         add_test(NAME example_${example} COMMAND ${example})
     endforeach()
+    if(TEST example_ladder_two_nodes)
+        set_property(TEST example_ladder_two_nodes PROPERTY SKIP_RETURN_CODE 77)
+    endif()
 endif()
 
 # The task page "Two nodes, one value" (docs/examples/two-nodes-one-value.md): two nodes over the

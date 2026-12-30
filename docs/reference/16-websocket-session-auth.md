@@ -110,7 +110,14 @@ message a handshake needs, or an application-level explanation alongside a rejec
 
 On acceptance the check may bind a **subject** to the session: the identity of whoever is on
 the other end, as text (an identity that is natively bytes — a public key — is spelled in
-hex or base64).
+hex or base64). The handshake check may bind one too, with any verdict that admits: a peer
+whose credential is a header is served from the 101 under the identity that header proved
+([#3501](https://github.com/avatarsd-llc/libtracer/issues/3501)). Both checks pass a subject
+through the same test (at most 127 bytes, no control character) and bind it the same way; a
+subject that fails it refuses the session, at the handshake as a refusal before any 101
+(counted in `peers_refused`, and so with no close code even for *refuse after the upgrade*,
+which binds a subject too) and in-band as a rejection, and is never shortened. A pending session's later acceptance binds its own subject
+in place of the handshake's.
 
 The session *carries* the subject and publishes it for operators. The **handler-side half**
 exists: `on_write` takes a `write_ctx_t` whose `subject` is the writer's resolved subject
@@ -129,7 +136,8 @@ proved, not the transport-minted token. The subject belongs to the session: it i
 for the slot generation that bound it and is dropped at close, so a later session in the same
 slot never inherits it. A session that binds no subject keeps the transport-minted token. The
 authentication frame is the right place to *capture* an identity because it is the first moment
-one is known; it is not the right place to decide the whole authorization model.
+one is known, and for a header credential that moment is the handshake; neither is the right
+place to decide the whole authorization model.
 
 A subject is **not** the same claim as a peer *name*, and the two are deliberately kept
 apart ([ADR-0082](../adr/0082-auth-subject-and-peer-named-are-decoupled-claims-default-stays-false.md)):
@@ -247,10 +255,11 @@ application's `now` and the due time the last check answered. Three patterns, in
 constexpr std::size_t kTabs = 6, kReserved = 2, kSpare = 1;  // max_peers = 9
 std::size_t g_tabs = 0;  // served tabs: raised on ACCEPT, recounted from the server each pass
 
-ws_admission_t admit(void*, int, std::span<const std::byte> request) {
-    if (is_peer_node(request)) return ws_admission_t::ADMIT_AUTHENTICATED;  // header credential
-    if (g_tabs >= kTabs) return ws_admission_t::REFUSE_AFTER_UPGRADE;  // 1013, with a reason
-    return ws_admission_t::ADMIT;  // pending until its credential frame
+ws_admission_result_t admit(void*, int, std::span<const std::byte> request) {
+    if (const std::string_view node = peer_node(request); !node.empty())  // header credential
+        return {.verdict = ws_admission_t::ADMIT_AUTHENTICATED, .subject = node};
+    if (g_tabs >= kTabs) return {.verdict = ws_admission_t::REFUSE_AFTER_UPGRADE};  // 1013
+    return {.verdict = ws_admission_t::ADMIT};  // pending until its credential frame
 }
 
 ws_auth_result_t auth(void*, int, std::span<const std::byte> credential) {
@@ -309,6 +318,10 @@ void app_loop() {  // the application's one task
   hold the reserved slots for that long; the liveness check closes each one past the request
   window while its request is outstanding, and past the auth window while its credential is.
   A guarantee would need the peer nodes on a listener of their own.
+- **The peer node's subject.** `peer_node` answers the node's identity as a slice of the
+  request (a header's value), which the server copies before it writes the 101. The `:acl`
+  then judges the node under that identity, the same on every reconnect; with no subject it
+  would be judged under its `p<slot>~<gen>` name, which changes with each connection.
 
 ## Observability
 
@@ -318,7 +331,7 @@ about different actors and summing them hides which is happening
 
 | Signal | Says |
 | --- | --- |
-| `peers_refused` | a connection was closed at accept because no slot was free (`max_peers`), or the admission hook turned a handshake away, before or after the upgrade |
+| `peers_refused` | a connection was closed at accept because no slot was free (`max_peers`), or the admission hook turned a handshake away, before or after the upgrade, or answered a subject that fails the check |
 | `busy_refused` | a connection past `max_sockets` was refused: sent the busy response, or closed with none when it is empty or the `io` source could not hold its frame |
 | `auth_rejected` | a credential was **offered and refused** — the shape of a brute-force attempt, or of a fleet holding a stale token |
 | `request_expired` | connections whose opening request was not whole within the request window, closed with no response |
@@ -334,8 +347,9 @@ count; the link-level tallies above are the right altitude. A served session is 
 ## Implementation
 
 Core's WebSocket server, `ws_server_transport_t`, implements this on every target, ESP-IDF's
-lwIP included. `ws_server_config_t::admission` installs the handshake check
-(`ws_admission_t::ADMIT_AUTHENTICATED` is the third verdict), `ws_server_config_t::auth`
+lwIP included. `ws_server_config_t::admission` installs the handshake check, which answers a
+`ws_admission_result_t` (`ws_admission_t::ADMIT_AUTHENTICATED` is the third verdict, and its
+`subject` is the identity bound at the 101), `ws_server_config_t::auth`
 installs the credential check (`ws_auth_verdict_t`), `sweep` carries the deadline, and the
 close codes are `kCloseAuthFailed`, `kCloseAuthTimeout` and `kCloseRevoked`. Its host suite
 (`ws_session_auth_test`) pins each property above.

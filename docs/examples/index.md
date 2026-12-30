@@ -33,6 +33,7 @@ runs, with its expected output on the page, and each adds one thing to the one b
 | [Wire codec deep-dive & throughput](wire-codec.md) | L2/L3 codec | frame anatomy + encode/decode/round-trip throughput |
 | [Rope scatter-gather](rope-scatter.md) | L1 views | compose a multi-link `rope_t`; `to_iovec` (zero copy) vs `flatten` (one copy) |
 | [Two nodes, one value](two-nodes-one-value.md) | L4 + transport | the task page: mount a remote node, bind a sink to its source (`originate` append, `graph_t::subscribe`), remote write and read |
+| [A secure board-to-board link](secure-board-to-board-link.md) | L4 + transport + security | the task page: keys, the Noise link, the mount, `subject_lookup`, the ACL at the mount, `sweep`, revoke |
 | [Two nodes over a wire — FWD delivery](two-node-fwd.md) | L4 + transport | `fwd_router_t` source-routing across a channel; cross-wire latency |
 | [Composition axes](tree-of-ropes.md) | L1 + L4 + transport | why a node is a tree of ropes and not a rope of ropes; rope over two backends; mount = identity, not memory |
 | [Register a vertex, and address it](graph-register.md) | L4 graph | `path_t` parses once; the vertex map is keyed on PATH bytes; `PATH_IN_USE`; placeholders |
