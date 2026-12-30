@@ -355,6 +355,8 @@ inline constexpr std::size_t kNoPayloadCap = ~std::size_t{0};
 inline constexpr std::uint16_t kCloseProtocolError = 1002;
 /** @brief The peer's message is over the receive cap. */
 inline constexpr std::uint16_t kCloseMessageTooBig = 1009;
+/** @brief The server holds all the connections it may: come back later. */
+inline constexpr std::uint16_t kCloseTryAgainLater = 1013;
 /** @} */
 
 /** @brief The outcomes of decoding one frame off a peer's byte stream. */

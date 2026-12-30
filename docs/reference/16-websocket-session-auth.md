@@ -195,6 +195,12 @@ never makes the check leaves such a session until it departs.
   response is copied into one frame from the `io` source per refused connection; when the
   source cannot hold it, the connection is closed with none. At or above `max_peers` the
   limit never acts: a connection past `max_peers` is closed at accept, with no response.
+- **A browser needs a close code instead.** Its `WebSocket` hides the HTTP answer to a failed
+  upgrade and reports `1006`, so the page cannot tell a full server from a broken one. A build
+  with `config_t::kWsBusyUpgrade` (off by default; `CONFIG_LIBTRACER_WS_SERVER_BUSY_UPGRADE` on
+  ESP-IDF) answers an upgrade past `max_sockets` with its 101 and a CLOSE of `1013`. The rule,
+  the counter and the older connections are as above, and a request that is not an upgrade
+  still gets `busy_response`.
 - **Its messages are bounded too.** A pending session carries only its credential, so it
   assembles at most `kWsPendingMaxMessage` bytes as one message (4096 by default;
   `CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE` on ESP-IDF), unfragmented or fragmented
@@ -313,7 +319,8 @@ void app_loop() {  // the application's one task
   application's own limit lets the hook refuse after the upgrade instead: `1013` and the
   reason. Each spare costs one session while the refusal goes out. `max_sockets` below
   `max_peers`, with a `busy_response`, does the same before the upgrade with an HTTP answer,
-  and counts every connection, served or not.
+  and counts every connection, served or not. A browser's page cannot read that answer; a build
+  with `config_t::kWsBusyUpgrade` gives it `1013` there too.
 - **The tab count.** It counts served tabs only: a tab is counted when its credential is
   accepted, and the recount after each pass drops the ones that departed. A pending session
   is never listed, so a tab that fails its credential, expires with `4408` or drops before it
@@ -339,7 +346,7 @@ about different actors and summing them hides which is happening
 | Signal | Says |
 | --- | --- |
 | `peers_refused` | a connection was closed at accept because no slot was free (`max_peers`), or the admission hook turned a handshake away, before or after the upgrade, or answered a subject that fails the check |
-| `busy_refused` | a connection past `max_sockets` was refused: sent the busy response, or closed with none when it is empty or the `io` source could not hold its frame |
+| `busy_refused` | a connection past `max_sockets` was refused: sent the busy response, or closed with none when it is empty or the `io` source could not hold its frame, or, with `config_t::kWsBusyUpgrade`, upgraded and closed with 1013 |
 | `auth_rejected` | a credential was **offered and refused** — the shape of a brute-force attempt, or of a fleet holding a stale token |
 | `request_expired` | connections whose opening request was not whole within the request window, closed with no response |
 | `auth_expired` | upgrades with **no credential accepted within the auth window** (`4408`). A trickle is normal (a tab closed mid-login); a rate that tracks connection attempts is not |

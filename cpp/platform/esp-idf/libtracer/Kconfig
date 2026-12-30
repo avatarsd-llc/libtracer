@@ -102,6 +102,19 @@ menu "libtracer"
             0 judges such connections by the call's frozen-peer deadline.
             Binds tr::graph::config_t::kWsRequestWindow.
 
+    config LIBTRACER_WS_SERVER_BUSY_UPGRADE
+        bool "WebSocket server: refuse an upgrade past max_sockets with close code 1013"
+        depends on LIBTRACER_WS_SERVER
+        default n
+        help
+            A browser's WebSocket hides the HTTP answer to a failed upgrade
+            and reports close code 1006 for it, so its page cannot tell a
+            full server from a broken one. With this on, an upgrade past
+            ws_server_config_t::max_sockets gets its 101 and a CLOSE of 1013
+            (Try Again Later) in place of the busy response; any other request
+            still gets the busy response. OFF by default: the code is not
+            compiled. Binds tr::graph::config_t::kWsBusyUpgrade.
+
     config LIBTRACER_BUS_LINKS
         bool "Carry the bus tier (peer-named links, per-peer addressing)"
         default n

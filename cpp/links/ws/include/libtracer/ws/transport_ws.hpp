@@ -287,6 +287,10 @@ struct ws_server_config_t {
      * the close is an orderly one if the client sends nothing more: a stack such as lwIP
      * answers a close with unread bytes with a reset, which can cost the client the response.
      * Bytes that arrive later are not waited for.
+     *
+     * A browser's `WebSocket` hides an HTTP answer and reports 1006. A build that binds
+     * `config_t::kWsBusyUpgrade` (#3414) answers a refused request that is an upgrade with the
+     * 101 and a CLOSE of 1013 instead, and this response goes to every other request alone.
      */
     std::span<const std::byte> busy_response{};
     /** @brief Expose the @ref bus_link_t facet (see @ref transport_t::bus): the browser-tabs
@@ -531,7 +535,8 @@ class ws_server_transport_t final : public stream_server_base_t {
         std::uint32_t peers_refused = 0;
         /** @brief Connections refused past `ws_server_config_t::max_sockets` (#3199): sent
          *         the busy response, or closed with none when it is empty or the `io` source
-         *         could not hold its frame. */
+         *         could not hold its frame, or, with `config_t::kWsBusyUpgrade`, upgraded and
+         *         closed with 1013. */
         std::uint32_t busy_refused = 0;
         /** @brief Sessions the auth hook rejected, or whose ACCEPT bound an illegal subject. */
         std::uint32_t auth_rejected = 0;
@@ -659,7 +664,8 @@ class ws_server_transport_t final : public stream_server_base_t {
      *         to frame ingress once it is whole. A CLOSED or FAILED end tears it down. */
     read_end_t read_handshake(session_t& s, int fd);
     /** @brief Past `max_sockets`, answer @p s , whose request is whole, with the busy response
-     *         and close it, counted in `peers_refused`.
+     *         (or, with `config_t::kWsBusyUpgrade`, an upgrade with its 101 and a CLOSE of
+     *         1013) and close it, counted in `busy_refused`.
      *  @return False, and nothing done, when @p s is among the oldest `max_sockets`. */
     bool answered_busy(session_t& s, int fd);
     void on_closing(session_base_t& s, bool expired) override;

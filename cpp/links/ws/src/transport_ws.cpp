@@ -131,6 +131,17 @@ struct text_buf_t {
     }
 };
 
+/** @brief The `101` reply around the 28-character accept value: its text before and after. */
+constexpr std::string_view kUpgradeHead =
+    "HTTP/1.1 101 Switching Protocols\r\n"
+    "Upgrade: websocket\r\n"
+    "Connection: Upgrade\r\n"
+    "Sec-WebSocket-Accept: ";
+constexpr std::string_view kUpgradeTail = "\r\n\r\n";
+
+/** @brief The `101` reply's buffer, sized from exactly its pieces, so it cannot come up short. */
+using upgrade_reply_t = text_buf_t<kUpgradeHead.size() + ws::kAcceptKeyChars + kUpgradeTail.size()>;
+
 /** @brief The most one handshake read asks for: a browser's Upgrade request fits, and the
  *         request buffer grows by no more than this past what has arrived. */
 constexpr std::size_t kHandshakeReadBytes = 1024;
@@ -584,17 +595,10 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
         http_.fn(http_.ctx, fd, std::span<const std::byte>(s.hs_buf.data(), s.hs_buf.size()));
         return read_end_t::CLOSED;
     }
-    // Built on the stack: the reply is fixed text plus the 28-character accept value, and
-    // the buffer is sized from exactly those pieces, so it cannot come up short. Built before
-    // the subject is bound, which gives back the request the key is read from.
-    static constexpr std::string_view kHead =
-        "HTTP/1.1 101 Switching Protocols\r\n"
-        "Upgrade: websocket\r\n"
-        "Connection: Upgrade\r\n"
-        "Sec-WebSocket-Accept: ";
-    static constexpr std::string_view kTail = "\r\n\r\n";
-    text_buf_t<kHead.size() + ws::kAcceptKeyChars + kTail.size()> resp;
-    resp << kHead << ws::accept_key(key) << kTail;
+    // Built on the stack, before the subject is bound, which gives back the request the key is
+    // read from.
+    upgrade_reply_t resp;
+    resp << kUpgradeHead << ws::accept_key(key) << kUpgradeTail;
     const std::span<const std::byte> bytes = resp.bytes();
     // The admission hook sees the request before any reply; unset, every handshake is admitted.
     // The request leaves the slot's buffer before the session opens: an open session's buffer
@@ -645,12 +649,27 @@ bool ws_server_transport_t::answered_busy(session_t& s, int fd) {
         static_cast<std::size_t>(std::count_if(slots_.begin(), slots_.end(), older)) < max_sockets_)
         return false;
     busy_n_.fetch_add(1, std::memory_order_relaxed);
+    // With kWsBusyUpgrade a request that is an upgrade is answered 101, for a CLOSE a browser
+    // can read (#3414). Built before the read below reuses the request's bytes.
+    [[maybe_unused]] upgrade_reply_t resp;
+    bool upgraded = false;
+    if constexpr (kWsBusyUpgrade) {
+        const std::string_view key =
+            ws::header_value(as_text(s.hs_buf), "sec-websocket-key").value_or("");
+        upgraded = !key.empty();
+        if (upgraded) resp << kUpgradeHead << ws::accept_key(key) << kUpgradeTail;
+    }
     // What else it sent is read off first, within the handshake budget, so the shut-down that
     // follows the response is orderly: lwIP resets a connection shut with unread bytes, and
     // the reset can cost the client the response.
     for (std::size_t left = max_handshake_, got = 1; left > 0 && got > 0; left -= got)
         got = static_cast<std::size_t>(std::max<ssize_t>(
             ::recv(fd, s.hs_buf.data(), std::min(left, s.hs_buf.size()), MSG_DONTWAIT), 0));
+    if (upgraded) {
+        (void)open_session(s, resp.bytes(), false);
+        close_with(s, ws::kCloseTryAgainLater);
+        return true;
+    }
     // With no response the session never opens: its egress stays closed and the shut-down is
     // at once.
     if (busy_len_ != 0) (void)open_session(s, std::span<const std::byte>(busy_, busy_len_), false);
