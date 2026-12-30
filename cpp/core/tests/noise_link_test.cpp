@@ -63,6 +63,7 @@
 #include "libtracer/noise/transport_noise.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/udp/transport_udp.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
@@ -2700,6 +2701,7 @@ void rekey_abandoned_at_its_deadline() {
 }
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     first_contact_request_reply();
     abandoned_rekey_is_a_boundary();
     rekey_abandoned_at_its_deadline();

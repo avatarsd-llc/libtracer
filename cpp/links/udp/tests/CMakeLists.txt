@@ -11,5 +11,6 @@ add_executable(udp_alone_test udp_alone_test.cpp)
 target_link_libraries(udp_alone_test PRIVATE libtracer_udp)
 libtracer_test_warnings(udp_alone_test)
 add_test(NAME udp_alone COMMAND udp_alone_test)
+libtracer_skips_own_thread_links(udp_alone)
 
 libtracer_link_module_tests(udp)

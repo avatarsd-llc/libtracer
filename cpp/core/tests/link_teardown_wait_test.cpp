@@ -84,6 +84,7 @@
 #include "libtracer/tracer.hpp"
 #include "libtracer/udp/transport_udp.hpp"
 #include "libtracer/ws/transport_ws.hpp"
+#include "own_thread_links.hpp"
 #include "transport_vertex_test_access.hpp"
 
 namespace {
@@ -670,6 +671,7 @@ void test_transport_shut_down_by_its_own_callback_on_a_shared_module() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #2751: link teardown never waits on a callback holding the lock it needs ==\n");
     // A sanitizer runtime (TSan) starts a helper thread of its own beside the process's first
     // thread; start that one here, so no case's census counts the helper as a link's thread.

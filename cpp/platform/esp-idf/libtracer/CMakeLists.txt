@@ -169,6 +169,13 @@ set(LIBTRACER_PRIV_INCLUDE_DIRS ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
 if(CONFIG_LIBTRACER_TRANSPORT_CAN)
     libtracer_require_seams("CONFIG_LIBTRACER_TRANSPORT_CAN" bus)
     list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_TRANSPORT_CAN} ${LIBTRACER_PLATFORM_BUS_SOURCES})
+    if(IDF_TARGET STREQUAL "linux")
+        # The SocketCAN link waits on the node's wait module (#3384), so it needs the epoll
+        # adapter even in a build with no socket link (which adds it above otherwise). A chip's
+        # TWAI link and SocketCAN stub call no wait module.
+        list(APPEND LIBTRACER_SRCS ${LIBTRACER_PLATFORM_WAIT_SOURCES})
+        list(REMOVE_DUPLICATES LIBTRACER_SRCS)
+    endif()
 endif()
 
 # Chip targets: the interrupt-disable critical-section pool policy (#770, ADR-0060 §2)
