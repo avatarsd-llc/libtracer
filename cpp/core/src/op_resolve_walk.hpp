@@ -826,6 +826,7 @@ template <class N, class ReplyError>
             alignas(view::view_t) std::array<std::byte, 8 * sizeof(view::view_t)> table_bytes;
             mem::bump_source_t table_frame(table_bytes, graph.table_source());
             mem::block_array_t<view::view_t> subs(table_frame);
+            (void)subs.reserve(8);  // the frame's room up front: a short listing locks once
             if (const result_t<std::size_t> n = graph.read_subscribers(v, subs, subject); !n)
                 return error_reply(route, n.error(), egress);
             std::size_t sub_len = 0;

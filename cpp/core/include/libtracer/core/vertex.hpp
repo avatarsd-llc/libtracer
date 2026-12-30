@@ -2809,13 +2809,14 @@ class vertex_t {
      * Never allocates under the vertex's stripe lock (#3552): one short hold reads the size,
      * the table is reserved with the lock released, and a second hold copies. A table that
      * subscribes outgrew in between is re-sized, again with the lock released. That re-size at
-     * least doubles it, so the rounds are bounded by the logarithm of the slot count, and a
-     * listing is never cut short. An @p out that already has the room takes one hold.
+     * least doubles the one before it, so the rounds are bounded by the logarithm of the slot
+     * count, and a listing is never cut short. An @p out that already has the room takes one
+     * hold: a caller that expects a short listing reserves for it first.
      *
-     * The copy walks the published array, which holds one entry per occupied slot: a cleared
-     * slot costs nothing, except one skipped entry while the compaction behind its clear waits
-     * for memory. It needs the lock because a clear releases its entry's view IN PLACE, so
-     * the views, unlike the entries, may not be read under an edge pin alone.
+     * The listing is compacted today: a cleared slot is not in it, and entry `i` is not slot
+     * `i`. It becomes positional, a hole per cleared slot, with #2092 (RFC-0035 §5.2). The copy
+     * needs the lock because a clear releases its entry's view IN PLACE, so the views, unlike
+     * the entries, may not be read under an edge pin alone.
      * @retval false The array's source refused the table; @p out is left empty.
      */
     [[nodiscard]] bool edge_sources(tr::mem::block_array_t<view::view_t>& out) {
@@ -2827,7 +2828,7 @@ class vertex_t {
             const edge_block_t* b = edges_locked();
             if (b == nullptr) return true;
             const std::span<pub_edge_t> all = b->published();
-            room = std::max(all.size(), 2 * out.capacity());
+            room = std::max(all.size(), 2 * room);
             if (all.size() > out.capacity()) continue;
             const view::view_t* const views = b->published_views();
             for (std::size_t i = 0; i < all.size(); ++i) {

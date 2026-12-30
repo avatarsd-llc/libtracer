@@ -5,20 +5,20 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * One producer with P populated `:subscribers` slots (0, 1, 4, 16), each a target-form edge that
+ * One producer with P populated `:subscribers` slots (0, 1, 4, 8, 16), each a target-form edge that
  * stores its SUBSCRIBER record, alone or with 64 cleared slots interleaved, listed through
  * `graph_t::read_subscribers`. Two arms per point:
  *
- *   - `fresh`  — the table is a stack frame of 8 views spilling to the heap, built per call: what
- *                the FWD terminus does for a remote read.
+ *   - `fresh`  — the table is a stack frame of 8 views, reserved up front and spilling to the heap,
+ * built per call: what the FWD terminus does for a remote read.
  *   - `reused` — one caller-held table, warm: the copy without any table draw.
  *
  * Rows are `RESULT <arm> populated=<P> cleared=<C> ns_per_read=<best> spills=<n>`: the call's
  * latency, and the heap blocks one call draws once the frame is full. Each point is the BEST of
  * `kRounds` rounds, the arms interleaved within a round (contamination is one-sided, so the best
  * round is the instrument; see cpp/bench/README.md). A listing of the wrong length aborts. The
- * published array holds no entry for a cleared slot, so a `cleared=64` row should read as its
- * `cleared=0` twin.
+ * listing is compacted today, so a `cleared=64` row lists what its `cleared=0` twin does; it
+ * becomes positional with #2092 (RFC-0035 §5.2), and the `cleared` rows then price the holes.
  *
  * The file builds on a pre-#3552 tree too, where the table was drawn under the stripe mutex.
  * Uncontended, so it prices the call and not the wait it causes. A diagnostic, not a gate.
@@ -107,6 +107,7 @@ double time_fresh(const fixture_t& fx, std::size_t want, std::size_t reads,
         alignas(view_t) std::array<std::byte, 8 * sizeof(view_t)> bytes;
         tr::mem::bump_source_t frame(bytes, heap);
         table_t out(frame);
+        (void)out.reserve(8);
         list(fx, out, want);
     }
     return static_cast<double>(bench::now_ns() - t0) / static_cast<double>(reads);
@@ -128,7 +129,7 @@ double time_reused(const fixture_t& fx, std::size_t want, std::size_t reads,
 int main(int argc, char** argv) {
     const std::size_t reads =
         argc > 1 ? std::max<std::size_t>(1, std::strtoull(argv[1], nullptr, 10)) : 100'000;
-    for (const std::size_t populated : {0, 1, 4, 16}) {
+    for (const std::size_t populated : {0, 1, 4, 8, 16}) {
         for (const std::size_t cleared : {std::size_t{0}, kCleared}) {
             const fixture_t fx(populated, cleared);
             std::array<double, 2> best;

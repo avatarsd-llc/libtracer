@@ -316,7 +316,7 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "ns per write · deliveries/s · ns per switch"),
     instrument_t(
         "bench_subscribers_read.cpp", "inproc", (),
-        "Lists one producer's whole `:subscribers[]` at 0, 1, 4 and 16 populated slots, alone and "
+        "Lists one producer's whole `:subscribers[]` at 0, 1, 4, 8 and 16 populated slots, alone and "
         "beside 64 cleared slots, into a fresh frame-first table as the terminus does and into "
         "a reused one. Uncontended: it prices the call, not the wait it causes. A diagnostic, "
         "not a gate.",
