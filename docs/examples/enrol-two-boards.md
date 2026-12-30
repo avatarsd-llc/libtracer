@@ -43,8 +43,9 @@ hand a board from another maker the fleet key over this procedure.
 
 **Trust on first use protects less than it seems.** The board cannot tell the owner from anybody
 else who has the label key; it only remembers who came first. If a claim is refused on a new board,
-somebody was there before: do a factory reset and claim it again before you put it to work. The
-board writes the pin to flash before it answers, or a reboot opens it to the next first comer.
+somebody was there before: do a factory reset and claim it again before you put it to work. A
+real board must write the pin to flash before it answers, or a reboot opens it to the next first
+comer; the example keeps it in memory.
 
 ## 2. What each board holds
 
