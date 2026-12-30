@@ -52,6 +52,7 @@
 #include "libtracer/udp/transport_udp.hpp"
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -522,6 +523,7 @@ void both_waits() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #2813: shut_down never waits; the destructor is the one join ==\n");
     both_waits<udp_rig_t>();
     both_waits<tcp_listen_rig_t>();
