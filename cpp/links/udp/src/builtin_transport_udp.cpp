@@ -23,7 +23,7 @@ void register_udp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
     // Built-in `udp`: DIAL binds an ephemeral local port and targets `addr:port`;
     // LISTEN binds `port` peer-less — udp_transport_t then learns the peer from each
     // inbound datagram's source (the single-peer UDP-server shape), so replies to a
-    // dialing client route back. `keepalive` is ignored (UDP is connectionless).
+    // dialing client route back.
     // `rx_backend` is the ADR-0042 §2 receive-segment seam, so a config-constructed
     // socket participates in owning view delivery with the host's memory policy, and
     // `s.max_frame` — the universal `:settings` key parsed centrally into conn_settings_t —
@@ -63,10 +63,7 @@ void register_udp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
                 return make_checked<udp_transport_t>(src, dial ? std::uint16_t{0} : s.port, s.addr,
                                                      dial ? s.port : std::uint16_t{0}, config);
             };
-            auto link = dial_or_listen(s, wait, build, build);
-            // The ADR-0079 egress store, wired before the link is handed to the router
-            // (#873).
-            return with_egress_source(std::move(link), egress);
+            return dial_or_listen(s, wait, build, build);
         },
         kBuiltinPointToPointTraits);
 }

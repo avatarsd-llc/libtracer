@@ -1,61 +1,46 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
-"""Per-loop performance gate — the strict no-pullback ratchet.
+"""Per-loop performance gate: user-mode instructions per operation, A against B (#3559).
 
-Runs the libtracer in-process benchmark and validates the canonical latency /
-throughput points so a regression is caught the moment it lands — not at release.
-Compares against a baseline BINARY built on the same runner (paired mode, below), or
-— only where no such binary exists — against a recorded cpp/bench/perf_baseline.json.
+Runs the libtracer in-process benchmarks of two builds on ONE runner, interleaved, and
+decides each gated row on **instructions per operation** (`instructions:u`, counted by
+`perf_event_open` inside the bench, `bench_common.hpp`). A count does not move with the core
+clock, and the bench host's cores run anywhere from 1.2 to 4.12 GHz, so the decision carries
+no frequency noise. Two figures are reported beside it and never decide: core cycles per
+operation (`cycles:u`) and the row's nanoseconds (p50, mean, deliveries/s) from the verified
+TSC timer. TSC ticks are not cycles: the TSC counts at a fixed reference rate.
 
-PAIRED mode (`--baseline-bench`, what CI runs) is the primary shape. The two
-binaries are executed INTERLEAVED, family by family — A B / B A / A B / … — and
-compared as a population, never as two sequential blocks. See `paired_samples` and
-`paired_verdict` for the rules; the short version (#1807) is that a fail needs the
-median per-pair ratio past the row's threshold, taken from the banked A/A null
-(`aa_null.json`: 3x the row's robust spread between builds of one source, floor 3%,
-capped at the flat thresholds), AND a bootstrap confidence interval on that median that excludes 1.
-
-Within a run, repeated RESULT rows are medianed (single-iteration jitter), and
-comparisons are only ever same-runner, so absolute machine speed cancels and the
-thresholds can be tight without false-failing.
-
-LEGACY mode (a recorded `cpp/bench/perf_baseline.json`, host-specific, gitignored) is
-kept for the no-baseline-binary case (a root commit, or a local `./perf_gate.py`
-against yesterday's numbers). It runs the bench --runs times and takes the BEST run
-per point. It is NOT what gates a PR any more: best-of-N rejects one bad SAMPLE, and
-the failure that actually bit this project three times is a bad WINDOW — a
-time-correlated depression of the runner that outlasts every run of whichever arm
-happens to hold the machine at the time (#763, #464).
-
-  ./perf_gate.py --baseline-bench PATH   # PAIRED: interleave PATH (base) vs the candidate
+  ./perf_gate.py --baseline-bench PATH   # interleave PATH (base) vs the candidate
   ./perf_gate.py --pairs N               # interleaved ABBA pairs per family (default 8)
   ./perf_gate.py --tier blocking         # a breached ratchet stops the job (see TIERS)
   ./perf_gate.py --tier advisory         # the same comparison, reported, never fails
   ./perf_gate.py --sample-note "..."     # host_guard's per-sample verdict (see TIERS)
-  ./perf_gate.py                         # legacy: run + validate (records baseline on first run)
-  ./perf_gate.py --update-baseline       # legacy: accept current numbers as the new baseline
-  ./perf_gate.py --bench PATH            # time PATH as the CANDIDATE instead of the build output
+  ./perf_gate.py --samples-out FILE      # also write every pair's figures as JSON
+  ./perf_gate.py --regressions-out FILE  # also write the rows that failed on instructions
+                                         # (the nightly ratchet's tracking issues, ratchet_issue.py)
+  ./perf_gate.py --bench PATH            # run PATH as the CANDIDATE instead of the build output
   ./perf_gate.py --bench-fwd PATH        # probe PATH for the candidate's per-vertex memory
-  ./perf_gate.py --baseline-bench-fwd P  # the baseline binary's per-vertex memory (paired)
-  ./perf_gate.py --runs N                # legacy: best-of-N bench executions (default 3)
+  ./perf_gate.py --baseline-bench-fwd P  # the baseline binary's per-vertex memory
+  ./perf_gate.py bank-null --samples F [--samples F2 ...] --out instr_null.json
+                                         # bank an A/A run's per-row spreads (see INSTR_NULL)
 
-The comparison this file makes is the same on every machine; what differs is whether a
-breached ratchet is allowed to STOP the job. That is the caller's TIER, declared on the
-command line rather than described in a workflow comment — see `TIERS` below.
+A row FAILS when the median per-pair instruction ratio cand/base is past the row's threshold,
+the bootstrap interval of that median excludes 1, and the arms' second-best samples are past
+it too (@ref paired_verdict). The threshold comes from an A/A run of main against main on the
+bench host (`instr_null.json`, @ref instr_factor). A counter that could not be opened or read
+on either arm makes the verdict INCONCLUSIVE: the gate never falls back to time.
 
-Exit 0 = PERF: PASS, 1 = PERF: FAIL (a leg past its A/A-null threshold — or, for a row
-the null lacks, p50 up >15%, mean up >12%, deliveries/s down >12% — or per-vertex live
-bytes up >2%, vs the same-runner baseline, or — with no baseline — past the absolute
-floors), 3 = PERF: INCONCLUSIVE on the blocking tier. The memory points come from bench_forward_heap
-(counting allocator, deterministic) and are NOT timed, so they need no interleaving:
-they are probed once per binary and ratchet exactly. Supplying that binary for one arm
-and not the other is a wiring error and FAILS; supplying it for neither prints an
-explicit SKIP and passes — never silence (#792).
+There is no recorded-baseline mode: without `--baseline-bench` there is nothing to compare
+against, and the gate refuses (exit 2).
 
-Latency percentiles beyond p50/mean (p99, and the p999 the transport benches now emit)
-are PUBLISHED but not gated; the measurement behind that decision is recorded beside
-the thresholds below. Stdlib only; no zenoh needed.
+The comparison is the same on every machine; what differs is whether a breached ratchet is
+allowed to STOP the job. That is the caller's TIER, declared on the command line — see
+`TIERS` below. Exit 0 = PERF: PASS, 1 = PERF: FAIL, 3 = PERF: INCONCLUSIVE on the blocking
+tier. The memory points come from bench_forward_heap (counting allocator, deterministic) and
+are probed once per binary and ratchet exactly; supplying that binary for one arm and not
+the other is a wiring error and FAILS, supplying it for neither prints an explicit SKIP.
+Stdlib only; no zenoh needed.
 """
 from __future__ import annotations
 
@@ -96,7 +81,6 @@ BENCH_BY_KEY = {
 # and `test_perf_gate.py` reads the header to keep the two equal.
 STORE_LAT_PREFIX = "store-lat-"
 STORE_LAT_VALUE_BYTES = 32
-BASELINE = HERE / "perf_baseline.json"
 
 # `is_contaminated` is host_guard.py's single contamination predicate, and it is IMPORTED
 # rather than re-derived here on purpose: "what counts as a suspect sample" has to be
@@ -107,6 +91,7 @@ BASELINE = HERE / "perf_baseline.json"
 sys.path.insert(0, str(HERE))
 from host_guard import is_contaminated  # noqa: E402
 import bench_conditions as bc  # noqa: E402
+import host_guard as hg  # noqa: E402
 
 # --- MEASUREMENT CONDITIONS (#1676): only a clean run may PASS or FAIL ---------------
 # Every TIMED bench execution below goes through `bench_conditions.measure`, which samples
@@ -138,6 +123,12 @@ CPU_SINGLE = bc.single_cpu_from_env(CPUS)
 # way, so it makes the verdict INCONCLUSIVE, the same as a contended run.
 BENCH_ERRORS: list[str] = []
 EXIT_INCONCLUSIVE = 3
+# The bench timer's own verification lines (`TIMER`, `TIMER_EXIT`, bench_common.hpp) from
+# every timed execution, summarized under the verdict by `host_guard.timer_line`.
+TIMER_LINES: list[str] = []
+# The exit code of a bench whose TSC failed verification (`kClockRefusedExit`): it printed
+# `BENCH_CLOCK_REFUSED`, so the verdict is INCONCLUSIVE like any non-zero exit.
+EXIT_CLOCK_REFUSED = bc.EXIT_CLOCK_REFUSED
 
 
 def timed_run(argv: list[str], timeout: float, score_pressure: bool = True,
@@ -147,10 +138,20 @@ def timed_run(argv: list[str], timeout: float, score_pressure: bool = True,
     @p cpus is the pin; None = `CPUS` (`BENCH_CPU`, or unpinned when that is unset)."""
     m = LEDGER.add(bc.measure(argv, cpus=CPUS if cpus is None else cpus, timeout=timeout,
                               log=print, score_pressure=score_pressure))
+    timer = [ln for ln in m.stdout.splitlines() if ln.startswith("TIMER")]
+    TIMER_LINES.extend(timer)
+    calibrated = sum(ln.startswith("TIMER\t") for ln in timer)
+    if m.returncode == 0 and calibrated > sum(ln.startswith("TIMER_EXIT\t") for ln in timer):
+        name = pathlib.Path(argv[0]).name
+        BENCH_ERRORS.append(f"{name} printed no TIMER_EXIT (its exit re-check did not report)")
+        print(f"perf_gate: {name} printed no TIMER_EXIT — the verdict will be INCONCLUSIVE")
     if m.returncode != 0:
         name = pathlib.Path(argv[0]).name + "".join(f" {a}" for a in argv[1:])
-        BENCH_ERRORS.append(f"{name} exited {m.returncode}")
-        print(f"perf_gate: {name} exited {m.returncode} — the verdict will be INCONCLUSIVE")
+        refusal = [ln for ln in m.stderr.splitlines() if "BENCH_CLOCK_REFUSED" in ln]
+        why = (f"refused its timer ({(refusal or ['BENCH_CLOCK_REFUSED'])[0]})"
+               if m.returncode == EXIT_CLOCK_REFUSED else f"exited {m.returncode}")
+        BENCH_ERRORS.append(f"{name} {why}")
+        print(f"perf_gate: {name} {why} — the verdict will be INCONCLUSIVE")
     return m
 
 
@@ -187,7 +188,10 @@ def timed(argv: list[str], timeout: float, score_pressure: bool = True,
 TIERS = ("blocking", "advisory")
 DEFAULT_TIER = "advisory"
 
-# Canonical points: (mode, size, fanout, endpoints). RESULT cols (collate.py):
+# Canonical points: (mode, size, fanout, endpoints). Every one is decided on instructions per
+# operation since #3559 (@ref gate_paired); where the notes below give a timed leg's threshold,
+# tick guard or backstop, that is the record of why the row was added, and none of it decides
+# any more. RESULT cols (collate.py):
 # RESULT sys mode size fan ep pub_s deliv_s mb_s p50ns p99ns meanns
 # One point per GATED family, so a regression on any of these legs is caught —
 # not just the 1:1 write. This is NOT the whole dispatch surface: inproc-deliver, the
@@ -347,9 +351,8 @@ POINTS = [
     # value is 32 B, the only size the sweep has: no row above 1 KiB exists to gate. Blocking
     # like every POINT: an A/A null of 40 runs on one pinned CPU put every row's robust spread
     # (MAD) under 1.3% of its median and failed 0 of 160 four-pair A/A verdicts at +15%. That
-    # null is one binary; across layouts the cap catches net-fwd, full and NARROW graph-read,
-    # and those rows are gated on instructions per op with a x1.5 timed backstop (#3108,
-    # @ref layout_bound).
+    # null is one binary; across layouts the cap caught net-fwd, full and NARROW graph-read,
+    # which is why they were gated on instructions first (#3108). All of them are now.
     ("store", "store-lat-narrow-net-fwd", 32, 1, 1),
     ("store", "store-lat-narrow-graph-write", 32, 1, 1),
     ("store", "store-lat-narrow-graph-read", 32, 1, 1),
@@ -367,133 +370,12 @@ MAY_BE_ABSENT = frozenset({"inproc-mt4/64/1/4", "acl-inherit-d4-mt4/64/1/4",
                            "poolalloc-mt4/64/1/1"})
 
 
-def tick_guarded(k: str) -> bool:
-    """@brief Whether point @p k's latency legs take the `LAT_TICK_NS` clock-grain guard.
-
-    Every POINT does except the store-latency rows (#1869). Each of those is a median of
-    window-calibrated batch means in picoseconds, so it has no clock tick, and `graph-write`
-    sits near 76 ns, where the guard would demand +25 ns (+33%) before a breach counted."""
-    return not k.startswith(STORE_LAT_PREFIX)
-
-
 def missing_point(k: str) -> str:
     """@brief The fail line for a gated key the candidate's run did not emit (#1847)."""
     print(f"::error::perf gate: gated point {k} was not emitted by the candidate — "
           f"re-key POINTS to the row the bench emits, or build its binary")
     return (f"{k} not measured: the candidate emitted no row for this gated point "
             f"(re-key POINTS or build the binary — a missing key is never 'not gated')")
-# No-baseline absolute-floor backstop, per point: a fan-1024 write's p50 is the
-# WHOLE 1024-subscriber fan-out (~13 µs), so the 1 µs 1:1 floor cannot apply.
-FLOOR_P50_OVERRIDE = {"inproc/64/1024/1": 100_000}
-# The thresholds are the SAME in both modes and unchanged by #763 — what changed is
-# the decision taken around them. Same-runner measurement is what makes them tight
-# enough to be useful; in paired mode the effect/separation/reproducibility rules are
-# what make them safe, and in legacy mode it is still best-of-N. The remaining noise is
-# timer quantization (~10 ns ticks on a ~100–300 ns p50): 15% ≥ 1.5 ticks at the
-# fastest gated point, so a threshold trip is a real pullback, not clock grain.
-LAT_REGRESS = 1.15   # fail if p50 > baseline * 1.15  (latency pullback)
-MEAN_REGRESS = 1.12  # fail if mean > baseline * 1.12 — the mean is NOT tick-
-                     # quantized (it averages many iterations), so it catches a
-                     # one-tick p50 pullback (~10% at 100 ns) the p50 gate cannot
-TPUT_REGRESS = 0.88  # fail if deliv_s < baseline * 0.88 (throughput pullback)
-LAT_TICK_NS = 25     # sub-100ns baselines: one ~10ns clock tick already exceeds 15%,
-                     # so grain alone could fail the gate — such points must ALSO
-                     # regress by ~2 ticks in absolute ns before they count.
-                     #
-                     # NOTE, so nobody over-reads this gate: the guard exists for
-                     # CLOCK-QUANTIZED points and it silences the latency legs of any
-                     # point measured in single-digit ns, batch-amortized or not.
-                     # `fold-b4` sits at ~3 ns, so its p50 and mean legs cannot fire
-                     # below ~28 ns and are effectively inert; what actually gates that
-                     # point is THROUGHPUT (`TPUT_REGRESS`), which is bulk-timed and has
-                     # no tick guard, so it resolves a 12% drop at any magnitude. Its
-                     # predecessor `fold-n4` was no better — it published a quantized
-                     # p50 of 30 for a real ~11 ns op, so its latency legs needed a
-                     # >100% regression to fire. Making the tick guard per-point is the
-                     # real fix and is not attempted here.
-                     #
-                     # What IS done about it, in order of load-bearing-ness:
-                     #   1. PAIRED mode's REPRODUCIBILITY rule (`paired_verdict`). A
-                     #      throughput-only fail must reproduce across a strict majority
-                     #      of interleaved A/B pairs with disjoint ranges. That does not
-                     #      care whether the latency legs are inert, which is why it, and
-                     #      not the second opinion below, is the fix for #763's defect 1:
-                     #      a cross-check that a one-grain p50 step can satisfy is not a
-                     #      cross-check.
-                     #   2. `TPUT_NEEDS_SECOND_OPINION` below — LEGACY mode only now. The
-                     #      inert legs are not re-enabled; the check reads their values
-                     #      rather than their verdicts.
-FLOOR_P50_NS = 1000  # absolute backstop if no baseline (canonical is ~100 ns)
-FLOOR_DELIV = 1_000_000
-DEFAULT_RUNS = 3
-
-# --- a throughput pullback on its own needs a second opinion (#464, PR #708) ------
-# LEGACY MODE ONLY. Paired mode never consults this: its own reproducibility +
-# range-disjointness rules already refuse a one-window throughput excursion, and #763
-# established that this check cannot carry the load on a sub-tick point — LAT_TICK_NS
-# quantizes `fold-b4`'s p50 to a ~10 ns grain, so a SINGLE grain of downward step in a
-# 3 ns operation satisfies "flat-or-better" or breaks it at random, and the corroboration
-# it produces carries no information. It is retained below because in legacy mode it is
-# strictly better than nothing; it is not the answer to #763.
-# Every gated point is measured by TWO instruments over the SAME operation: a per-op
-# clock (p50, mean) and a bulk timer (deliveries/s). A change in what the operation
-# costs moves both. When only the bulk timer moves and BOTH latency legs came back
-# flat-or-better against the same baseline, the two instruments contradict each other,
-# and the honest verdict for a contradiction is "inconclusive" — not "fail".
-#
-# The concrete case. PR #708 touched only L4 (`graph.cpp`, `vertex.hpp`); `fold-b4` is
-# the L0 rope fold walk (`rope_t::to_iovec`) and no call path connects them. The gate failed it:
-#
-#   fold-b4/512/1/1  p50=8ns  mean=7ns  deliv/s=34,960,881  (base p50=8ns, 52,471,790)
-#   ! fold-b4/512/1/1 throughput pullback: -33%
-#
-# p50 IDENTICAL, mean BETTER, throughput -33%. Nine interleaved same-binary A/B pairs
-# put both distributions at ~251 M/s, with the low sample landing on run 3 for BOTH
-# binaries — a time-correlated depression of the machine that best-of-N cannot reject
-# because it outlasts all N runs. Best-of-N turns such an arm into a CONFIDENT wrong
-# answer rather than a noisy one.
-#
-# Why `fold-b4` in particular had no second opinion: LAT_TICK_NS silences both latency
-# GATES below ~28 ns and the point runs at ~3 ns, so throughput was its only live leg.
-# This check restores the second opinion without unsilencing anything, because it reads
-# the latency legs' VALUES rather than their verdicts. The mean is the load-bearing one:
-# averaging clock-quantized samples recovers a sub-tick op cost (a 3 ns op read on a
-# ~10 ns grain still averages to ~3 ns), so a genuine 33% slowdown WOULD lift the mean
-# even where the mean's own threshold can never fire.
-#
-# The guard is deliberately narrow, and that narrowness is the safety argument: ANY
-# upward move in EITHER latency leg — of any size, threshold or not — leaves the
-# throughput failure standing. It fires only on strict contradiction, and it downgrades
-# to a loud warning rather than silence, so the disagreement is still on the record.
-#
-# That the latency VALUES do move when the operation really slows down is measured, not
-# assumed. Running the same binary against a quiet baseline while co-tenants were pinned
-# to the box, `fold-b4` went p50 3 -> 7 ns and mean 3 -> 7 ns — a 2.3x slowdown, plainly
-# visible in both legs — while its throughput fell to 0.49x. The guard did NOT fire
-# there, because the latency legs had risen; the failure stood, as it should. And note
-# what that same run says about the tick guard: a 2.3x latency regression could not fail
-# the LATENCY gate, because 7 - 3 is under LAT_TICK_NS. The values are informative
-# exactly where the thresholds are not, which is what this check exploits.
-#
-# Over 30 base-vs-base comparisons on an idle host the guard fired zero times, so it
-# costs no detection there either. Its one demonstrated firing is the #708 shape:
-# throughput down, p50 identical, mean flat or better.
-TPUT_NEEDS_SECOND_OPINION = True
-
-
-def tput_contradicted(cur: dict, base: dict) -> bool:
-    """@brief Do the latency legs refuse to corroborate a throughput pullback?
-
-    True only when p50 AND mean both came back flat-or-better than the baseline. A
-    baseline that predates `mean_ns` cannot corroborate anything, so it returns False
-    and the failure stands — the fail-safe direction, since the alternative is a gate
-    that gets quieter the older its baseline is.
-    """
-    if not TPUT_NEEDS_SECOND_OPINION or "mean_ns" not in base:
-        return False
-    return cur["p50_ns"] <= base["p50_ns"] and cur["mean_ns"] <= base["mean_ns"]
-
-
 # --- p99 / p999: PUBLISHED, NOT GATED (measured decision, do not re-litigate blind) -
 # The RESULT line has carried a p99 since the first bench and `RESULT_TAIL` now adds a
 # p999; neither gates, and that is a measurement, not an oversight.
@@ -540,9 +422,8 @@ def tput_contradicted(cur: dict, base: dict) -> bool:
 # is deterministic, not timed — so unlike latency they need neither best-of-N nor
 # interleaving, and they ratchet tightly: a few bytes per vertex is real on the
 # constrained target's ~16 KB budget. Same-runner correctness comes from probing BOTH
-# binaries in the same pass — `--baseline-bench-fwd` (paired mode) or `--bench-fwd`
-# with `--update-baseline` (legacy); keys are `mem:`-namespaced so they never collide
-# with the latency points.
+# binaries in the same pass (`--baseline-bench-fwd` beside `--bench-fwd`); keys are
+# `mem:`-namespaced so they never collide with the latency points.
 #
 # Two independent quantities ride on the same probe rows and BOTH ratchet (#571):
 #
@@ -622,7 +503,7 @@ MEM_CHARGED: dict[str, tuple[int, str]] = {}
 # SAME session. The paired form stays so the report sets main's same-session ratio beside
 # the candidate's: the arms run interleaved, alternating which starts, and each keeps its
 # BEST observation of each row (best-of-rounds: contamination is one-sided).
-LKV_ROUNDS = 3             # legacy best-of rounds, and the paired form's pair count
+LKV_ROUNDS = 3             # the paired form's pair count
 LKV_ROWS = ("lkv-alloc-heap", "lkv-alloc-pool")
 
 
@@ -666,14 +547,6 @@ def lkv_line(size: int, cand: float, base: float | None) -> str:
     if base is not None:
         line += f"  (main {base:.1f}x, same session)"
     return line + "  (reported, not gated — LKV-ROUTE is the pool gate, #1695)"
-
-
-def lkv_ratio_report(bench: pathlib.Path) -> None:
-    """@brief The legacy form: the candidate alone, best of LKV_ROUNDS. Fails nothing."""
-    cand = lkv_best([lkv_parse(timed([str(bench), "lkv"], timeout=120, cpus=CPU_SINGLE))
-                     for _ in range(LKV_ROUNDS)])
-    for size in sorted(cand):
-        print(lkv_line(size, cand[size], None))
 
 
 def lkv_ratio_report_paired(bench: pathlib.Path, base_bench: pathlib.Path,
@@ -784,12 +657,19 @@ def gate_plan(*arms: dict[str, pathlib.Path] | None,
 
 
 def parse_rows(out: str) -> list[tuple]:
-    """@brief The 12-column RESULT rows of one transcript; records its CLOCK (#1804) and
+    """@brief The rows of one transcript: each 12-column RESULT row as a 7-tuple
+    `(mode, size, fan, ep, deliv_s, p50_ns, mean_ns)`, each RESULT_PMU line (#3559) as an
+    8-tuple `("pmu", mode, size, fan, ep, instr, cycles, scope)`; records its CLOCK (#1804) and
     ALLOC (#1903) lines."""
     rows = []
     for line in out.splitlines():
         f = line.split("\t")
-        if len(f) == 12 and f[0] == "RESULT":
+        if len(f) == 9 and f[0] == "RESULT_PMU":
+            # bench_store_sweep prints its arm in capitals; its rows are keyed lower-case.
+            mode = f[2].lower() if f[2].lower().startswith(STORE_LAT_PREFIX) else f[2]
+            rows.append(("pmu", mode, int(f[3]), int(f[4]), int(f[5]), float(f[6]),
+                         float(f[7]), f[8]))
+        elif len(f) == 12 and f[0] == "RESULT":
             # Latency columns are read as floats: a batch row prints them to the picosecond
             # (#1804), and int() here would re-quantize exactly what that change removed.
             rows.append((f[2], int(f[3]), int(f[4]), int(f[5]), float(f[7]), float(f[9]),
@@ -824,14 +704,25 @@ def run_bench_once(bench: pathlib.Path, extra: tuple[str, ...] = (),
 
 
 def metric(rows, mode, size, fan, ep):
-    """Median across one run's repeated RESULT rows for the point."""
-    p50 = [r[5] for r in rows if (r[0], r[1], r[2], r[3]) == (mode, size, fan, ep)]
-    dv = [r[4] for r in rows if (r[0], r[1], r[2], r[3]) == (mode, size, fan, ep)]
-    mean = [r[6] for r in rows if (r[0], r[1], r[2], r[3]) == (mode, size, fan, ep)]
-    if not p50:
+    """Median across one run's repeated rows for the point: the timed figures, and the
+    instructions and cycles per operation of its RESULT_PMU line (#3559) with that line's
+    scope under `pmu` (None: the run printed no count for the row; `unavailable`: the counter
+    could not be read)."""
+    key = (mode, size, fan, ep)
+    timed = [r for r in rows if len(r) == 7 and r[:4] == key]
+    if not timed:
         return None
-    return {"p50_ns": statistics.median(p50), "deliv_s": statistics.median(dv),
-            "mean_ns": statistics.median(mean)}
+    pmu = [r for r in rows if len(r) == 8 and r[1:5] == key]
+    out = {"p50_ns": statistics.median(r[5] for r in timed),
+           "deliv_s": statistics.median(r[4] for r in timed),
+           "mean_ns": statistics.median(r[6] for r in timed), "pmu": None}
+    if pmu:
+        scopes = {r[7] for r in pmu}
+        out["pmu"] = "unavailable" if "unavailable" in scopes else "/".join(sorted(scopes))
+        if out["pmu"] != "unavailable":
+            out["instr"] = statistics.median(r[5] for r in pmu)
+            out["cycles"] = statistics.median(r[6] for r in pmu)
+    return out
 
 
 def step_metrics(key: str, rows: list[tuple]) -> dict[str, dict]:
@@ -848,175 +739,72 @@ def step_metrics(key: str, rows: list[tuple]) -> dict[str, dict]:
     return out
 
 
-def best_of(binaries: dict[str, pathlib.Path], runs: int) -> dict[str, dict]:
-    """Best run per point: min p50, max deliveries/s across `runs` executions.
-
-    The legacy path (no baseline binary) times the same steps as the paired gate, each
-    `runs` times; the fold is a per-point min/max, so the order does not change the result.
-    Every SINGLE step runs before any MULTI one, so none starts into a MULTI run's residue.
-    """
-    cur: dict[str, dict] = {}
-    for step in gate_plan(binaries):
-        for _ in range(max(1, runs)):
-            rows, _clean = run_step(binaries[step.key], step, 0)
-            for k, v in step_metrics(step.key, rows).items():
-                if k not in cur:
-                    cur[k] = v
-                else:
-                    cur[k]["p50_ns"] = min(cur[k]["p50_ns"], v["p50_ns"])
-                    cur[k]["deliv_s"] = max(cur[k]["deliv_s"], v["deliv_s"])
-                    cur[k]["mean_ns"] = min(cur[k]["mean_ns"], v["mean_ns"])
-    return cur
-
-
-# --- PAIRED (interleaved) comparison — #763, re-founded on a measured null by #1807 ------
-# #763's defect: baseline and candidate measured as two SEQUENTIAL BLOCKS, so any drift
-# between the blocks landed on one arm. Its fix, kept here: run the two binaries
-# INTERLEAVED, alternating which one starts each pair, so a drift window is shared by both
-# arms; then decide on the population of pairs rather than on one order statistic.
+# --- PAIRED (interleaved) comparison, decided on instructions per operation (#3559) ---------
+# The two binaries run INTERLEAVED, alternating which one starts each pair, so whatever the
+# host does is shared by both arms (#763). Each pair gives, per gated row, the candidate's and
+# the baseline's instructions per operation, and the decision is on that population:
 #
-# What #1807 changed is the decision on that population. The old rule failed a point when
-# the median breached a FLAT threshold (+15% p50 / +12% mean / -12% deliv/s), the two arms'
-# [min..max] ranges were disjoint, and a majority of 4 pairs breached. Three PRs that could
-# not touch the rows they failed (#1761, #1767, #1772), and a tooling-only PR with identical
-# sources (#1855), failed at 15-22% with clean conditions: within one session, two builds of
-# the same source differ by a code-layout offset, and the disjoint-range rule reads that
-# offset as "real". A flat 15% also could not catch a real 10% regression by construction.
+#   threshold — PER ROW, from an A/A run of main against main on the bench host, banked in
+#               `instr_null.json` (`bank-null` below): INSTR_K x the row's worst per-pair
+#               |ratio - 1| between the two arms of that run, never below INSTR_FLOOR. A row
+#               the bank lacks takes INSTR_UNBANKED and says so. A row whose banked spread
+#               is past INSTR_CAP is UNJUDGEABLE: its count is not near-deterministic, so a
+#               threshold wide enough to hold it would pass a real regression. It never
+#               widens the threshold and never passes; it makes the run INCONCLUSIVE, unless
+#               it is listed in INSTR_REPORT_ONLY, where it is reported and named, not gated.
+#   evidence  — the per-pair ratio cand/base, its median, a bootstrap interval on that median
+#               (`BOOT_N` resamples, `BOOT_CONF`) that must exclude 1, and the arms' second-best
+#               samples past the threshold too (@ref paired_verdict). A count is near-
+#               deterministic, so on most rows all three hold or none does.
 #
-# The rule now has two parts, and each answers one of those defects:
-#
-#   threshold — PER ROW AND LEG, from the banked A/A null (`aa_null.json`, written by
-#               `cpp/bench/aa_null.py bank`): 3x the robust spread of the gate's own statistic
-#               between DIFFERENT builds of the same source, floor 3%, CAPPED at the flat
-#               thresholds above (ruling on #1874: a null may tighten a row, never loosen
-#               it). A stable row gets as little as 3%, so a real 10% regression fails it; a
-#               layout-sensitive row is held at the flat threshold ("cap"); a key the null
-#               does not carry falls back to the flat thresholds too ("flat").
-#   evidence  — the per-pair ratio cand/base, its median, and a bootstrap confidence
-#               interval on that median (`BOOT_N` resamples of the pairs, `BOOT_CONF`). On a
-#               leg the null tightens it replaces the disjoint-range rule and the pair-
-#               majority vote: a FAIL needs the median past the threshold AND the interval
-#               to exclude 1.0. A leg at the cap (or with no null) keeps main's WHOLE verdict
-#               — flat threshold, separated arms (the candidate's best past the baseline's
-#               median, ruled 2026-10-25 for #2205 and superseding #1874's disjointness),
-#               majority of pairs (ruling on #1874;
-#               `leg_verdict`), and adds only the fast-mode veto below.
-#   fast mode — on every leg, under either rule, the arms' SECOND-BEST samples (second-
-#               lowest p50/mean, second-highest deliveries/s across the pairs) must breach the
-#               threshold too (#2168). This departs from #1874's "no row looser": it is a veto
-#               the flat rule did not have, traded for not failing rows on mode flips.
-#               Several rows are bimodal per process (store-lat graph-write ~75 vs ~120 ns,
-#               lkv-store 16 KiB ~120 vs ~180 ns, in every arm, main included), and a
-#               candidate whose pairs land on the slow mode passed both tests above on PRs
-#               that could not reach the row. Contamination and a slow mode only slow a
-#               process, so the second-best sample is the fast mode (second, so one lucky
-#               fast pair cannot veto a leg). A regression that moves the fast mode fails; one
-#               that only makes the slow mode more frequent, or slows only the slow mode, is
-#               invisible within one session. The term is not tick-guarded on its own: it only
-#               ever vetoes, and `effect` carries the tick guard.
+# Cycles and nanoseconds are printed for every row beside the deciding figure, with their
+# own per-pair ratio, and never decide: they move with the core clock.
 #
 # Cost. `PAIRS_DEFAULT` pairs of every family, each arm once per pair. The sweep's families
 # total ~15 s per arm and the sibling binaries ~30 s, so 8 pairs are ~12 min of timed work.
 PAIRS_DEFAULT = 8
 # CPUs of `BENCH_CPU` the single-threaded steps shard across (#2467): see run_sharded.
 SHARD_DEFAULT = 1
-NULL_FILE = HERE / "aa_null.json"
-NULL_K = 3.0        # threshold = NULL_K x the row's robust spread ...
-NULL_FLOOR = 0.03   # ... and never below 3%
-# The allocator-cliff rows' multiplier. Re-banked on the bench CPUs, their spread is
-# under-estimated by a 15-round fit: at 3x, three of them false-failed a held-out A/A replay
-# that no other row family did. 5x is the smallest multiplier that cleared every one of them
-# there; the floor stays at 3% (raising it to 5% cleared fewer).
-CLIFF_NULL_K = 5.0
-# The rows whose TIME is placement, not code (#2030). `cliff-alloc-heap` and `lkv-alloc-heap`
-# time one alloc/free in 3-60 ns, and a 32 B shift of identical code moves them by up to
-# x1.20 (the base build alone spreads x1.18-1.26 across shuffled link orders); three false
-# gate failures on PRs that did not touch the allocator (#1684, #2010, #2011) were exactly
-# this. No A/A null prices that without blinding the gate to a real 10%: a null fitted over
-# layouts is wider than the flat threshold, and the cap (ruling on #1874) holds the row at the
-# flat one, which a layout shift crosses. So these rows are gated by what a layout cannot move,
-# the INSTRUCTIONS per alloc/free pair (@ref instr_gate), and their timed legs keep only a
-# gross backstop: LAYOUT_BACKSTOP is above the worst layout spread measured and still catches
-# an allocator that has fallen onto a slow path (the #1768 class is x2.7).
-LAYOUT_BOUND_MODES = ("cliff-alloc-heap", "lkv-alloc-heap")
-# The copy-store rows are layout-bound at their small sizes only (#2039): 10-60 ns of alloc
-# plus a 64 B or 1 KiB copy false-failed 7-24 of 216 replay sessions on unchanged source. Their
-# 16 KiB twins are dominated by the copy and are not here.
-LAYOUT_BOUND_STORE_ROWS = (("lkv-store-heap", 64), ("lkv-store-heap", 1024),
-                           ("lkv-store-pool", 64))
-
-
-# The row families whose every row has an instruction count, so the cap alone decides which of
-# them are layout-bound (#3108): `bench_store_sweep instr` counts every leg of every arm.
-COUNTED_PREFIXES = (STORE_LAT_PREFIX,)
-
-
-def layout_listed(k: str) -> bool:
-    """@brief Whether row key @p k is layout-bound by name: the allocator and copy-store rows
-    (#2030, #2039), whose membership came from a layout replay rather than from the bank.
-    `aa_null.py` banks no spread for these; it keeps banking every other row's, since the
-    spread is what @ref layout_bound reads for the counted families."""
-    mode, _, rest = k.partition("/")
-    if mode in LAYOUT_BOUND_MODES:
-        return True
-    size = rest.split("/")[0]
-    return size.isdigit() and (mode, int(size)) in LAYOUT_BOUND_STORE_ROWS
-
-
-def null_capped(k: str, leg: str, null: dict) -> bool:
-    """@brief Whether the banked spread of row @p k on @p leg puts its null threshold at or past
-    the leg's flat factor, so @ref leg_factor would cap it: a row code placement alone can move
-    past the flat threshold."""
-    s = (null.get(k) or {}).get(leg)
-    if s is None:
-        return False
-    t = max(NULL_FLOOR, (CLIFF_NULL_K if k.split("/")[0] in CLIFF_MODES else NULL_K) * s)
-    return t >= ((1 / _FLAT[leg] - 1) if leg == "deliv_s" else (_FLAT[leg] - 1))
-
-
-def layout_bound(k: str, null: dict | None = None) -> bool:
-    """@brief Whether row key @p k (`mode/size/fan/ep`) is gated by instructions, not time.
-
-    Listed rows (@ref layout_listed), and every row of a counted family (@ref COUNTED_PREFIXES)
-    that the cap catches on any leg (#3108): capped means instruction-gated, so no counted row
-    keeps a timed verdict that code placement alone can fail. Membership is the bank's: an
-    empty or absent @p null (an unpinned run, which gates on flat thresholds) reads the bank.
-    """
-    if layout_listed(k):
-        return True
-    if not k.startswith(COUNTED_PREFIXES):
-        return False
-    null = null or load_null()
-    return any(null_capped(k, leg, null) for leg in LEGS)
-
-
-LAYOUT_BACKSTOP = 1.5
-# Per-row tightenings of LAYOUT_BACKSTOP, keyed `mode/size` (#2055). Each is 1.1 x the larger
-# of the worst cross-layout median spread of any timed leg and the smallest backstop that
-# replays clean over the nine-layout campaign, rounded up to 0.05, and replays with 0 false fails over its 216 sessions (docs/methodology.md has the
-# table). A row absent here keeps LAYOUT_BACKSTOP: `lkv-store-heap/1024` stays there because
-# its throughput leg spreads x1.35 across layouts, and x1.35 x 1.1 rounds back up to 1.5.
-ROW_BACKSTOPS = {"lkv-alloc-heap/1024": 1.35, "lkv-store-heap/64": 1.25,
-                 "lkv-store-pool/64": 1.45}
-# A cliff size past the heap backend's last size class (64 KiB + the segment header) is served
-# by the host's malloc itself, whose state flips a process between two modes about x2 apart
-# (65584 B read 17.5 ns in most runs and 33-38 ns in others, one binary, one source; it also
-# counts 475 or 660 instructions). Neither time nor instructions is the library's there, so
-# the timed legs hold a backstop above that flip and the instruction ratchet skips the size.
-INSTR_LAST_CLASS = 65536
-HOST_SERVED_BACKSTOP = 3.0
 BOOT_N = 2000
 BOOT_CONF = 0.95
+# The instruction thresholds (#3559). INSTR_K multiplies a row's banked A/A spread; INSTR_FLOOR
+# keeps a row whose two arms counted identically from failing on one stray instruction's worth
+# of noise; INSTR_UNBANKED is a row the bank does not carry yet (a new gated row).
+INSTR_NULL_FILE = HERE / "instr_null.json"
+# Accepted instruction costs (#3559): a PR that adds instructions on purpose raises the row's pin
+# in the same diff (tools/check_instr_pins.py refuses one moved without measured code); the pin
+# multiplies that row's threshold until main carries the cost, then it is deleted.
+INSTR_PINS_FILE = HERE / "instr_pins.json"
+INSTR_K = 3.0
+INSTR_FLOOR = 0.005
+INSTR_UNBANKED = 0.02
+INSTR_CAP = 0.02
+# Gated rows whose banked instruction spread is past INSTR_CAP, reported and named on every
+# run instead of judged. poolalloc-mt4's four workers contend for one pool lock, so how many
+# times each retries varies from run to run: 7.0% between the arms of an A/A run, where every
+# single-threaded row stays under 0.11%. Its timed rows are no steadier (p50 12.5%).
+INSTR_REPORT_ONLY = {
+    "poolalloc-mt4/64/1/1": "lock contention: its retry count spreads 7.0% A/A, past the cap",
+}
+# The legs the bank and the A/A table read, and their labels: instructions decide, the rest
+# are reported.
+AA_LEGS = (("instr", "instr:u"), ("cycles", "cycles:u"), ("p50_ns", "p50 ns"),
+           ("mean_ns", "mean ns"))
+
+# --- the layout readout: a TIME figure, reported, never deciding --------------------------
+# `aa_null.json` is the last bank of the timed gate this file replaced (#1807, #2906): per
+# row and timed leg, the robust spread of one source built at several function alignments.
+# Nothing decides on it any more. `step_detect.py` and the release comparisons read it to
+# say how much of a timed step code placement alone could explain (@ref layout_null).
+NULL_FILE = HERE / "aa_null.json"
 LEGS = ("p50_ns", "mean_ns", "deliv_s")
-# The layout null's multiple of the banked spread (#2906): what a placement change alone is
-# taken to explain, in @ref layout_null. Below NULL_K, so a move the null-tightened threshold
-# fails is never inside it; the flat cap covers the capped rows.
 LAYOUT_K = 2.0
-_FLAT = {"p50_ns": LAT_REGRESS, "mean_ns": MEAN_REGRESS, "deliv_s": TPUT_REGRESS}
+# The bound a layout readout is capped at: the old flat timed thresholds.
+_FLAT = {"p50_ns": 1.15, "mean_ns": 1.12, "deliv_s": 0.88}
 
 
 def load_null(path: pathlib.Path = NULL_FILE) -> dict[str, dict[str, float]]:
-    """@brief The banked A/A null's per-row spreads, {key: {leg: spread}}; {} when absent."""
+    """@brief The layout readout's per-row spreads, {key: {leg: spread}}; {} when absent."""
     try:
         return json.loads(path.read_text()).get("rows", {})
     except (OSError, ValueError):
@@ -1024,27 +812,15 @@ def load_null(path: pathlib.Path = NULL_FILE) -> dict[str, dict[str, float]]:
 
 
 def layout_spread(k: str, leg: str, null: dict | None = None) -> float | None:
-    """@brief Row @p k's banked layout spread on @p leg, or None when the bank lacks it (#2906).
-
-    The bank measures one source built at several function alignments (`aa_null.py`), so the
-    spread is what code placement alone moves the row by between two builds: a relative
-    sigma of the log ratio. Importable by scripts outside this file (`step_detect.py`, a
-    release comparison).
-    """
+    """@brief Row @p k's banked layout spread on timed @p leg, or None when the bank lacks it."""
     s = ((load_null() if null is None else null).get(k) or {}).get(leg)
     return None if s is None else float(s)
 
 
 def layout_null(k: str, leg: str, null: dict | None = None) -> float | None:
-    """@brief The relative move a layout change alone explains on row @p k, @p leg (#2906):
-    `LAYOUT_K` x the banked spread, capped at the leg's flat threshold, so a move the gate
-    can fail is never inside it. None when the bank lacks the row or banks a zero spread: the
-    caller keeps its own rule then, and nothing is excused.
-
-    It never gates: a verdict stays @ref leg_factor's. It names, beside a row, how much of a
-    move code placement could account for. The bar is a relative move in the
-    @ref within_layout_null sense: a ratio r is inside it when max(r, 1/r) <= 1 + bar.
-    """
+    """@brief The relative timed move a layout change alone explains on row @p k, @p leg
+    (#2906): `LAYOUT_K` x the banked spread, capped at `_FLAT`. None when the bank lacks the
+    row or banks a zero spread. It never gates."""
     s = layout_spread(k, leg, null)
     if s is None or s <= 0:
         return None
@@ -1053,41 +829,60 @@ def layout_null(k: str, leg: str, null: dict | None = None) -> float | None:
 
 
 def within_layout_null(ratio: float, bar: float | None) -> bool:
-    """@brief Whether a ratio (cand/base, or after/before) is inside a @ref layout_null @p bar,
-    in either direction: max(r, 1/r) <= 1 + bar, the same as |log r| <= log1p(bar) without
-    the rounding of two logarithms. False with no bar, so a row the bank lacks is never
-    excused by it."""
+    """@brief Whether a ratio is inside a @ref layout_null @p bar, in either direction:
+    max(r, 1/r) <= 1 + bar. False with no bar."""
     return bar is not None and ratio > 0 and max(ratio, 1 / ratio) <= 1 + bar
 
 
-def leg_factor(k: str, leg: str, null: dict[str, dict[str, float]]) -> tuple[float, bool, str]:
-    """@brief (factor, tick guard?, source) for one leg of one key.
+def load_instr_null(path: pathlib.Path = INSTR_NULL_FILE) -> dict[str, dict[str, float]]:
+    """@brief The banked A/A spreads of instructions per operation, {key: {"instr": spread}};
+    {} when the bank is absent."""
+    try:
+        return json.loads(path.read_text()).get("rows", {})
+    except (OSError, ValueError):
+        return {}
 
-    From the null: a slowdown of 1 + max(NULL_FLOOR, NULL_K x spread), CLIFF_NULL_K x on the
-    allocator-cliff rows; the throughput leg
-    takes its reciprocal. The null measured the row's clock grain, so no tick guard.
 
-    CAPPED at the flat factor (maintainer ruling on #1874): a measured null may TIGHTEN a row,
-    never loosen it. A row whose null is wider than flat (a layout-sensitive row) is gated
-    exactly as before the null existed — the flat factor, tick-guarded on the latency legs —
-    and reported as `cap`. With no null entry: the same flat gating, reported as `flat`.
+def load_instr_pins(path: pathlib.Path = INSTR_PINS_FILE) -> dict[str, dict]:
+    """@brief {row: {"ratio", "reason"}} from @p path; {} when it is absent."""
+    return json.loads(path.read_text()).get("rows", {}) if path.exists() else {}
 
-    A layout-bound row (@ref LAYOUT_BOUND_MODES, #2030) takes neither: its timed legs are the
-    gross backstop (ROW_BACKSTOPS, else LAYOUT_BACKSTOP), source `layout`, and its real verdict is @ref instr_gate.
-    """
-    s = (null.get(k) or {}).get(leg)
-    lower = leg == "deliv_s"
-    if layout_bound(k, null):
-        size = int(k.split("/")[1])
-        b = (HOST_SERVED_BACKSTOP if size > INSTR_LAST_CLASS
-             else ROW_BACKSTOPS.get(k.rsplit("/", 2)[0], LAYOUT_BACKSTOP))
-        return (1 / b if lower else b), False, "layout"
+
+def spendable_pins(cand: dict[str, dict], base: dict[str, dict]) -> dict[str, dict]:
+    """@brief The pins this comparison may spend: a pin spends ONCE, against the baseline
+    whose own instr_pins.json lacks it (the PR that adds the cost). A pin the baseline already
+    carries is spent, so a second cost on the same row fails; a pin the candidate raised over
+    the baseline's spends only the increase."""
+    out = {}
+    for k, v in cand.items():
+        ratio = float(v["ratio"]) / float(base[k]["ratio"]) if k in base else float(v["ratio"])
+        if ratio > 1.0:
+            out[k] = dict(v, ratio=ratio)
+    return out
+
+
+# The candidate's pins until main() narrows them to the ones the baseline tree lacks.
+INSTR_PINS: dict[str, dict] = load_instr_pins()
+
+
+def pinned(k: str, factor: float, source: str) -> tuple[float, str]:
+    """@brief Row @p k's threshold @p factor widened by its accepted-cost pin, if any."""
+    pin = INSTR_PINS.get(k)
+    if not pin:
+        return factor, source
+    return factor * float(pin["ratio"]), f"{source} + pin x{float(pin['ratio']):.3f} ({pin['reason']})"
+
+
+def instr_factor(k: str, null: dict[str, dict[str, float]]) -> tuple[float | None, str]:
+    """@brief Row @p k's instruction threshold as a ratio, and where it came from: `A/A` (the
+    banked spread, INSTR_K x, floor INSTR_FLOOR), `unbanked` (INSTR_UNBANKED), or None and
+    `unjudgeable` when the banked spread is past INSTR_CAP."""
+    s = (null.get(k) or {}).get("instr")
     if s is None:
-        return _FLAT[leg], not lower, "flat"
-    if null_capped(k, leg, null):
-        return _FLAT[leg], not lower, "cap"
-    t = max(NULL_FLOOR, (CLIFF_NULL_K if k.split("/")[0] in CLIFF_MODES else NULL_K) * s)
-    return (1 / (1 + t) if lower else 1 + t), False, "null"
+        return 1 + INSTR_UNBANKED, "unbanked"
+    if float(s) > INSTR_CAP:
+        return None, "unjudgeable"
+    return 1 + max(INSTR_FLOOR, INSTR_K * float(s)), "A/A"
 
 
 # Every timed run is a FRESH COPY of its arm's binary (#2215). A process's speed can depend
@@ -1215,7 +1010,7 @@ def _shard_worker(cpu: int, steps: list[Step], arms: dict, pairs: int, tasks, re
     """@brief One shard: run each step index taken from @p tasks on @p cpu until None."""
     while (i := tasks.get()) is not None:
         LEDGER.entries.clear()
-        del CLOCK_FLOORS[:], ALLOC_STATES[:], BENCH_ERRORS[:]
+        del CLOCK_FLOORS[:], ALLOC_STATES[:], BENCH_ERRORS[:], TIMER_LINES[:]
         t0 = time.monotonic()
         try:
             r = pair_step(dataclasses.replace(steps[i], cpus=(cpu,)), arms, pairs, i,
@@ -1223,7 +1018,8 @@ def _shard_worker(cpu: int, steps: list[Step], arms: dict, pairs: int, tasks, re
         except Exception as e:  # noqa: BLE001 - reported to the parent, which fails the run
             r = {"error": f"{steps[i].label} on CPU {cpu}: {e!r}"}
         r.update(i=i, cpu=cpu, wall=time.monotonic() - t0, ledger=list(LEDGER.entries),
-                 clock=list(CLOCK_FLOORS), alloc=list(ALLOC_STATES), errors=list(BENCH_ERRORS))
+                 clock=list(CLOCK_FLOORS), alloc=list(ALLOC_STATES), errors=list(BENCH_ERRORS),
+                 timer=list(TIMER_LINES))
         sys.stdout.flush()
         results.put(r)
 
@@ -1258,6 +1054,7 @@ def run_sharded(steps: list[Step], arms: dict, pairs: int,
             CLOCK_FLOORS.extend(r["clock"])
             ALLOC_STATES.extend(r["alloc"])
             BENCH_ERRORS.extend(r["errors"])
+            TIMER_LINES.extend(r["timer"])
             print(f"  [cpu {r['cpu']}] {steps[r['i']].label}: {r['clean']} clean pair(s), "
                   f"{r['wall']:.1f}s")
             out[r["i"]] = r
@@ -1314,11 +1111,6 @@ def paired_samples(cand: dict[str, pathlib.Path], base: dict[str, pathlib.Path],
     return out
 
 
-def _tick_ok(cur: float, ref: float) -> bool:
-    """@brief The sub-100ns clock-grain guard, unchanged from the legacy latency legs."""
-    return ref >= 100 or cur - ref > LAT_TICK_NS
-
-
 def bootstrap_ci(ratios: list[float], n_boot: int = BOOT_N, conf: float = BOOT_CONF,
                  seed: int = 1807) -> tuple[float, float]:
     """@brief Percentile bootstrap interval of the median of @p ratios (pairs resampled
@@ -1332,342 +1124,205 @@ def bootstrap_ci(ratios: list[float], n_boot: int = BOOT_N, conf: float = BOOT_C
     return meds[int(tail * n_boot)], meds[min(n_boot - 1, int((1 - tail) * n_boot))]
 
 
-def paired_verdict(cand: list[float], base: list[float], factor: float,
-                   lower_is_worse: bool, tick_guard: bool = False) -> dict:
-    """@brief Decide one metric of one point from its interleaved A/B pairs.
+def paired_verdict(cand: list[float], base: list[float], factor: float) -> dict:
+    """@brief Decide one row from its interleaved A/B pairs (higher is worse).
 
-    `factor` is the leg's threshold as a ratio (1.06 for a latency leg at 6%, 1/1.06 for
-    throughput); `lower_is_worse` selects the throughput sense. Fails only when the median
-    per-pair ratio cand/base is past `factor` (effect) AND its bootstrap interval excludes
-    1.0 (significant) AND the arms' second-best samples are past `factor` too (`fast_mode`,
-    #2168: a bimodal row's slow mode only ever slows a process, so a mode flip leaves the fast
-    mode where it was). The ranges and the per-pair breach count are reported for audit.
+    Fails only when the median per-pair ratio cand/base is past @p factor (effect) AND its
+    bootstrap interval excludes 1.0 (significant) AND the arms' second-best samples are past
+    @p factor too (`fast_mode`, #2168). The ranges and the per-pair breach count are reported.
     """
     n = min(len(cand), len(base))
     cs, bs = cand[:n], base[:n]
     ratios = [c / b for c, b in zip(cs, bs)]
     r = statistics.median(ratios)
     lo, hi = bootstrap_ci(ratios)
-    cm, bm = statistics.median(cs), statistics.median(bs)
-
-    def breach(x: float) -> bool:
-        return x < factor if lower_is_worse else x > factor
-
-    effect = breach(r) and (lower_is_worse or not tick_guard or _tick_ok(cm, bm))
-    significant = hi < 1.0 if lower_is_worse else lo > 1.0
     k = min(1, n - 1)  # the second-best sample; the only one when n is 1
-    fast = (sorted(cs)[-1 - k] / sorted(bs)[-1 - k] if lower_is_worse
-            else sorted(cs)[k] / sorted(bs)[k])
-    return {"n": n, "cand_med": cm, "base_med": bm, "ratio": r, "ci": (lo, hi),
-            "factor": factor, "cand_range": (min(cs), max(cs)),
-            "base_range": (min(bs), max(bs)), "fast_mode": fast, "fast_mode_moved": breach(fast),
-            "pairs_breached": sum(1 for x in ratios if breach(x)),
+    fast = sorted(cs)[k] / sorted(bs)[k]
+    effect = r > factor
+    significant = lo > 1.0
+    return {"n": n, "cand_med": statistics.median(cs), "base_med": statistics.median(bs),
+            "ratio": r, "ci": (lo, hi), "factor": factor, "cand_range": (min(cs), max(cs)),
+            "base_range": (min(bs), max(bs)), "fast_mode": fast, "fast_mode_moved": fast > factor,
+            "pairs_breached": sum(1 for x in ratios if x > factor),
             "effect": effect, "significant": significant,
-            "fail": effect and significant and breach(fast), "rule": "ci"}
+            "fail": effect and significant and fast > factor}
 
 
-def legacy_verdict(cand: list[float], base: list[float], factor: float,
-                   lower_is_worse: bool, tick_guard: bool = False) -> dict:
-    """@brief Main's decision rule before #1807, for a leg the null does not tighten.
-
-    Fails only when the median pair ratio breaches @p factor (tick-guarded when asked), the arms
-    are SEPARATED (the candidate's best sample is worse than the baseline's median), a
-    strict majority of the pairs breach on their own (every pair below three), and the arms'
-    second-best samples breach it too (#2168). The interval of @ref paired_verdict is kept
-    for the report; it does not decide.
-
-    Separation was [min..max] disjointness until #2205. Every run is a fresh copy since #2215,
-    and a copy that lands on a slow placement is one slow sample in either arm. One such
-    sample in the baseline overlapped the ranges, so a candidate whose code was x1.20 slower
-    on every run passed a flat row in 9 of 10 replayed sessions at a 1/4 slow-copy rate. This
-    supersedes the #1874 capped-leg rule (ruled 2026-10-25). Placement and contamination
-    only ever slow a run, so the baseline's median is its typical run and the candidate's best
-    is its least-slowed one; a real regression moves the second past the first, and a single
-    slow copy in either arm moves neither.
-    """
-    v = paired_verdict(cand, base, factor, lower_is_worse, tick_guard)
-    cs, bs = cand[:v["n"]], base[:v["n"]]
-
-    def breach(c: float, b: float) -> bool:
-        if lower_is_worse:
-            return c < b * factor
-        return c > b * factor and (not tick_guard or _tick_ok(c, b))
-
-    pb = sum(1 for c, b in zip(cs, bs) if breach(c, b))
-    bmed = statistics.median(bs)
-    separated = (max(cs) < bmed) if lower_is_worse else (min(cs) > bmed)
-    majority = pb * 2 > v["n"] if v["n"] >= 3 else pb == v["n"]
-    # The effect is the median PAIR ratio's, as on a null row (@ref paired_verdict), not the
-    # arms' medians: with a copy per run, half a baseline's samples on a slow placement drag
-    # its median toward the candidate's while every pair still reads the regression (#2205).
-    effect = v["effect"]
-    v.update(pairs_breached=pb, separated=separated, majority=majority,
-             fail=effect and separated and majority and v["fast_mode_moved"], rule="flat")
-    return v
-
-
-def leg_verdict(k: str, leg: str, cand: list[float], base: list[float], null: dict,
-                tick_ok: bool = True) -> tuple[dict, float, str]:
-    """@brief One leg of one key, decided by the rule its threshold selects (ruling on #1874).
-
-    A leg the null TIGHTENS (source `null`) takes the median-of-ratios + bootstrap rule. A leg
-    whose null hits the cap (`cap`), or that has no null (`flat`), keeps main's whole verdict:
-    the flat threshold AND @ref legacy_verdict. Both rules carry the fast-mode veto (#2168),
-    the one way a leg is looser than before #1807. @p tick_ok False drops the tick guard (a
-    picosecond batch row).
-    @return (verdict, factor, source).
-    """
-    factor, tick, source = leg_factor(k, leg, null)
-    rule = paired_verdict if source == "null" else legacy_verdict
-    return rule(cand, base, factor, leg == "deliv_s", tick and tick_ok), factor, source
-
-
-def _spread(rng: tuple[float, float]) -> float:
-    """@brief Worst-to-best ratio of an arm's own samples — its drift readout."""
-    lo, hi = rng
-    return (hi / lo) if lo else float("inf")
-
-
-def paired_report(v: dict, label: str, unit: str, fmt: str, source: str = "",
-                  layout: float | None = None) -> str:
-    """@brief One human-auditable line per metric: medians, ranges, the median ratio with
-    its interval, the threshold and where it came from, the row's @ref layout_null, and the
-    verdict path. A move past the threshold that the layout null covers is named so (#2906)."""
+def paired_report(v: dict, source: str) -> str:
+    """@brief The deciding line of one row: medians, ranges, the median ratio with its
+    interval, and the threshold with its source."""
     cr, br = v["cand_range"], v["base_range"]
     lo, hi = v["ci"]
-    line = (f"      {label:<9} base {v['base_med']:>{fmt}}{unit} "
-            f"[{br[0]:>{fmt}}..{br[1]:>{fmt}}]  "
-            f"cand {v['cand_med']:>{fmt}}{unit} [{cr[0]:>{fmt}}..{cr[1]:>{fmt}}]  "
-            f"x{v['ratio']:.3f} CI [{lo:.3f}..{hi:.3f}] vs x{v['factor']:.3f}"
-            + (f" ({source})" if source else "")
-            + (f" layout ±{layout:.1%}" if layout is not None else " layout n/a"))
-    if v["effect"] and v.get("rule") == "flat":
-        line += (f"  | effect YES, pairs {v['pairs_breached']}/{v['n']}, "
-                 f"cand best {'PAST' if v['separated'] else 'WITHIN'} base median, fast mode x{v['fast_mode']:.3f}")
-    elif v["effect"]:
-        line += (f"  | effect YES, pairs {v['pairs_breached']}/{v['n']}, "
-                 f"CI {'excludes' if v['significant'] else 'includes'} 1, fast mode x{v['fast_mode']:.3f}")
-    if v["effect"] and not v["fail"]:
-        line += " -> INDISTINGUISHABLE, not failed" if v["rule"] == "ci" else " -> not failed"
-    if v["effect"] and within_layout_null(v["ratio"], layout):
-        line += " -> within layout null"
+    line = (f"      {'instr:u':<9} base {v['base_med']:>11,.3f} [{br[0]:,.3f}..{br[1]:,.3f}]  "
+            f"cand {v['cand_med']:>11,.3f} [{cr[0]:,.3f}..{cr[1]:,.3f}]  "
+            f"x{v['ratio']:.4f} CI [{lo:.4f}..{hi:.4f}] vs x{v['factor']:.4f} ({source})  DECIDES")
+    if v["effect"]:
+        line += (f"  | effect YES, pairs {v['pairs_breached']}/{v['n']}, CI "
+                 f"{'excludes' if v['significant'] else 'includes'} 1, fast mode "
+                 f"x{v['fast_mode']:.4f}" + ("" if v["fail"] else " -> not failed"))
     return line
+
+
+def reported_line(k: str, leg: str, label: str, unit: str, cs: list[dict],
+                  bs: list[dict]) -> str | None:
+    """@brief One reported (never deciding) figure of a row: both medians and the median
+    per-pair ratio. None when either arm does not measure it (0 = "not measured", #553)."""
+    c = [float(x.get(leg) or 0) for x in cs]
+    b = [float(x.get(leg) or 0) for x in bs]
+    n = min(len(c), len(b))
+    if n == 0 or min(c[:n]) <= 0 or min(b[:n]) <= 0:
+        return None
+    r = statistics.median(x / y for x, y in zip(c[:n], b[:n]))
+    bar = layout_null(k, leg) if leg in LEGS else None
+    return (f"      {label:<9} base {statistics.median(b):>11,.3f}{unit}  "
+            f"cand {statistics.median(c):>11,.3f}{unit}  x{r:.4f}  reported"
+            + (f" (layout ±{bar:.1%})" if bar is not None else ""))
+
+
+# The rows @ref gate_paired failed on instructions this run, for `--regressions-out`.
+REGRESSED: list[dict] = []
+
+
+def instr_verdict(k: str, cs: list[dict], bs: list[dict],
+                  null: dict) -> tuple[str, dict | None, str]:
+    """@brief How row @p k can be judged on instructions: ("judge", verdict, source), or
+    ("fail" | "inconclusive" | "skip", None, why).
+
+    - the candidate printed no count for the row: a wiring FAIL (the row must say what it
+      cost, #1847's rule for a missing figure);
+    - either arm's counter could not be opened or read (`unavailable`): INCONCLUSIVE, never a
+      fall-back to time;
+    - the row's banked A/A spread is past INSTR_CAP: INCONCLUSIVE (UNJUDGEABLE), or not gated
+      and named when INSTR_REPORT_ONLY lists it;
+    - the baseline printed no count, or counted a different span (a baseline that predates
+      this row's counter): not gated, said so;
+    - otherwise judged by @ref paired_verdict against @ref instr_factor.
+    """
+    cscope = {x.get("pmu") for x in cs}
+    bscope = {x.get("pmu") for x in bs}
+    if None in cscope:
+        return "fail", None, (f"{k}: the candidate printed no instruction count (RESULT_PMU) "
+                              f"for this gated row; every gated row must state what it cost")
+    for arm, sc in (("candidate", cscope), ("baseline", bscope)):
+        if "unavailable" in sc:
+            return "inconclusive", None, (f"{k}: the {arm}'s instruction counter could not be "
+                                          f"opened or read (no PMU, or perf_event_paranoid too "
+                                          f"high); a count is the only thing this gate decides on")
+    mode, size = k.split("/")[:2]
+    if mode in CLIFF_MODES and int(size) > INSTR_LAST_CLASS:
+        return "skip", None, "past the last size class the host's malloc serves it, two modes apart"
+    if None in bscope:
+        return "skip", None, "the baseline prints no instruction count for it (it predates #3559)"
+    if cscope != bscope:
+        return "skip", None, (f"the arms counted different spans (candidate "
+                              f"{'/'.join(sorted(cscope))}, baseline {'/'.join(sorted(bscope))}): "
+                              f"the baseline predates this row's counter")
+    factor, source = instr_factor(k, null)
+    if factor is None:
+        spread = float(null[k]["instr"])
+        if k in INSTR_REPORT_ONLY:
+            return "skip", None, (f"reported only: {INSTR_REPORT_ONLY[k]} "
+                                  f"({spread:.1%} > {INSTR_CAP:.0%})")
+        return "inconclusive", None, (f"{k}: UNJUDGEABLE, its banked instruction A/A spread "
+                                      f"{spread:.1%} is past the {INSTR_CAP:.0%} cap, so no "
+                                      f"threshold can both hold its noise and catch a "
+                                      f"regression; report it or gate it on another statistic")
+    factor, source = pinned(k, factor, source)
+    return "judge", paired_verdict([float(x["instr"]) for x in cs],
+                                   [float(x["instr"]) for x in bs], factor), source
+
+
+REPORTED = (("cycles", "cycles:u", ""), ("p50_ns", "p50", "ns"), ("mean_ns", "mean", "ns"),
+            ("deliv_s", "deliv/s", ""))
+
+
+def gated_keys(samples: dict) -> list[str]:
+    """@brief Every key the gate judges: the POINTS, then every allocator-cliff row either
+    arm emitted (#1806), by mode and size."""
+    cliff = {k for arm in ("cand", "base") for k in samples[arm] if k.split("/")[0] in CLIFF_MODES}
+    return ([f"{m}/{s}/{f}/{e}" for (_b, m, s, f, e) in POINTS]
+            + sorted(cliff, key=lambda x: (x.split("/")[0], int(x.split("/")[1]))))
 
 
 def gate_paired(cand: dict[str, pathlib.Path], base: dict[str, pathlib.Path],
                 pairs: int, null: dict | None = None,
                 samples: dict | None = None) -> tuple[list[str], list[str]]:
-    """@brief The interleaved per-PR gate. Prints the full population; returns
-    (fails, inconclusive reasons)."""
-    null = load_null() if null is None else null
+    """@brief The interleaved per-PR gate, on instructions per operation. Prints every row's
+    deciding and reported figures; returns (fails, inconclusive reasons)."""
+    null = load_instr_null() if null is None else null
     samples = paired_samples(cand, base, pairs) if samples is None else samples
     fails: list[str] = []
-    print(f"Interleaved A/B perf gate ({pairs} ABBA pairs per family; fail needs the median "
-          f"per-pair ratio past the row's threshold AND its {BOOT_CONF:.0%} bootstrap CI "
-          f"excluding 1; thresholds from the banked A/A null: {len(null)} rows):")
+    inconclusive = list(samples.get("inconclusive", []))
+    print(f"Interleaved A/B perf gate on INSTRUCTIONS PER OPERATION ({pairs} ABBA pairs per "
+          f"family; fail: median per-pair ratio past the row's A/A threshold, {INSTR_K:g}x its "
+          f"banked spread, floor {INSTR_FLOOR:.1%}, {INSTR_UNBANKED:.0%} unbanked; "
+          f"{len(null)} banked rows). cycles:u and ns are reported, never deciding:")
     if pairs < 3:
         print(f"  WARNING: {pairs} pair(s) — the bootstrap interval cannot discriminate "
               f"below 3. Treat a FAIL here as a prompt to re-run at the default.")
-    worst_drift = 0.0
-    for (_b, m, s, f, e) in POINTS:
-        k = f"{m}/{s}/{f}/{e}"
+    judged = skipped = 0
+    for k in gated_keys(samples):
         cs, bs = samples["cand"].get(k), samples["base"].get(k)
         if not cs and (k not in MAY_BE_ABSENT or bs):
-            # Absent from the candidate (and so from both arms, or a candidate that stopped
-            # emitting a row the baseline still has): nothing was gated, and that FAILS. A
-            # CPU-gated row is exempt only when the baseline, on the same host, lacks it too.
             print(f"  {k:<22} (absent from the candidate — FAIL, see below)")
             fails.append(missing_point(k))
             continue
         if not cs or not bs:
-            # Baseline-only absence is a new point the baseline build predates.
             print(f"  {k:<22} (absent from one arm — not gated)")
+            skipped += 1
             continue
+        what, v, why = instr_verdict(k, cs, bs, null)
         print(f"  {k}")
-        legs = [
-            ("p50_ns", "p50", "ns", "11,.3f"),
-            ("mean_ns", "mean", "ns", "11,.3f"),
-            ("deliv_s", "deliv/s", "", "15,.0f"),
-        ]
-        for key, label, unit, fmt in legs:
-            c = [float(x[key]) for x in cs]
-            b = [float(x[key]) for x in bs]
-            if min(c) <= 0 or min(b) <= 0:
-                # 0 means "this row does not measure that": deliv_s on a latency-only row
-                # (#553), p50/mean on a bulk-only row such as `lkv-*` (#1804).
-                continue
-            v, factor, source = leg_verdict(k, key, c, b, null, tick_guarded(k))
-            worst_drift = max(worst_drift, _spread(v["base_range"]))
-            layout = layout_null(k, key, null)
-            print(paired_report(v, label, unit, fmt, source, layout))
+        if what == "fail":
+            fails.append(why)
+        elif what == "inconclusive":
+            inconclusive.append(why)
+        elif what == "skip":
+            print(f"      instr:u   not gated: {why}")
+            skipped += 1
+        else:
+            judged += 1
+            print(paired_report(v, why))
+            if k in INSTR_PINS and v["ratio"] <= v["factor"] / float(INSTR_PINS[k]["ratio"]):
+                print(f"      instr:u   pin UNSPENT: the baseline already carries this cost; "
+                      f"delete {k!r} from instr_pins.json")
             if v["fail"]:
                 lo, hi = v["ci"]
-                why = (f"{BOOT_CONF:.0%} CI [{lo:.3f}..{hi:.3f}]" if v["rule"] == "ci" else
-                       f"{v['pairs_breached']}/{v['n']} pairs, cand best past base median")
-                fails.append(
-                    f"{k} {label} pullback: {v['cand_med']:,.0f}{unit} vs base "
-                    f"{v['base_med']:,.0f}{unit} (median pair ratio x{v['ratio']:.3f}, "
-                    f"{why}, threshold x{factor:.3f} {source}"
-                    + (f", within layout null ±{layout:.1%}"
-                       if within_layout_null(v["ratio"], layout) else "") + ")")
-    # The baseline arm cannot be moved by the candidate's code, so its worst spread is
-    # this run's drift figure. It does not gate — it tells a reader whether the run was
-    # worth believing at all, which is what a 2.8x baseline swing needed and never got.
-    print(f"  run drift (worst baseline-arm spread across pairs): {worst_drift:.2f}x")
-    # The allocator-cliff family (#1806) rides the same interleaved session. A cliff main
-    # already has (`~`), or a step that grew only because its left row got faster (`i`), is
-    # printed and does not fail; see gate_cliff.
-    cliff_fails, _cliff_warns = gate_cliff(samples, null)
-    return fails + cliff_fails, list(samples.get("inconclusive", []))
+                REGRESSED.append({"row": k, "cand": v["cand_med"], "base": v["base_med"],
+                                  "ratio": v["ratio"], "ci": [lo, hi], "factor": v["factor"],
+                                  "source": why})
+                fails.append(f"{k} instructions per op: {v['cand_med']:,.3f} vs base "
+                             f"{v['base_med']:,.3f} (median pair ratio x{v['ratio']:.4f}, "
+                             f"{BOOT_CONF:.0%} CI [{lo:.4f}..{hi:.4f}], threshold "
+                             f"x{v['factor']:.4f} {why})")
+        for leg, label, unit in REPORTED:
+            line = reported_line(k, leg, label, unit, cs, bs)
+            if line:
+                print(line)
+    print(f"  {judged} row(s) judged on instructions, {skipped} not gated (named above)")
+    return fails, inconclusive
 
 
 # --- THE ALLOCATOR-CLIFF FAMILY (#1806) ---------------------------------------------
-# `bench_libtracer`'s `cliff-heap` and `cliff-pool` families time one alloc/free of a segment
-# at every size of the cliff ladder: 960..1096 B in steps of 8 plus 985 B, and 2^k, 2^k ± the
-# 48 B segment header up to 64 KiB. Each row is a batch row (#1804), so its p50 is a median of
-# window means in picoseconds and there is no tick to guard. Two checks read them, both in
-# paired mode only:
-#
-#   against main — each size's p50 is decided exactly like a POINT's leg (@ref leg_verdict):
-#                  tightened by the banked A/A null with a bootstrap interval that must
-#                  exclude 1, or at LAT_REGRESS under main's old rule (#1807);
-#   neighbours   — each size's p50 against the next smaller size's, pair by pair. A step of
-#                  more than CLIFF_STEP that holds in the median and in a strict majority of
-#                  pairs is a cliff. It FAILS only when it is new: main's own step at that
-#                  size, times LAT_REGRESS, must be smaller, AND the step's right-hand row
-#                  must itself regress against main (its p50 leg's effect, by the same
-#                  per-row threshold as above). A cliff main already has is printed as a
-#                  warning, since it is the allocator's or an older change's, not this PR's.
-#                  A step that grew only because its left row got faster (the right row
-#                  flat or faster than main) is printed as info and does not fail: a
-#                  cheaper fast path is not a new cliff (#1973's refcount path).
-#
-# CLIFF_STEP is set from the steps healthy code has. On the reference host the heap row
-# steps ~1.5x at 985 B (the #1768 split draws two blocks instead of one) and ~1.35x at 1040 B
-# (the payload alone passes glibc's 1032 B cache ceiling); the pool row is flat. 1.75x sits
-# above both, and below the ~2x that a block falling off the allocator's fast path cost in
-# the v0.17.0 sweep.
-#
-# The cliff rows are the timed half. The exact half is the segment-draw ratchet below
-# (`segdraw_gate`): it counts what the heap backend asks for at every ladder size, which no
-# amount of runner noise can move.
+# `bench_libtracer`'s `cliff-heap` and `cliff-pool` families run one alloc/free of a segment at
+# every size of the cliff ladder: 960..1096 B in steps of 8 plus 985 B, and 2^k, 2^k ± the 48 B
+# segment header up to 64 KiB. Each is a batch row, and each size is judged on its own against
+# main on instructions per operation like a POINT (@ref gate_paired). The exact half is the
+# segment-draw ratchet below (`segdraw_gate`): it counts what the heap backend asks for at
+# every ladder size.
 CLIFF_MODES = ("cliff-alloc-heap", "cliff-alloc-pool")
-CLIFF_STEP = 1.75
 
 
 def cliff_rows(rows: list[tuple]) -> dict[str, dict]:
     """@brief The cliff family's rows of one run, keyed `mode/size/1/1`, medianed like a
     POINT (@ref metric)."""
-    keys = sorted({(r[0], r[1], r[2], r[3]) for r in rows if r[0] in CLIFF_MODES})
+    keys = sorted({(r[0], r[1], r[2], r[3]) for r in rows if len(r) == 7 and r[0] in CLIFF_MODES})
     out = {}
     for (m, s, f, e) in keys:
         v = metric(rows, m, s, f, e)
         if v:
             out[f"{m}/{s}/{f}/{e}"] = v
     return out
-
-
-def _cliff_series(samples: dict[str, list[dict]], mode: str) -> list[tuple[int, list[float]]]:
-    """@brief One cliff mode's per-pair p50s, ascending by size: [(size, [p50 per pair])]."""
-    out = []
-    for k, vs in samples.items():
-        m, size, _f, _e = k.split("/")
-        if m == mode:
-            out.append((int(size), [float(v["p50_ns"]) for v in vs]))
-    return sorted(out)
-
-
-def cliff_steps(cand: list[tuple[int, list[float]]],
-                base: list[tuple[int, list[float]]] | None,
-                regressed: set[int] | None = None) -> list[dict]:
-    """@brief Every neighbour step of one cliff mode, judged (see the section comment).
-
-    @param cand The candidate's series from @ref _cliff_series.
-    @param base Main's series from the same interleaved session, or None.
-    @param regressed The sizes whose own p50 regresses against main (@ref gate_cliff's
-           per-row verdicts); None = every size, the rule before the right-row check.
-    @return One dict per size that has a smaller neighbour: `size`, `left`, the candidate's
-            median step and pairs over CLIFF_STEP, main's median step (or None), `cliff`
-            (the candidate steps), `new` (main does not, and the right-hand row regresses)
-            and `grown` (a step past main's that the right-hand row does not explain: info).
-    """
-    base_by_size = dict(base or [])
-    out = []
-    for (lsize, lv), (size, v) in zip(cand, cand[1:]):
-        n = min(len(lv), len(v))
-        steps = [v[i] / lv[i] for i in range(n) if lv[i] > 0]
-        if not steps:
-            continue
-        med = statistics.median(steps)
-        over = sum(1 for x in steps if x > CLIFF_STEP)
-        majority = over * 2 > len(steps) if len(steps) >= 3 else over == len(steps)
-        cliff = med > CLIFF_STEP and majority
-        bl, bv = base_by_size.get(lsize), base_by_size.get(size)
-        base_med = None
-        if bl and bv:
-            bsteps = [bv[i] / bl[i] for i in range(min(len(bl), len(bv))) if bl[i] > 0]
-            base_med = statistics.median(bsteps) if bsteps else None
-        past_main = cliff and (base_med is None or med > base_med * LAT_REGRESS)
-        right_slower = base_med is None or regressed is None or size in regressed
-        new = past_main and right_slower
-        out.append({"size": size, "left": lsize, "step": med, "over": over, "n": len(steps),
-                    "base_step": base_med, "cliff": cliff, "new": new,
-                    "grown": past_main and not right_slower})
-    return out
-
-
-def gate_cliff(samples: dict, null: dict | None = None) -> tuple[list[str], list[str]]:
-    """@brief The allocator-cliff checks over a paired session's cliff rows.
-    @param null The banked A/A null's rows (@ref load_null); {} = flat thresholds.
-    @return (fails, warns): a warn is a cliff main has too, or a step that grew only because
-            its left row got faster (info); both are printed and not failed."""
-    null = {} if null is None else null
-    fails: list[str] = []
-    warns: list[str] = []
-    cand_keys = [k for k in samples["cand"] if k.split("/")[0] in CLIFF_MODES]
-    if not cand_keys:
-        print("  allocator-cliff family: not emitted by the candidate (a binary without "
-              "the cliff families) — not gated")
-        return fails, warns
-    print(f"Allocator-cliff family ({len(cand_keys)} rows; fail: p50 past its null "
-          f"threshold (flat +{(LAT_REGRESS - 1) * 100:.0f}% without one) vs main, or a new "
-          f"neighbour step over {CLIFF_STEP:.2f}x):")
-    regressed: dict[str, set[int]] = {mode: set() for mode in CLIFF_MODES}
-    for k in sorted(cand_keys, key=lambda x: (x.split("/")[0], int(x.split("/")[1]))):
-        cs, bs = samples["cand"][k], samples["base"].get(k)
-        if not bs:
-            continue  # a size main does not emit: the neighbour check still covers it
-        v, factor, source = leg_verdict(k, "p50_ns", [float(x["p50_ns"]) for x in cs],
-                                        [float(x["p50_ns"]) for x in bs], null, False)
-        if v["effect"]:
-            regressed[k.split("/")[0]].add(int(k.split("/")[1]))
-        if v["effect"]:
-            print(f"  {k}")
-            print(paired_report(v, "p50", "ns", "9,.3f", source, layout_null(k, "p50_ns", null)))
-        if v["fail"]:
-            lo, hi = v["ci"]
-            why = (f"CI [{lo:.3f}..{hi:.3f}]" if v["rule"] == "ci" else
-                   f"{v['pairs_breached']}/{v['n']} pairs, cand best past base median")
-            fails.append(f"{k} p50 pullback: {v['cand_med']:.3f}ns vs base "
-                         f"{v['base_med']:.3f}ns (median pair ratio x{v['ratio']:.3f}, "
-                         f"{why}, threshold x{factor:.3f} {source})")
-    for mode in CLIFF_MODES:
-        cand = _cliff_series(samples["cand"], mode)
-        base = _cliff_series(samples["base"], mode) or None
-        for st in cliff_steps(cand, base, regressed[mode]):
-            if not st["cliff"]:
-                continue
-            main_says = (f"main x{st['base_step']:.2f}" if st["base_step"] is not None
-                         else "main has no such row")
-            line = (f"{mode} cliff at {st['size']} B: p50 x{st['step']:.2f} over "
-                    f"{st['left']} B in {st['over']}/{st['n']} pairs ({main_says})")
-            if st["grown"]:
-                line += f"; info: {st['size']} B is not slower than main, the left row got faster"
-            print(f"  {'!' if st['new'] else 'i' if st['grown'] else '~'} {line}")
-            (fails if st["new"] else warns).append(line)
-    if not fails:
-        print("  no new cliff, no size slower than main")
-    return fails, warns
 
 
 # --- THE SEGMENT-DRAW RATCHET (#1806): the cliff family's exact half ------------------
@@ -1741,33 +1396,34 @@ def segdraw_gate(cur: dict[int, dict[str, int]],
     return fails
 
 
-# --- THE INSTRUCTION RATCHET (#2030): the layout-bound rows' real gate -----------------
+# --- THE INSTRUCTION RATCHET (#2030): the allocator's exact counts -------------------------
 # `bench_forward_heap` counts the user-mode instructions of one heap-backend alloc/free pair
-# at every cliff-ladder size (and 64 B / 1 KiB): `RESULT instr S=<size> x100=<n>`, the figure
-# x100 so a fraction survives. It is what `cliff-alloc-heap` and `lkv-alloc-heap` time, minus
-# the placement noise: nine builds of one source (default link order and eight shuffled ones)
-# read the same count at every size. A pair that costs more instructions than main's fails the
-# size, so a real extra-instructions regression fails however the code is laid out; the timed
-# legs of these rows keep only a gross per-row backstop (LAYOUT_BACKSTOP or ROW_BACKSTOPS). Fail: more than INSTR_REGRESS over
-# main AND more than INSTR_TICK instructions over (a ~100-instruction pair, so 10% more
-# instructions is ten and fails; one stray instruction does not). It sees only user-mode
-# instructions: a slowdown that adds none passes up to the timed backstop. A host with no counter
-# (`INSTR-UNAVAILABLE`) emits no rows on either arm and the gate says it is not run, unless
-# PERF_GATE_REQUIRE_INSTR=1 (perf.yml sets it on the self-hosted runner): then it FAILS.
+# at every cliff-ladder size (and 64 B / 1 KiB): `RESULT instr S=<size> x100=<n>`, and of one
+# copy-store (`RESULT instr-store B=<heap|pool> S=<size> x100=<n>`, #2039), the figure x100 so
+# a fraction survives. Nine builds of one source (default link order and eight shuffled ones)
+# read the same count at every size, so these are probed once per arm and ratcheted against
+# main directly. Fail: more than INSTR_REGRESS over main AND more than INSTR_TICK instructions
+# over (a ~100-instruction pair, so 10% more instructions is ten and fails; one stray
+# instruction does not). A host with no counter prints `INSTR-UNAVAILABLE` and no rows: the
+# verdict is then INCONCLUSIVE (#3559), never a pass.
 INSTR_REGRESS = 1.02
 INSTR_TICK = 2.0
 _INSTR_RE = re.compile(r"^RESULT instr S=(\d+) x100=(\d+)")
 _INSTR_STORE_RE = re.compile(r"^RESULT instr-store B=(\w+) S=(\d+) x100=(\d+)")
-# `bench_store_sweep instr` (#3108): `RESULT_STORE_INSTR <arm> <leg> <x100>`, keyed as the
-# timed row it stands in for, so @ref layout_bound decides which of them the ratchet reads.
-_INSTR_SWEEP_RE = re.compile(r"^RESULT_STORE_INSTR\t(\S+)\t(\S+)\t(\d+)$")
+# A cliff size past the heap backend's last size class (64 KiB + the segment header) is served
+# by the host's malloc itself, whose state flips a process between two modes (65584 B counts
+# 475 or 660 instructions, one binary, one source). That count is not the library's, so the
+# paired gate reports those cliff rows and does not judge them.
+INSTR_LAST_CLASS = 65536
+# Counters that could not be read anywhere in this run (#3559): each makes the verdict
+# INCONCLUSIVE.
+COUNTER_UNAVAILABLE: list[str] = []
 
 
 def instr_parse(out: str) -> dict:
-    """@brief The instruction rows of one `bench_forward_heap` run and one `bench_store_sweep
-    instr` run: {size: instructions x100} for the alloc/free pair,
-    {"store-<heap|pool>/<size>": instructions x100} for the copy-store (#2039) and
-    {"store-lat-<arm>-<leg>/32/1/1": instructions x100} per store-sweep op (#3108)."""
+    """@brief The instruction rows of one `bench_forward_heap` run: {size: instructions x100}
+    for the alloc/free pair and {"store-<heap|pool>/<size>": instructions x100} for the
+    copy-store (#2039)."""
     got: dict = {}
     for line in out.splitlines():
         m = _INSTR_RE.match(line)
@@ -1776,82 +1432,46 @@ def instr_parse(out: str) -> dict:
         m = _INSTR_STORE_RE.match(line)
         if m:
             got[f"store-{m.group(1)}/{m.group(2)}"] = int(m.group(3))
-        m = _INSTR_SWEEP_RE.match(line)
-        if m:
-            key = f"{STORE_LAT_PREFIX}{m.group(1).lower()}-{m.group(2)}/{STORE_LAT_VALUE_BYTES}/1/1"
-            got[key] = int(m.group(3))
     return got
 
 
 def instr_probe(bench_fwd: pathlib.Path) -> dict:
-    """@brief The instruction rows of @p bench_fwd and of its sibling `bench_store_sweep`
-    (#3108); empty when they cannot be run or the host has no counter, which @ref instr_gate
-    reports instead of passing in silence. A sibling that has no `instr` mode (a baseline from
-    before #3108) prints usage and contributes no rows."""
-    out = ""
+    """@brief The instruction rows of @p bench_fwd; empty when it cannot be run or the host has
+    no counter, which @ref instr_gate makes INCONCLUSIVE."""
     try:
-        out = fwd_output(bench_fwd)
+        return instr_parse(fwd_output(bench_fwd))
     except (OSError, subprocess.TimeoutExpired):
-        pass
-    sweep = bench_fwd.parent / BENCH_BY_KEY["store"]
-    try:
-        out += subprocess.run([str(sweep), "instr"], capture_output=True, text=True,
-                              timeout=180).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    return instr_parse(out)
+        return {}
 
 
 def _instr_label(key) -> str:
-    """@brief `S=64` for an alloc/free size, `store-heap/64` for a copy-store row, the row key
-    for a store-sweep op."""
+    """@brief `S=64` for an alloc/free size, `store-heap/64` for a copy-store row."""
     return f"S={key}" if isinstance(key, int) else str(key)
 
 
 def _instr_unit(key) -> str:
-    if isinstance(key, int):
-        return "alloc/free pair"
-    return "op" if key.startswith(STORE_LAT_PREFIX) else "copy-store"
-
-
-def _instr_gated(key) -> bool:
-    """@brief Whether the ratchet reads instruction row @p key: every allocator and copy-store
-    row, and a store-sweep op only where its timed row is layout-bound (#3108)."""
-    return not (isinstance(key, str) and key.startswith(STORE_LAT_PREFIX)) or layout_bound(key)
+    return "alloc/free pair" if isinstance(key, int) else "copy-store"
 
 
 def instr_gate(cur: dict, base: dict | None) -> list[str]:
     """@brief Instructions per alloc/free pair (and per copy-store, #2039) may not grow against
     main at any size.
 
-    A size main counts and the candidate does not is a FAIL (#1847's rule); with no rows on
-    either arm the ratchet is said not to have run (the host has no counter)."""
+    A size main counts and the candidate does not is a FAIL (#1847's rule); no rows on either
+    arm means no counter, which is INCONCLUSIVE (@ref COUNTER_UNAVAILABLE)."""
     fails: list[str] = []
-    counted = any(isinstance(k, str) and k.startswith(STORE_LAT_PREFIX) for k in cur)
-    cur = {k: v for k, v in cur.items() if _instr_gated(k)}
-    base = {k: v for k, v in (base or {}).items() if _instr_gated(k)}
-    if (cur and not counted and os.environ.get("PERF_GATE_REQUIRE_INSTR") == "1"
-            and any(layout_bound(k) for k in load_null() if k.startswith(COUNTED_PREFIXES))):
-        fails.append("instruction ratchet (#3108): the candidate's bench_store_sweep emitted no "
-                     "instruction rows on a runner required to have the counter "
-                     "(PERF_GATE_REQUIRE_INSTR=1); the layout-bound store-lat rows have no other "
-                     "10% guard")
+    base = base or {}
     if not cur and not base:
-        if os.environ.get("PERF_GATE_REQUIRE_INSTR") == "1":
-            return [f"instruction ratchet (#2030): no instruction rows on either arm, but this "
-                    f"runner is required to have the hardware counter "
-                    f"(PERF_GATE_REQUIRE_INSTR=1); the layout-bound allocator rows have no "
-                    f"other 10% guard"]
-        print("  instruction ratchet (#2030): no instruction rows on either arm (no hardware "
-              "counter on this host) — the layout-bound rows are gated by their timed "
-              "backstop alone")
+        COUNTER_UNAVAILABLE.append("instruction ratchet (#2030): bench_forward_heap counted no "
+                                   "instructions on either arm (no counter on this host)")
+        print("  instruction ratchet (#2030): no instruction rows on either arm — INCONCLUSIVE")
         return fails
     for size in sorted(base, key=str):
         if size not in cur:
-            fails.append(f"instr {_instr_label(size)}: main counts this size and the candidate does not "
-                         f"(a missing key is never 'not gated', #1847)")
+            fails.append(f"instr {_instr_label(size)}: main counts this size and the candidate "
+                         f"does not (a missing key is never 'not gated', #1847)")
     if not base:
-        print(f"  instruction ratchet (#2030): main has no instruction rows (bootstrap), "
+        print(f"  instruction ratchet (#2030): main has no instruction rows, "
               f"{len(cur)} sizes counted on the candidate, nothing to ratchet against")
         return fails
     worst = 0.0
@@ -1861,7 +1481,11 @@ def instr_gate(cur: dict, base: dict | None) -> list[str]:
             continue
         c = cur[size]
         worst = max(worst, c / b if b else 1.0)
-        if c > b * INSTR_REGRESS and (c - b) / 100 > INSTR_TICK:
+        limit, _ = pinned(f"instr {_instr_label(size)}", INSTR_REGRESS, "")
+        if c > b * limit and (c - b) / 100 > INSTR_TICK:
+            REGRESSED.append({"row": f"instr {_instr_label(size)}", "cand": c / 100,
+                              "base": b / 100, "ratio": c / b, "ci": None,
+                              "factor": limit, "source": "ratchet vs main"})
             fails.append(f"instr {_instr_label(size)}: {b / 100:g} -> {c / 100:g} instructions per "
                          f"{_instr_unit(size)} (x{c / b:.3f}; ratchet vs main, over "
                          f"x{INSTR_REGRESS} and {INSTR_TICK:g})")
@@ -2054,14 +1678,8 @@ def mem_gate(cur: dict, base: dict | None) -> list[str]:
             # Block COUNT ratchets exactly — no tolerance, no tick guard. It is a
             # count of operator-new calls, identical on every host, so any increase
             # is the code allocating more per vertex. Guarded on presence so a
-            # baseline recorded before this key existed degrades to bytes-only
-            # gating rather than crashing (a LOCAL perf_baseline.json fallback
-            # carries no `allocs` if it predates the key, and an exact ratchet is
-            # only honest against a same-runner baseline binary, which is what CI
-            # supplies). "Checked-in" it is not, and never was: the file is
-            # gitignored (cpp/bench/.gitignore), tracked by nothing, and no workflow
-            # reads it — CI always passes `--baseline-bench`. See the LEGACY
-            # paragraph in this module's docstring (#1495).
+            # baseline binary that predates the key degrades to bytes-only gating
+            # rather than crashing.
             if "allocs" in b:
                 if v["allocs"] > b["allocs"]:
                     fails.append(f"{k} allocation pullback: {v['allocs']} heap blocks per "
@@ -2117,32 +1735,6 @@ def mem_ratchet(bench_fwd: pathlib.Path | None, base_fwd: pathlib.Path | None) -
             f"not the other, so the per-vertex memory points cannot be ratcheted — "
             f"{present}, but {missing}. This is not a skip: an asymmetric supply hides the "
             f"gate rather than running it (#792)."]
-
-
-def mem_ratchet_legacy(cur: dict, base: dict | None, bench_fwd: pathlib.Path | None) -> list[str]:
-    """@brief The same decision for the legacy (recorded-baseline) arm, which had the
-    identical hole: `cur` simply carries no `mem:` keys when the candidate binary is
-    absent, so `mem_gate` printed nothing and passed.
-
-    Here the "baseline side was supplied" question is answered by the recorded JSON: if
-    it carries `mem:` points and this run produced none, the ratchet that guarded those
-    points has silently disappeared — a wiring error, not a skip. With neither side
-    carrying them there is nothing to compare, which is announced and passes. Note the
-    asymmetry also poisons `--update-baseline`, which would drop the recorded `mem:`
-    points on the floor.
-    """
-    if any(k.startswith("mem:") for k in cur):
-        return mem_gate(cur, base)
-    where = _mem_arm("candidate", bench_fwd, "--bench-fwd")
-    if base and any(k.startswith("mem:") for k in base):
-        return [f"memory ratchet wiring error: the recorded baseline carries memory points "
-                f"but this run produced none — {where}. This is not a skip: it would drop "
-                f"the per-vertex memory gate (and, under --update-baseline, the recorded "
-                f"points themselves) without saying so (#792)."]
-    print(f"  SKIP: the per-vertex memory ratchet is NOT run — no memory probe rows were "
-          f"produced ({where}) and the recorded baseline carries none. Build the "
-          f"`bench_forward_heap` target to gate memory.")
-    return []
 
 
 def enforces(tier: str, sample_note: str | None = None) -> tuple[bool, str]:
@@ -2212,12 +1804,12 @@ def render_verdict(fails: list[str], warns: list[str], tier: str,
             print(f"{mark}perf gate INCONCLUSIVE — {conditions.note()}; "
                   f"re-run on a quiet runner (a PASS or FAIL needs clean conditions)")
         if inconclusive:
-            print(f"PERF: INCONCLUSIVE  [tier={tier}] — {len(inconclusive)} gated family(ies) "
-                  f"lost too many pairs to a contended bench CPU; this is not a verdict on "
-                  f"the code. Re-run the job.")
+            print(f"PERF: INCONCLUSIVE  [tier={tier}] — {len(inconclusive)} gated row(s) or "
+                  f"family(ies) could not be judged (too many pairs lost to a contended bench "
+                  f"CPU, or no instruction counter); this is not a verdict on the code.")
             print(f"{mark}perf gate INCONCLUSIVE — {inconclusive[0]}"
                   + (f" +{len(inconclusive) - 1} more" if len(inconclusive) > 1 else "")
-                  + "; re-run on a quiet runner")
+                  + "; re-run on a quiet runner with the PMU counters")
             for x in inconclusive:
                 print("  ? " + x)
         if bench_errors:
@@ -2228,7 +1820,7 @@ def render_verdict(fails: list[str], warns: list[str], tier: str,
                   + "; fix the bench, then re-run")
             for x in bench_errors:
                 print("  ? " + x)
-        why = "contended" if contended or inconclusive else "a bench exited non-zero"
+        why = "not judged" if contended or inconclusive else "a bench exited non-zero"
         for x in fails:
             print("  ? " + x + f"  (unverified — {why})")
         for x in warns:
@@ -2290,8 +1882,60 @@ def _siblings(bench: pathlib.Path) -> dict[str, pathlib.Path]:
     return out
 
 
+def bank_null(args: list[str]) -> int:
+    """@brief `perf_gate.py bank-null`: an A/A run's per-row spreads, banked.
+
+    Reads one or more `--samples-out` files of a gate run whose two arms build the same source
+    (main against main), takes each row's worst per-pair |cand/base - 1| on every leg of
+    `AA_LEGS`, writes the instruction spreads to `--out` (`instr_null.json`, which
+    @ref instr_factor reads) and prints the A/A table: per row, the median of each figure,
+    its spread, and the instruction threshold it yields."""
+    files = [pathlib.Path(args[i + 1]) for i, a in enumerate(args) if a == "--samples"]
+    out = pathlib.Path(args[args.index("--out") + 1]) if "--out" in args else None
+    if not files:
+        print("perf_gate bank-null: --samples FILE is required (repeatable)", file=sys.stderr)
+        return 2
+    pairs: dict[str, list[tuple[dict, dict]]] = {}
+    for f in files:
+        s = json.loads(f.read_text())
+        for k, cs in s["cand"].items():
+            pairs.setdefault(k, []).extend(zip(cs, s["base"].get(k, [])))
+    rows: dict[str, dict[str, float]] = {}
+    table = ["| row | pairs | " + " | ".join(f"{lab} (median) | {lab} A/A spread"
+                                            for _, lab in AA_LEGS) + " | instr threshold |",
+             "|---|---:|" + "---:|---:|" * len(AA_LEGS) + "---:|"]
+    for k in sorted(pairs):
+        ps = [(c, b) for c, b in pairs[k] if c.get("pmu") not in (None, "unavailable")
+              and c.get("pmu") == b.get("pmu")]
+        cells = []
+        for leg, _ in AA_LEGS:
+            r = [float(c[leg]) / float(b[leg]) for c, b in ps if c.get(leg) and b.get(leg)]
+            if not r:
+                cells += ["-", "-"]
+                continue
+            spread = max(abs(x - 1) for x in r)
+            if leg == "instr":
+                rows[k] = {"instr": round(spread, 6)}
+            med = statistics.median(float(c[leg]) for c, _ in ps if c.get(leg))
+            cells += [f"{med:,.3f}", f"{spread:.3%}"]
+        f = instr_factor(k, rows)[0] if k in rows else None
+        thr = "-" if k not in rows else f"x{f:.4f}" if f else "UNJUDGEABLE"
+        table.append(f"| `{k}` | {len(ps)} | " + " | ".join(cells) + f" | {thr} |")
+    print("\n".join(table))
+    if out is not None:
+        out.write_text(json.dumps({"meta": {"k": INSTR_K, "floor": INSTR_FLOOR,
+                                            "statistic": "worst per-pair |cand/base - 1| of an "
+                                                         "A/A gate run (main against main)",
+                                            "sources": [f.name for f in files]},
+                                   "rows": rows}, indent=1, sort_keys=True) + "\n")
+        print(f"banked {len(rows)} rows -> {out}")
+    return 0
+
+
 def main() -> int:
     args = sys.argv[1:]
+    if args[:1] == ["bank-null"]:
+        return bank_null(args[1:])
     tier = _tier(args)
     # The A/A-bracket verdict for the sample this run is about, when the caller has one
     # (`host_guard.py bracket` emits it as a step output). Absent = nothing is known
@@ -2301,113 +1945,54 @@ def main() -> int:
     bench_fwd = _opt(args, "--bench-fwd", BENCH_FWD)
     base_bench = _opt(args, "--baseline-bench", None)
     base_fwd = _opt(args, "--baseline-bench-fwd", None)
+    if base_bench is None:
+        print("perf_gate: --baseline-bench is required — the gate compares instructions per "
+              "operation of two builds on one runner (#3559); there is no recorded-baseline "
+              "mode", file=sys.stderr)
+        return 2
     # The sibling binaries live beside the one named by --bench, so a caller that points
     # the gate at a baseline BUILD DIRECTORY gets that build's chain/demux arms too —
     # rather than silently comparing a candidate's chain binary against the candidate's.
     cand_bins = _siblings(bench)
-    base_bins = _siblings(base_bench) if base_bench is not None else None
-
-    # PAIRED mode — the per-PR gate. Both binaries in hand, so nothing is recorded to
-    # or read from perf_baseline.json: the comparison is made against samples drawn in
-    # the same interleaved rotation, which is the whole point of #763's fix.
-    if base_bench is not None:
-        pairs = int(args[args.index("--pairs") + 1]) if "--pairs" in args else PAIRS_DEFAULT
-        # The null was measured on the pinned bench host; an unpinned runner's noise is not
-        # that host's, so it gates on the flat thresholds and says so (#1807).
-        null = load_null() if CPUS else {}
-        if not CPUS:
-            print("  (unpinned runner: the banked A/A null is the pinned host's — flat "
-                  "thresholds here)")
-        print(f"Per-loop perf gate (libtracer in-process, INTERLEAVED baseline/candidate, "
-              f"tier {tier}, fail: past the row's A/A-null threshold "
-              f"({NULL_K:g}x robust spread, {CLIFF_NULL_K:g}x on the cliff rows, floor "
-              f"{NULL_FLOOR:.0%}; {len(null)} banked rows), "
-              f"else flat p50 +{(LAT_REGRESS - 1) * 100:.0f}% / "
-              f"mean +{(MEAN_REGRESS - 1) * 100:.0f}% / "
-              f"deliv -{(1 - TPUT_REGRESS) * 100:.0f}%):")
-        # The lkv ratio report runs FIRST: it is single-threaded, and the gate's
-        # last pass is the MULTI family set, whose own-pressure residue it must not inherit.
-        lkv_ratio_report_paired(bench, base_bench)  # ADR-0060 ratio: reported (#1695)
-        fails, inconclusive = gate_paired(cand_bins, base_bins, pairs, null)
-        fails += mem_ratchet(bench_fwd, base_fwd)
-        print_conditions()
-        # The ledger is printed, not judged: a contended pair was dropped for its family
-        # alone, and `inconclusive` names any gated family that lost too many (#1807).
-        return render_verdict(fails, [], tier, sample_note, None, BENCH_ERRORS, inconclusive)
-
-    runs = int(args[args.index("--runs") + 1]) if "--runs" in args else DEFAULT_RUNS
-    # The lkv ratio report runs FIRST here too: it is single-threaded, and best_of's last pass is
-    # the MULTI family set, whose own-pressure residue it must not inherit.
-    lkv_ratio_report(bench)  # ADR-0060 same-run ratio: reported, not gated (#1695)
-    cur = best_of(cand_bins, runs)
-    cur.update(mem_probe(bench_fwd))  # fold the mem:* points into the same baseline dict
-    base = json.loads(BASELINE.read_text()) if BASELINE.exists() else None
-    fails = []
-    warns: list[str] = []  # measured, reported, does not fail the gate
-    mem_hdr = (f" / mem +{(MEM_REGRESS - 1) * 100:.0f}% / blocks +0"
-               if any(k.startswith("mem:") for k in cur) else "")
-    print(f"Per-loop perf gate (libtracer in-process, LEGACY best of {runs} run(s), "
-          f"tier {tier}, fail: p50 +{(LAT_REGRESS - 1) * 100:.0f}% / "
-          f"mean +{(MEAN_REGRESS - 1) * 100:.0f}% / "
-          f"deliv -{(1 - TPUT_REGRESS) * 100:.0f}%{mem_hdr}):")
-    fails += mem_ratchet_legacy(cur, base, bench_fwd)
-    for (_b, m, s, f, e) in POINTS:
-        k = f"{m}/{s}/{f}/{e}"
-        if k not in cur and k not in MAY_BE_ABSENT:
-            print(f"  {k:<22} (not emitted — FAIL, see below)")
-            fails.append(missing_point(k))
-    for k, v in cur.items():
-        if k.startswith("mem:"):
-            continue  # handled by mem_gate above
-        line = (f"  {k:<22} p50={v['p50_ns']:>9.3f}ns mean={v['mean_ns']:>9.3f}ns "
-                f"deliv/s={v['deliv_s']:>14,.0f}")
-        if base and k in base:
-            b = base[k]
-
-            def lat_fails(cur: float, ref: float, factor: float) -> bool:
-                """Relative pullback, tick-guarded for sub-100ns points; a 0 is "not
-                measured" (a bulk-only row, #1804), never a pullback."""
-                return (ref > 0 and cur > ref * factor
-                        and (ref >= 100 or cur - ref > LAT_TICK_NS or not tick_guarded(k)))
-
-            if lat_fails(v["p50_ns"], b["p50_ns"], LAT_REGRESS):
-                fails.append(f"{k} latency pullback: {v['p50_ns']}ns vs base {b['p50_ns']}ns "
-                             f"(+{(v['p50_ns'] / b['p50_ns'] - 1) * 100:.0f}%)")
-            if "mean_ns" in b and lat_fails(v["mean_ns"], b["mean_ns"], MEAN_REGRESS):
-                fails.append(f"{k} mean-latency pullback: {v['mean_ns']}ns vs base "
-                             f"{b['mean_ns']}ns (+{(v['mean_ns'] / b['mean_ns'] - 1) * 100:.0f}%)")
-            # A latency-only row (the `-batch` arms, #553) publishes deliv_s = 0 meaning
-            # "this row does not measure throughput" — its bulk-timed twin does. Gating a
-            # zero against a zero is vacuous; gating a zero against a real baseline would
-            # fail every run for a metric the row never claimed to produce.
-            if b["deliv_s"] > 0 and v["deliv_s"] > 0 and v["deliv_s"] < b["deliv_s"] * TPUT_REGRESS:
-                msg = (f"{k} throughput pullback: {v['deliv_s']:,.0f} vs base "
-                       f"{b['deliv_s']:,.0f} ({(v['deliv_s'] / b['deliv_s'] - 1) * 100:.0f}%)")
-                if tput_contradicted(v, b):
-                    warns.append(
-                        f"{msg} — NOT FAILED: the same point's latency legs contradict it "
-                        f"(p50 {v['p50_ns']} vs {b['p50_ns']} ns, mean {v['mean_ns']} vs "
-                        f"{b['mean_ns']} ns — both flat or better). Two instruments over one "
-                        f"operation disagree, which is a machine-state signature, not a code "
-                        f"one. If this repeats on a quiet runner, it is real: re-run.")
-                else:
-                    fails.append(msg)
-            line += f"   (base p50={b['p50_ns']}ns deliv/s={b['deliv_s']:,.0f})"
-        else:
-            floor = FLOOR_P50_OVERRIDE.get(k, FLOOR_P50_NS)
-            if v["p50_ns"] > floor:
-                fails.append(f"{k} p50 {v['p50_ns']}ns over floor {floor}ns")
-            if v["deliv_s"] > 0 and v["deliv_s"] < FLOOR_DELIV:
-                fails.append(f"{k} deliv {v['deliv_s']:,.0f} under floor {FLOOR_DELIV:,}")
-        print(line)
+    base_bins = _siblings(base_bench)
+    pairs = int(args[args.index("--pairs") + 1]) if "--pairs" in args else PAIRS_DEFAULT
+    null = load_instr_null()
+    # The baseline tree's own pins sit beside its bench sources (`<tree>/build/<binary>`).
+    global INSTR_PINS
+    base_pins = load_instr_pins(pathlib.Path(base_bench).resolve().parent.parent
+                                / INSTR_PINS_FILE.name)
+    for k in sorted(set(INSTR_PINS) & set(base_pins)):
+        if float(INSTR_PINS[k]["ratio"]) <= float(base_pins[k]["ratio"]):
+            print(f"  instr pin {k!r}: already in the baseline, so spent; delete it from "
+                  f"instr_pins.json")
+    INSTR_PINS = spendable_pins(INSTR_PINS, base_pins)
+    print(f"Per-loop perf gate (libtracer in-process, INTERLEAVED baseline/candidate, tier "
+          f"{tier}; decides on instructions per operation, reports cycles and ns)")
+    # The lkv ratio report runs FIRST: it is single-threaded, and the gate's
+    # last pass is the MULTI family set, whose own-pressure residue it must not inherit.
+    lkv_ratio_report_paired(bench, base_bench)  # ADR-0060 ratio: reported (#1695)
+    samples = paired_samples(cand_bins, base_bins, pairs)
+    if "--samples-out" in args:
+        pathlib.Path(args[args.index("--samples-out") + 1]).write_text(
+            json.dumps({k: samples[k] for k in ("cand", "base")}, indent=1) + "\n")
+    fails, inconclusive = gate_paired(cand_bins, base_bins, pairs, null, samples)
+    fails += mem_ratchet(bench_fwd, base_fwd)
+    # After both: the paired rows AND the forward-hop instruction ratchet (instr_gate, run by
+    # mem_ratchet) append to REGRESSED.
+    # Issues are filed on a FAIL only, never on an INCONCLUSIVE run (#3559): its rows are
+    # unverified, so the file then lists none and the verdict says why.
+    if "--regressions-out" in args:
+        verdict = ("INCONCLUSIVE" if inconclusive or COUNTER_UNAVAILABLE or BENCH_ERRORS
+                   else "FAIL" if fails else "PASS")
+        pathlib.Path(args[args.index("--regressions-out") + 1]).write_text(json.dumps(
+            {"verdict": verdict, "rows": REGRESSED if verdict == "FAIL" else []},
+            indent=1) + "\n")
+    inconclusive += COUNTER_UNAVAILABLE
     print_conditions()
-    if not LEDGER.clean:
-        # A contended sample must not become the recorded baseline either.
-        print("  (baseline NOT recorded — the measurement conditions were contended)")
-    elif base is None or "--update-baseline" in args:
-        BASELINE.write_text(json.dumps(cur, indent=2) + "\n")
-        print(f"  ({'recorded' if base is None else 'updated'} baseline -> {BASELINE.name})")
-    return render_verdict(fails, warns, tier, sample_note, LEDGER, BENCH_ERRORS)
+    # The ledger is printed, not judged: a contended pair was dropped for its family
+    # alone, and `inconclusive` names any gated family that lost too many (#1807), and any
+    # counter that could not be read (#3559).
+    return render_verdict(fails, [], tier, sample_note, None, BENCH_ERRORS, inconclusive)
 
 
 def print_conditions() -> None:
@@ -2425,6 +2010,7 @@ def print_conditions() -> None:
         print(f"  clock floor: resolution {'/'.join(f'{r:g}' for r in res)} ns, "
               f"{min(cost):.1f}..{max(cost):.1f} ns per timed sample "
               f"({len(cost)} transcript(s))")
+    print(f"  {hg.timer_line(chr(10).join(TIMER_LINES))}")
     print(alloc_line(ALLOC_STATES))
 
 

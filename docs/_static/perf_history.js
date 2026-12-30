@@ -52,7 +52,23 @@
   var BAND_NS = [0, 5, 10, 20, 30];
   /** @brief A coefficient of variation as a percentage, one decimal below 10%. */
   function fmtPct(v) { v *= 100; return (v < 10 ? v.toFixed(1) : Math.round(v)) + "%"; }
-  var FMT = { ns: fmtNs, rate: fmtRate, num: fmtNum, bytes: fmtBytes, count: fmtCount, mb: fmtMB, ratio: fmtRatio };
+  // A per-operation hardware count (instructions or core cycles, #3559). Whole counts up to
+  // 10 k, so a 1% move of a few-hundred-instruction op stays readable; fmtNum would print
+  // 1234 and 1250 both as "1.2 k".
+  function fmtPerOp(v) { return v >= 1e6 ? (v / 1e6).toFixed(2) + " M" : v >= 1e4 ? (v / 1e3).toFixed(1) + " k" : v >= 100 ? "" + Math.round(v) : "" + +v.toFixed(1); }
+  var FMT = { ns: fmtNs, rate: fmtRate, num: fmtNum, bytes: fmtBytes, count: fmtCount, mb: fmtMB, ratio: fmtRatio, perop: fmtPerOp };
+  /** @brief The trio a trend card stacks (#3559): one op's cost in ns, core cycles and
+   * instructions, by metric name (render_history.METRICS), top panel first. */
+  var TRIO = ["p50 latency", "cycles/op", "instructions/op"];
+  /** @brief What each trio panel's caption adds to its metric name: which one decides. */
+  var TRIO_CAP = { "p50 latency": " · reported", "cycles/op": " · user-mode core cycles, reported",
+    "instructions/op": " · user-mode, the figure the per-PR gate decides on" };
+  /** @brief Appended to the metric blurb while the trio is drawn. */
+  var TRIO_NOTE = "The trend stacks this row's time, core cycles and instructions per op on one "
+    + "commit axis, each on its own scale. Instructions per op decide the per-PR gate; ns and "
+    + "cycles are reported, never deciding. Cycles are user-mode core cycles, not TSC ticks: "
+    + "the core clock boosts (1.2–4.12 GHz on the bench-local host), so cycles and ns differ "
+    + "by a clock that moves, and instructions do not move with it.";
 
   function logTicks(min, max) {
     var lo = Math.floor(Math.log10(min)), hi = Math.ceil(Math.log10(max)), t = [];
@@ -263,9 +279,11 @@
     };
   }
 
-  function relMark(x, y0, y1, r) {
+  // `bare` draws the line without its label: a stacked trend panel below the top one
+  // repeats the marker, not the tag.
+  function relMark(x, y0, y1, r, bare) {
     return '<line class="ph-rel" x1="' + x.toFixed(1) + '" y1="' + y0 + '" x2="' + x.toFixed(1) + '" y2="' + y1 + '"/>' +
-      '<text class="ph-rellab" x="' + (x + 4).toFixed(1) + '" y="' + (y0 + 11) + '">' + (r.approx ? "≈ " : "") + r.label + "</text>";
+      (bare ? "" : '<text class="ph-rellab" x="' + (x + 4).toFixed(1) + '" y="' + (y0 + 11) + '">' + (r.approx ? "≈ " : "") + r.label + "</text>");
   }
 
   // An INSTRUMENT marker, visually distinct from a release. A release says the code
@@ -347,11 +365,14 @@
   }
 
   // ---------------------------------------------------------------- trend --
-  function renderTrend(c, suite) {
-    var N = suite.shas.length;
-    var W = 900, H = 330, m = { l: 64, r: 14, t: 26, b: 46 };
-    var pw = W - m.l - m.r, ph = H - m.t - m.b;
-    function X(i) { return m.l + (N <= 1 ? pw / 2 : (i / (N - 1)) * pw); }
+  /** @brief One trend panel: chart `c` on its own y scale between `m.t` and `m.t + ph`.
+   *
+   * The commit axis `X` is the caller's, so stacked panels line up commit for commit.
+   * `head` is the top panel (it labels the release markers), `foot` the bottom one (it
+   * prints the commit shas); a single trend chart is both.
+   */
+  function trendPanel(c, suite, X, W, m, ph, head, foot) {
+    var N = suite.shas.length, pw = W - m.l - m.r;
     var all = [];
     c.series.forEach(function (s) {
       s.pts.forEach(function (p) { if (!c.log || p[1] > 0) all.push(p[1]); });
@@ -372,7 +393,7 @@
       return m.t + (1 - (v - ymin) / (ymax - ymin)) * ph;
     }
     var yf = FMT[c.fmt] || fmtNum;
-    var s = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + c.title + '">';
+    var s = "";
     if (c.log) {
       var e0 = Math.round(Math.log10(ymin)), e1 = Math.round(Math.log10(ymax));
       for (var e = e0; e < e1; e++) for (var k = 2; k <= 9; k++) {
@@ -391,12 +412,12 @@
     ticks.forEach(function (i2) {
       var x = X(i2);
       s += '<line class="ph-gl" x1="' + x.toFixed(1) + '" y1="' + m.t + '" x2="' + x.toFixed(1) + '" y2="' + (m.t + ph) + '"/>';
-      s += '<text class="ph-tick" transform="translate(' + x.toFixed(1) + " " + (m.t + ph + 12) + ') rotate(-35)" text-anchor="end">' + suite.shas[i2] + "</text>";
+      if (foot) s += '<text class="ph-tick" transform="translate(' + x.toFixed(1) + " " + (m.t + ph + 12) + ') rotate(-35)" text-anchor="end">' + suite.shas[i2] + "</text>";
     });
     s += '<rect class="ph-frame" x="' + m.l + '" y="' + m.t + '" width="' + pw + '" height="' + ph + '"/>';
     s += '<text class="ph-axtitle" transform="translate(13 ' + (m.t + ph / 2) + ') rotate(-90)" text-anchor="middle">' + c.ylabel + "</text>";
     if (c.unity) s += unityMark(Y, m.l, W - m.r, ymin, ymax);
-    (suite.releases || []).forEach(function (r) { if (r.i < N) s += relMark(X(r.i), m.t, m.t + ph, r); });
+    (suite.releases || []).forEach(function (r) { if (r.i < N) s += relMark(X(r.i), m.t, m.t + ph, r, !head); });
     (suite.instruments || []).forEach(function (r) { if (r.i < N) s += instrMark(X(r.i), m.t, m.t + ph, r); });
     // Noise bands go UNDER every line (#1848): p10-p90 shaded, min and max as faint
     // whiskers. Broken into runs of consecutive slots exactly like the lines are, so a
@@ -453,9 +474,36 @@
     c.series.forEach(function (se) {
       (se.steps || []).forEach(function (t) { if (t[0] < N) s += stepMark(X(t[0]), Y(t[2]), col(se.ci), se, t, yf); });
     });
-    s += '<line class="ph-cross" x1="0" y1="' + m.t + '" x2="0" y2="' + (m.t + ph) + '" style="display:none"/>';
+    return { svg: s, yf: yf };
+  }
+
+  /** @brief The trend view: one chart, or several stacked on one commit axis (#3559).
+   *
+   * `cs` is a chart or a list of them. A list is drawn as small multiples, one short panel
+   * per chart with its own y axis and a caption naming its metric, so a row's ns, core
+   * cycles and instructions per op read together without a metric click. `on` is the index
+   * of the panel whose metric the card's switch has selected; its caption is drawn bold.
+   */
+  function renderTrend(cs, suite, on) {
+    var list = Array.isArray(cs) ? cs : [cs], many = list.length > 1;
+    var N = suite.shas.length, W = 900, gap = 24, m = { l: 64, r: 14, t: 26, b: 46 };
+    var pw = W - m.l - m.r, ph = many ? 124 : 258;
+    var H = m.t + m.b + list.length * ph + (list.length - 1) * gap;
+    function X(i) { return m.l + (N <= 1 ? pw / 2 : (i / (N - 1)) * pw); }
+    var s = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + list[0].title + '">', yfs = [];
+    list.forEach(function (c, k) {
+      var mk = { l: m.l, r: m.r, t: m.t + k * (ph + gap), b: m.b };
+      if (many) {
+        s += '<text class="ph-panlab' + (k === on ? " on" : "") + '" x="' + m.l + '" y="' + (mk.t - 7) + '">'
+          + (c.cap || c.ylabel) + "</text>";
+      }
+      var p = trendPanel(c, suite, X, W, mk, ph, k === 0, k === list.length - 1);
+      s += p.svg;
+      yfs.push(p.yf);
+    });
+    s += '<line class="ph-cross" x1="0" y1="' + m.t + '" x2="0" y2="' + (H - m.b) + '" style="display:none"/>';
     s += "</svg>";
-    return { svg: s, hover: { kind: "trend", W: W, m: m, pw: pw, N: N, yf: yf } };
+    return { svg: s, hover: { kind: "trend", W: W, m: m, pw: pw, N: N, yf: yfs[0], yfs: yfs } };
   }
 
   // ---------------------------------------------------------------- sweep --
@@ -733,6 +781,15 @@
       r0 = 0; r1 = -1;
     }
     useMetric(0);
+    // The time-and-counts trio (#3559): the metrics of one row that answer "what did an op
+    // cost" in three units: ns, user-mode core cycles and user-mode instructions. Whichever
+    // of them the family recorded, in this order, all on the first one's suite (one commit
+    // axis). A row that counts cycles but not instructions (a fixed-clock chip) has two.
+    var trioJ = TRIO.map(function (n) {
+      for (var j = 0; j < mets.length; j++) if (mets[j].name === n) return j;
+      return -1;
+    }).filter(function (j) { return j >= 0; });
+    trioJ = trioJ.filter(function (j) { return mets[j].suite === mets[trioJ[0]].suite; });
     // A param-x chart carries its own axis in its points and has no commit
     // dimension, so it needs neither a suite nor the multi-view tabs.
     var param = c.xkind === "param";
@@ -768,7 +825,7 @@
     var plot = card.querySelector(".ph-plot"), tip = card.querySelector(".ph-tip");
     var tabhost = card.querySelector(".ph-tabs"), blurb = card.querySelector(".ph-metblurb");
     var rangehost = card.querySelector(".ph-range");
-    var suite, idxs, multi, byIdx = [], view = "trend";
+    var suite, idxs, multi, view = "trend", trio = false, P = [];
     // Ratio and range are card state, not render state: switching view must not lose
     // either. The range is held as absolute indices into the ACTIVE metric's suite and
     // reset when the metric changes, because the two suites are recorded independently
@@ -778,7 +835,7 @@
     // range, and kept across a metric switch: it counts points, not commits of one suite.
     // Only a payload that says `bands` (bench-local, where every point shares one host)
     // draws one; on the hosted store a band would mostly measure the runner mix.
-    var bands = !!D.bands && !param, bandN = BAND_N, bandAt = [];
+    var bands = !!D.bands && !param, bandN = BAND_N;
 
     // The chart the views are actually drawn from: the active metric's series, optionally
     // turned into the per-commit quotient, then restricted to the selected commit range.
@@ -791,15 +848,23 @@
     // its banked lines in `c.hist` and the commit list in `D.hist.picks`, so the card can
     // redraw the same axes from any recorded pass. `pa` is the pick on screen (-1 = this
     // build's own pass, the only data the card had before), `pb` the compare pick drawn
-    // dashed over it. It opens on the newest commit any of the card's lines recorded.
+    // dashed over it. It opens on this build's pass (#3424): both engines from one run over
+    // the same x values. A banked pick can still lack an engine's cells (passes banked
+    // before every point carried a Zenoh point, and per-row trust drops cells), and opening
+    // on one drew the two engines over different ranges. The compare pick defaults to the
+    // newest release with BOTH engines' cells, then the newest pick with both, then the
+    // newest with any.
     var H = (param && c.hist && D.hist) ? D.hist.picks : null, live = c.series;
-    var have = H ? H.map(function (_, k) {
-      return c.hist.some(function (h) { return !!h.v[k]; });
-    }) : [];
-    var pa = have.lastIndexOf(true), pb = -1, cmp = false;
+    function cells(k, zen) {
+      return c.hist.some(function (h) { return (h.key === "zenoh") === zen && !!h.v[k]; });
+    }
+    var have = H ? H.map(function (_, k) { return cells(k, false) || cells(k, true); }) : [];
+    var both = H ? H.map(function (_, k) { return cells(k, false) && cells(k, true); }) : [];
+    var pa = -1, pb = -1, cmp = false;
     if (H) {
-      for (var k0 = pa - 1; k0 >= 0 && pb < 0; k0--) if (have[k0] && H[k0].rel) pb = k0;
-      if (pb < 0) pb = have.indexOf(true);
+      for (var k0 = both.length - 1; k0 >= 0 && pb < 0; k0--) if (both[k0] && H[k0].rel) pb = k0;
+      if (pb < 0) pb = both.lastIndexOf(true);
+      if (pb < 0) pb = have.lastIndexOf(true);
     }
     /** @brief A pick's name in the picker, legend and reading: its release tag, then sha. */
     function pickName(k) { return k < 0 ? "this build" : (H[k].rel ? H[k].rel + " " : "") + H[k].sha; }
@@ -874,9 +939,16 @@
     }
     drawBandSel();
 
-    function derive() {
+    // `j` derives one trio panel from metric `j` instead of the active chart: no ratio and
+    // no history pick (the trio is drawn with neither), the same band and range.
+    function derive(j) {
       var base = (ratioOn && c.ratio) ? (ratioChart(c) || c) : c;
       if (H) base = Object.assign({}, c, { series: pickLines(pa, false).concat(cmp ? pickLines(pb, true) : []) });
+      if (j !== undefined) {
+        var mj = mets[j];
+        base = Object.assign({}, c, { series: mj.series, suite: mj.suite, fmt: mj.fmt, ylabel: mj.ylabel,
+          name: mj.name, cap: mj.name + (TRIO_CAP[mj.name] || "") });
+      }
       // The band is computed over the WHOLE series before the range slice, so the first
       // points of a narrowed range still carry a full window behind them.
       if (bands && bandN) {
@@ -952,6 +1024,11 @@
     // rather than fixed at card creation.
     function rebind() {
       A = derive();
+      // The trend view stacks the trio (#3559) whenever the active metric is one of at least
+      // two the family recorded: on by default, since p50 leads the switch. The ratio view
+      // and the other views draw one chart, as before.
+      trio = !param && !(ratioOn && c.ratio) && view === "trend" && trioJ.length >= 2 && trioJ.indexOf(mi) >= 0;
+      P = trio ? trioJ.map(function (j) { return derive(j); }) : [A];
       suite = A.suite;
       var N = suite ? suite.shas.length : 0;
       idxs = suite ? denseIdxs(A.c, N) : [];
@@ -968,7 +1045,8 @@
       tabhost.querySelectorAll(".ph-tab").forEach(function (b) {
         b.addEventListener("click", function () {
           tabhost.querySelectorAll(".ph-tab").forEach(function (x) { x.classList.remove("on"); });
-          b.classList.add("on"); view = b.dataset.v; show(view);
+          // A rebind, not just a redraw: whether the trio is drawn depends on the view.
+          b.classList.add("on"); view = b.dataset.v; rebind(); show(view);
         });
       });
       var rt = tabhost.querySelector(".ph-rtoggle");
@@ -978,7 +1056,15 @@
       // describe a chart that is not there.
       // With a band on, each legend item carries its series' CV over the window ending at
       // the range's last point: "is this row noisy" as a number.
-      card.querySelector(".ph-legend").innerHTML = A.c.series.map(function (se) {
+      // With the trio on, the legend is every label any panel draws (colors are per label,
+      // so one swatch names a row in all three panels); a band's cv is the active metric's.
+      var lser = A.c.series.slice();
+      P.forEach(function (p) {
+        p.c.series.forEach(function (se) {
+          if (!lser.some(function (x) { return x.label === se.label; })) lser.push(se);
+        });
+      });
+      card.querySelector(".ph-legend").innerHTML = lser.map(function (se) {
         var last = se.band && se.band.length ? se.band[se.band.length - 1] : null;
         return '<span class="item"><span class="sw' + (se.dash ? " dash" : "") + '" style="'
           + (se.dash ? "border-color:" : "background:") + col(se.ci) + '"></span>' + se.label
@@ -988,9 +1074,12 @@
       var rd = card.querySelector(".ph-reading");
       if (H && rd) rd.innerHTML = (pa < 0 && !cmp) ? c.reading : pickReading(A.c);
       drawRange(A.full);
-      byIdx = A.c.series.map(lookup);
-      bandAt = A.c.series.map(function (se) {
-        var m2 = {}; (se.band || []).forEach(function (t) { m2[t[0]] = t; }); return m2;
+      // Per panel: each series' value and band window by commit slot, for the tooltip.
+      P.forEach(function (p) {
+        p.byIdx = p.c.series.map(lookup);
+        p.bandAt = p.c.series.map(function (se) {
+          var m2 = {}; (se.band || []).forEach(function (t) { m2[t[0]] = t; }); return m2;
+        });
       });
       blurb.textContent = ratioOn && c.ratio
         ? "Both arms of each point come from one pass on one pinned machine (bench-local), so "
@@ -999,7 +1088,7 @@
           + "spread is about a third below the libtracer line's own (full 12-run store). The "
           + "hosted store is not same-pass (best of three runners per series), so it offers no "
           + "ratio. A commit where only one arm recorded a value contributes no point."
-        : (mets[mi].blurb || "");
+        : (mets[mi].blurb || "") + (trio ? " " + TRIO_NOTE : "");
     }
 
     function show(view) {
@@ -1009,7 +1098,7 @@
         : view === "sweep" ? renderSweep(c, suite, idxs)
         : view === "heatmap" ? renderHeat(c, suite, idxs)
           : view === "3D" ? render3D(c, suite, idxs)
-            : renderTrend(c, suite);
+            : renderTrend(trio ? P.map(function (p) { return p.c; }) : c, suite, trioJ.indexOf(mi));
       plot.innerHTML = r.svg;
       tip.style.display = "none";
       if (!r.hover) return;
@@ -1061,26 +1150,31 @@
           var cf = suite.carried || {}, um = suite.unmeasured || {};
           if (cf[i] !== undefined) head += "<div class='ph-nogap'><i>no code change, same as <code>" + cf[i][1] + "</code></i></div>";
           else if (um[i]) head += "<div class='ph-nogap'><i>" + um[i] + "</i></div>";
-          rows = c.series.map(function (se, si) {
+          // One group of rows per panel; with the trio on, each group is headed by its metric
+          // and formatted in its own unit.
+          rows = P.map(function (p, k) {
+            var yf = g.yfs[k] || g.yf, c = p.c, byIdx = p.byIdx, bandAt = p.bandAt;
+            return (P.length > 1 ? "<div class='ph-tipmet'>" + c.name + "</div>" : "") + c.series.map(function (se, si) {
             var v = byIdx[si][i], bt = bandAt[si] && bandAt[si][i], cv = null;
             if (v === undefined && cf[i] !== undefined)
               carriedPts(se, suite).forEach(function (p) { if (p[0] === i) cv = p[1]; });
             if (cv !== null)
               return '<div class="ph-nogap"><span class="dot" style="background:' + col(se.ci) + '"></span>'
-                + se.label + " <b>" + g.yf(cv) + "</b> <i>carried</i></div>";
+                + se.label + " <b>" + yf(cv) + "</b> <i>carried</i></div>";
             var sv = null;
             (se.sus || []).forEach(function (p) { if (p[0] === i) sv = p[1]; });
             if (v === undefined && sv !== null)
               return '<div class="ph-nogap"><span class="dot" style="border:1px solid ' + col(se.ci) + '"></span>'
-                + se.label + " <b>" + g.yf(sv) + "</b> <i>suspect</i></div>";
+                + se.label + " <b>" + yf(sv) + "</b> <i>suspect</i></div>";
             // Inside the series' span, a missing value is said, not skipped (#1890).
             if (v === undefined && se.pts.length && i > se.pts[0][0] && i < se.pts[se.pts.length - 1][0])
               return '<div class="ph-nogap"><span class="dot" style="border:1px solid ' + col(se.ci) + '"></span>'
                 + se.label + " <i>no trusted value</i></div>";
             return v === undefined ? "" : '<div><span class="dot" style="background:' + col(se.ci) + '"></span>'
-              + se.label + " <b>" + g.yf(v) + "</b>"
-              + (bt ? ' <span class="ph-cv">cv ' + fmtPct(bt[5]) + " · p10–p90 " + g.yf(bt[1]) + "–" + g.yf(bt[2])
+              + se.label + " <b>" + yf(v) + "</b>"
+              + (bt ? ' <span class="ph-cv">cv ' + fmtPct(bt[5]) + " · p10–p90 " + yf(bt[1]) + "–" + yf(bt[2])
                 + " over " + bandN + "</span>" : "") + "</div>";
+          }).join("");
           }).join("");
         }
         tip.innerHTML = head + rows;

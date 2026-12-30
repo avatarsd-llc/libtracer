@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Shared benchmark scaffolding: a steady-clock timer, a latency-percentile accumulator, the
+ * @brief Shared benchmark scaffolding: a verified TSC timer, a latency-percentile accumulator, the
  *        swept dimensions (payload size, subscriber fan-out, endpoint count), and a machine-
  *        parseable RESULT line that collate.py renders into a side-by-side table.
  *
@@ -13,30 +13,468 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <iterator>
 #include <limits>
 #include <numeric>
 #include <thread>
 #include <vector>
 
 #if defined(__linux__)
+#include <linux/perf_event.h>
 #include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+#if defined(__x86_64__)
+#include <x86intrin.h>
 #endif
 
 namespace bench {
 
+/**
+ * @brief The pacing and deadline clock. No gated figure reads it; a few ungated benches
+ *        (reply dispatch, the TCP baselines) still time on it directly.
+ */
 using Clock = std::chrono::steady_clock;
 
+/** @brief Exit code of a bench whose TSC failed verification (perf_gate: INCONCLUSIVE). */
+inline constexpr int kClockRefusedExit = 4;
+
+#if defined(__x86_64__) && defined(__linux__)
+/**
+ * @name The timer every timed figure reads: the TSC, verified before it is trusted
+ *
+ * A timed window used to be two `steady_clock` reads, which is whatever clocksource the
+ * kernel picked. On a host whose kernel has fallen back to `acpi_pm` (a guest that lost
+ * `kvm-clock` and had its TSC marked unstable by the clocksource watchdog), one read costs
+ * 20-32 us: a 1 us operation then cannot be timed at all, and the batch calibrator saturates.
+ * So the bench reads the TSC itself (`rdtscp`, then `lfence` so later work cannot start
+ * before the read), and converts ticks to nanoseconds by a rate it measures against
+ * `CLOCK_MONOTONIC_RAW`. The kernel clock's read cost does not matter there: each end of a
+ * calibration interval is the tightest of several TSC brackets around one kernel read, and
+ * the interval is long against that bracket.
+ *
+ * The TSC is trusted only after this process has checked it, and the bench REFUSES to run
+ * (exit @ref kClockRefusedExit, which perf_gate.py reads as INCONCLUSIVE) when a check fails:
+ *
+ * - **Synchronised:** for every other CPU of the process's affinity, a token passed back and
+ *   forth with the first one, each side stamping the TSC on receipt, never reads earlier
+ *   than the stamp the sender wrote before it sent it.
+ * - **Constant rate:** @ref kTscWindows calibration windows agree within @ref kTscSpread.
+ * - **Still constant at exit:** the rate over the whole process lifetime agrees with the
+ *   calibrated one within @ref kTscSpread, so a run whose TSC drifted is thrown away
+ *   instead of reported.
+ * - **Monotonic:** consecutive reads by the calibrating thread never go backwards (checked during
+ *   calibration).
+ * @{
+ */
+
+/** @brief Calibration windows the rate is measured over. */
+inline constexpr int kTscWindows = 3;
+/** @brief Length of one calibration window, in ns of `CLOCK_MONOTONIC_RAW`. */
+inline constexpr std::uint64_t kTscWindowNs = 40'000'000;
+/**
+ * @brief Largest tolerated relative spread between rate measurements (0.5%).
+ *
+ * The rate's own error is about two kernel reads over one window: at 32 us a read and 40 ms
+ * a window, 0.16%. A clocksource watchdog that disowns a TSC sees skews of several percent.
+ */
+inline constexpr double kTscSpread = 0.005;
+/** @brief Round trips of the cross-CPU synchronisation check, per CPU pair. */
+inline constexpr int kTscSyncTrips = 2000;
+
+namespace detail {
+
+/** @brief One fenced TSC read. */
+[[nodiscard]] inline std::uint64_t tsc() {
+    unsigned aux = 0;
+    const std::uint64_t t = __rdtscp(&aux);
+    _mm_lfence();
+    return t;
+}
+
+/** @brief `CLOCK_MONOTONIC_RAW`, the reference the TSC's rate is measured against. */
+[[nodiscard]] inline std::uint64_t raw_ns() {
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC_RAW, &t);
+    return static_cast<std::uint64_t>(t.tv_sec) * 1'000'000'000ULL +
+           static_cast<std::uint64_t>(t.tv_nsec);
+}
+
+/** @brief A kernel-clock instant and the TSC at it (the middle of its tightest bracket). */
+struct tsc_mark_t {
+    std::uint64_t ticks = 0; /**< @brief TSC at the kernel read. */
+    std::uint64_t ns = 0;    /**< @brief `CLOCK_MONOTONIC_RAW`, ns. */
+};
+
+/** @brief Print why the TSC is not trusted and stop the bench without a figure. */
+[[noreturn]] inline void refuse_clock(const char* why, double got, double want) {
+    std::fflush(stdout);
+    std::fprintf(stderr,
+                 "BENCH_CLOCK_REFUSED %s (%.6g vs %.6g): this host's TSC cannot be verified, "
+                 "so no timed figure is reported\n",
+                 why, got, want);
+    std::_Exit(kClockRefusedExit);
+}
+
+/** @brief The tightest of eight TSC brackets around one `CLOCK_MONOTONIC_RAW` read. */
+[[nodiscard]] inline tsc_mark_t tsc_mark() {
+    tsc_mark_t m;
+    std::uint64_t best = std::numeric_limits<std::uint64_t>::max();
+    for (int i = 0; i < 8; ++i) {
+        const std::uint64_t a = tsc();
+        const std::uint64_t n = raw_ns();
+        const std::uint64_t b = tsc();
+        if (b < a)
+            refuse_clock("the TSC went backwards on one CPU", static_cast<double>(b),
+                         static_cast<double>(a));
+        if (b - a < best) {
+            best = b - a;
+            m = {a + (b - a) / 2, n};
+        }
+    }
+    return m;
+}
+
+/** @brief TSC ticks per ns between two marks. */
+[[nodiscard]] inline double tsc_rate(const tsc_mark_t& a, const tsc_mark_t& b) {
+    return static_cast<double>(b.ticks - a.ticks) / static_cast<double>(b.ns - a.ns);
+}
+
+/**
+ * @brief Pass a token between @p from and @p to; refuse if a receipt stamp ever reads
+ *        earlier than the stamp its sender wrote before sending it.
+ */
+inline void check_tsc_sync(int from, int to) {
+    // The token carries the sender's stamp shifted left one bit; the low bit says whose turn.
+    std::atomic<std::uint64_t> box{0};
+    std::atomic<bool> behind{false};
+    const auto pin = [&](int cpu) {
+        cpu_set_t one;
+        CPU_ZERO(&one);
+        CPU_SET(cpu, &one);
+        if (sched_setaffinity(0, sizeof(one), &one) != 0) behind.store(true);
+    };
+    std::thread peer([&] {
+        pin(to);
+        for (int i = 0; i < kTscSyncTrips; ++i) {
+            std::uint64_t v = 0;
+            while (((v = box.load(std::memory_order_acquire)) & 1U) == 0) {
+            }
+            if (tsc() < (v >> 1)) behind.store(true, std::memory_order_relaxed);
+            box.store(tsc() << 1, std::memory_order_release);
+        }
+    });
+    pin(from);
+    for (int i = 0; i < kTscSyncTrips; ++i) {
+        box.store((tsc() << 1) | 1U, std::memory_order_release);
+        std::uint64_t v = 0;
+        while (((v = box.load(std::memory_order_acquire)) & 1U) != 0) {
+        }
+        if (tsc() < (v >> 1)) behind.store(true, std::memory_order_relaxed);
+    }
+    peer.join();
+    if (behind.load())
+        refuse_clock(
+            "the TSC is not synchronised across CPUs, or a CPU could not be pinned (cpu, cpu)",
+            from, to);
+}
+
+/** @brief The calibrated conversion: ns = (ticks - origin) / rate. */
+struct tsc_scale_t {
+    double ns_per_tick = 0; /**< @brief Calibrated inverse rate. */
+    tsc_mark_t origin;      /**< @brief The first calibration mark. */
+    double spread = 0;      /**< @brief Relative spread of the window rates. */
+    int cpus = 0;           /**< @brief CPUs the synchronisation check covered. */
+};
+
+/** @brief Verify the TSC (see the group above) and measure its rate; refuse on failure. */
+[[nodiscard]] inline tsc_scale_t calibrate_tsc() {
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    if (sched_getaffinity(0, sizeof(mask), &mask) != 0) refuse_clock("no affinity mask", 0, 0);
+    int first = -1;
+    int cpus = 0;
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (!CPU_ISSET(cpu, &mask)) continue;
+        ++cpus;
+        if (first < 0)
+            first = cpu;
+        else
+            check_tsc_sync(first, cpu);
+    }
+    sched_setaffinity(0, sizeof(mask), &mask);  // the sync check pinned this thread
+
+    double rate[kTscWindows] = {};
+    const tsc_mark_t origin = tsc_mark();
+    tsc_mark_t a = origin;
+    for (double& r : rate) {
+        const std::uint64_t until = a.ns + kTscWindowNs;
+        while (raw_ns() < until) {
+        }
+        const tsc_mark_t b = tsc_mark();
+        r = tsc_rate(a, b);
+        a = b;
+    }
+    const auto [lo, hi] = std::minmax_element(std::begin(rate), std::end(rate));
+    if (*lo <= 0.0 || *hi - *lo > kTscSpread * *lo)
+        refuse_clock("the TSC reference rate is not constant across windows (min, max, GHz)", *lo,
+                     *hi);
+    return {1.0 / tsc_rate(origin, a), origin, (*hi - *lo) / *lo, cpus};
+}
+
+/**
+ * @brief The verified conversion, calibrated on first use; at exit the rate over the whole
+ *        run is measured again, and a run whose TSC drifted exits refused.
+ *
+ * Each process states its verification on stdout, for the gate summaries to collect:
+ *
+ *     TIMER       tsc  <TSC reference rate, MHz>  <window spread, ppm>  <CPUs sync-checked>
+ *     TIMER_EXIT  <TSC reference rate over the run, MHz>  <drift from the calibrated rate, ppm>
+ *
+ * `TIMER` is printed when the calibration passes, `TIMER_EXIT` when the exit re-check does.
+ * A refused process prints neither, but `BENCH_CLOCK_REFUSED` on stderr, and exits
+ * @ref kClockRefusedExit. The TSC reference rate is not the core clock: cores run at
+ * their own, varying frequency.
+ */
+[[nodiscard]] inline const tsc_scale_t& tsc_scale() {
+    static const tsc_scale_t s = [] {
+        const tsc_scale_t c = calibrate_tsc();
+        std::fflush(stdout);
+        std::printf("TIMER\ttsc\t%.3f\t%.0f\t%d\n", 1e3 / c.ns_per_tick, c.spread * 1e6, c.cpus);
+        std::fflush(stdout);
+        std::atexit([] {
+            const tsc_scale_t& k = tsc_scale();
+            const double lifetime = tsc_rate(k.origin, tsc_mark());
+            const double cal = 1.0 / k.ns_per_tick;
+            if (lifetime > cal * (1.0 + kTscSpread) || lifetime < cal * (1.0 - kTscSpread))
+                refuse_clock("the TSC reference rate drifted (whole run, calibrated, GHz)",
+                             lifetime, cal);
+            std::printf("TIMER_EXIT\t%.3f\t%.0f\n", lifetime * 1e3, (lifetime / cal - 1.0) * 1e6);
+            std::fflush(stdout);
+        });
+        return c;
+    }();
+    return s;
+}
+
+}  // namespace detail
+
+/**
+ * @brief A stamp another process on this host can age: the raw TSC, which the machine
+ *        shares, rather than @ref now_ns, whose origin is this process's own calibration.
+ *
+ * A two-process latency (publisher stamps, subscriber ages) uses this pair and never
+ * subtracts two @ref now_ns readings taken in different processes.
+ */
+[[nodiscard]] inline std::uint64_t wire_stamp() {
+    (void)detail::tsc_scale();  // calibrated (and so verified) before the first stamp
+    return detail::tsc();
+}
+
+/** @brief The @ref wire_stamp of @p ns ago (a validator back-dates a stamp with it). */
+[[nodiscard]] inline std::uint64_t wire_stamp_ago(std::uint64_t ns) {
+    return wire_stamp() -
+           static_cast<std::uint64_t>(static_cast<double>(ns) / detail::tsc_scale().ns_per_tick);
+}
+
+/**
+ * @brief Nanoseconds from @p sent (a @ref wire_stamp, possibly another process's) to @p recv
+ *        (this process's), at this process's calibrated rate. A stamp later than its receipt
+ *        means the two processes' CPUs do not share one TSC, and the bench refuses.
+ */
+[[nodiscard]] inline std::uint64_t wire_ns(std::uint64_t sent, std::uint64_t recv) {
+    if (recv < sent)
+        detail::refuse_clock("a cross-process stamp is later than its receipt (sent, received)",
+                             static_cast<double>(sent), static_cast<double>(recv));
+    return static_cast<std::uint64_t>(static_cast<double>(recv - sent) *
+                                      detail::tsc_scale().ns_per_tick);
+}
+
+/** @brief Nanoseconds on the verified TSC, from an arbitrary origin. */
+[[nodiscard]] inline std::uint64_t now_ns() {
+    const detail::tsc_scale_t& s = detail::tsc_scale();
+    return static_cast<std::uint64_t>(static_cast<double>(detail::tsc() - s.origin.ticks) *
+                                      s.ns_per_tick);
+}
+/** @} */
+#else
+/** @brief Nanoseconds on `steady_clock` (no TSC path on this target). */
 [[nodiscard]] inline std::uint64_t now_ns() {
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch())
             .count());
 }
+/** @brief A cross-process stamp: `steady_clock` is system-wide on this target. */
+[[nodiscard]] inline std::uint64_t wire_stamp() { return now_ns(); }
+/** @brief The @ref wire_stamp of @p ns ago. */
+[[nodiscard]] inline std::uint64_t wire_stamp_ago(std::uint64_t ns) { return now_ns() - ns; }
+/** @brief Nanoseconds from @p sent to @p recv, clamped at zero. */
+[[nodiscard]] inline std::uint64_t wire_ns(std::uint64_t sent, std::uint64_t recv) {
+    return recv > sent ? recv - sent : 0;
+}
+#endif
+
+/**
+ * @name The deciding instrument: user-mode instructions and core cycles per operation (#3559)
+ *
+ * The gates decide on **instructions per operation** (`instructions:u`), because a count does
+ * not move with the core clock: the bench host's cores run anywhere from 1.2 to 4.12 GHz, so a
+ * time A/B carries frequency noise that is not the code's. Core cycles (`cycles:u`) and the
+ * nanoseconds of @ref now_ns are recorded beside it and never decide. TSC ticks are neither:
+ * the TSC counts at a fixed reference rate whatever the core clock does.
+ *
+ * Two hardware events, opened once per process when it starts (`perf_event_open`, user mode
+ * only, so `perf_event_paranoid` 2 allows them), count the whole process: `inherit` folds in
+ * every thread the process starts after that, so a multi-threaded row's workers are counted
+ * as well as its main thread. Both events are pinned, so they are never multiplexed: an event
+ * the PMU cannot hold reads nothing, and the figure is then reported unavailable rather than
+ * as a partial count. A host that refuses the events (no virtual PMU, or a higher
+ * `perf_event_paranoid`) has every figure unavailable, and the gate is INCONCLUSIVE there; it
+ * never falls back to time.
+ *
+ * Every row that publishes a time also publishes a `RESULT_PMU` line (@ref emit_pmu) with the
+ * counts over the same work, divided by the operations that work held:
+ *
+ * - a batch row (@ref time_batches): the timed windows it kept, per operation (scope `window`);
+ * - a quantized row (@ref Latency): the sample loop, from @ref Latency::reserve to
+ *   @ref Latency::summarize, per sample (scope `sample`): each sample's operation plus the
+ *   loop's two timer reads and its sample store, the same code on both arms of a comparison;
+ * - a row whose samples are taken on worker threads: an explicit @ref pmu_span_t over the
+ *   workers' phase, per operation (scope `threads`).
+ * @{
+ */
+
+/** @brief The process's user-mode instructions and cycles so far. */
+struct pmu_count_t {
+    std::uint64_t instr = 0;  /**< @brief `instructions:u`. */
+    std::uint64_t cycles = 0; /**< @brief `cycles:u`: core cycles, not TSC ticks. */
+    bool ok = false;          /**< @brief Both events opened and read. */
+};
+
+/** @brief Counts over some work, divided by its operations. */
+struct pmu_per_op_t {
+    double instr = 0;            /**< @brief Instructions per operation. */
+    double cycles = 0;           /**< @brief Core cycles per operation. */
+    const char* scope = nullptr; /**< @brief What was counted; null: nothing was. */
+    bool ok = false;             /**< @brief The counters were available for all of it. */
+};
+
+namespace detail {
+
+/** @brief One process-wide user-mode hardware event; -1 when the host refuses it. */
+[[nodiscard]] inline int open_pmu_event(std::uint64_t config) {
+#if defined(__linux__) && defined(__NR_perf_event_open)
+    perf_event_attr attr{};
+    attr.type = PERF_TYPE_HARDWARE;
+    attr.size = sizeof(attr);
+    attr.config = config;
+    attr.inherit = 1;  // threads started later count into this event
+    attr.pinned = 1;   // never multiplexed: an event the PMU cannot hold reads nothing
+    attr.exclude_kernel = 1;
+    attr.exclude_hv = 1;
+    return static_cast<int>(syscall(__NR_perf_event_open, &attr, 0, -1, -1, PERF_FLAG_FD_CLOEXEC));
+#else
+    (void)config;
+    return -1;
+#endif
+}
+
+/** @brief The two events, opened on first use. */
+struct pmu_fds_t {
+#if defined(__linux__)
+    int instr = open_pmu_event(PERF_COUNT_HW_INSTRUCTIONS); /**< @brief `instructions:u`. */
+    int cycles = open_pmu_event(PERF_COUNT_HW_CPU_CYCLES);  /**< @brief `cycles:u`. */
+#else
+    int instr = -1;  /**< @brief No counter off Linux. */
+    int cycles = -1; /**< @brief No counter off Linux. */
+#endif
+};
+
+/** @brief The process's events. */
+[[nodiscard]] inline const pmu_fds_t& pmu_fds() {
+    static const pmu_fds_t f;
+    return f;
+}
+
+/** @brief Opens the events before `main`, so every thread a bench starts is counted. */
+inline const bool kPmuOpenedAtStart = (static_cast<void>(pmu_fds()), true);
+
+/** @brief One event's count; clears @p ok when it cannot be read. */
+[[nodiscard]] inline std::uint64_t read_pmu(int fd, bool& ok) {
+    std::uint64_t v = 0;
+#if defined(__linux__)
+    if (fd < 0 || read(fd, &v, sizeof(v)) != static_cast<long>(sizeof(v))) ok = false;
+#else
+    (void)fd;
+    ok = false;
+#endif
+    return v;
+}
+
+}  // namespace detail
+
+/** @brief Read both counters now. */
+[[nodiscard]] inline pmu_count_t pmu_read() {
+    const detail::pmu_fds_t& f = detail::pmu_fds();
+    pmu_count_t c;
+    c.ok = true;
+    c.instr = detail::read_pmu(f.instr, c.ok);
+    c.cycles = detail::read_pmu(f.cycles, c.ok);
+    return c;
+}
+
+/** @brief The counts between two reads, divided by @p ops, under @p scope. */
+[[nodiscard]] inline pmu_per_op_t pmu_per_op(const pmu_count_t& a, const pmu_count_t& b,
+                                             std::size_t ops, const char* scope) {
+    pmu_per_op_t p;
+    p.scope = scope;
+    p.ok = a.ok && b.ok && ops > 0;
+    if (p.ok) {
+        p.instr = static_cast<double>(b.instr - a.instr) / static_cast<double>(ops);
+        p.cycles = static_cast<double>(b.cycles - a.cycles) / static_cast<double>(ops);
+    }
+    return p;
+}
+
+/** @brief Counts from construction to @ref per_op: a row's own span (scope `threads`). */
+struct pmu_span_t {
+    pmu_count_t start = pmu_read(); /**< @brief The counters when the span began. */
+
+    /** @brief The counts since @ref start, per operation of the @p ops the span held. */
+    [[nodiscard]] pmu_per_op_t per_op(std::size_t ops, const char* scope = "threads") const {
+        return pmu_per_op(start, pmu_read(), ops, scope);
+    }
+};
+
+/**
+ * @brief Print a row's counts as one `RESULT_PMU` line; nothing when @p p counted nothing.
+ *
+ *     RESULT_PMU sys mode size fan ep instr_per_op cycles_per_op scope
+ *
+ * Keyed by the same tuple as the row it follows. `scope` is `window`, `sample` or `threads`
+ * (see the group above), or `unavailable` with both figures `-1` when the counters were not.
+ * Nine fields, and its own tag, so no 12-column RESULT parser reads it.
+ */
+inline void emit_pmu(const char* system, const char* mode, std::size_t size_bytes,
+                     std::size_t fanout, std::size_t endpoints, const pmu_per_op_t& p) {
+    if (p.scope == nullptr) return;
+    if (p.ok)
+        std::printf("RESULT_PMU\t%s\t%s\t%zu\t%zu\t%zu\t%.3f\t%.3f\t%s\n", system, mode, size_bytes,
+                    fanout, endpoints, p.instr, p.cycles, p.scope);
+    else
+        std::printf("RESULT_PMU\t%s\t%s\t%zu\t%zu\t%zu\t-1\t-1\tunavailable\n", system, mode,
+                    size_bytes, fanout, endpoints);
+    std::fflush(stdout);
+}
+/** @} */
 
 /**
  * @brief Make the compiler treat @p value as read, and every store before it as needed (#1805).
@@ -523,6 +961,9 @@ class Latency {
         samples_.reserve(had + n);
         samples_.resize(had + n);
         samples_.resize(had);
+        // The sample loop starts here (#3559): its counts run to summarize(), per sample.
+        pmu_start_ = pmu_read();
+        counting_ = true;
     }
 
     /** @brief Absorb another collector's samples — for pooling per-thread collectors.
@@ -551,10 +992,14 @@ class Latency {
         std::uint64_t max = 0; /**< The single worst sample; p999 degenerates to this at n<=1000. */
         std::size_t n = 0;     /**< Samples behind the figures above. */
         bool tail_ok = false;  /**< `n >= kTailSampleFloor` — is the p999 worth reporting? */
+        pmu_per_op_t pmu;      /**< Counts per sample of the loop (scope `sample`, #3559). */
     };
 
     [[nodiscard]] Summary summarize() {
         if (samples_.empty()) return {};
+        const pmu_per_op_t pmu = counting_
+                                     ? pmu_per_op(pmu_start_, pmu_read(), samples_.size(), "sample")
+                                     : pmu_per_op_t{};
         std::sort(samples_.begin(), samples_.end());
         const std::size_t n = samples_.size();
         const auto at = [&](double p) {
@@ -562,13 +1007,16 @@ class Latency {
         };
         const std::uint64_t sum =
             std::accumulate(samples_.begin(), samples_.end(), std::uint64_t{0});
-        return {at(0.50), at(0.99), sum / n, at(0.999), samples_[n - 1], n, n >= kTailSampleFloor};
+        return {at(0.50), at(0.99), sum / n, at(0.999), samples_[n - 1], n, n >= kTailSampleFloor,
+                pmu};
     }
 
     [[nodiscard]] std::size_t size() const { return samples_.size(); }
 
    private:
     std::vector<std::uint64_t> samples_;
+    pmu_count_t pmu_start_;  // the counters at the last reserve()
+    bool counting_ = false;  // reserve() has started a count
 };
 
 /** @brief Upper bound on a deadline loop's reservation: 32 MiB of samples. */
@@ -628,6 +1076,7 @@ struct batch_timing_t {
     std::size_t samples = 0;         /**< @brief Timed windows behind the figures. */
     std::uint64_t min_window_ns = 0; /**< @brief Shortest timed window (>= the floor). */
     std::size_t recalibrations = 0;  /**< @brief Times a short window doubled the batch. */
+    pmu_per_op_t pmu;                /**< @brief Counts over the kept windows (scope `window`). */
 };
 
 /**
@@ -697,11 +1146,14 @@ template <typename Op>
     std::size_t ops = 0;
     std::uint64_t total = 0;
     std::size_t recalibrations = 0;
+    pmu_count_t counted{0, 0, true};  // the kept windows' counts, read outside the timer reads
     std::uint64_t t0 = now_ns();
     while (ps.size() < kMinBatchSamples || (total < budget_ns && ops < max_ops)) {
+        const pmu_count_t c0 = pmu_read();
         const std::uint64_t a = now_ns();
         window();
         const std::uint64_t w = now_ns() - a;
+        const pmu_count_t c1 = pmu_read();
         if (w < kMinBatchWindowNs) {
             // The calibration was misled — one stall inside a short calibration window makes
             // a small batch look long enough. Re-calibrate upward and start the samples over,
@@ -714,12 +1166,15 @@ template <typename Op>
             min_window = std::numeric_limits<std::uint64_t>::max();
             ops = 0;
             total = 0;
+            counted = {0, 0, true};
             t0 = now_ns();
             continue;
         }
         min_window = std::min(min_window, w);
         ps.push_back(per_op_ps(w, batch));
         ops += batch;
+        counted = {counted.instr + (c1.instr - c0.instr), counted.cycles + (c1.cycles - c0.cycles),
+                   counted.ok && c0.ok && c1.ok};
         total = now_ns() - t0;
     }
 
@@ -729,6 +1184,7 @@ template <typename Op>
     t.samples = ps.size();
     t.min_window_ns = min_window;
     t.ops_per_s = total > 0 ? static_cast<double>(ops) * 1e9 / static_cast<double>(total) : 0.0;
+    t.pmu = pmu_per_op({0, 0, true}, counted, ops, "window");
     t.mean_ps = std::accumulate(ps.begin(), ps.end(), 0.0) / static_cast<double>(ps.size());
     // Same order statistic as Latency::summarize (index floor(0.5 * n)), so a batch row's p50
     // keeps the convention its history was recorded under.
@@ -762,11 +1218,16 @@ template <typename Stage, typename Op>
         for (std::size_t i = 0; i < batch; ++i) op();
         if (now_ns() - a >= kBatchWindowTargetNs) break;
     }
+    pmu_count_t c0;
+    pmu_count_t c1;
     const auto window = [&] {
         stage(batch);
+        c0 = pmu_read();
         const std::uint64_t a = now_ns();
         for (std::size_t i = 0; i < batch; ++i) op();
-        return now_ns() - a;
+        const std::uint64_t w = now_ns() - a;
+        c1 = pmu_read();
+        return w;
     };
     const std::size_t want =
         std::max(kMinBatchSamples, std::min(samples_for_budget(window, budget_ns),
@@ -778,6 +1239,7 @@ template <typename Stage, typename Op>
     std::size_t ops = 0;
     std::uint64_t timed = 0;
     std::size_t recalibrations = 0;
+    pmu_count_t counted{0, 0, true};  // the kept windows' counts, as time_batches keeps them
     std::uint64_t t0 = now_ns();
     while (ps.size() < kMinBatchSamples || (now_ns() - t0 < budget_ns && ops < max_ops)) {
         const std::uint64_t w = window();
@@ -789,6 +1251,7 @@ template <typename Stage, typename Op>
             min_window = std::numeric_limits<std::uint64_t>::max();
             ops = 0;
             timed = 0;
+            counted = {0, 0, true};
             t0 = now_ns();
             continue;
         }
@@ -796,6 +1259,8 @@ template <typename Stage, typename Op>
         ps.push_back(per_op_ps(w, batch));
         ops += batch;
         timed += w;
+        counted = {counted.instr + (c1.instr - c0.instr), counted.cycles + (c1.cycles - c0.cycles),
+                   counted.ok && c0.ok && c1.ok};
     }
 
     batch_timing_t t;
@@ -804,6 +1269,7 @@ template <typename Stage, typename Op>
     t.samples = ps.size();
     t.min_window_ns = min_window;
     t.ops_per_s = timed > 0 ? static_cast<double>(ops) * 1e9 / static_cast<double>(timed) : 0.0;
+    t.pmu = pmu_per_op({0, 0, true}, counted, ops, "window");
     t.mean_ps = std::accumulate(ps.begin(), ps.end(), 0.0) / static_cast<double>(ps.size());
     std::sort(ps.begin(), ps.end());
     t.p50_ps = ps[std::min(ps.size() - 1, ps.size() / 2)];  // Latency::summarize's convention
@@ -863,10 +1329,10 @@ struct dce_canary_t {
  * @brief The clock floor of this host: the clock's resolution and what one sample costs.
  *
  * Recorded with every run (#1804) so a reader can judge how fine a row can be at all.
- * `res_ns` is `clock_getres(CLOCK_MONOTONIC)`, the clock `std::chrono::steady_clock` reads
- * on Linux. `sample_ns` is measured: the cost of the two @ref now_ns reads that bracket one
- * timed sample, averaged over a run of back-to-back pairs, best of eight runs. A per-op row
- * pays it once per operation; a batch row pays it once per window.
+ * `res_ns` is the smallest step two back-to-back @ref now_ns reads were seen to take: the
+ * timer's grain or one read's cost, whichever is larger. `sample_ns` is measured: the cost of the
+ * two @ref now_ns reads that bracket one timed sample, averaged over a run of back-to-back pairs,
+ * best of eight runs. A per-op row pays it once per operation; a batch row pays it once per window.
  */
 struct clock_floor_t {
     double res_ns = 0;    /**< @brief Reported clock resolution. */
@@ -876,9 +1342,14 @@ struct clock_floor_t {
 /** @brief Measure @ref clock_floor_t on this host, now. */
 [[nodiscard]] inline clock_floor_t measure_clock_floor() {
     clock_floor_t f;
-    timespec res{};
-    if (clock_getres(CLOCK_MONOTONIC, &res) == 0)
-        f.res_ns = static_cast<double>(res.tv_sec) * 1e9 + static_cast<double>(res.tv_nsec);
+    std::uint64_t step = std::numeric_limits<std::uint64_t>::max();
+    for (int i = 0; i < 4096; ++i) {
+        const std::uint64_t a = now_ns();
+        std::uint64_t b = now_ns();
+        while (b == a) b = now_ns();
+        step = std::min(step, b - a);
+    }
+    f.res_ns = static_cast<double>(step);
     constexpr std::size_t kPairs = 4096;
     volatile std::uint64_t sink = 0;
     double best = std::numeric_limits<double>::max();
@@ -923,6 +1394,7 @@ inline void emit(const char* system, const char* mode, std::size_t size_bytes, s
                 static_cast<unsigned long long>(lat.p50), static_cast<unsigned long long>(lat.p99),
                 static_cast<unsigned long long>(lat.mean));
     std::fflush(stdout);
+    emit_pmu(system, mode, size_bytes, fanout, endpoints, lat.pmu);
 }
 
 /**
@@ -946,6 +1418,7 @@ inline void emit_batch(const char* system, const char* mode, std::size_t size_by
         mode, size_bytes, fanout, endpoints, t.batch, t.samples,
         static_cast<unsigned long long>(t.min_window_ns), t.recalibrations);
     std::fflush(stdout);
+    emit_pmu(system, mode, size_bytes, fanout, endpoints, t.pmu);
 }
 
 /**

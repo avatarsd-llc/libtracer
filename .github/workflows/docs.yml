@@ -24,8 +24,8 @@ name: docs
 # push builds within seconds of the merge, while perf-local banks that merge's point
 # 5-20 min later. Its push to gh-pages uses GITHUB_TOKEN, which triggers no workflow, so
 # the newest point reached the page only when some LATER push happened to rebuild it.
-# `workflow_run` closes that: every completed, successful perf-local run rebuilds and
-# redeploys `main`. It is a hosted job. perf-local itself triggers only on pushes to
+# `workflow_run` closes that: every completed perf-local run whose bench-local job
+# succeeded rebuilds and redeploys `main`. It is a hosted job. perf-local itself triggers only on pushes to
 # `main` or a `v*` tag, the schedule and manual dispatch, never from a fork, and the
 # `changes` job checks the triggering run's repository, branch and event again before
 # anything builds. It also asks whether that run banked a point at all (its `bench-local`
@@ -90,11 +90,14 @@ jobs:
   # Decides whether a pull request can affect the docs build. Hosted, read-only, and
   # it executes nothing from the diff beyond `git diff`.
   changes:
-    # A `workflow_run` rebuild runs only for a SUCCESSFUL perf-local run of this
-    # repository's `main` or a release tag, started by a push, the schedule or a dispatch.
+    # A `workflow_run` rebuild runs only for a perf-local run of this repository's `main`
+    # or a release tag, started by a push, the schedule or a dispatch, that succeeded or
+    # failed. A failed run still rebuilds when its bench-local job banked a point (the
+    # `decide` step below keys on that job's own conclusion): the Zenoh pairing tripwire
+    # job reds the run without touching the store (#3424).
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name != 'workflow_run' || ( github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)))
+      (github.event_name != 'workflow_run' || ( contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion) && github.event.workflow_run.head_repository.full_name == github.repository && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)))
     runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
@@ -118,6 +121,7 @@ jobs:
         cpp/core/**
         cpp/links/**
         cpp/platform/**
+        cpp/policies/**
         docs/**
         index.md
         rust/examples/fwd_read_stats.rs
@@ -138,6 +142,10 @@ jobs:
       # request (the deploy path), and on a pull request only when it touches what those
       # subtrees are built with (docs-build's assembly comment).
       releases: ${{ steps.decide.outputs.releases }}
+      # true when the performance page's libtracer rows must be measured: always off a pull
+      # request, and on a pull request only when it touches what renders them (docs-build's
+      # harness comment). A preview of any other change renders the page without them.
+      perf_page: ${{ steps.decide.outputs.perf_page }}
     defaults:
       run:
         # Bash as on the hosted image (`bash -e {0}`): a container job otherwise falls back
@@ -173,6 +181,7 @@ jobs:
           set -euo pipefail
           relevant=true
           releases=true
+          perf_page=true
           if [ "$EVENT" = "pull_request" ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
             changed="$RUNNER_TEMP/changed"
             git diff --name-only -z HEAD^1 HEAD > "$changed"
@@ -201,6 +210,17 @@ jobs:
                   echo "release assembly input changed: $file"; releases=true; break;;
               esac
             done < "$changed"
+            # The preview's performance page measures only libtracer's own bench rows (one
+            # round, labelled not a measurement), so a PR measures them only when it changes
+            # the benches or what renders their rows. core-ci's bench-compile builds the
+            # benches on every C++ change, so a change elsewhere loses no gate.
+            perf_page=false
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                cpp/bench/*|docs/methodology.md|docs/_static/perf_history*|docs/requirements.txt|.github/ci-image/*|.github/workflows/docs.yml)
+                  echo "performance page input changed: $file"; perf_page=true; break;;
+              esac
+            done < "$changed"
           elif [ "$EVENT" = "workflow_run" ]; then
             # Rebuild only for a perf-local run that banked a point (header). An API error
             # answers "banked", so the doubt builds.
@@ -216,6 +236,8 @@ jobs:
           fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "releases=$releases" >> "$GITHUB_OUTPUT"
+          echo "perf_page=$perf_page" >> "$GITHUB_OUTPUT"
+          echo "perf_page=$perf_page"
           echo "releases=$releases"
           echo "relevant=$relevant"
       - name: Clean this job's workspace off the host runner
@@ -311,6 +333,29 @@ jobs:
               echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
             } >> "$GITHUB_ENV"
           fi
+      # Hosted compiler cache: core-ci.yml header, COMPILER CACHE.
+      - name: Compiler cache on a hosted runner
+        if: runner.environment == 'github-hosted'
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq ccache; }
+          {
+            echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$RUNNER_TEMP/_ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_STATSLOG=$RUNNER_TEMP/ccache-stats.log"
+          } >> "$GITHUB_ENV"
+          echo "ccache: ON ($RUNNER_TEMP/_ccache, Actions cache)"
+      - name: Restore the compiler cache (hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-
       - uses: actions/checkout@v4
         with:
           # Full history + tags only when the released-version subtrees are assembled
@@ -354,7 +399,11 @@ jobs:
       # rust-core's codec perf bench (`cargo run --release --example perf`) feeds the
       # cross-core matrix in gen_results_page.py; without a toolchain that row would
       # degrade to an "unavailable" note on the live page (ADR-0032 §auto-published).
+      # A preview never runs that bench (gen_results_page.py's PREVIEW), so a pull request
+      # installs no toolchain: 42 s a run, and the one network fetch here that has failed a
+      # landing (sh.rustup.rs unreachable, batch/1226-1831).
       - name: Rust homes of this job's own (rustup and cargo under $RUNNER_TEMP)
+        if: github.event_name != 'pull_request'
         # The container runs as root with HOME=/github/home, the runner's persistent
         # _temp/_github_home, while root's own home is /root. rustup's installer refuses that
         # pair ("$HOME differs from euid-obtained home directory"), and a toolchain kept in
@@ -365,6 +414,7 @@ jobs:
           echo "RUSTUP_HOME=$RUNNER_TEMP/rustup" >> "$GITHUB_ENV"
           echo "CARGO_HOME=$RUNNER_TEMP/cargo" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        if: github.event_name != 'pull_request'
         env:
           HOME: /root
       # DOCS_PATHS is derived from inputs that mostly live in this job's own gate
@@ -380,7 +430,7 @@ jobs:
       # Hand-maintained pointers rot silently — a stale citation still reads
       # authoritative and sends the reader somewhere else, so nothing fails without this.
       #
-      # The AUTHORITATIVE run is `doc-citations.yml`, whose path filter covers every tree
+      # The AUTHORITATIVE run is `lint.yml`, which runs on every push and so covers every tree
       # a citation can name — `cpp/core/src/**` and `cpp/integrations/**` are absent from THIS
       # workflow's filter, so for most citations this step never fires (#803). It is
       # kept because it costs ~0.3 s inside a job that already runs for minutes, and it
@@ -430,6 +480,19 @@ jobs:
       # rows from the latest release's consumption manifest, fetched below.
       - name: Footprint table tests (rows, a manifest without them, a missing one)
         run: python3 -m unittest discover -s tools/tests -p "test_footprint.py" -v
+      # strace is the composed-throughput harness's wire-use instrument (run_compose.sh, the
+      # comparison step below). Without it syscall_guard.py answers UNAVAILABLE, every point
+      # fails its audit, and the page carries no composed chart. Only the steps that run the
+      # comparison need it, so a pull request's preview skips the install.
+      - uses: ./.github/actions/apt-setup
+        if: needs.changes.outputs.perf_page == 'true' && github.event_name != 'pull_request'
+      - name: Install strace (the composed-throughput wire-use instrument)
+        if: needs.changes.outputs.perf_page == 'true' && github.event_name != 'pull_request'
+        # perf.yml's compose-audit leg installs it the same way; 5 = ~5x its healthy max.
+        timeout-minutes: 5
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: apt-get update && apt-get install -y --no-install-recommends strace
       # Auto-generate the Performance & Conformance page from the LIVE harnesses
       # (cross-core matrix + perf bench + coverage), replacing the static snapshot
       # (ADR-0032 §auto-published). Regenerated in-place each build; the artifact
@@ -442,8 +505,11 @@ jobs:
       # The core test tree feeds the live ctest report and the cross-core driver, and a
       # preview runs neither (build-test runs every suite and is the gate; conformance.yml
       # runs the driver), and the Zenoh vendor feeds only the comparison sweep, which a
-      # preview skips too. main, nightly and tags build all of it.
+      # preview skips too. main, nightly and tags build all of it. A preview whose change
+      # touches nothing that renders the bench rows (the changes job's `perf_page`) builds
+      # none, and the page carries a "not built" note where those rows go.
       - name: Build harnesses for the results page
+        if: needs.changes.outputs.perf_page == 'true'
         run: |
           if [ -z "$LIBTRACER_DOCS_PREVIEW" ]; then
             cmake -S cpp/core -B cpp/core/build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
@@ -451,7 +517,7 @@ jobs:
             bash cpp/bench/fetch_zenoh.sh || echo "zenoh fetch failed — comparison will be omitted"
           fi
           cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
-          cmake --build cpp/bench/build --target bench_libtracer bench_codec bench_forward_heap bench_transports bench_forward_demux bench_chain_delivery --parallel "$BUILD_JOBS"
+          cmake --build cpp/bench/build --target bench_libtracer bench_codec bench_forward_heap bench_transports bench_forward_demux bench_chain_delivery bench_compose_net --parallel "$BUILD_JOBS"
           # zenoh is optional: build it separately so a missing/failed vendor never breaks
           # the docs deploy (the comparison degrades to a note; libtracer numbers stand).
           cmake --build cpp/bench/build --target bench_zenoh bench_zenoh_net bench_zenoh_compose --parallel "$BUILD_JOBS" || echo "bench_zenoh unavailable — comparison omitted"
@@ -478,20 +544,25 @@ jobs:
             { ./cpp/bench/build/bench_libtracer grid; ./cpp/bench/build/bench_zenoh grid; } >>"$raw" 2>/dev/null || true
           done
           python3 cpp/bench/best_of_rounds.py <"$raw" >"$out" || cp "$raw" "$out"
-          # The composition-throughput rows are still NOT collected here. The harness that
-          # earns them now exists (cpp/bench/run_compose.sh — two processes on both sides, the
-          # receiver counts the values, and the publisher is audited for wire use), but
-          # publishing that comparison is a reviewed step, so this job does not draw it.
-          # The version that was withdrawn declared a Zenoh publisher with no subscriber and
-          # no peer, so `put()` never reached the wire (5 sendto for 520 000 puts, all
-          # scouting beacons) and it reported one K-independent rate for every K; the
-          # libtracer side published sendmsg_rate x K, egress-only. Both curves were
-          # arithmetic and only one engine did any I/O.
           # Network transports (UDP/TCP) — two-process pub/sub over real loopback sockets,
           # the SAME topology for both engines. Best-effort; never fails the build (a chart
           # is simply omitted if a transport doesn't come up), but a publisher whose link went
           # down is named in the log, with its per-size LINK lines, and warned (#2899).
           bash cpp/bench/run_net.sh >>"$out" || echo "::warning::bench/run_net.sh: a publisher failed (link down or never up); see its LINK lines above"
+          # Composed network throughput (run_compose.sh, #3424): K values of 64 B per group,
+          # two processes per engine over loopback UDP, the rate counted by the receiver on
+          # its own clock, and every point audited for wire use under strace first. libtracer
+          # sends a group as one composite datagram; Zenoh has no composite send, so it sends
+          # K messages. A point that fails its audit or its sample floor prints no RESULT
+          # row, and render_compare draws the chart only when both engines have every width.
+          # The withdrawn version measured nothing on the wire for Zenoh (#568); this harness
+          # is the one built to replace it. Same warning-not-failure form as run_net.sh.
+          timeout 900 bash cpp/bench/run_compose.sh >>"$out" || echo "::warning::bench/run_compose.sh: a composed point failed or timed out; see its COMPOSE_POINT_FAIL lines above"
+          # The two-process rows in the log as well, so a run that publishes nothing (a
+          # branch dispatch) still shows its net latencies: system, mode, size, p50, p99.
+          awk -F'\t' '$1 == "RESULT" && $3 ~ /^net-/ {print $2, $3, $4, "p50=" $10, "p99=" $11}' "$out" || true
+          awk -F'\t' '$1 == "RESULT" && $3 == "compose-udp" {print $2, $3, "K=" $5, "values/s=" $8}
+                      $1 == "COMPOSE_LOSS" || $1 == "COMPOSE_POINT_FAIL" {print}' "$out" || true
       # The trend charts' source rules (#1769): the page opens on bench-local, the hosted
       # store is the portability envelope, and the zenoh ratio is same-pass only. Tested
       # here because this job is the one that renders the charts; it needs no build.
@@ -509,6 +580,10 @@ jobs:
       # table and the step markers on the trend charts are both drawn from it.
       - name: Sustained-step detector tests
         run: python3 cpp/bench/test_step_detect.py
+      # The Zenoh pairing tripwire perf-local.yml runs after banking (#3424): two unpaired
+      # banked runs pass, three trip, a paired run in between resets the count.
+      - name: Zenoh pairing tripwire tests
+        run: python3 cpp/bench/test_zenoh_pairing.py
       - name: PR preview mode tests
         run: python3 cpp/bench/test_docs_preview.py
       # Before the performance page: ctest runs once, here, and that page's test rollup
@@ -524,8 +599,9 @@ jobs:
           LIBTRACER_COMPARE_TSV: ${{ runner.temp }}/compare.tsv
           # A missing bench binary must FAIL the published build, not degrade into a
           # placeholder sitting under prose that asserts measured figures (that is exactly
-          # what happened to the forward-demux section). Local previews still degrade.
-          LIBTRACER_DOCS_STRICT: "1"
+          # what happened to the forward-demux section). Local previews still degrade, and
+          # so does a pull request preview that built no harness (`perf_page`).
+          LIBTRACER_DOCS_STRICT: ${{ needs.changes.outputs.perf_page == 'true' && '1' || '' }}
         run: python3 cpp/bench/gen_results_page.py
       # #2892: the latest release's consumption manifest (attached by consumption-manifest.yml), published
       # at the site root beside its schema and rendered as docs/consumption-figures.md. Until
@@ -675,11 +751,26 @@ jobs:
             docs/_build/html/docs/performance-history.html
             docs/_build/html/docs/methodology.html
             docs/_build/html/_static/
+      # A branch dispatch deploys nothing, so its built site is kept as a plain artifact:
+      # that is how a change to the results page is read before it lands (#3424).
+      - name: Upload the built site (branch dispatch)
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: docs-html
+          path: docs/_build/html
+          retention-days: 5
       - name: Upload Pages artifact
         if: github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v3
         with:
           path: docs/_build/html
+      - name: Save the compiler cache (hosted)
+        if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ github.workflow }}-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Compiler cache statistics (this job)
         # Hit rate of THIS job only: the stats log is per-job, the cache's own counters
         # are shared by every runner. Absent on the hosted route (no `/ccache`).

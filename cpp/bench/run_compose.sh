@@ -28,10 +28,10 @@
 #
 # The publisher's send count is captured only to report LOSS. It is never the rate.
 #
-# NOT DONE HERE, ON PURPOSE: nothing is charted. Issue #568's fifth criterion (re-add the
-# comparison chart via render_compare.py) is gated on maintainer sign-off of the published
-# number, so this script prints rows and stops. Feeding them to a chart is a separate,
-# reviewed step.
+# This script prints rows and charts nothing itself. docs.yml's comparison step runs it
+# after run_net.sh and appends its rows to the same file; render_compare.py draws the
+# `compose-udp` RESULT rows as the composed-throughput chart, and only when both engines
+# have every width (#3424).
 #
 #   ./run_compose.sh [build-dir]
 #
@@ -45,10 +45,10 @@
 #      COMPOSE_AUDIT_ONLY (default 0 — see below).
 #
 # COMPOSE_AUDIT_ONLY=1 runs pass 1 and stops, so no rate is measured and none is printed.
-# That is the mode CI runs (issue #1151): the audit is deterministic and asserts deliveries
-# and wire use rather than a rate, which is exactly the part that survives a shared runner
-# whose absolute speed varies ~2x run to run. The measured pass stays a reviewed, off-CI
-# step — publishing the comparison is gated on maintainer sign-off (docs/methodology.md).
+# That is the mode perf.yml's compose-audit leg runs (issue #1151): the audit is
+# deterministic and asserts deliveries and wire use rather than a rate, so it can gate a
+# landing batch. The measured pass runs in docs.yml's comparison step, which publishes the
+# rate beside the other libtracer-vs-Zenoh rows from the same runner (#3424).
 set -uo pipefail
 cd "$(dirname "$0")"
 

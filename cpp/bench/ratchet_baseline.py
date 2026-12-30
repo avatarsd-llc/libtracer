@@ -14,7 +14,8 @@ comparison, so nothing goes unmeasured.
 Prints the baseline sha, or nothing when no benched ancestor is found or the API cannot
 be read; the caller then falls back to the first parent and says so. A run that failed or
 was cancelled is not a baseline: it may not have measured, and skipping it only widens the
-comparison. HEAD's own run is skipped too, so the nightly compares HEAD with the commit
+comparison. An INCONCLUSIVE ratchet is one of those: its tracking step (ratchet_issue.py,
+#3559) fails the run, so an unjudged commit never becomes the baseline. HEAD's own run is skipped too, so the nightly compares HEAD with the commit
 benched before it, as its push did. Stdlib only; the token is `GITHUB_TOKEN`.
 """
 from __future__ import annotations

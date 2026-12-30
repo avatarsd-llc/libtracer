@@ -778,6 +778,10 @@ void run_inproc_mt(std::size_t T) {
     }
     while (ready2.load(std::memory_order_acquire) < T) { /* wait */
     }
+    // The samples are taken on the workers, so the instructions and cycles are counted over
+    // the whole released phase, every worker included, per write (scope `threads`, #3559).
+    // The span starts at the release: a worker's spin while it waits for it is not counted.
+    const bench::pmu_span_t span;
     go2.store(true, std::memory_order_release);
     for (auto& th : lthreads) th.join();
 
@@ -785,8 +789,10 @@ void run_inproc_mt(std::size_t T) {
     lat.reserve(T * LATN);
     for (auto& w : ws)
         for (std::uint64_t ns : w->lat) lat.add(ns);
+    Latency::Summary sum = lat.summarize();
+    sum.pmu = span.per_op(T * LATN);
 
-    emit("libtracer", mode.c_str(), S, 1, T, pub_s, deliv_s, mb_s, lat.summarize());
+    emit("libtracer", mode.c_str(), S, 1, T, pub_s, deliv_s, mb_s, sum);
 }
 
 // ep-type (endpoint-dispatch-class) axis (#96 / ADR-0032). On ONE fixed workload
@@ -1075,6 +1081,9 @@ void run_acl_gated_mt(std::size_t T, std::size_t S = 64) {
     }
     while (ready.load(std::memory_order_acquire) < T) { /* wait for warmup */
     }
+    // Every timed get of every worker is counted from the release on (scope `threads`, #3559);
+    // the warm-up and the spin before the release are not.
+    const bench::pmu_span_t span;
     const auto t0 = now_ns();
     go.store(true, std::memory_order_release);
     for (std::thread& th : threads) th.join();
@@ -1086,9 +1095,11 @@ void run_acl_gated_mt(std::size_t T, std::size_t S = 64) {
     lat.reserve(T * LATN);
     for (const std::vector<std::uint64_t>& per : lats)
         for (std::uint64_t ns : per) lat.add(ns);
+    Latency::Summary sum = lat.summarize();
+    sum.pmu = span.per_op(T * (MSGS + LATN));
     const std::string mode = "acl-inherit-d4-mt" + std::to_string(T);
     emit("libtracer", mode.c_str(), S, 1, T, ops_s, ops_s, ops_s * static_cast<double>(S) / 1e6,
-         lat.summarize());
+         sum);
 }
 
 /**
@@ -2225,7 +2236,8 @@ int run_default_sweep(const char* argv0, const family_set_t* only = nullptr) {
         if (rc != 0) {
             std::fprintf(stderr, "error: family '%.*s' failed (status %d)\n",
                          static_cast<int>(f->name.size()), f->name.data(), rc);
-            return 1;
+            // A refused timer keeps its own code, so the gate names the refusal.
+            return rc == bench::kClockRefusedExit ? rc : 1;
         }
     }
     return 0;

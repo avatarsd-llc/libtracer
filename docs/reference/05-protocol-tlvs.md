@@ -596,7 +596,7 @@ vertex is permanently unbindable and every element for it stays a NAME. The gene
   the same socket and re-issue the same small pairs;
 - on a transport that cannot report a session boundary (UDP, CAN), a changed **per-boot epoch**,
   which such a link carries **once per session or advertise, never per frame**, and which counts as
-  a session boundary. The epoch is not part of the pair. A Noise link (RFC-0033) reports one
+  a session boundary. The epoch is not part of the pair. A Noise link ([23](23-noise-link-binding.md)) reports one
   whenever a session whose peer started fresh becomes current, or its session is discarded, so it
   carries no per-boot epoch. A routine rekey is not a boundary ([23](23-noise-link-binding.md) §10).
 
@@ -707,7 +707,7 @@ A conforming receiver MUST treat a PATH TLV the same regardless of whether it ar
 
 The motivation for this section is twofold:
 
-- **MCU deployments** (Cortex-M, ESP32) cannot afford `snprintf`+`malloc` per write. Code size and ISR-safety both forbid it.
+- **MCU deployments** (Cortex-M, ESP32) cannot afford `snprintf`+`malloc` per write. Code size and per-write latency both forbid it.
 - **The TLV-as-bytes invariant** ([02-graph-model.md](02-graph-model.md) §the same-substrate insight) extends naturally: if a TLV in memory IS the wire bytes IS the graph node, then a TLV in `.rodata` is the same — just at a different address. Routers and dispatchers read it identically.
 
 Implementations on hosted platforms (Linux, Windows) MAY accept string-form paths at the API surface for ergonomics, but the dispatch underneath SHOULD canonicalize to a PATH TLV byte-blob exactly once and key its routing tables on those bytes.
@@ -1157,8 +1157,9 @@ Normative rules:
 - **Pre-auth readable — exempt from the READ gate.** The `:identity` read MUST be served
   regardless of the caller's subject and the vertex's effective ACL, including to an anonymous
   caller: `identity` resolves *above* the ACL check. The public key is precisely what an
-  unauthenticated peer must obtain in order to TOFU-pin, and the default ACL ships closed, so
-  an implementation that gates `:identity` behind `READ` deadlocks first contact. The exemption
+  unauthenticated peer must obtain in order to TOFU-pin, and on a node whose ACL refuses an
+  unauthenticated caller (enforcement is open by default, §`0x0A`) an implementation that gates
+  `:identity` behind `READ` deadlocks first contact. The exemption
   is narrow and named: it applies to this field alone, and it discloses nothing an
   authenticating handshake would not present as its static key anyway.
 
@@ -1188,7 +1189,7 @@ And the NET-PLANE seams ([RFC-0010](https://github.com/avatarsd-llc/libtracer/bl
 | spelling | the seam | nouns |
 | ---- | ---- | ---- |
 | `:stats.router.drops` | the node's forwarder's counted cold-path drops | `flatten_dropped`, `forward_iov_dropped`, `arena_dropped`, `assemble_dropped`, `reply_iov_dropped`, `delivery_iov_dropped`, `malformed_rx`, `retired_rx` (outer frames of a retired type code, RFC-0032 §6.1) |
-| `:stats.link.<child>` | ONE registered transport child, by the NAME its `/net/<module>/<name>` connection vertex carries | `dropped_rx`, `malformed_rx`, `dropped_tx`; on a link that names the cause of its outbound drops, `dropped_tx_cause` ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §Amendment 6: `0` none yet, `1` oversize, `2` link down, `3` shed by the link's own bound, `4` transport error; an unknown code is a cause the reader cannot name); and, on a Noise link ([RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) §5.11), `noise_handshake_failed`, `noise_handshake_replayed`, `noise_pending_superseded`, `noise_pending_expired`, `noise_retransmits`, `noise_decrypt_failed`, `noise_replayed`, `noise_stale`, `noise_expired` and `noise_oversize` ([23](23-noise-link-binding.md) §11); and last, on a node that bounds a session's READs, `read_budget_refused` ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §Amendment 7: the READs refused over the budget that this link could not attribute to one of its sessions, in its current tenancy) |
+| `:stats.link.<child>` | ONE registered transport child, by the NAME its `/net/<module>/<name>` connection vertex carries | `dropped_rx`, `malformed_rx`, `dropped_tx`; on a link that names the cause of its outbound drops, `dropped_tx_cause` ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §Amendment 6: `0` none yet, `1` oversize, `2` link down, `3` shed by the link's own bound, `4` transport error; an unknown code is a cause the reader cannot name); and, on a Noise link ([RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) §5.11, [RFC-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) §11.2), `noise_handshake_failed`, `noise_handshake_replayed`, `noise_pending_superseded`, `noise_pending_expired`, `noise_retransmits`, `noise_decrypt_failed`, `noise_replayed`, `noise_stale`, `noise_expired`, `noise_oversize` and `noise_identity_refused`, a handshake whose remote static key and credential the verifier policy refused ([23](23-noise-link-binding.md) §11); and last, on a node that bounds a session's READs, `read_budget_refused` ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §Amendment 7: the READs refused over the budget that this link could not attribute to one of its sessions, in its current tenancy) |
 
 A link that publishes `dropped_tx_cause` counts it and `dropped_tx` since the link was constructed, and MUST NOT reset either at a reconnect. `read_budget_refused` counts per tenancy: it starts at zero when the link is attached, and a budget run's close does not reset it. A refusal is counted once, in the session that sent the READ; a link that is one session is that session. A link that carries several sessions counts each refusal in the sending session, so its own `read_budget_refused` counts only refusals it could not attribute, is normally 0, and is not a sum. Such a link MAY report the per-session counts outside this seam: the posix TCP and WebSocket listeners do, in their per-peer statistics. A node that constructed no router publishes none of these, and a `link` sub-key naming no registered child — or a removed one — is not a seam. Nor is `labels`: the RFC-0027 label plane's `:stats.labels.table` is retired with that plane ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §Erratum (2026-10-22), RFC-0029 slice S3): all of these answer `ERROR{tr::schema::not_found}` (`0x0031`), which a monitor reads as "not published here". A link's `rx_capacity` / `tx_capacity` ceilings are deliberately absent: they are per-kind and in per-kind units (buffer bytes on a WebSocket link, TX-pool slots on CAN), so there is no unit-safe ceiling to publish at the interface.
 
@@ -1247,7 +1248,7 @@ Normative rules:
 ### Constraints
 
 - u64 wraparound: year 2554 (584 years from 1970). Acceptable.
-- Negative (pre-epoch) values: not representable; reject with `ERROR{tr::path::invalid}` (no dedicated INVALID_TIME code).
+- Pre-epoch instants are not representable: the field is unsigned, so every 8-byte payload names a valid instant and there is no value for a node to reject. The graph does not interpret a `TIME` child; it is application data inside a record.
 
 ### Hex example
 
@@ -1497,12 +1498,13 @@ positional list.
 The price is +3 B per element over RFC-0024's bare array, on the subscribe request leg only: the
 steady-state delivery frame spells the learned chain in `dst` and does not grow.
 
-**Edges with no request leg.** A mount-routed subscription (whose reverse chain spells the way back
-to the *writer*, not to the third-party consumer) and a host-local `subscribe_toward` edge both start
-with no chain. Such an edge learns on its **first fire**: it sends that delivery with a non-empty
-`src` — its node's **one** learn endpoint, the edge identified in the tail — so the terminus answers
-a `REPLY` whose `src` carries the forward chain (§`0x06` §learning). There is one endpoint per node,
-never one per edge. One reply per learn is the whole cost; later deliveries are `src`-empty.
+**Edges with no request leg.** A mount-routed subscription, whether a peer or the producer's own
+owner wrote it (a peer's reverse chain spells the way back to the *writer*, not to the third-party
+consumer), starts with no chain. Such an edge learns on its **first fire**: it sends that delivery
+with a non-empty `src` — its node's **one** learn endpoint, the edge identified in the tail — so the
+terminus answers a `REPLY` whose `src` carries the forward chain (§`0x06` §learning). There is one
+endpoint per node, never one per edge. One reply per learn is the whole cost; later deliveries are
+`src`-empty.
 
 *Implementation status:* since #2245 the reference implementation spells `0x15` as a `PATH` body
 and every forwarding hop of a subscribe grows it unconditionally, with its PAIR or else its NAME

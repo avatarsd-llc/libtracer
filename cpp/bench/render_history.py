@@ -82,6 +82,18 @@ METRICS: list[dict] = [
     dict(name="throughput", suite="throughput", fmt="rate", ylabel="deliveries / second",
          blurb="Deliveries completed per second during the bulk phase — the same "
                "measurement as ns/delivery, in its natural direction (higher is better)."),
+    # The counts beside the time (#3559), recorded wherever the bench read the counters.
+    # Not every row that has one has the other: a fixed-clock chip records cycles and
+    # derives ns from its clock, with no instruction count. The page stacks whichever of
+    # p50 / cycles / instructions a card has as one trend (perf_history.js `TRIO`).
+    dict(name="instructions/op", suite="latency", fmt="perop", ylabel="instructions / op",
+         blurb="User-mode instructions retired per operation: the figure the per-PR perf "
+               "gate decides on. It does not move with the core clock, so it holds still "
+               "where ns drifts with boost and thermals."),
+    dict(name="cycles/op", suite="latency", fmt="perop", ylabel="core cycles / op",
+         blurb="User-mode core cycles per operation: reported, never deciding. Core cycles, "
+               "not TSC ticks: the core clock boosts, so cycles and ns differ by a clock "
+               "that moves, and cycles also count stalls that instructions do not."),
 ]
 
 
@@ -1250,7 +1262,7 @@ def html_blocks(data: dict, local: dict | None = None
   <code>main</code> commits (oldest \u2192 newest) \u00b7 \U0001f3f7 dashed verticals mark release
   tags (<b>\u2248</b> = tag commit itself is not a recorded point; marker sits at the nearest
   following recorded commit) \u00b7 \U0001f527 dotted verticals mark commits where the BENCH
-  changed \u2014 points either side of one are not comparable. Each card carries every METRIC that point\n  recorded \u2014 <b>p50</b> / <b>p99</b> / <b>ns per delivery</b> / <b>throughput</b> \u2014 pick one under the title. Families with a numeric parameter\n  axis also offer <b>trend</b> / <b>sweep</b> / <b>heatmap</b> / <b>3D</b> views \u2014 same data,\n  three axes (commit \u00d7 parameter \u00d7 value), over a selectable <b>commit range</b>. The paired\n  libtracer-vs-Zenoh cards add a <b>ratio</b> toggle on <b>bench-local</b>: both engines run in the\n  same pass on one pinned CPU, so their per-commit quotient cancels runner speed and is the\n  comparison to read across a long history. The hosted store keeps the best runner per series,\n  so its two arms need not share a pass and its cards carry no ratio. On <b>bench-local</b>, a\n  <b>\u25b2</b> / <b>\u25bc</b> on a trend line marks a sustained <b>step</b> (the row moved past its own\n  noise threshold and held for {step_detect.HOLD_POINTS} points), at the first commit that measured the new level.\n  Also on <b>bench-local</b>, a trend line carries a <b>noise band</b>: over each series' last N recorded points\n  (default {BAND_N}, picked per card) the p10\u2013p90 is shaded and min/max drawn faint, and the legend and\n  tooltip give the window's coefficient of variation, so a dip can be read against the row's own\n  noise. A series with fewer than N points gets no band.\n  Hover any chart for exact per-commit values.</p>
+  changed \u2014 points either side of one are not comparable. Each card carries every METRIC that point\n  recorded \u2014 <b>p50</b> / <b>p99</b> / <b>ns per delivery</b> / <b>throughput</b> / <b>instructions</b> and <b>core cycles per op</b> \u2014 pick one under the title; where a row recorded the counts, its trend stacks p50, cycles and instructions per op on one commit axis (instructions per op is the figure the per-PR gate decides on). Families with a numeric parameter\n  axis also offer <b>trend</b> / <b>sweep</b> / <b>heatmap</b> / <b>3D</b> views \u2014 same data,\n  three axes (commit \u00d7 parameter \u00d7 value), over a selectable <b>commit range</b>. The paired\n  libtracer-vs-Zenoh cards add a <b>ratio</b> toggle on <b>bench-local</b>: both engines run in the\n  same pass on one pinned CPU, so their per-commit quotient cancels runner speed and is the\n  comparison to read across a long history. The hosted store keeps the best runner per series,\n  so its two arms need not share a pass and its cards carry no ratio. On <b>bench-local</b>, a\n  <b>\u25b2</b> / <b>\u25bc</b> on a trend line marks a sustained <b>step</b> (the row moved past its own\n  noise threshold and held for {step_detect.HOLD_POINTS} points), at the first commit that measured the new level.\n  Also on <b>bench-local</b>, a trend line carries a <b>noise band</b>: over each series' last N recorded points\n  (default {BAND_N}, picked per card) the p10\u2013p90 is shaded and min/max drawn faint, and the legend and\n  tooltip give the window's coefficient of variation, so a dip can be read against the row's own\n  noise. A series with fewer than N points gets no band.\n  Hover any chart for exact per-commit values.</p>
   <div class="ph-grid ph-charts"></div>
   <script type="application/json" class="ph-data"{hattr}></script>
   <script type="application/json" class="ph-data-local"{lattr}></script>

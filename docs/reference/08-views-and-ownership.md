@@ -545,6 +545,9 @@ Step 3 — Cache invalidate (L0 → L1 hand-off).
    On a non-coherent SoC: invalidates cache lines covering [0..2047].
    On a coherent SoC: no-op.
    At this point, CPU reads of [0..2047] see the just-DMA'd bytes.
+   The ISR ends here: it signals the task that owns the node (a queue, a
+   notification) and returns. No libtracer call runs in an interrupt
+   handler; steps 4 onward run in that task.
 
 Step 4 — view_dma_descriptor creates a view (L1).
    view_t payload_v = {segment A, offset = 0, length = 2048}.

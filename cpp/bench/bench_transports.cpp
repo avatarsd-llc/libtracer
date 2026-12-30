@@ -9,7 +9,7 @@
  * A separate publisher and subscriber process
  * cross the kernel, exactly like the Zenoh two-process bench (bench_zenoh_net) — same
  * topology, same bench_net.hpp phase protocol (payload self-identifies its phase and
- * carries a CLOCK_MONOTONIC send-timestamp, so one-way latency is valid across the two
+ * carries a bench::wire_stamp() send-stamp, so one-way latency is valid across the two
  * processes on one host), same RESULT line (`net-<proto>`). run_net.sh orchestrates the
  * pub/sub pair per protocol for both engines, so render_compare.py plots them on shared
  * absolute axes.
@@ -153,6 +153,9 @@ int run_pub(std::string_view proto, std::uint16_t port) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Calibrate the timer here, before any socket or receive thread: a lazy calibration on
+    // the receive thread at the first probe would stall it for 120 ms of paced probes.
+    (void)bench::wire_stamp();
     if (argc < 4) {
         std::fprintf(stderr, "usage: %s <pub|sub> <udp|tcp|ws> <port>\n", argv[0]);
         return 2;

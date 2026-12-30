@@ -50,3 +50,31 @@ It also lands the discrimination in **one function**. `observing_subscriptions(c
 - A pre-existing asymmetry becomes visible through this API and is NOT changed here: a wire `:subscribers[]` **APPEND** stores the edge's link NAME (`subscribe_wire`), while a wire `:subscribers[N]` **REPLACE** stores only the gate context — so a replaced edge carries no link and `evict_link_edges` never matches it. The observer reports both faithfully; the eviction gap is its own question.
 
   > **Erratum (2026-08-08), [#943](https://github.com/avatarsd-llc/libtracer/issues/943): that question is now answered, and the gap is closed.** `vertex_t::evict_link_edges` no longer keys on the delivery link alone — it matches the link an edge was **admitted over**, which is `subscriber_remote_t::link` when the edge carries one and the stored `caller` context otherwise. Nothing about the asymmetry itself changed: a `graph_t::field_write` admission still stores only the context, and deliberately so, because such an edge re-dispatches to a *local* target and has no return route to send over — assigning it a link would make `graph_t::dispatch_edge` emit a phantom `FWD{WRITE}` per publish. Two clarifications to the paragraph above: the `[]` **append** arm of `field_write` has the same shape (it too stores only the context), it is simply not reached from the wire, since the resolver diverts a remote append bearing a `SUBSCRIBER` to `subscribe_wire`; and the consequence of the gap was heavier than "never matches" suggests — such an edge stayed `active` for the process's life, held its slot against `add_edge` reuse, and kept writing into its target under a departed session's context.
+
+## Amendment 1 (2026-12-27): every door reports ([#3447](https://github.com/avatarsd-llc/libtracer/issues/3447), [#3459](https://github.com/avatarsd-llc/libtracer/issues/3459))
+
+The maintainer decision of 2026-12-27 on #3447 reverses the Decision's "for EXTERNAL mutations
+only". The observer now fires for every door: the owner's own `:subscribers[]` field write, both
+`subscribe()` sugars, the owner's `[N]` clear and `unsubscribe()`, as well as a peer's subscribe
+and clear. `observing_subscriptions` loses its `!caller.empty()` term and is now the installed
+check alone. That costs 0 B per edge. With an observer installed, an owner subscribe builds one
+event more; with none installed, nothing changes.
+
+The re-entrancy hazard in the Context and in the third rejected alternative is covered by the
+observer's existing contract: it runs outside every graph lock and must not re-enter the graph, and
+an app that reacts by wiring edges defers that to its own task. An app that wires edges itself and
+wants only what others caused tells its own events apart by the subject.
+
+`sub_event_t` gains two fields (#3459). `subject` is the subject the gate approved, borrowed for the
+callback, and empty for the trusted owner. `generation` is the entry's generation, the one a guarded
+`:subscribers[N]` clear accepts (RFC-0030 §9.7), and it reads 0 for an entry that has none. `link`
+is empty for an op no link carried. The rest of the event is unchanged.
+
+The "Two silences" section keeps only its first bullet. `evict_link_edges` still emits nothing: a
+link's departure is reported once, as the admission hook's `END` for the session. The second bullet,
+`unsubscribe` emitting nothing, no longer holds.
+
+The same change gives every door one tail (`graph_t::admit_record`), so a record naming a target
+under a mount binds the mount whichever door carried it, and `fwd_router_t::subscribe_toward` is
+deleted in favour of `graph_t::subscribe(src, target)`. The firing sites are the ones listed in the
+Decision: `admit_subscriber` for every add and replace, and `clear_subscriber_slot` for every clear.

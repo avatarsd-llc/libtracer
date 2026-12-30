@@ -515,8 +515,12 @@ def compare_section(rows: list[dict]) -> str:
                     pl.append((label, d))
             drawn.append((title, ykind, pl))
         have = {label for _, _, pl in drawn for label, _ in pl}
-        if len(have) < 2:
-            continue  # a comparison needs both engines; the history page says which ran
+        xs = {pt[0] for _, _, pl in drawn for _, d in pl for pt in d["pts"]}
+        if len(have) < 2 or len(xs) < 2:
+            # A comparison needs both engines, and a sweep needs two x values: a run of the
+            # payload sweep alone also holds the fan-out sweep's first point. The history page
+            # says which rows ran.
+            continue
         panels = "".join(panel_svg(t, pl, r["x"], k, r["xlabel"]) for t, k, pl in drawn)
         read = "".join(_reading(label, drawn, r["read_x"], r["x"]) for _, label in _ENGINES)
         out.append(_block(r["desc"] + read,

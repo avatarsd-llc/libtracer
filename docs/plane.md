@@ -195,8 +195,9 @@ and never evicts an existing peer. A session that presents no credential by the 
 deadline is closed. The close codes are `4401` (credential refused), `4408` (deadline expired) and
 `4403` (session revoked).
 
-**The ACL decides what a session's subject may do to a vertex.** A subject resolver turns the
-caller into an opaque token, and the vertex's effective ACL is evaluated against it.
+**The ACL decides what a session's subject may do to a vertex.** A subject lookup (the
+`subject_lookup` hook) turns the caller into an opaque token, and the vertex's effective ACL is
+evaluated against it.
 
 | Operation | Needs |
 | --- | --- |
@@ -214,9 +215,8 @@ caller into an opaque token, and the vertex's effective ACL is evaluated against
   an expiring ALLOW grants nothing.
 - The wire format carries the full NFSv4-style model. The MCU subset enforces ALLOW-only with a
   single `INHERIT` flag, and refuses an `:acl` write it could not honour.
-- The default is open: enforcement is off until a subject resolver is installed, and a vertex
-  with an empty effective ACL is unrestricted. One sentence of annex 05 implies the opposite, and
-  [#2730](https://github.com/avatarsd-llc/libtracer/issues/2730) tracks correcting it.
+- The default is open: enforcement is off until a subject lookup is installed, and a vertex
+  with an empty effective ACL is unrestricted.
 - `:identity` is served to anyone, before any ACL check.
 
 The protocol does authorization and not authentication. Proving who a peer is belongs to the
@@ -247,9 +247,11 @@ An operation on a `DIAL` link that is not `up` fails at once with link-down and 
 On a `dormant` link it also starts a connection attempt. Nothing is queued. Self-heal retries run
 on the application's `now`.
 
-**Noise** is an optional encrypted link binding, `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with a
-32-byte application-supplied PSK. It sits below the TLV layer, so the frames inside it are unchanged.
-It costs a 58-byte first message, a 50-byte second message and 25 bytes per frame. A Noise link
+**Noise** is an optional encrypted link binding: an `XXpsk3` first contact, then `IKpsk2` for
+every link-up and rekey, on each node's ed25519 key in X25519 form, behind a 32-byte
+application-supplied PSK (RFC-0038). It sits below the TLV layer, so the frames inside it are
+unchanged. An IKpsk2 link-up costs a 122-byte first message plus a credential and a 50-byte second
+message, and each frame 25 bytes. A Noise link
 never sends a frame in clear and never falls back to the plain carrier. Protection is per hop, not
 end to end.
 
@@ -385,7 +387,7 @@ Each row is all-or-nothing: if you offer it, its rules apply.
 | `:identity` | peers should pin a key | [annex 05 §`:identity`](reference/05-protocol-tlvs.md#the-node-identity-record--identity) | `tlv-types/identity-ed25519` |
 | Creation | peers may create vertices or connections | [annex 05 §`0x0E`](reference/05-protocol-tlvs.md#0x0e--spec) | `spec/*`, `conn/*` |
 | `BATCH` records | you send many samples at once | [annex 05 §User range](reference/05-protocol-tlvs.md#user-range-0x80--0xff) | `stream/*` |
-| Noise link | the link needs encryption | [annex 23](reference/23-noise-link-binding.md) | `noise/nnpsk0-appendix-a`; first and transport messages missing: [#2424](https://github.com/avatarsd-llc/libtracer/issues/2424), [#2402](https://github.com/avatarsd-llc/libtracer/issues/2402) |
+| Noise link | the link needs encryption | [annex 23](reference/23-noise-link-binding.md) as [RFC-0038](spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) amends it | `noise/xxpsk3-first-contact`, `noise/ikpsk2-link-up`, `noise/psk-first-message-mac`, `noise/ed25519-to-x25519`; transport framing missing: [#2402](https://github.com/avatarsd-llc/libtracer/issues/2402) |
 | A transport | the device talks to anything | its own binding, [v1 §1](spec/v1.md#1-scope) | framing missing: [#2402](https://github.com/avatarsd-llc/libtracer/issues/2402) |
 
 `:liveness.*` is not implemented anywhere, and a device should answer it as any unoffered field
@@ -466,7 +468,7 @@ u8 = ELEMENT}` after `dst` and carries a `SUBSCRIBER` as the payload.
 | Peers reject your paths | a `PATH` written with child `NAME` TLVs | use the packed body with `opt.PL=0` |
 | A forwarder fails on a valid frame | switching on the raw `op` byte | mask with `0x3F` |
 | A subscriber never gets values through a mount | `WRITE` missing on the connection vertex | grant `READ` and `WRITE` on it |
-| An ACL has no effect | no subject resolver installed | install one |
+| An ACL has no effect | no subject lookup installed | install one |
 | An expiring ACE never grants | the application supplies no `now` | pass `now` on the ACL check |
 | A remote producer overruns a reliable ring | the reliable arm is local only | confirm with a watermark value |
 

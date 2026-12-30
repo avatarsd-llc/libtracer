@@ -23,35 +23,61 @@ class graph_t;   // fwd-decl: vertex_handle_t names it as its sole constructing 
 class vertex_t;  // fwd-decl: the handle wraps a pointer and never dereferences it here.
 
 /**
- * @brief A non-owning, non-null, opaque handle to a graph vertex (ADR-0056).
+ * @brief A non-owning, non-null, opaque handle to one registration of a graph vertex
+ *        (ADR-0056, as amended by #3428).
  *
  * The caller-held result of @ref graph_t::register_vertex / @ref graph_t::find and the
  * token handed back into every `graph_t` data op (read / write / await / assign /
- * propagate / subscribe / history / field-write). Pointer-sized and trivially copyable,
- * so it loads and passes exactly like the `vertex_t*` it replaces — identical codegen —
- * but it exposes no `operator*` or raw-pointer accessor: a `vertex_t` is opaque L4 state,
- * never dereferenced by callers. Constructed ONLY by @ref graph_t (the `friend`), which
- * owns the pinned, pointer-stable, insert-only vertex map — so a handle always names a
- * live vertex for the graph's lifetime. There is no invalid/null state; "no such vertex"
- * is modelled by the `std::optional<vertex_handle_t>` @ref graph_t::find returns.
+ * propagate / subscribe / history / field-write). It is the vertex's address and the
+ * retirement generation the vertex carried when the handle was minted: the registration it
+ * names. Trivially copyable, two words (8 B on a 32-bit target), and it exposes no
+ * `operator*` or raw-pointer accessor: a `vertex_t` is opaque L4 state, never dereferenced by
+ * callers. Constructed ONLY by @ref graph_t (the `friend`), which owns the pinned,
+ * pointer-stable, insert-only vertex map, so the address never dangles.
+ *
+ * **A stale handle acts on nothing** (#3428). @ref graph_t::retire empties the vertex in place
+ * and moves its generation, and a later registration at the same path reuses the vertex. Every
+ * door that takes a handle compares the handle's generation with the vertex's
+ * (`bound_generation_matches`) and answers a handle from an earlier registration as it answers
+ * an unregistered vertex, `NOT_FOUND`, without touching the new tenant. There is no
+ * invalid/null state; "no such vertex" is modelled by the `std::optional<vertex_handle_t>`
+ * @ref graph_t::find returns.
  */
 class vertex_handle_t {
    public:
-    /** @brief Two handles compare equal iff they name the same vertex. (`!=` is synthesized.) */
+    /** @brief Two handles compare equal iff they name the same registration of the same
+     *         vertex. (`!=` is synthesized.) */
     [[nodiscard]] friend bool operator==(vertex_handle_t a, vertex_handle_t b) noexcept {
+        return a.ptr_ == b.ptr_ && a.gen_ == b.gen_;
+    }
+    /** @brief Do @p a and @p b address the same vertex, whichever registration each names? A
+     *         retire empties a vertex in place and a later registration reuses it, so a handle
+     *         from before and one from after address the same vertex and compare unequal. */
+    [[nodiscard]] friend bool same_vertex(vertex_handle_t a, vertex_handle_t b) noexcept {
         return a.ptr_ == b.ptr_;
     }
 
    private:
     friend class graph_t;  // sole constructor + the only code that unwraps to `vertex_t*`.
-    explicit vertex_handle_t(vertex_t* ptr) noexcept : ptr_(ptr) {}
-    [[nodiscard]] vertex_t* get() const noexcept { return ptr_; }
-    vertex_t* ptr_;
+    vertex_handle_t(vertex_t* ptr, std::uint32_t gen) noexcept : ptr_(ptr), gen_(gen) {}
+    /** @brief The vertex while it still holds the registration this handle was minted for,
+     *         else null: the one generation check every door makes (defined in vertex.hpp,
+     *         which completes `vertex_t`). */
+    [[nodiscard]] vertex_t* get() const noexcept;
+    /** @brief The generation the handle was minted under. */
+    [[nodiscard]] std::uint32_t gen() const noexcept { return static_cast<std::uint32_t>(gen_); }
+    vertex_t* ptr_; /**< @brief The vertex: pinned, never freed while the graph lives. */
+    /** @brief Its retirement generation when the handle was minted, held in a pointer-wide
+     *         word so the handle has no padding: a table that keeps handles as bytes
+     *         (`subscription_selector_t`) compares them byte for byte. */
+    std::uintptr_t gen_;
 };
 
-// The ADR-0056 zero-overhead claim, enforced: a handle is exactly a pointer.
+// Passed by value like the pointer it was before #3428: exactly two words, and no padding, so
+// its bytes are its value.
 static_assert(std::is_trivially_copyable_v<vertex_handle_t>);
-static_assert(sizeof(vertex_handle_t) == sizeof(vertex_t*));
+static_assert(sizeof(vertex_handle_t) == 2 * sizeof(vertex_t*));
+static_assert(std::has_unique_object_representations_v<vertex_handle_t>);
 
 /**
  * @brief One node-scoped vertex reference — a slot index AND the generation stamping it

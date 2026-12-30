@@ -281,8 +281,12 @@ void test_split_field_write_draws_the_inbound_source() {
         const bool ok = view.has_value() && resolver.resolve(*view, inbound).has_value();
         return ok ? link.draws - w0 : SIZE_MAX;
     };
-    check(write_in(2) == 0, "  a payload in two links fits the rope inline and draws nothing");
-    check(write_in(4) > 0, "  a payload in four links spills its chain into the inbound source");
+    // The walk's copy of the frame and every subrope it carves draw from the inbound source
+    // too, so the two-link payload is the yardstick: the four-link one draws more, there.
+    const std::size_t two = write_in(2);
+    const std::size_t four = write_in(4);
+    check(two != SIZE_MAX && four != SIZE_MAX, "  (both writes resolve)");
+    check(four > two, "  a payload in four links spills its chain into the inbound source");
     const auto kp = g.read(v, [] {
         field_path_t f;
         for (const char* n : {"settings", "app", "kp"})

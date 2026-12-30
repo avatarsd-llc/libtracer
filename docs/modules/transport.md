@@ -375,9 +375,11 @@ flowchart LR
   forward hop and inherits a drop path it did not intend.
 - **The egress gather draws from the link's own injected store.** That temporary — and
   the `iov_table_t` overflow block the socket transports' `::iovec` tables grow into —
-  comes from `transport_t::egress_source()`, a `mem::block_source_t` the transport
-  factory wires per link (`register_builtin_transports`' `egress_src` argument, fed by
-  `transport_vertex_t`'s), defaulting to the process net sub-pool (#1777). Both the entry count and the
+  comes from `transport_t::egress_source()`, a `mem::block_source_t` each built-in link
+  wires in its constructor from its `link_memory_t::io`, the store its frames and rings use
+  (#3359). The built-in factories pass `register_builtin_transports`' `egress_src` argument,
+  fed by `transport_vertex_t`'s, as that `io`; left null, it is `mem::io_source()`
+  (#3093). Both the entry count and the
   byte count are the *sending peer's* choice, so sizing that store is what bounds a
   node's egress allocation — [ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)'s
   "bounded node is a property the deployer injects". Exhaustion is unchanged: the frame
@@ -894,10 +896,6 @@ computation — is pure and lives in `tr::net::ws`:
 ```{doxygenstruct} tr::net::ws_listen_args_t
 :project: libtracer
 :members:
-```
-
-```{doxygenfunction} tr::net::with_egress_source
-:project: libtracer
 ```
 
 ```{doxygenfunction} tr::net::bus_of
