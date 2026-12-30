@@ -14,7 +14,8 @@ latency suite's entries, newest first, are counted until one carries a `zenoh ..
 entries banked for a commit that already contains this file are eligible (`--since-path`):
 the store's older entries predate per-run pairing (Zenoh ran nightly only), and counting
 them would trip on the first failed Zenoh leg after this landed. The test is on the commit's
-tree, not its sha, so a rebase before merging does not move the cutoff.
+tree, not its sha, so a rebase before merging does not move the cutoff. A backfill of a
+commit older than the tripwire is not eligible either, so it ends the streak.
 
 On a trip the job goes red and ONE tracking issue, titled exactly @ref TITLE, is opened, or
 commented on when it is already open; the title is the dedupe key. A paired newest entry
@@ -76,8 +77,11 @@ def latency_suite(doc: dict) -> list[dict]:
 def has_path(path: str) -> Callable[[str], bool]:
     """@brief Is @p path in the commit's tree? (Unknown commits are not eligible.)"""
     def check(sha: str) -> bool:
+        # rev-parse answers from trees alone; `cat-file -e` would fetch the blob in a
+        # blob-less clone and read a failed fetch as "not eligible".
         return bool(sha) and subprocess.run(
-            ["git", "cat-file", "-e", f"{sha}:{path}"], capture_output=True).returncode == 0
+            ["git", "rev-parse", "-q", "--verify", f"{sha}:{path}"],
+            capture_output=True).returncode == 0
     return check
 
 
