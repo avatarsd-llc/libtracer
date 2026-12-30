@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0021 |
 | **Title** | The frame of reference of a wire SUBSCRIBER's PATH target |
-| **Status** | **accepted** — maintainer ruling 2026-08-01: §3's fork is resolved in favour of **(b), the producer's frame**, and §E is answered **1 — `SUBSCRIBE` is sufficient authority**. Comment window waived for a sole maintainer (precedent: RFC-0020). **Implemented (#491)**: §4.B.1 (mount-routed target) and the mount-involving refusals of §4.B.3 are live at the wire door. **Amendment 1** (§4.B.2, 2026-08-15, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)) closes §7 open question 3 by **RESTRICT**: the wire door is **mount-routed-only**, §4.B.2's purely-local arm is **rejected**, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning **permanently** — which is what the implementation already does and what every existing sender sends. **Erratum** (2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016)): reference/05 now says `target_path` is optional on the routed append, as §4.D already did. **Amendment 2** (accepted 2026-12-30, [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)) withdraws Amendment 1: a `PATH` always names a place on the producer. It is not implemented yet. **Amendment 3** (proposed 2026-12-30, [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)) lets the record say whether it outlives the connection in its target path. |
+| **Status** | **accepted** — maintainer ruling 2026-08-01: §3's fork is resolved in favour of **(b), the producer's frame**, and §E is answered **1 — `SUBSCRIBE` is sufficient authority**. Comment window waived for a sole maintainer (precedent: RFC-0020). **Implemented (#491)**: §4.B.1 (mount-routed target) and the mount-involving refusals of §4.B.3 are live at the wire door. **Amendment 1** (§4.B.2, 2026-08-15, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)) closes §7 open question 3 by **RESTRICT**: the wire door is **mount-routed-only**, §4.B.2's purely-local arm is **rejected**, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning **permanently** — which is what the implementation already does and what every existing sender sends. **Erratum** (2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016)): reference/05 now says `target_path` is optional on the routed append, as §4.D already did. **Amendment 2** (accepted 2026-12-30, [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)) withdraws Amendment 1: a `PATH` always names a place on the producer. It is not implemented yet. **Amendment 3** (accepted 2026-12-30, [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)) lets the record say whether it outlives the connection in its target path. It is not implemented yet. |
 | **Author** | filed from the #491 refutation, 2026-08-01 |
 | **Amends** | [RFC-0004](0004-remote-operation-addressing.md) §D (operation semantics), §E (delivery/fanout) |
 | **Tracking** | [#491](https://github.com/avatarsd-llc/libtracer/issues/491) |
@@ -307,8 +307,8 @@ would end when it left. That is the relay §6 alternative 3 rejects.
 - **The lifetime of an edge** (§4.C, [RFC-0009](0009-vertex-removal-and-subscriber-eviction.md)
   §D.5). An edge a peer makes to a local target still ends with the session that made it, also when
   another party's append was answered with that entry.
-  [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460) proposes to change that:
-  Amendment 3, below.
+  Amendment 3, below, changes that
+  ([#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)).
 - **The delivery frame,** and the reverse chain of [RFC-0029](0029-one-path-primitive.md) §7.1. An
   entry that rule 2 composed stores the chain; an entry whose `PATH` was spelled starts without one
   (RFC-0029 §7.2).
@@ -336,12 +336,12 @@ would end when it left. That is the relay §6 alternative 3 rejects.
 | `subscriber/no-target-refused` | its bytes stay; the refusal now covers only a write with no return address |
 | `subscriber/duplicate-other-party` | new: the same record from two parties answers one identity |
 
-## Amendment 3 (2026-12-30, proposed) — the record says how long it lives ([#3460](https://github.com/avatarsd-llc/libtracer/issues/3460))
+## Amendment 3 (2026-12-30, accepted) — the record says how long it lives ([#3460](https://github.com/avatarsd-llc/libtracer/issues/3460))
 
-**Status:** **proposed.** The maintainer approved the design on 2026-12-30, not this text. The
-comment window is waived by default while the project is solo-maintained
-([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). It is implemented together with Amendment 2
-([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)).
+**Status:** **accepted** by the maintainer on 2026-12-30. The comment window is waived by default
+while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **Not
+implemented yet:** it is implemented together with Amendment 2
+([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)), and the annex text changes with it.
 
 **Instrument: amendment.** A conforming peer can observe every change here. It assigns one reserved
 `delivery_policy` bit. No TLV, type code, op, right or error code is added.
