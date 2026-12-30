@@ -6,7 +6,8 @@
  * @file
  * @brief #2152: the WebSocket server's raw-HTTP seam. A request that is not an upgrade goes to
  *        the application with its socket and the bytes read so far, on the same port the
- *        WebSocket peers use; with no handler it is closed.
+ *        WebSocket peers use; with no handler it is closed. The server is driven on the test's
+ *        own thread (#3489), while the client waits for its answer.
  */
 
 #include <arpa/inet.h>
@@ -14,7 +15,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <span>
@@ -22,7 +23,7 @@
 #include <string_view>
 
 #include "libtracer/ws/transport_ws.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -43,14 +44,22 @@ int tcp_connect(std::uint16_t port) {
     return fd;
 }
 
-/** @brief Send @p req , then read until the peer closes; what it answered. */
-std::string exchange(std::uint16_t port, std::string_view req, bool until_close = true) {
+/** @brief Send @p req , then read until the peer closes, the server driven on @p io ; what it
+ *         answered. A server that never closes leaves the read after 10 s, marked "[open]". */
+std::string exchange(tr::net::wait_module_t& io, std::uint16_t port, std::string_view req,
+                     bool until_close = true) {
     const int fd = tcp_connect(port);
     if (fd < 0) return {};
     (void)::send(fd, req.data(), req.size(), MSG_NOSIGNAL);
     std::string out;
     char buf[512];
-    for (ssize_t n; (n = ::recv(fd, buf, sizeof(buf), 0)) > 0;) {
+    for (;;) {
+        if (!tr::testing::pump_readable(io, fd, std::chrono::seconds(10))) {
+            out += "[open]";
+            break;
+        }
+        const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) break;
         out.append(buf, static_cast<std::size_t>(n));
         if (!until_close && out.find("\r\n\r\n") != std::string::npos) break;
     }
@@ -65,12 +74,12 @@ constexpr std::string_view kUpgrade =
 
 /** @brief The application's handler: it answers on the socket it was handed and closes it. */
 struct app_t {
-    std::atomic<int> calls{0};
+    int calls = 0;
     std::string request;
     static void serve(void* ctx, int fd, std::span<const std::byte> req) {
         auto& a = *static_cast<app_t*>(ctx);
         a.request.assign(reinterpret_cast<const char*>(req.data()), req.size());
-        a.calls.fetch_add(1);  // before the answer: the client checks it once it has read it
+        ++a.calls;
         constexpr std::string_view kOk = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
         (void)::send(fd, kOk.data(), kOk.size(), MSG_NOSIGNAL);
         ::close(fd);
@@ -80,32 +89,34 @@ struct app_t {
 void test_app_serves_http_on_the_ws_port() {
     std::printf("-- a request that is not an upgrade reaches the application's handler\n");
     app_t app;
+    tr::net::wait_module_t io;
     tr::net::ws_server_config_t cfg{};
+    cfg.wait = &io;
     cfg.http = {.fn = &app_t::serve, .ctx = &app};
     tr::net::ws_server_transport_t server{0, cfg};
     check(server.ok(), "the server listens");
-    const std::string resp = exchange(server.local_port(), kGet);
-    check(app.calls.load() == 1, "the handler ran once");
+    const std::string resp = exchange(io, server.local_port(), kGet);
+    check(app.calls == 1, "the handler ran once");
     check(app.request == kGet, "with the request bytes as they arrived");
     check(resp.ends_with("\r\n\r\nok"), "and its answer reached the client");
-    const std::string up = exchange(server.local_port(), kUpgrade, false);
+    const std::string up = exchange(io, server.local_port(), kUpgrade, false);
     check(up.find("101 Switching Protocols") != std::string::npos,
           "an upgrade on the same port is still a WebSocket session");
-    check(app.calls.load() == 1, "and never reaches the handler");
+    check(app.calls == 1, "and never reaches the handler");
     check(server.stats().socket_error == 0, "the handed-over socket is no close error");
 }
 
 void test_no_handler_closes() {
     std::printf("-- with no handler a request that is not an upgrade is closed\n");
-    tr::net::ws_server_transport_t server{0, tr::net::ws_server_config_t{}};
+    tr::net::wait_module_t io;
+    tr::net::ws_server_transport_t server{0, tr::net::ws_server_config_t{.wait = &io}};
     check(server.ok(), "the server listens");
-    check(exchange(server.local_port(), kGet).empty(), "closed with no answer");
+    check(exchange(io, server.local_port(), kGet).empty(), "closed with no answer");
 }
 
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #2152: the raw-HTTP seam ==\n");
     test_app_serves_http_on_the_ws_port();
     test_no_handler_closes();
