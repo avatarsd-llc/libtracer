@@ -13,6 +13,7 @@
 #   sync       blocking primitives, yield, nap, single-thread probe, reclamation fence, the
 #              static thread a link runs on (header; the platform compiles the thread)
 #   thread_id  the running context's identity (header)
+#   random     bytes from the platform's random number generator (header)
 #   socket     the BSD socket calls and types (header)
 #   wait       the socket wait module (header; the platform compiles its adapter)
 #   bus        a CAN bus driver (optional; the platform compiles its adapter)

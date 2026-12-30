@@ -67,9 +67,9 @@ SCAN_ROOTS = ("cpp/core/include", "cpp/core/src",
               *(f"cpp/links/{m}/{part}" for m in LINK_MODULES for part in ("include", "src")),
               "cpp/platform/blocks", "cpp/platform/linux/include",
               *(f"cpp/platform/linux/{m}/{part}" for m in LINUX_MODULES for part in ("include", "src")),
-              # The esp-idf platform's own sources, and its twai module's (#3256); not
+              # The esp-idf platform's own headers and sources, and its twai module's (#3256); not
               # its examples or host suites, as a link module's tests are not scanned either.
-              *(f"cpp/platform/esp-idf/{d}" for d in ("src", "twai/include", "twai/src")),
+              *(f"cpp/platform/esp-idf/{d}" for d in ("include", "src", "twai/include", "twai/src")),
               # The stm32-freertos platform's own, and its CAN module's (#3262).
               *(f"cpp/platform/stm32-freertos/{d}" for d in ("include", "tls", "src", "can")),
               *(f"cpp/policies/{m}/{part}" for m in POLICY_MODULES for part in ("include", "src")))

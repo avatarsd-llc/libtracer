@@ -1,7 +1,7 @@
 /**
  * @file
  * @brief The seam contract suite (#3253): what core and the links rely on from the platform's
- *        `sync`, `socket` and `wait` seams, checked through the seam header names alone.
+ *        `sync`, `random`, `socket` and `wait` seams, checked through the seam header names alone.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -14,6 +14,7 @@
  *   spinner can yield and nap; the single-thread probe answers false once a second thread has
  *   started; the `membarrier` fence answers false where the target has none; the static thread
  *   a link runs on starts from a block source, runs its body once and joins (#3256).
+ * - **random**: a read fills the whole buffer and two reads differ; an empty one succeeds.
  * - **socket**: a datagram socket is made, bound, read and written with the BSD calls.
  * - **wait**: the module reports a readable source to its callback from one pass, reports
  *   nothing once the source is detached, and a stopped module's pass returns false.
@@ -32,6 +33,7 @@
 
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/sync.hpp"
+#include "libtracer/platform/random.hpp"
 #include "libtracer/platform/socket.hpp"
 #include "libtracer/platform/sync.hpp"
 #include "libtracer/platform/wait.hpp"
@@ -113,6 +115,24 @@ void sync_static_thread_runs_and_joins() {
     check(thread.joinable(), "... and is joinable while it runs");
     thread.join();
     check(ran.load() == 1 && !thread.joinable(), "... runs its body once and joins");
+}
+
+/** @brief random: a read fills the whole buffer, and the next one differs (#3442). */
+void random_fills_and_varies() {
+    std::printf("random — the platform's generator:\n");
+    // 32 bytes: two equal reads, or an 8-byte lane still zero in both, are no chance event.
+    std::array<std::byte, 32> a{};
+    std::array<std::byte, 32> b{};
+    check(tr::random_fill(a) && tr::random_fill(b), "two reads answer");
+    check(a != b, "... with different bytes");
+    bool filled = true;
+    for (std::size_t lane = 0; lane < a.size(); lane += 8) {
+        std::byte any{0};
+        for (std::size_t i = lane; i < lane + 8; ++i) any |= a[i] | b[i];
+        filled = filled && any != std::byte{0};
+    }
+    check(filled, "... from the first byte to the last");
+    check(tr::random_fill({}), "an empty buffer is filled");
 }
 
 /** @brief A loopback datagram socket bound to an ephemeral port. */
@@ -202,6 +222,7 @@ int main() {
     sync_primitives_lock_and_wake();
     sync_execution_helpers();
     sync_static_thread_runs_and_joins();
+    random_fills_and_varies();
     socket_round_trip();
     wait_reports_ready_sources();
     return tr::testing::summary("seam_contract");

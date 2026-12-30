@@ -43,6 +43,7 @@
       "cpp/platform/blocks/lwip-sockets/**",
       "cpp/platform/blocks/socketcan-stub/**",
       "cpp/platform/linux/include/**",
+      "cpp/platform/esp-idf/include/**",
       "cpp/platform/esp-idf/src/**",
       "cpp/platform/esp-idf/twai/include/**",
       "cpp/platform/esp-idf/twai/src/**",
