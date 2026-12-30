@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0021 |
 | **Title** | The frame of reference of a wire SUBSCRIBER's PATH target |
-| **Status** | **accepted** — maintainer ruling 2026-08-01: §3's fork is resolved in favour of **(b), the producer's frame**, and §E is answered **1 — `SUBSCRIBE` is sufficient authority**. Comment window waived for a sole maintainer (precedent: RFC-0020). **Implemented (#491)**: §4.B.1 (mount-routed target) and the mount-involving refusals of §4.B.3 are live at the wire door. **Amendment 1** (§4.B.2, 2026-08-15, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)) closes §7 open question 3 by **RESTRICT**: the wire door is **mount-routed-only**, §4.B.2's purely-local arm is **rejected**, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning **permanently** — which is what the implementation already does and what every existing sender sends. **Erratum** (2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016)): reference/05 now says `target_path` is optional on the routed append, as §4.D already did. **Amendment 2 is proposed** (2026-12-30, [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)) and not in force: it would withdraw Amendment 1, so that a `PATH` always names a place on the producer. |
+| **Status** | **accepted** — maintainer ruling 2026-08-01: §3's fork is resolved in favour of **(b), the producer's frame**, and §E is answered **1 — `SUBSCRIBE` is sufficient authority**. Comment window waived for a sole maintainer (precedent: RFC-0020). **Implemented (#491)**: §4.B.1 (mount-routed target) and the mount-involving refusals of §4.B.3 are live at the wire door. **Amendment 1** (§4.B.2, 2026-08-15, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)) closes §7 open question 3 by **RESTRICT**: the wire door is **mount-routed-only**, §4.B.2's purely-local arm is **rejected**, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning **permanently** — which is what the implementation already does and what every existing sender sends. **Erratum** (2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016)): reference/05 now says `target_path` is optional on the routed append, as §4.D already did. **Amendment 2** (accepted 2026-12-30, [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)) withdraws Amendment 1: a `PATH` always names a place on the producer. It is not implemented yet. |
 | **Author** | filed from the #491 refutation, 2026-08-01 |
 | **Amends** | [RFC-0004](0004-remote-operation-addressing.md) §D (operation semantics), §E (delivery/fanout) |
 | **Tracking** | [#491](https://github.com/avatarsd-llc/libtracer/issues/491) |
@@ -57,6 +57,8 @@ A `SUBSCRIBER` carrying a `PATH` child MUST have that path resolved **from the r
 1. **Routes through a transport mount** — the leading segments name a registered mount, with a residual below it. The edge binds to `(link = that mount's registry identity, return_route = the residual)`. This is exactly what `subscribe_toward` computes in-process today.
 2. **Names a purely local vertex** — no mount is involved. ~~The edge binds as a **local re-dispatch target**, identically to the in-process subscribe door.~~ **REJECTED by amendment 1 (2026-08-15) — see below.** The wire door is mount-routed-only: a `PATH` matching no mount keeps the **arrival-session (sender's-frame)** binding, permanently and by decision rather than by deferral. §7 open question 3 is closed.
 3. **Resolves to nothing**, or names a mount exactly with no residual, or (per [RFC-0020](0020-bus-name-not-a-routable-next-hop.md)) names a bus link's own connection NAME — the subscribe-write is **rejected**; §F fixes the code. **The mount-involving arms only:** a target that names no mount at all is the same address as outcome 2's, and after amendment 1 it is not an error at all — it is the defined arrival-session binding.
+
+> **Withdrawn by Amendment 2 (2026-12-30), below.** The text is kept as the record.
 
 **Amendment 1 ([#491](https://github.com/avatarsd-llc/libtracer/issues/491), 2026-08-15) — outcome
 B.2 is withdrawn: the wire door is MOUNT-ROUTED-ONLY, and a `SUBSCRIBER` `PATH` matching no mount
@@ -106,6 +108,8 @@ Because outcome B.1 stores the **mount** link, the edge is no longer keyed to th
 
 ### D. Absent `PATH` child — unchanged
 
+> **Restated by Amendment 2 (2026-12-30), rule 2.**
+
 A `SUBSCRIBER` with no `PATH` child keeps today's behaviour exactly: bind to the arrival session, deliver along the accumulated `src`. This is the consumer-subscribes-for-itself case, which is the overwhelmingly common one, and it is untouched. **No existing flow changes.**
 
 ### E. Access control — the open question this RFC most needs answered
@@ -150,7 +154,7 @@ A `PATH` child that fails §B.3 answers `tr::path::invalid` (`0x0021`), the code
 
 1. ~~§3's fork: reading (a) or (b)?~~ **Ruled 2026-08-01: (b), the producer's frame.** The decisive argument is §3's own: a `FWD`'s `dst` is resolved from the receiver's root and a subscription's delivery *is* a write, so under (a) the `SUBSCRIBER` `PATH` would be the only address on the wire spelled in the *sender's* frame. An inconsistency that arbitrary is far likelier to be an accident of implementation than a design. §5's one real caveat — that (b) is a behaviour change for a sender relying on the field being ignored — is void while the wire is `DRAFT` and pinning is instructed.
 2. ~~§E: is `SUBSCRIBE` sufficient authority?~~ **Ruled 2026-08-01: yes** — see §4.E.
-3. ~~Should outcome B.2 (a local target through the wire door) be permitted at all, or is the wire door restricted to mount-routed targets?~~ **Ruled 2026-08-15: RESTRICT** — the wire door is mount-routed-only, §4.B.2 is rejected, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning permanently. See **amendment 1** in §4.B. Three grounds: (a) the wire door is peer-triggered, and B.2 would let a remote peer provoke edge allocations on **arbitrary local vertices** — the ADR-0079/ADR-0080-fenced class — whereas mount-routed-only bounds the reachable set to links the producer registered; (b) **no capability is lost**, because the in-process door still reaches purely-local vertices and only the *remote spelling* is excluded; (c) §5's compat claim was already recorded FALSE, so permitting would break **every** existing sender (the TS client, `cpp/core/tests/acl_test.cpp`), while RESTRICT is what the shipped implementation (#491) already does and costs no code. The senders are therefore **not** corrected: the sender's-frame `PATH` keeps a defined meaning.
+3. **Reopened and reversed by Amendment 2 (2026-12-30).** ~~Should outcome B.2 (a local target through the wire door) be permitted at all, or is the wire door restricted to mount-routed targets?~~ **Ruled 2026-08-15: RESTRICT** — the wire door is mount-routed-only, §4.B.2 is rejected, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning permanently. See **amendment 1** in §4.B. Three grounds: (a) the wire door is peer-triggered, and B.2 would let a remote peer provoke edge allocations on **arbitrary local vertices** — the ADR-0079/ADR-0080-fenced class — whereas mount-routed-only bounds the reachable set to links the producer registered; (b) **no capability is lost**, because the in-process door still reaches purely-local vertices and only the *remote spelling* is excluded; (c) §5's compat claim was already recorded FALSE, so permitting would break **every** existing sender (the TS client, `cpp/core/tests/acl_test.cpp`), while RESTRICT is what the shipped implementation (#491) already does and costs no code. The senders are therefore **not** corrected: the sender's-frame `PATH` keeps a defined meaning.
 4. Does the delivery-compaction opt-in (RFC-0004 §E.1) interact with a mount-routed target? The route handle is per `(link, route)`, and both are now the mount's — expected to work unchanged, but it wants a vector.
 
 ## Erratum (2026-10-08) — `target_path` is optional on the routed append ([#2016](https://github.com/avatarsd-llc/libtracer/issues/2016))
@@ -186,11 +190,13 @@ routed append and refused by the local field door, bound by
 wire surface moves**: no codepoint, error code or frame shape changes, and a receiver that
 implements §4.D already admits this record exactly as the corrected text says.
 
-## Amendment 2 (proposed 2026-12-30) — one rule for every subscription write: the `PATH` is a place on the producer ([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517))
+## Amendment 2 (2026-12-30, accepted) — one rule for every subscription write: the `PATH` is a place on the producer ([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517))
 
-**Status:** **proposed.** The comment window is waived by default while the project is
-solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). Nothing below is in force until
-the maintainer approves it.
+**Status:** **accepted** by the maintainer on 2026-12-30. The comment window is waived by default
+while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **Not
+implemented yet:** the reference implementation still behaves as Amendment 1 describes until
+[#3517](https://github.com/avatarsd-llc/libtracer/issues/3517) lands, and the annex text changes
+with it.
 
 **Instrument: amendment.** A conforming peer can observe every change here. No TLV, type code, op,
 right or error code is added.
