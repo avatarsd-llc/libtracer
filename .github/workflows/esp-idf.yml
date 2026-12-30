@@ -1226,6 +1226,7 @@ jobs:
           failed=""
           # Same relative paths on every runner; the on-disk route has set its own base.
           export CCACHE_BASEDIR="${CCACHE_BASEDIR:-$GITHUB_WORKSPACE}"
+          [ -n "${CI_BUILD_ON_DISK:-}" ] || export CCACHE_LOGFILE="$RUNNER_TEMP/ccache.log"
           examples="minimal arena_sizing single_threaded one_link stats_subpools noise_link"
           steps="first ladder_pubsub ladder_handler ladder_memory"
           # PR quick set (header): one example, no ladder.
@@ -1248,7 +1249,10 @@ jobs:
           fi
       - name: Compiler cache statistics
         if: always() && env.CI_BUILD_ON_DISK == ''
-        run: ccache --show-stats || true
+        run: |
+          ccache --version | head -n 1 || true
+          ccache --show-stats -v || true
+          [ ! -f "$RUNNER_TEMP/ccache.log" ] || grep -oE 'Failed; falling back to running the real compiler|[Uu]nsupported[^)]*|Compiler produced[^)]*|[A-Za-z ]*not cacheable[^)]*|Result: [a-z_ ]*' "$RUNNER_TEMP/ccache.log" | sort | uniq -c | sort -rn | head -n 20 || true
       - name: Save the compiler cache
         # Nightly, tag and dispatch only (see the restore step), before the cleanup below.
         if: always() && env.CI_BUILD_ON_DISK == '' && github.event_name != 'pull_request'
