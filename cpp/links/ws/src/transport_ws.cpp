@@ -214,7 +214,7 @@ template <bool On>
 bool served_at_upgrade(const detail::ws_seal_ref_t<On>& seal, std::uint32_t at,
                        detail::ws_seal_state_t<On>& state, bool serve) {
     if (seal.get() == nullptr) return serve;
-    seal.get()->opened(at, state.slot);
+    seal.get()->opened(at, state.slot());
     return false;
 }
 
@@ -368,7 +368,7 @@ struct ws_server_transport_t::framing_t {
     }
     /** @brief The largest message a sealed connection accepts now; 0 on a plain server. */
     [[nodiscard]] std::size_t sealed_bound() const {
-        return link.seal_.get() == nullptr ? 0 : s.sealed.slot.bound;
+        return link.seal_.get() == nullptr ? 0 : s.sealed.slot().bound;
     }
     /** @brief The receive source. */
     [[nodiscard]] mem::mem_backend_t& rx() const { return *link.backend_; }
@@ -432,7 +432,7 @@ struct ws_server_transport_t::framing_t {
         if (ws_seal_t* const seal = link.seal_.get()) {
             if (s.condemned.load(std::memory_order_relaxed)) return link.drops_.count_dropped_rx();
             message = tr::view::rope_t(
-                seal->open(s.handle.index, s.sealed.slot, std::move(message.links()[0])));
+                seal->open(s.handle.index, s.sealed.slot(), std::move(message.links()[0])));
             if (message.links()[0].empty()) return;
         }
         // A pending session's messages reach its auth hook, and nothing else (#2152); once it
@@ -514,7 +514,6 @@ bool ws_server_transport_t::on_accept(session_base_t& base, int fd) {
     s.hs_buf.clear();
     s.ingress.reset();
     s.assembler.reset();
-    s.frame.shed = false;
     for (std::atomic<std::uint32_t>* c :
          {&s.counters.rx_frames, &s.counters.rx_bytes, &s.counters.rx_drops, &s.counters.tx_frames,
           &s.counters.tx_bytes, &s.counters.tx_drops})
@@ -535,7 +534,7 @@ void ws_server_transport_t::on_slot_reset(session_base_t& base) {
     s.hs_buf = mem::bytes_t(s.hs_buf.source());
     s.ingress.reset();
     s.assembler.reset();
-    if (ws_seal_t* const seal = seal_.get()) seal->gone(s.sealed.slot);
+    if (ws_seal_t* const seal = seal_.get()) seal->gone(s.sealed.slot());
 }
 
 bool ws_server_transport_t::mid_frame(const session_base_t& base) const {
@@ -637,7 +636,7 @@ void ws_server_transport_t::seal_to(session_t& s, std::span<const std::span<cons
                                     const std::atomic<std::uint32_t>& word, std::uint32_t want) {
     bool now = false;
     egress_once_t once([&] {
-        return sealed_frame(*io_src_, *seal_.get(), s.sealed.slot, parts, total, nullptr, now);
+        return sealed_frame(*io_src_, *seal_.get(), s.sealed.slot(), parts, total, nullptr, now);
     });
     send_with(
         s, once,
@@ -671,7 +670,7 @@ void ws_server_transport_t::send_empty(std::uint32_t at) {
 
 void ws_server_transport_t::prove(std::uint32_t at, std::uint32_t bound) {
     session_t& s = static_cast<session_t&>(*slots_[at]);
-    s.sealed.slot.bound = bound;
+    s.sealed.slot().bound = bound;
     const std::lock_guard lock(peers_m_);
     s.live_since = UINT64_MAX;
 }
@@ -694,7 +693,7 @@ void ws_server_transport_t::each_sealed(function_ref_t<bool(ws_seal_slot_t&)> fn
     const std::lock_guard lock(peers_m_);
     for (session_base_t* const base : slots_) {
         session_t& s = static_cast<session_t&>(*base);
-        if (fn(s.sealed.slot) && s.handle.valid()) close_with(s, kCloseSealed);
+        if (fn(s.sealed.slot()) && s.handle.valid()) close_with(s, kCloseSealed);
     }
 }
 
@@ -1232,7 +1231,7 @@ void ws_client_transport_t::seal_to(std::span<const std::span<const std::byte>> 
     const std::uint32_t key = next_mask_key();
     bool now = false;
     egress_once_t once([&] {
-        return sealed_frame(*io_src_, *seal_.get(), seal_state_.slot, parts, total, &key, now);
+        return sealed_frame(*io_src_, *seal_.get(), seal_state_.slot(), parts, total, &key, now);
     });
     egress_send(
         once,
@@ -1309,7 +1308,7 @@ struct ws_client_transport_t::framing_t {
     }
     /** @brief The largest message a sealed link accepts; 0 on a plain one. */
     [[nodiscard]] std::size_t sealed_bound() const {
-        return link.seal_.get() == nullptr ? 0 : link.seal_state_.slot.bound;
+        return link.seal_.get() == nullptr ? 0 : link.seal_state_.slot().bound;
     }
     /** @brief The receive source. */
     [[nodiscard]] mem::mem_backend_t& rx() const { return *link.backend_; }
@@ -1362,7 +1361,7 @@ struct ws_client_transport_t::framing_t {
         if (link.shut()) return link.drops_.count_dropped_rx();
         if (ws_seal_t* const seal = link.seal_.get()) {
             message = tr::view::rope_t(
-                seal->open(0, link.seal_state_.slot, std::move(message.links()[0])));
+                seal->open(0, link.seal_state_.slot(), std::move(message.links()[0])));
             if (message.links()[0].empty()) return;
         }
         link.drops_.count_dropped_rx(
@@ -1399,7 +1398,7 @@ bool ws_client_transport_t::read_upgrade(int fd) {
     if (seal == nullptr)
         notify_up();
     else
-        seal->opened(0, seal_state_.slot);
+        seal->opened(0, seal_state_.slot());
     framing_t end{*this, rx.op.frame, rx.op.assembler};
     ws_framing_t<framing_t> framing{end};
     return rx.ingress.feed(
@@ -1431,7 +1430,7 @@ void ws_client_transport_t::on_conn(void* ctx, wait_source_t& /*self*/, std::uin
     // reports only if the liveness check has not abandoned it, and so reported it, first.
     const bool report = !link.dial_pending() || link.finish_dial(-1) == dial_turn_t::FAILED;
     link.depart();  // off the wait, then close the egress, reset and close
-    if (ws_seal_t* const seal = link.seal_.get()) seal->gone(link.seal_state_.slot);
+    if (ws_seal_t* const seal = link.seal_.get()) seal->gone(link.seal_state_.slot());
     if (report) link.notify_down();
 }
 

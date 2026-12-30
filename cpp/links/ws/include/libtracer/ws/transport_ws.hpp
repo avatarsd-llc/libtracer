@@ -261,12 +261,17 @@ struct ws_seal_ref_t<false> {
 /** @brief A connection's @ref ws_seal_slot_t, when the build carries the seam. */
 template <bool On>
 struct ws_seal_state_t {
-    ws_seal_slot_t slot{}; /**< @brief The slot. */
+    ws_seal_slot_t kept{}; /**< @brief The slot. */
+    /** @brief The slot. */
+    [[nodiscard]] ws_seal_slot_t& slot() noexcept { return kept; }
+    /** @brief The slot, read-only. */
+    [[nodiscard]] const ws_seal_slot_t& slot() const noexcept { return kept; }
 };
 /** @brief A build without the seam: no byte per connection. */
 template <>
 struct ws_seal_state_t<false> {
-    static inline ws_seal_slot_t slot{}; /**< @brief Named only by branches that fold. */
+    /** @brief None: named only where a seal is, so never reached. */
+    [[nodiscard]] static ws_seal_slot_t& slot() noexcept { std::unreachable(); }
 };
 
 }  // namespace detail
@@ -1016,13 +1021,13 @@ class ws_client_transport_t : public transport_t, protected stream_endpoint_t {
      *         flight held its socket: ask again. */
     bool close_sealed();
     /** @brief The connection's slot, for a seal's calls that name none. */
-    [[nodiscard]] ws_seal_slot_t& sealed_slot() noexcept { return seal_state_.slot; }
+    [[nodiscard]] ws_seal_slot_t& sealed_slot() noexcept { return seal_state_.slot(); }
     /** @brief The endpoint @p host : @p port in one word, packed as the UDP link's
      *         `peer_address` packs it: a seal's name for the peer it dials. */
     [[nodiscard]] static std::uint64_t packed_address(std::string_view host,
                                                       std::uint16_t port) noexcept;
     /** @brief @ref sealed_slot of a const link. */
-    [[nodiscard]] const ws_seal_slot_t& sealed_slot() const noexcept { return seal_state_.slot; }
+    [[nodiscard]] const ws_seal_slot_t& sealed_slot() const noexcept { return seal_state_.slot(); }
     /** @} */
 
    private:

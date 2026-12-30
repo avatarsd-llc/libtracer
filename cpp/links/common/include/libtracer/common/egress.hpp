@@ -250,8 +250,8 @@ struct egress_owed_t {
     }
     /** @brief Have @p frame completed, once. */
     [[nodiscard]] bool pay(std::span<std::byte> frame) {
-        egress_finisher_t* const f = std::exchange(by, nullptr);
-        return f == nullptr || f->finish(at, frame);
+        // A frame that owes nothing may be shared by several writers: it is only read.
+        return by == nullptr || std::exchange(by, nullptr)->finish(at, frame);
     }
 };
 /** @brief A build without a finisher: nothing is owed. */

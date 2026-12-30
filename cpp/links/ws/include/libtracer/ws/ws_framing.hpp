@@ -32,8 +32,11 @@ struct ws_rx_frame_t {
     bool fin = false;                       /**< @brief Its FIN bit. */
     bool masked = false;                    /**< @brief Its MASK bit. */
     std::array<std::uint8_t, 4> mask_key{}; /**< @brief Its masking key, when masked. */
-    bool shed = false; /**< @brief A sealed end reads its body past (`config_t::kWsSeal`). */
 };
+
+/** @brief The opcode, one RFC 6455 reserves, that a sealed end's @ref ws_rx_frame_t holds while
+ *         the body of a refused frame is read past (`config_t::kWsSeal`). */
+inline constexpr ws::opcode_t kWsShed{0xF};
 
 /**
  * @brief The RFC 6455 receive rules every end shares, as frame ingress calls them
@@ -89,7 +92,8 @@ struct ws_framing_t {
      * two frames off the in-call delivery path's stack.
      */
     [[nodiscard, gnu::always_inline]] bool body(tr::view::rx_block_t& blk, std::size_t len) const {
-        if (kWsSeal && end.frame.shed) return true;  // read past, and counted off its header
+        if (kWsSeal && end.frame.op == kWsShed)
+            return true;  // read past, and counted off its header
         if (len != 0 && !blk.seg) {
             // The receiving link's source refused the body (backpressure): the message is
             // shed and counted, the connection lives and re-syncs at the next BINARY. A
@@ -175,9 +179,10 @@ struct ws_framing_t {
             end.malformed();
             end.assembler.reset();
         }
-        end.frame = {h.op, h.fin, h.masked, h.mask_key, stray || refused};
-        return {end.frame.shed ? ingress_header_t::kind_t::SKIP : ingress_header_t::kind_t::BODY,
-                h.size, h.len};
+        const bool shed = stray || refused;
+        end.frame = {shed ? kWsShed : h.op, h.fin, h.masked, h.mask_key};
+        return {shed ? ingress_header_t::kind_t::SKIP : ingress_header_t::kind_t::BODY, h.size,
+                h.len};
     }
 
     /** @brief Send the stream's last word, a CLOSE with @p code. The bytes of the refused frame
