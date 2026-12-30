@@ -18,6 +18,7 @@
 
 #include "driver/gpio.h"
 #include "freertos/task.h"
+#include "libtracer/core/reclaim.hpp"
 #include "libtracer/platform/wait.hpp"
 
 namespace tr::net {
@@ -104,6 +105,11 @@ twai_link_t::twai_link_t(const twai_link_config_t& config)
       tx_pool_(config.tx_queue_depth + 1, *src_),
       tx_timeout_ms_(clamp_tx_timeout_ms(config.tx_timeout_ms)),
       stack_size_(config.stack_size) {
+    // This link delivers only on its dispatch thread, and a build bound to reclaim_strict_t runs
+    // no link thread (#3384): that policy rules out a second thread inside a dispatch frame, and
+    // a plane torn down while the thread delivers frees the receiver under it. Refused there,
+    // before the controller comes up: ok() false, no queue, no thread.
+    if constexpr (!graph::reclaim_policy_t::kDefersToDispatchExit) return;
     // The ISR→dispatch handoff: fixed-size copies of the seam's frame record, in storage
     // drawn from the link's source and a queue the RTOS creates over it statically (#2288).
     rx_queue_bytes_ = std::size_t{config.rx_queue_depth} * sizeof(can_frame_data_t);
