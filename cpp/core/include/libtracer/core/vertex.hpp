@@ -2283,7 +2283,7 @@ class vertex_t {
      *
      * @return The occupied slot's index (the `:subscribers[N]` slot number), or @ref kNoSlot
      *         when the edge array could not be allocated, or when every slot up to
-     *         `pub_edge_t::kMaxSlot` is taken (an ILP32 cap, #1533) — nothing was admitted
+     *         `pub_edge_t::kMaxSlot` is taken (65,536 on every target, #3509) — nothing was admitted
      *         and the previously published array is untouched, so the vertex is unchanged
      *         (an append may leave one more cleared slot at the end of the table).
      */
@@ -2318,9 +2318,9 @@ class vertex_t {
                 match->remote = old.remote;
                 match->record = b->published_views()[at];
             }
-            // A published entry names its slot in the liveness padding (#1533): 16 bits on
-            // ILP32, so a narrow target refuses the slot it could not name. The table grows
-            // only once the edge is published, so a refused add leaves it as it was.
+            // A published entry names its slot in 16 bits (#3509), so the slot it could not name
+            // is refused. The table grows only once the edge is published, so a refused add
+            // leaves it as it was.
             if (idx > pub_edge_t::kMaxSlot || !try_publish_edges(*b, &s, idx)) return kNoSlot;
             b->slot_count = std::max(b->slot_count, static_cast<std::uint32_t>(idx + 1));
             if (latch != nullptr && s.policy.durability_request()) {

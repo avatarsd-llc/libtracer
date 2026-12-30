@@ -928,20 +928,21 @@ class edge_snapshot_t {
  * is what makes a toggle a flip — no republish, no allocation, no failure — at the price of one
  * skipped entry per write for each suspended edge (the load-and-skip the loop already does).
  * That is why the entry names its slot: the flip finds its entry by @ref slot (entries are in
- * slot order). The index and @ref cleared ride the padding after `active` (32 bits on LP64, 16 on
- * ILP32, see @ref slot_index_t). The entry generation (#3429) takes the word @ref target_key_t
- * gave up when it became one pointer (maintainer decision 2026-12-28, #3429), so the entry stays
- * 56 B on LP64 and 32 B on ILP32. On ILP32 the length moved into the key block, +4 B per block.
+ * slot order). The two flags, the 16-bit index and the entry generation (#3429) fill the last
+ * 8 bytes with no padding, so an entry is 48 B on LP64 and 32 B on ILP32 (#3509). The one-pointer
+ * @ref target_key_t (maintainer decision 2026-12-28, #3429) keeps its length in the key block,
+ * +4 B per block on ILP32.
  */
 struct pub_edge_t {
     /**
-     * @brief The slot-index width: whatever fits the padding after @ref active (#1533).
+     * @brief The slot-index width: 16 bits on every target (#3509).
      *
-     * Seven spare bytes on LP64 hold 32 bits; three on ILP32 (rv32, Cortex-M) hold 16 only, so
-     * a narrow target caps a vertex at @ref kMaxSlot + 1 subscriber slots (`add_edge` refuses
-     * past it) rather than widen every entry the copy loop walks by 4 B.
+     * So a vertex holds at most @ref kMaxSlot + 1 = 65,536 subscriber slots, the same on every
+     * width, and `add_edge` refuses the slot past it. No `:subscribers[N]` address names a
+     * higher one (docs/reference/03-addressing.md), and a wider index would grow every entry the
+     * copy loop walks by 8 B on LP64 and 4 B on ILP32.
      */
-    using slot_index_t = std::conditional_t<(sizeof(void*) >= 8), std::uint32_t, std::uint16_t>;
+    using slot_index_t = std::uint16_t;
     /** @brief The highest slot index an entry can name. */
     static constexpr std::size_t kMaxSlot = std::numeric_limits<slot_index_t>::max();
 
@@ -980,12 +981,12 @@ struct pub_edge_t {
     std::uint32_t generation = 0;
 };
 
-static_assert(sizeof(void*) != 8 || sizeof(pub_edge_t) == 56,
-              "a published entry is 56 B on LP64 — the slot index rides the liveness padding, "
-              "and the entry generation (#3429) the word the one-pointer target key freed");
+static_assert(sizeof(void*) != 8 || sizeof(pub_edge_t) == 48,
+              "a published entry is 48 B on LP64: five words, then the flags, the 16-bit slot "
+              "index and the entry generation (#3429) in one more, with no padding (#3509)");
 static_assert(sizeof(void*) != 4 || sizeof(pub_edge_t) == 32,
-              "a published entry is 32 B on ILP32 — the slot index rides the liveness padding, "
-              "and the entry generation (#3429) the word the one-pointer target key freed");
+              "a published entry is 32 B on ILP32: six words, then the flags, the 16-bit slot "
+              "index and the entry generation (#3429) in two more, with no padding (#3509)");
 
 /**
  * @brief A vertex's published, immutable-after-publish edge array (#635) — what
