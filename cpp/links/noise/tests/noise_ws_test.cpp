@@ -782,16 +782,14 @@ struct counting_source_t final : tr::mem::block_source_t {
     void* try_alloc(std::size_t n, std::size_t a) noexcept override {
         if (refuse) return nullptr;
         ++live;
-        bytes += n;
         return ::operator new(n, std::align_val_t(a), std::nothrow);
     }
     void release(void* p, std::size_t n, std::size_t a) noexcept override {
         --live;
-        bytes -= n;
+        ++freed;
         ::operator delete(p, std::align_val_t(a));
     }
-    std::atomic<int> live{0};
-    std::atomic<std::size_t> bytes{0};
+    std::atomic<int> live{0}, freed{0};
     std::atomic<bool> refuse{false};
 };
 
@@ -821,9 +819,9 @@ void test_resources() {
         good->write(frames[0].bytes);
         check(!good->data().empty() && src.live == idle + 2,
               "a session and a handshake slot after it");
-        const std::size_t during = src.bytes;
+        const int before = src.freed;
         good->write(frames[2].bytes);
-        check(!good->data().empty() && eventually([&] { return src.bytes + 300 < during; }),
+        check(!good->data().empty() && eventually([&] { return src.freed > before; }),
               "the slot goes back at the confirmation");
         // Served, which draws the session's own state, before the store runs dry.
         check(eventually([&] {

@@ -328,9 +328,9 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         bool prove = false;            /**< @brief Server: a first message reached its proof. */
         bool up = false;               /**< @brief The connection's first session is current. */
         bool close = false;            /**< @brief Close the connection. */
-        bool empty = false;            /**< @brief Send an empty message, after @ref out. */
+        bool empty = false;            /**< @brief Send an empty message, after `out`. */
         egress_frame_t* out = nullptr; /**< @brief The handshake message to send, or null. */
-        noise::subject_t subject{};    /**< @brief The peer's subject, with @ref up. */
+        noise::subject_t subject{};    /**< @brief The peer's subject, with `up`. */
     };
 
     /** @brief The PSK name member's type when `Host` keeps no mark: nothing. */

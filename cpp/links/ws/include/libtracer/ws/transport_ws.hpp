@@ -254,7 +254,7 @@ template <>
 struct ws_seal_ref_t<false> {
     static constexpr std::string_view protocol{}; /**< @brief None. */
     /** @brief None. */
-    [[nodiscard]] static constexpr ws_seal_t* get() noexcept { return nullptr; }
+    [[nodiscard]] static ws_seal_t* get() noexcept { return nullptr; }
     /** @brief Nothing to take. */
     static constexpr void set(ws_seal_t*, std::string_view) noexcept {}
 };
@@ -752,7 +752,7 @@ class ws_server_transport_t : public stream_server_base_t {
                      const graph::value_t* value, const graph::delivery_lane_t& lane,
                      std::uint32_t tenancy);
 
-    /** @brief @ref send_record for a server with a seal: one frame per receiver, sealed when it is
+    /** @brief `send_record` for a server with a seal: one frame per receiver, sealed when it is
      *         written. */
     void send_sealed(ws_seal_t& seal, session_base_t* to,
                      std::span<const std::span<const std::byte>> parts,
