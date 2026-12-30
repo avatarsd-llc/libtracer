@@ -461,7 +461,8 @@ endif()
 # `example_main()`; the platform is a separate file (`platform/linux/main.cpp` here, the ESP-IDF
 # twin under cpp/platform/esp-idf/examples/ladder), so one program runs unchanged on each.
 # `first` and `ladder_two_nodes` link two nodes through `fwd_router_t`, which is the net plane;
-# `ladder_two_nodes` also needs the UDP transport. Nothing here skips at run time.
+# `ladder_two_nodes` also needs the UDP transport, and it alone skips at run time: its links wait
+# on threads of their own, which a reclaim_strict_t build refuses (#3383).
 set(LIBTRACER_LADDER_EXAMPLES
     ladder_pubsub   # step 1: a callback, a vertex as the target, unsubscribe
     ladder_handler  # step 2: a write runs code, a read is computed
@@ -492,6 +493,9 @@ if(LIBTRACER_REGISTER_GRAPH_EXAMPLE_TESTS)
     foreach(example IN LISTS LIBTRACER_LADDER_EXAMPLES)
         add_test(NAME example_${example} COMMAND ${example})
     endforeach()
+    if(TEST example_ladder_two_nodes)
+        set_property(TEST example_ladder_two_nodes PROPERTY SKIP_RETURN_CODE 77)
+    endif()
 endif()
 
 # The task page "Two nodes, one value" (docs/examples/two-nodes-one-value.md): two nodes over the
