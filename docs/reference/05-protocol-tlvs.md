@@ -331,7 +331,7 @@ flowchart BT
 
 When a SUBSCRIBER with no `target_path` is written into `<vertex>:subscribers[N]` over a transport (an inbound `FWD{WRITE}` to `:subscribers[]`, RFC-0004 §D), the slot retains the request's **accumulated return route** (the FWD `src`) and the inbound link. When the record spells a target through a mount, the slot retains that mount's link and the residual below it instead, whichever link the write arrived on. The route bytes are copied **once**, at subscribe time, into a refcounted segment; the slot holds a view over it. Thereafter a write to that vertex fans out one delivery per write to the target — a `FWD{WRITE}` (delivery-is-a-write) whose `dst` is the subscription edge's chain where the edge holds one and its canonical return route otherwise, whose `src` is the empty `PATH`, and whose payload is the value as written ([RFC-0032](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0032-delete-compact-streams-ride-the-chain.md) §5.2). Each hop relays it by consuming its own element and holds nothing for the flow; there is no delivery-only frame and no setup exchange. Each delivery **refcount-clones** the stored route and scatter-gathers the frame from stack-built heads + the roped route + the roped value — no route or payload bytes are copied per delivery, and an in-flight rope keeps the route segment alive across a concurrent unsubscribe. This is the producer half of consumer-initiated subscription; it composes the existing field-writes and adds no wire verb (RFC-0004 / ADR-0035 slice 4).
 
-#### Entry identity
+### Entry identity
 
 An entry of `:subscribers[]` has an **identity**: its slot `N` and a `u32` **generation** that tells it apart from every other entry that slot has held ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.7).
 
@@ -343,7 +343,7 @@ An entry of `:subscribers[]` has an **identity**: its slot `N` and a `u32` **gen
   Two parties that append the same record share one entry, so a clear by either removes it for both. On a listener whose peers have no names the arrival session is part of the identity. The check is the producer's own subscriber list, so a hop holds nothing.
 - **An address can name the entry.** `:subscribers[N]` MAY carry the generation (§`0x10` FIELD). Such an address resolves only while the entry in slot `N` has that generation (no entry is minted 0, so 0 names nothing), and otherwise resolves `tr::path::not_found`, for a read, a replace and a clear alike. A removal by identity therefore never clears an entry that reused the slot. A generation `VALUE` must be exactly 4 bytes (any other width is `tr::path::invalid`), and an index outside the slot range, or wider than its `u32`, names no entry (`tr::path::not_found`).
 
-#### Entry lifetime
+### Entry lifetime
 
 The record says how long its entry lives ([RFC-0021](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md) Amendment 3). A producer MUST NOT decide it from anything outside the record and its target, such as who wrote it or which connection the write arrived on.
 
@@ -358,7 +358,7 @@ The record says how long its entry lives ([RFC-0021](https://github.com/avatarsd
 - **A permanent entry needs a target that can come back.** A record with `permanent` = 1 whose target routes through a peer that has no name lasting beyond its connection MUST be refused `tr::path::invalid`, and no entry is added or replaced. That covers a peer of a flat listener, and a peer whose name the listener made up for one connection. Such a target takes a temporary entry (vector `subscriber/permanent-unnamed-peer`).
 - **Permanent is not persistent.** An entry is state in memory, and it does not survive a restart of the producer.
 
-#### The latch
+### The latch
 
 A subscriber that sets **`durability_request`** (bit 5 of its `delivery_policy`, above) additionally receives a **latch**: the subscribe itself emits one immediate delivery of the producer's last-known value, so a late joiner paints the current state without waiting for the next write. A subscriber that does not ask (the default) receives only writes that happen after its subscribe — and the two may sit on the same producer at the same time, which is the point of [RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.A: this was a producer-side `:settings.durability` flag that replayed to every subscriber, including the ones that never asked. The latch reuses the same delivery path and carries no new wire bytes of its own, so it is observable only as delivery *timing*; the vectors pin the REQUEST (`subscriber/policy-durability`, `subscriber/policy-absent`).
 
