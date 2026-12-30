@@ -71,6 +71,7 @@
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
+#include "own_thread_links.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -987,6 +988,7 @@ void test_client_refuses_an_oversize_server_frame() {
 }  // namespace
 
 int main() {
+    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("#872 — WS RX is bounded by the injected backend + max_frame seam\n");
     // The two RSS-measured cases run FIRST: `ru_maxrss` is a process-wide high-water mark,
     // so anything that allocated before them would mask the growth they exist to detect.

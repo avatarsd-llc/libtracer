@@ -1,17 +1,8 @@
 # Test & benchmark methodology
 
-> **This file is not a published page.** Its sections are spliced into the
-> generated [Performance & conformance](performance.md) page by
-> `cpp/bench/gen_results_page.py`, each next to the results it explains — the method
-> for a surface belongs beside that surface's numbers, not one click away. It
-> lives here as ordinary Markdown so it stays editable and reviewable as a diff
-> rather than as a string inside a generator.
->
-> Two consequences for editing it. **Section headings are the splice keys**: the
-> generator looks them up by name and *fails the docs build* if one goes missing,
-> so rename a heading only together with `cpp/bench/gen_results_page.py`. And the
-> `##`/`###` levels here land unchanged under the generated page's chapters, so
-> they must stay as they are.
+> How the numbers on the [results page](performance.md) and the
+> [history page](performance-history.md) are taken. Both pages link here rather than
+> repeat it.
 >
 > It describes the experiment behind each chart, never the chart.
 
@@ -41,7 +32,8 @@ Two ideas run through everything below:
 
 Every number belongs to exactly one of these. They are deliberately kept separate
 so a value is never silently compared against an incomparable one. Which surface a
-harness serves, and which chapter it lands in, is the table at the top of this page —
+harness serves, and which chapter it lands in, is the surfaces table on the
+[history page](performance-history.md) —
 joined from the instrument registry in `cpp/bench/gen_results_page.py`, so it cannot
 disagree with the benches on disk.
 
@@ -94,7 +86,7 @@ Several named *modes* isolate distinct costs on the same axes:
   in-frame slots (it spills), and `stream-defer` a burst of `assign`s delivered by one
   covering `propagate`; both per cycle, batch-timed.
 - `route-handle-egress-mt1` / `-mt2` / `-mt4` — **retired** with the route handle (see
-  [Retired series](#retired-series)).
+  [Retired series](performance-history.md#retired-series)).
 - `seam-class-c1` / `-c8` / `-c32`, `seam-direct`, `seam-fallback` — the allocation seam's
   two decisions: finding a block's size class among C classes, and a full `bump_source_t`
   falling back to its upstream pool (`seam-direct` is that pool alone).
@@ -622,6 +614,18 @@ Details that make these trustworthy:
   verification) exits 0. A hosted leg records ns only, and its history carries no count. A candidate that prints
   no count for a gated row fails, like a missing row (#1847); a baseline that predates the
   count, or counted a different span, is named and not gated for that run.
+- **A host with no counter can count in software, and that never gates.**
+  `cpp/bench/soft_count.py` runs the single-threaded gated rows under callgrind, which counts
+  the same on any machine, and `soft-count.yml` does it on a hosted runner for every batch. It
+  reports a higher count and never fails on one. Its counts are compared with each other
+  only: valgrind presents its own CPU and runs one thread at a time, so the multi-threaded
+  rows, cycles, cache effects and contention still need the bench host.
+  A push to `main` records its counts in a store of their own, `dev/bench-count/data.js`. The
+  recorded value is the instruction count. A row the bench host has timed also shows an
+  estimated time, the count multiplied by that row's own picoseconds per instruction
+  (`cpp/bench/soft_count_ps.json`, with each row's worst error). One rate for every row does
+  not work: a target write and a fold differ by about three times. The estimate moves only
+  when the count does, so it is not evidence about time.
 - **What instructions give up.** The count is of user-mode instructions only. A slowdown that
   adds none (kernel work, cache misses, an atomic or fence in place of a plain store,
   mispredicts, a slower `memcpy` per byte) does not fail the gate; it shows in the reported
@@ -1277,7 +1281,7 @@ persisted build-to-build history on the machine-maintained `gh-pages` branch. Th
 numbers on the Performance page are one run; that history is the durable signal, and
 it is what the trend charts and the soft alert read from.
 
-The history is two stores. **bench-local** (`dev/bench-local/data.js`, one pinned
+The timed history is two stores. **bench-local** (`dev/bench-local/data.js`, one pinned
 self-hosted CPU) is the **trend instrument**, and the trend charts open on it: every point
 is the same silicon, and both arms of each libtracer-vs-Zenoh point come from the same
 pass, so the zenoh ÷ libtracer ratio is computed there and only there. Every run that banks

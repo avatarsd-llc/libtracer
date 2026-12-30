@@ -134,6 +134,27 @@ enum class ws_admission_t : std::uint8_t {
     REFUSE_AFTER_UPGRADE,
 };
 
+/** @brief One admission hook answer (#3501): the verdict, and the identity the session is
+ *         admitted under. */
+struct ws_admission_result_t {
+    /** @brief What to do; value-initialises to REFUSE, so a hook that forgets fails closed. */
+    ws_admission_t verdict = ws_admission_t::REFUSE;
+    /** @brief On a verdict that admits, the identity the session's frames reach the graph
+     *         under (the `:acl` gates and a handler's `write_ctx_t::subject`), bound before
+     *         the 101: the identity a header credential proved. It passes the check an
+     *         ACCEPT's @ref ws_auth_result_t::subject passes, else the handshake is refused as
+     *         by REFUSE, before any 101, and counted in `peers_refused`. That holds for
+     *         @ref ws_admission_t::REFUSE_AFTER_UPGRADE too, which binds its subject like any
+     *         admitting verdict: with one that fails the check no 101 and no
+     *         @ref ws_admission_seam_t::refusal_close_code go out. A pending session's ACCEPT
+     *         binds its own subject in its place. Empty: the session keeps its name as
+     *         subject. The server copies it before the hook's next call and before it writes
+     *         the 101, so it may be a slice of the request the hook was lent (a header's
+     *         value), or must stay valid until the hook's next call
+     *         (in its `ctx` or static storage, never on the hook's stack). */
+    std::string_view subject;
+};
+
 /**
  * @brief A WebSocket server's admission hook (#2152): asked once per opening handshake,
  *        before the 101 is written, with the request's bytes.
@@ -142,11 +163,12 @@ enum class ws_admission_t : std::uint8_t {
  * hook parses what it needs (a cookie, a token header, the path). The socket descriptor is
  * the same key the auth hook later receives, so an embedder that admitted a socket
  * provisionally can recognise its session. Runs on the server's driving thread and must not
- * block. With no @ref fn every handshake is admitted (@ref ws_admission_t::ADMIT).
+ * block. With no @ref fn every handshake is admitted (@ref ws_admission_t::ADMIT) under no
+ * subject.
  */
 struct ws_admission_seam_t {
     /** @brief The hook: @p fd is the session's socket, @p request the handshake's bytes. */
-    using fn_t = ws_admission_t (*)(void* ctx, int fd, std::span<const std::byte> request);
+    using fn_t = ws_admission_result_t (*)(void* ctx, int fd, std::span<const std::byte> request);
     fn_t fn = nullptr;   /**< @brief The hook, or null to admit every handshake. */
     void* ctx = nullptr; /**< @brief Passed back to @ref fn. */
     /** @brief The close code @ref ws_admission_t::REFUSE_AFTER_UPGRADE sends (RFC 6455
@@ -276,8 +298,12 @@ struct ws_server_config_t {
     /** @brief The node's wait module (#2147): the link puts its sockets on it and owns no
      *         thread, and the application drives it (`wait_module_t::run`). Null: a thread of
      *         the link's own drives a private one, sized by `recv_stack`, on a host; a build
-     *         without link threads (`%tr::net::kLinkThreads`: lwIP #2148, one executor #2596)
-     *         refuses the link instead. Must outlive the link. */
+     *         without link threads (`%tr::net::kLinkThreads`: lwIP #2148, one executor #2596,
+     *         `reclaim_strict_t` #3383) refuses the link instead, with `ok()` false and no
+     *         thread started. Under `reclaim_strict_t` a link thread would be a second thread
+     *         inside a dispatch frame, which that policy forbids, so such a build names its
+     *         module here and drives it from the application's one thread. Must outlive the
+     *         link. */
     wait_module_t* wait = nullptr;
     /**
      * @brief PRE-AUTH request-size budget for the opening handshake in bytes (0 →
@@ -317,8 +343,12 @@ struct ws_client_config_t {
     /** @brief The node's wait module (#2147): the link puts its sockets on it and owns no
      *         thread, and the application drives it (`wait_module_t::run`). Null: a thread of
      *         the link's own drives a private one, sized by `recv_stack`, on a host; a build
-     *         without link threads (`%tr::net::kLinkThreads`: lwIP #2148, one executor #2596)
-     *         refuses the link instead. Must outlive the link. */
+     *         without link threads (`%tr::net::kLinkThreads`: lwIP #2148, one executor #2596,
+     *         `reclaim_strict_t` #3383) refuses the link instead, with `ok()` false and no
+     *         thread started. Under `reclaim_strict_t` a link thread would be a second thread
+     *         inside a dispatch frame, which that policy forbids, so such a build names its
+     *         module here and drives it from the application's one thread. Must outlive the
+     *         link. */
     wait_module_t* wait = nullptr;
     /**
      * @brief The DIAL half of the pre-auth handshake budget (#934), resolved through
@@ -489,7 +519,8 @@ class ws_server_transport_t final : public stream_server_base_t {
     /** @brief Close code for a session the application revoked with `close_peer` (after
      *         HTTP 403): the credential was fine, the access was withdrawn. */
     static constexpr std::uint16_t kCloseRevoked = 4403;
-    /** @brief The longest subject an auth hook may bind (@ref ws_auth_result_t::subject). */
+    /** @brief The longest subject a hook may bind (@ref ws_admission_result_t::subject,
+     *         @ref ws_auth_result_t::subject). */
     static constexpr std::size_t kMaxSubjectChars = 127;
     /** @brief The longest close reason a close frame carries after its 2-byte code: a
      *         control frame's payload is at most 125 bytes (RFC 6455 §5.5). */
@@ -500,8 +531,9 @@ class ws_server_transport_t final : public stream_server_base_t {
     struct stats_t {
         /** @brief Connections refused (@ref slot_server_t::peers_refused): closed at accept
          *         because no slot was free (`max_peers`), or handshakes the admission hook
-         *         refused, before or after the upgrade. A connection past
-         *         `ws_server_config_t::max_sockets` is counted in @ref busy_refused instead. */
+         *         refused, before or after the upgrade, or whose subject failed the check.
+         *         A connection past `ws_server_config_t::max_sockets` is counted in
+         *         @ref busy_refused instead. */
         std::uint32_t peers_refused = 0;
         /** @brief Connections refused past `ws_server_config_t::max_sockets` (#3199): sent
          *         the busy response, or closed with none when it is empty or the `io` source
@@ -532,8 +564,9 @@ class ws_server_transport_t final : public stream_server_base_t {
     /** @brief The @ref stats_t of this server; any thread. */
     [[nodiscard]] stats_t stats() const noexcept;
 
-    /** @brief The identity @p peer's credential bound (@ref ws_auth_result_t::subject), or
-     *         its name `p<slot>~<gen>` when none was bound. */
+    /** @brief The identity @p peer's credential bound (@ref ws_admission_result_t::subject or
+     *         @ref ws_auth_result_t::subject), or its name `p<slot>~<gen>` when none was
+     *         bound. */
     [[nodiscard]] std::string_view peer_subject(peer_handle_t peer,
                                                 std::span<char> scratch) const override;
 

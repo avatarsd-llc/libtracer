@@ -69,7 +69,19 @@ on:
       - "cpp/core/tests/CMakeLists.txt"
       - "tools/gen-dev-cert.sh"
       - ".github/workflows/quic.yml"
+  # A manual dispatch runs every leg once. `test_regex` narrows the module tests each leg runs
+  # and `repeat` reruns them until one fails (ctest --repeat until-fail:N): the proof a flake
+  # fix asks for.
   workflow_dispatch:
+    inputs:
+      test_regex:
+        description: 'ctest -R regex for the module tests of every leg; empty runs all three'
+        type: string
+        default: ''
+      repeat:
+        description: 'ctest --repeat until-fail:N for those tests'
+        type: string
+        default: '1'
 
 env:
   MSQUIC_TAG: v2.4.18
@@ -233,7 +245,10 @@ jobs:
           n=$(ctest --test-dir cpp/core/build-quic-${{ matrix.name }} -R "$tests" -N | sed -n 's/^Total Tests: //p')
           [ "$n" = 3 ] || { echo "::error::expected the module's 3 tests to match, found ${n:-none}; update the -R list"; exit 1; }
           setarch "$(uname -m)" -R ctest --test-dir cpp/core/build-quic-${{ matrix.name }} \
-            -R "$tests" --output-on-failure
+            -R "${INPUT_TEST_REGEX:-$tests}" --output-on-failure --repeat until-fail:"${INPUT_REPEAT:-1}"
+        env:
+          INPUT_TEST_REGEX: ${{ inputs.test_regex }}
+          INPUT_REPEAT: ${{ inputs.repeat }}
 
       - name: QUIC + WebTransport tests under kAllowInsecureTls (release only)
         # The run above is the DEFAULT build, where a SPEC carrying `insecure` = non-zero is

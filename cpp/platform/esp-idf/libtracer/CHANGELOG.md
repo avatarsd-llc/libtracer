@@ -10,6 +10,198 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-30
+
+### Added
+
+- **`CONFIG_LIBTRACER_INLINE_SYNC` binds the single-executor sync policy (#2596, inline sync
+  policy).** For a build where one task runs all libtracer work, this option binds
+  `tr::inline_sync_t` instead of `tr::static_sync_t`. Every mutex, shared mutex and
+  condition variable libtracer holds then becomes an empty type, which removes each vertex lock
+  stripe's and park stripe's FreeRTOS mutex. A drain or contention wait that would block stops
+  the program, and `graph_t::await` answers `TIMEOUT` at once instead of waiting. With the option on, `CONFIG_LIBTRACER_PARK_STRIPES` may be 0, which is its default
+  there. The option is off by default. A second task or ISR that calls into libtracer, such as
+  a TWAI link's receive task, is a data race under it.
+- **A built-in socket link on a node with no wait module answers `TYPE_MISMATCH` (#2596).** A
+  chip runs no link thread, so the udp, tcp and ws factories now refuse such a link before they
+  open a socket, naming the cause, where they answered `TRANSPORT_DOWN` for an inert link.
+
+### Changed
+
+- **PSA key slots are sized per link and per handshake (#3336, Noise identity patterns).** The
+  `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` help sizes `MBEDTLS_PSA_KEY_SLOT_COUNT` as 1 per node static
+  key, 2 per Noise link and 2 per handshake that may run at once, in place of 6 per link. The
+  `noise_link` and `delivery_bench` examples' tables go from 14 slots to 10, about 272 B less
+  `.bss` on an ESP32-C6.
+- **`twai_link_t` is refused on a build bound to `reclaim_strict_t` (#3384, no TWAI dispatch
+  task under strict reclaim).** The link delivers only on its own dispatch task, and that
+  policy rules out a second thread inside a dispatch frame: a plane torn down while the task
+  delivers would free the receiver under it. On such a build the constructor brings nothing up
+  (`ok()` false: no controller, no queue, no task). The component binds `reclaim_qsbr_t`, as
+  the policy's own precondition (no preemption) requires on FreeRTOS, so no build of this
+  component changes.
+
+### Breaking
+
+- **On a chip every socket link waits on the application's wait module, on lwIP's own socket
+  callbacks, and no link runs a task of its own (#2148, wait adapter on lwIP callbacks).** The
+  wait module's lwIP adapter, `wait_lwip.cpp`, replaces the `select(2)` one: lwIP's event
+  callback on each attached socket only marks it pending and gives one doorbell, a binary
+  semaphore on the driving task's stack, to the task that drives the module, where the read,
+  decode and delivery run. An inbound burst wakes that task once, and send room nobody waits
+  on wakes nobody. The doorbell is no longer a loopback datagram socket, so the module holds no
+  lwIP socket and the component no longer requires `CONFIG_LWIP_NETIF_LOOPBACK` (an app that
+  talks to `127.0.0.1` still sets it). **A UDP, TCP or WebSocket link given no wait module is
+  refused on a chip** (its `ok()` is false, a creator-endpoint SPEC answers as for any link
+  that did not come up): the thread-per-link fallback is gone there, and with it the 12,288 B
+  task stack each such link took at full_node's pthread default. **Migration:** construct one
+  `tr::net::wait_module_t`, pass it as the `wait` of `transport_vertex_t` (for SPEC-created
+  links) or of each link's config, and drive it from a task of the application's with
+  `run()` or `run_once(timeout_ms)`. `recv_stack` has no effect on a chip. The `linux` target
+  keeps the fallback.
+  **The PlatformIO package compiles a wait adapter on `espressif32` only:** the lwIP adapter
+  needs lwIP's sockets and FreeRTOS, and the `select(2)` adapter that other platforms compiled
+  is removed, so a PlatformIO build for another platform has no wait module and its socket
+  links do not link. Build socket links with the ESP-IDF component, PlatformIO on
+  `espressif32`, or core's CMake on a Linux host.
+- **`esp_ws_client_link_t` is removed; a chip target dials WebSocket with core's
+  `ws_client_transport_t` on lwIP's sockets (#2816, one WebSocket dialer).** With
+  `CONFIG_LIBTRACER_WS_CLIENT=y` (the default) every target registers the built-in `ws_dial`
+  kind, so a creator-endpoint SPEC that dials `kind=ws` builds the client from the catalog.
+  **`CONFIG_LIBTRACER_TRANSPORT_WS` is renamed `CONFIG_LIBTRACER_WS_CLIENT` and selects the
+  client only, and `CONFIG_LIBTRACER_WS_SERVER` stands alone: it no longer depends on the
+  client option, on the `linux` target too.** A server-only build sets
+  `CONFIG_LIBTRACER_WS_CLIENT=n` and `CONFIG_LIBTRACER_WS_SERVER=y`; a `linux` build that serves
+  WebSocket now sets `CONFIG_LIBTRACER_WS_SERVER=y`. The client runs
+  on the stream endpoint every socket transport shares: given the node's `wait_module_t`
+  (`ws_client_config_t::wait`) it owns no task, and without one it runs on a thread of its own.
+  A send never waits: a frame the socket cannot take waits in the connection's egress, past
+  whose bound it is a counted drop, and PONG and CLOSE replies go through the egress's control
+  lane. The client dials `ws://` only, as the removed link did. The component no longer
+  requires `tcp_transport`. `libtracer_esp/link_stats.hpp` (`link_counters_t`,
+  `kLinkTrafficStats`) is removed with it. **A ws DIAL no longer re-dials by itself; enable
+  `CONFIG_LIBTRACER_SELF_HEAL_LINKS` for automatic re-dial.** Under it a re-dialled link keeps
+  its drop counts. The `dropped_tx_cause` noun the removed link published is not carried yet.
+  **Migration**, one line per member:
+  - `esp_ws_client_link_t(host, port, config)`: `ws_client_transport_t(host, port,
+    ws_client_config_t{.memory, .max_frame, .wait, .max_handshake})`, or a `kind=ws` DIAL SPEC.
+    `host` is an IPv4 literal.
+  - `esp_ws_client_config_t::ws_path` and `handshake_headers`: no counterpart; the client asks
+    for `/` with no extra headers.
+  - `rx_bytes` / `tx_bytes` and `rx_capacity()` / `tx_capacity()`: `max_frame` and
+    `effective_max_frame()`. A waiting frame is bounded by the egress's lane rings and budget.
+  - `recv_stack`: `ws_client_config_t::recv_stack`, used only without a wait module.
+  - `memory`: `ws_client_config_t::memory`; `memory.rx` is the receive source (never null).
+  - `stats()`, `tx_held_bytes()`, `timing()`: `drop_stats()`, `frozen_closed()`, `stalled_tx()`.
+  - `sweep(now, deadline)`: `ws_client_transport_t::sweep(now, deadline)`, on the application's
+    clock; it closes a frozen connection and abandons a dial that moved nothing.
+  - `CONFIG_LIBTRACER_WS_CLIENT_READ_TIMEOUT_MS`, `_POLL_MS`, `_RECONNECT_BACKOFF_MS`,
+    `_DIAL_STATS` and `CONFIG_LIBTRACER_LINK_TRAFFIC_STATS` are removed: the client has no
+    receive loop to pace, and the re-dial backoff is the self-heal engine's `backoff_ms`.
+
+### Changed (breaking)
+
+- **An opt-in link I/O pool carved off the arena, and TWAI queues on `memory.state` (#3093, link
+  I/O source).** New `CONFIG_LIBTRACER_LINK_IO_BYTES` binds `config_t::kLinkIoBytes`. It
+  defaults to 0 (off), where `tr::mem::io_source()`, every link's default `io` store, is the
+  arena's net sub-pool as before. A nonzero value (a multiple of 64) comes off the front of the
+  `CONFIG_LIBTRACER_ARENA_BYTES` arena, so `.bss` does not grow but the default root has that
+  much less. **What enabling it means today:** a frame needs one block, so the largest class is
+  the per-frame ceiling; a draw beyond it is refused, the frame dropped and counted in
+  `dropped_tx` and `io_source().stats().refused`. Blocks never merge across classes, so once
+  the region is carved a draw of another class is refused even with every block free, and a
+  WebSocket client's large sends drop. The TWAI link's TX pool and RX queue are held for the
+  link's life, so they now come from `memory.state` instead of `memory.io`. The `full_node`
+  example names no egress source and prints `link io: <peak>/<pool bytes> B peak, <n> refused`,
+  failing its self-proof on a refusal only when the pool is on. **Migration:** a TWAI link given
+  its own `memory.io` passes that store as `memory.state`.
+- **The component lives at `cpp/integrations/esp-idf/libtracer/` (#3250, top-level folders per
+  implementation).** A project that consumes the component in place from a checkout points
+  `EXTRA_COMPONENT_DIRS` at the new path; the registry package is unchanged.
+- **The component's headers include core as `<libtracer/core/...>` (#3251, graph, mem and wire
+  as one module).** The core headers the component's own public headers name moved under
+  `libtracer/core/`, so an application that includes them directly spells
+  `<libtracer/core/graph.hpp>` and the like. The component's `libtracer_esp/...` headers keep
+  their names.
+- **The shared link headers are included as `<libtracer/common/...>` (#3252, links/common: link
+  vertex, self-heal, egress, ingress and framers).** The connection vertex, self-heal, egress,
+  ingress, framer, transport factory and connection spec headers moved under
+  `libtracer/common/`, so an application spells `<libtracer/common/transport_vertex.hpp>` and the
+  like. The component compiles them from the repository's `cpp/links/common/`, and the published
+  archive vendors that folder beside `core/`.
+- **The seam headers come from the platform blocks (#3253, seam contract, platform blocks and the
+  linux platform).** Core and the shared link headers include the platform's seams by the names
+  `libtracer/platform/{sync,thread_id,socket,wait}.hpp`. The component composes them from the
+  repository's `cpp/platform/blocks/`: the std block's `sync`, the FreeRTOS block's `thread_id`
+  (the running task's handle) and the posix-sockets block's `socket` and `wait`, which lwIP
+  answers on a chip; the socket endpoint, the socket write and the select wait compile from the
+  posix-sockets and lwip-sockets blocks. An application spells `<libtracer/platform/wait.hpp>`
+  for `<libtracer/core/wait.hpp>` and `<libtracer/platform/thread_id.hpp>` for
+  `<libtracer/thread_id.hpp>`; with `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` the PSA backend is the
+  psa-crypto block's `<libtracer/platform/crypto.hpp>`. The published archive vendors
+  `platform/blocks` beside `core/`.
+- **The link headers move into their modules (#3254, link modules: tcp, udp, ws, http, can and
+  noise).** The component takes each link from its own folder, `links/<module>/`, and puts every
+  module's headers on its include path: an application spells `<libtracer/tcp/transport_tcp.hpp>`,
+  `<libtracer/udp/transport_udp.hpp>`, `<libtracer/ws/transport_ws.hpp>`,
+  `<libtracer/http/http_responder.hpp>`, `<libtracer/can/transport_can.hpp>` and
+  `<libtracer/noise/security_noise.hpp>` where it spelled the flat `<libtracer/...>` names. The
+  WebSocket client or server compiles the HTTP responder beside it, as before. The published
+  archive vendors `links/` beside `core/`.
+- **The component is the esp-idf platform, in `cpp/platform/esp-idf/` (#3256, the esp-idf
+  platform: lwIP, FreeRTOS, TWAI and PSA blocks).** The component lives at
+  `cpp/platform/esp-idf/libtracer/` and selects `LIBTRACER_PLATFORM=esp-idf`, which composes its
+  seams from the platform blocks: on a chip the FreeRTOS block's `sync` and `thread_id`, lwIP's
+  sockets and wait, TWAI for `bus` and PSA Crypto for Noise; on the `linux` target the linux
+  platform's `sync` and `thread_id`, epoll and SocketCAN. A project that consumes the component
+  in place points `EXTRA_COMPONENT_DIRS` at the new path; the registry package keeps its name.
+  The `tr::esp::` namespace is gone and the `libtracer_esp/` header folder with it, with no
+  forwarding headers: `tr::esp::static_sync_t` (and its mutex, shared mutex and condition
+  variable) becomes `tr::static_sync_t` in the FreeRTOS block's `<libtracer/platform/sync.hpp>`;
+  `tr::esp::critical_guard_t` becomes `tr::critical_guard_t` in
+  `<libtracer/platform/critical_guard.hpp>`; `tr::esp::critical_pool_t` becomes
+  `tr::mem::critical_pool_t` in `<libtracer/platform/critical_pool.hpp>`; and the TWAI link is
+  the platform's twai module, `<libtracer/twai/twai_link.hpp>`, with the always-off SocketCAN stub
+  (now the `socketcan-stub` block) the CAN module's config factory names on a chip. The unused
+  `libtracer_esp/fixed_array.hpp` and the `<poll.h>` compatibility header (no source includes
+  `<poll.h>` any more) are deleted. ESPHome and the PlatformIO package move under the platform
+  folder too (`cpp/platform/esp-idf/esphome/`, `cpp/platform/esp-idf/platformio/`); the
+  PlatformIO manifest is no longer at the repository root, and both registry packages are staged
+  and published from the platform folder (`tools/stage_esp_packages.sh`). **Migration:** a
+  PlatformIO `lib_deps` entry that names the repository's git URL no longer resolves, because the
+  manifest is not at the root; depend on the registry package `libtracer`, or stage and pack the
+  folder yourself (`tools/stage_esp_packages.sh platformio`, then `pio pkg pack
+  cpp/platform/esp-idf/platformio`) and depend on the tarball. On `espressif32` a link's thread
+  is the same static FreeRTOS task as before, now compiled from the esp-idf platform. The seam contract
+  suite builds for the chips and runs on the `linux` target
+  (`cpp/platform/esp-idf/tests/seam_contract/`).
+- **`CONFIG_LIBTRACER_THREAD_STACKS` derives its default from what the build compiles (#3309,
+  thread-stack region sized for what still spawns).** It was 4, sized for the UDP listener's
+  and the UDP dial's receive loops, the dial's link-liveness worker and one spare. Since #2148
+  no socket link draws a task on a chip, and the self-heal engine owns no thread (#2304); the
+  only library thread that still draws its stack from the region by default is the TWAI link's
+  dispatch task, one per TWAI link. (A loopback channel's receive threads draw from the source
+  the channel is built with, `tr::mem::net_source()` by default.) The default is now 1 when
+  `CONFIG_LIBTRACER_TRANSPORT_CAN` compiles the TWAI link and 0 otherwise (0 on `linux` and
+  with the heap root, as before). Each stack dropped gives back
+  `CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT` + 640 B of `.bss`. Measured on esp32c6: the
+  `full_node` example, which compiles CAN but makes no TWAI link and now sets the count to 0,
+  drops the component's static RAM from 86,991 B to 35,207 B (-51,784 B: the 4 x 12,928 B
+  region, plus 72 B of the region's pool code that compiles out with it); the
+  `transport_footprint` example (one TWAI link, now 1 stack at the 3,072 B IDF pthread default)
+  drops from 50,206 B to 39,070 B (-11,136 B). **Migration:** an image that makes more than
+  one TWAI link, or gives a TWAI link a `stack_size` above the pthread default, sets
+  `CONFIG_LIBTRACER_THREAD_STACKS` to its own count (one per TWAI link, plus two per loopback
+  channel it builds on `tr::mem::stack_source()`); an image that compiles CAN but makes no TWAI
+  link may set it to 0. A refused spawn shows as a TWAI link that is not `receiving()` and in
+  `tr::mem::stack_source().stats().refused`.
+- **Noise link: XXpsk3 and IKpsk2 in place of NNpsk0 (#3336, Noise identity patterns,
+  RFC-0038).** `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` also selects `CONFIG_MBEDTLS_SHA512_C`, which
+  puts the node's ed25519 key in X25519 form. An app's PSA key-slot table needs one more slot per
+  node static key (the sizing rule is in the `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` help). The `noise_link` example makes a first contact and then
+  an IKpsk2 link-up, and `delivery_bench`'s Noise arm reports an `xxpsk3-handshake` and an
+  `ikpsk2-handshake` row and each link's RAM at rest and at a handshake's peak.
+
 ## [0.24.1] — 2026-12-21
 
 ### Added
