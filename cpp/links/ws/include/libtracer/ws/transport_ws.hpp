@@ -26,8 +26,8 @@
  * false): the
  * peer closing the socket or a read error, at either phase; on an ESTABLISHED
  * stream a CLOSE or an RFC 6455 violation the checked decode reports (an
- * oversized or non-final control frame, §5.5/§7.1.7, or a DATA frame declaring
- * more than the injected receive cap, #872); during the opening
+ * oversized or non-final control frame, §5.5/§7.1.7, closed with 1002) or a frame
+ * declaring more than the injected receive cap (#872, closed with 1009, #3534); during the opening
  * HANDSHAKE a request that overruns the deployment's pre-auth budget
  * (`max_handshake`, #934) or carries no `Sec-WebSocket-Key`.
  *
@@ -303,6 +303,10 @@ struct ws_server_config_t {
      * the close is an orderly one if the client sends nothing more: a stack such as lwIP
      * answers a close with unread bytes with a reset, which can cost the client the response.
      * Bytes that arrive later are not waited for.
+     *
+     * A browser's `WebSocket` hides an HTTP answer and reports 1006. A build that binds
+     * `config_t::kWsBusyUpgrade` (#3414) answers a refused request that is an upgrade with the
+     * 101 and a CLOSE of 1013 instead, and this response goes to every other request alone.
      */
     std::span<const std::byte> busy_response{};
     /** @brief Expose the @ref bus_link_t facet (see @ref transport_t::bus): the browser-tabs
@@ -403,8 +407,10 @@ class ws_server_transport_t final : public stream_server_base_t {
      * One WS message is one libtracer frame, so this is the same per-connection receive cap
      * tcp/quic/webtransport apply to their length prefix — it just reads off a WS frame
      * header instead. A frame claiming more, or a fragmented message whose fragments cost
-     * more (each one's payload plus its segment and chain slot), is malformed:
-     * `drop_stats().malformed_rx` ticks and the connection is failed, RFC 6455 §7.1.7. */
+     * more (each one's payload plus its segment and chain slot), is refused with a CLOSE of
+     * 1009 and the connection is failed, RFC 6455 §7.1.7. Past `max_frame` it is malformed
+     * (`drop_stats().malformed_rx`); within it but past what the backend can hold it is
+     * backpressure (`drop_stats().dropped_rx`), as on every framed transport (#932). */
     static constexpr std::size_t kMaxFrame = length_prefix_framer_t::kDefaultMaxFrame;
 
     /**
@@ -553,7 +559,8 @@ class ws_server_transport_t final : public stream_server_base_t {
         std::uint32_t peers_refused = 0;
         /** @brief Connections refused past `ws_server_config_t::max_sockets` (#3199): sent
          *         the busy response, or closed with none when it is empty or the `io` source
-         *         could not hold its frame. */
+         *         could not hold its frame, or, with `config_t::kWsBusyUpgrade`, upgraded and
+         *         closed with 1013. */
         std::uint32_t busy_refused = 0;
         /** @brief Sessions the auth hook rejected, or whose ACCEPT bound an illegal subject. */
         std::uint32_t auth_rejected = 0;
@@ -564,8 +571,10 @@ class ws_server_transport_t final : public stream_server_base_t {
          *         (`config_t::kWsRequestWindow`, #3199) before their opening request was
          *         whole, with no response. */
         std::uint32_t request_expired = 0;
-        /** @brief Pending sessions closed for a frame over `config_t::kWsPendingMaxMessage`
-         *         or the framing rules, judged off the header before any buffer was drawn. */
+        /** @brief Sessions closed, with 1009, for a frame or a fragmented message over the
+         *         receive cap (#3534): a served session's `effective_max_frame()`, a pending
+         *         one's `config_t::kWsPendingMaxMessage` as well. A frame that breaks the
+         *         framing rules is not counted here (`drop_stats().malformed_rx` alone). */
         std::uint32_t rx_dropped_oversize = 0;
         /** @brief Frames sessions still held as they closed (#3154): a session's frames are
          *         never shed while it lives, its reads pause while its egress is busy, so
@@ -679,7 +688,8 @@ class ws_server_transport_t final : public stream_server_base_t {
      *         to frame ingress once it is whole. A CLOSED or FAILED end tears it down. */
     read_end_t read_handshake(session_t& s, int fd);
     /** @brief Past `max_sockets`, answer @p s , whose request is whole, with the busy response
-     *         and close it, counted in `peers_refused`.
+     *         (or, with `config_t::kWsBusyUpgrade`, an upgrade with its 101 and a CLOSE of
+     *         1013) and close it, counted in `busy_refused`.
      *  @return False, and nothing done, when @p s is among the oldest `max_sockets`. */
     bool answered_busy(session_t& s, int fd);
     void on_closing(session_base_t& s, bool expired) override;

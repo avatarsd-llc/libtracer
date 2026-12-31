@@ -1581,7 +1581,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP)
     target_link_libraries(retained_send_test PRIVATE libtracer)
     libtracer_test_warnings(retained_send_test)
     add_test(NAME retained_send COMMAND retained_send_test)
-    libtracer_skips_own_thread_links(retained_send)
     set_tests_properties(retained_send PROPERTIES TIMEOUT 240)
 endif()
 
@@ -1599,8 +1598,8 @@ if(LIBTRACER_TRANSPORT_TCP)
     endif()
     libtracer_test_warnings(server_broadcast_unlocked_test)
     add_test(NAME server_broadcast_unlocked COMMAND server_broadcast_unlocked_test)
-    libtracer_skips_own_thread_links(server_broadcast_unlocked)
-    set_tests_properties(server_broadcast_unlocked PROPERTIES TIMEOUT 60)
+    # 77: a build with no bus module (kBusLinks) has no peer names to resolve.
+    set_tests_properties(server_broadcast_unlocked PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 endif()
 
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
@@ -1611,7 +1610,6 @@ if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(frozen_peer_test PRIVATE libtracer)
     libtracer_test_warnings(frozen_peer_test)
     add_test(NAME frozen_peer COMMAND frozen_peer_test)
-    libtracer_skips_own_thread_links(frozen_peer)
     set_tests_properties(frozen_peer PROPERTIES TIMEOUT 60)
 endif()
 
@@ -1659,7 +1657,6 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_options(ws_reply_backpressure_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg")
     libtracer_test_warnings(ws_reply_backpressure_test)
     add_test(NAME ws_reply_backpressure COMMAND ws_reply_backpressure_test)
-    libtracer_skips_own_thread_links(ws_reply_backpressure)
     # #3396: a writer role held on another thread; the driver sleeps, and nothing is stranded.
     # It runs again on lwIP's Unix port (LIBTRACER_LINUX_LWIP), client and server on lwIP.
     add_executable(ws_held_role_test ws_held_role_test.cpp)
@@ -1747,7 +1744,6 @@ if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(egress_lock_count_test PRIVATE libtracer ${CMAKE_DL_LIBS})
     libtracer_test_warnings(egress_lock_count_test)
     add_test(NAME egress_lock_count COMMAND egress_lock_count_test)
-    # 77 also covers its #3383 skip (own_thread_links.hpp), so it is set once, here.
     set_tests_properties(egress_lock_count PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 endif()
 
@@ -2368,6 +2364,8 @@ function(libtracer_test_dir_properties)
             egress                      # wall-clock bound: two sends past a stuck writer < 50 ms
             frozen_peer                 # 200 ms sleeps, then asserts the poll thread kept up
             server_broadcast_unlocked   # client reads under a 300 ms SO_RCVTIMEO
+            tcp_reply_backpressure      # fills real socket buffers under a wall-clock limit
+            ws_reply_backpressure       # the same, over the WebSocket framing
     )
         if(TEST ${_serial})
             set_tests_properties(${_serial} PROPERTIES RUN_SERIAL TRUE)

@@ -94,7 +94,10 @@ void run(const row_t& row) {
                  (s.bytes == 0 || flat.bytes()[0] == static_cast<std::byte>(s.first));
         }
         // Idle after every outcome but PENDING: a link that delivers touches nothing after.
-        if (s.want != status_t::PENDING) ok = ok && !a.assembling() && a.charged == 0;
+        // An OVERSIZE leaves what the refused message would have cost, past the cap (#3534).
+        if (s.want != status_t::PENDING)
+            ok = ok && !a.assembling() &&
+                 (s.want == status_t::OVERSIZE ? a.charged > row.cap : a.charged == 0);
         char what[64];
         std::snprintf(what, sizeof what, "fragment %zu answers as the table says", i);
         check(ok, what);
@@ -172,6 +175,8 @@ int main() {
     check(a.assembling() && a.charged == 5 + kCost, "one fragment charges its bytes + kCost");
     (void)a.on_piece(op_t::CONT, false, piece(0, 0), kBig);
     check(a.charged == 5 + 2 * kCost, "an empty fragment charges kCost alone");
+    (void)a.on_piece(op_t::CONT, false, piece(9, 0), 5 + 2 * kCost);
+    check(a.charged == 14 + 3 * kCost, "an OVERSIZE reports what the message would have cost");
 
     std::printf("%s\n", g_failures == 0 ? "OK" : "FAILED");
     return g_failures == 0 ? 0 : 1;

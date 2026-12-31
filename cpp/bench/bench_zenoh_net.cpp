@@ -53,7 +53,7 @@ void run_sub(std::string_view proto, std::uint16_t port) {
             const auto v = s.get_payload().as_vector();
             state.on_payload(
                 std::span<const std::byte>(reinterpret_cast<const std::byte*>(v.data()), v.size()));
-            last_recv.store(now_ns(), std::memory_order_relaxed);
+            last_recv.store(now_ns(), std::memory_order_release);
         },
         closures::none);
 
@@ -63,9 +63,10 @@ void run_sub(std::string_view proto, std::uint16_t port) {
         // The callback may stamp a sample after this thread read the clock, so a stamp newer
         // than `now` is a live stream, not an unsigned wrap to "quiet for ages" (as #2899
         // fixed on the libtracer side).
-        const std::uint64_t last = last_recv.load(std::memory_order_relaxed);
+        const std::uint64_t last = last_recv.load(std::memory_order_acquire);
         if (now_ns() > last + 3'000'000'000ULL) break;
     }
+    state.finish();  // the last size, if its EOF markers were lost
 }
 
 void run_pub(std::string_view proto, std::uint16_t port) {

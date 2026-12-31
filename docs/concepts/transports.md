@@ -105,7 +105,7 @@ page.
 | --- | --- | --- |
 | NARROW | CAN framing and reassembly 1,912 B; no other transport builds | not measured |
 | MID | UDP 2,360 B; TCP 8,266 B; the socket endpoint they share 11,650 B; CAN 13,464 B and WebSocket 22,193 B on the footprint image | not measured |
-| WIDE | not measured | UDP 248 B; TCP server 504 B plus 248 B per connection; WebSocket server 616 B plus 360 B per connection |
+| WIDE | not measured | UDP 232 B; TCP server 504 B plus 248 B per connection; WebSocket server 616 B plus 360 B per connection |
 
 The flash figures are the pinned per-transport rows of the two size gates. The Cortex-M0 gate
 fails when a row grows past its pin; the ESP32-C6 gate warns up to 64 B over a pin and fails past

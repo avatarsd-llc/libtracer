@@ -39,7 +39,8 @@ payload; a longer datagram is refused and counted on `malformed_rx`. The cap can
 to 65,536 bytes, but a datagram above the path MTU then relies on IP fragmentation, which lwIP
 does not reassemble by default.
 
-**Receive.** The link reads each datagram into one segment from its receive memory, sized to the
+**Receive.** Once the wait module reports the socket readable, the link draws one segment from its
+receive memory and reads the datagram into it, so it holds none at rest. The segment is sized to the
 smaller of its receive budget and one byte more than `max_frame`, so an oversized datagram is
 seen as oversized and dropped rather than truncated. A datagram is delivered as one frame or not
 at all.
@@ -85,13 +86,13 @@ in the performance workflows, so this page quotes no figure from it.
 | --- | --- | --- |
 | NARROW | does not build | not measured |
 | MID | 2,360 B, plus the 11,650 B socket endpoint shared with TCP | not measured |
-| WIDE | not measured | 248 B, nothing per peer |
+| WIDE | not measured | 232 B, nothing per peer |
 
 The MID figures are the pinned `datagram (UDP)` and `socket endpoint (shared by UDP and TCP)`
 rows of `tools/esp_size_gate.py`, linked into the ESP-IDF `full_node` image on an ESP32-C6.
 On NARROW the transport needs BSD sockets and an RTOS binding for `config_t::sync_t`, and the
 Cortex-M0 gate's row table says so. The WIDE figure is the `bench_conn_ram` pin; on its rope-heap
-arm the link draws its 1,536 B receive segment on the first datagram.
+arm each datagram draws a 1,536 B receive segment, and the link holds none between datagrams.
 
 ## What the library does not do
 
