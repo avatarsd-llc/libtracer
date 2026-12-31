@@ -48,15 +48,15 @@ bool send_text(int fd, std::string_view text) noexcept {
  *         rest. */
 constexpr int kDrainReads = 4;
 
-/** @brief Close @p fd in order: its sending side ends, and what the peer sent and nothing
- *         read is dropped first into @p sink , up to @ref kDrainReads reads, since a close with
- *         bytes unread is a reset, which can cost the peer the response before it. Bytes that
- *         come later are not waited for. */
+/** @brief Close @p fd in order: what the peer sent and nothing read is dropped first into
+ *         @p sink , up to @ref kDrainReads reads, then its sending side ends, then the socket. A
+ *         close with bytes unread is a reset, which can cost the peer the response before it.
+ *         Bytes that come later are not waited for. */
 void end_socket(int fd, std::span<std::byte> sink) noexcept {
-    ::shutdown(fd, SHUT_WR);
     for (int reads = 0;
          reads < kDrainReads && ::recv(fd, sink.data(), sink.size(), MSG_DONTWAIT) > 0; ++reads) {
     }
+    ::shutdown(fd, SHUT_WR);
     ::close(fd);
 }
 
