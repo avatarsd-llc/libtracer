@@ -20,6 +20,9 @@
  * stops is closed by the dialer, and a self-healing link over it redials. A send burst
  * against a reader that is slow, or has stopped, sheds counted frames and closes nothing; only
  * the check, or a real socket error, takes the link down (#2899).
+ *
+ * Every link is driven on the test's own thread (#3489); a raw peer that blocks, a reader that
+ * keeps draining and a send burst run on threads of their own beside it.
  */
 
 #include <arpa/inet.h>
@@ -49,12 +52,15 @@
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 namespace {
 
 using tr::testing::check;
+using tr::testing::pump;
+using tr::testing::pump_beside;
+using tr::testing::pump_for;
 using namespace std::chrono_literals;
 
 /** @brief A loopback listener on an ephemeral port with a small receive buffer. */
@@ -101,12 +107,14 @@ int dial_raw(std::uint16_t port) {
     return fd;
 }
 
-/** @brief True once the far side of @p fd has closed or shut it down (EOF or reset). */
-bool sees_close(int fd) {
-    // Reads what the link had put on the wire before it, a small window at a time; the
-    // socket's 5 s receive timeout bounds a link that never closed.
+/** @brief True once the far side of @p fd has closed or shut it down (EOF or reset), its link
+ *         driven on @p io. */
+bool sees_close(tr::net::wait_module_t& io, int fd) {
+    // Reads what the link had put on the wire before it, a small window at a time; 5 s with
+    // nothing to read bounds a link that never closed.
     std::vector<std::byte> buf(64 * 1024);
     for (;;) {
+        if (!tr::testing::pump_readable(io, fd, 5s)) return false;
         const ssize_t r = ::recv(fd, buf.data(), buf.size(), 0);
         if (r == 0) return true;
         if (r < 0) return errno != EAGAIN && errno != EWOULDBLOCK;
@@ -139,24 +147,21 @@ int far_end_of(int peer) {
 }
 
 /**
- * @brief Wait (bounded) until the link has read @p total bytes off its socket @p fd: the
+ * @brief Drive @p io (bounded) until the link has read @p total bytes off its socket @p fd: the
  *        kernel took them all in, and none is left queued for the link to read.
  *
  * The link reads a byte of a frame in progress with one read per readiness turn, and marks
  * the turn as read-side progress before it reads, so once this returns true that progress is
  * recorded, in a turn that began after the byte was sent.
  */
-bool link_has_read(int fd, std::uint64_t total) {
-    for (int i = 0; i < 500; ++i) {
+bool link_has_read(tr::net::wait_module_t& io, int fd, std::uint64_t total) {
+    return pump(io, [&] {
         ::tcp_info ti{};
         socklen_t len = sizeof(ti);
         int queued = -1;
-        if (::getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &len) == 0 &&
-            ::ioctl(fd, SIOCINQ, &queued) == 0 && ti.tcpi_bytes_received >= total && queued == 0)
-            return true;
-        std::this_thread::sleep_for(10ms);
-    }
-    return false;
+        return ::getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &len) == 0 &&
+               ::ioctl(fd, SIOCINQ, &queued) == 0 && ti.tcpi_bytes_received >= total && queued == 0;
+    });
 }
 
 /** @brief Read and discard everything on @p fd until @p stop, adding each byte to @p got. */
@@ -170,38 +175,30 @@ void drain(int fd, const std::atomic<bool>& stop, std::atomic<std::uint64_t>& go
     }
 }
 
-/** @brief Wait (bounded) until @p got reaches @p want. */
+/** @brief Drive @p io (bounded) until @p got reaches @p want. */
 template <class Count>
-bool reaches(const std::atomic<Count>& got, Count want) {
-    for (int i = 0; i < 500 && got.load(std::memory_order_acquire) < want; ++i)
-        std::this_thread::sleep_for(10ms);
-    return got.load(std::memory_order_acquire) >= want;
+bool reaches(tr::net::wait_module_t& io, const std::atomic<Count>& got, Count want) {
+    return pump(io, [&] { return got.load(std::memory_order_acquire) >= want; });
 }
 
 /**
- * @brief Wait (bounded) until @p link owes a frame it has begun reading, by its own record:
+ * @brief Drive @p io (bounded) until @p link owes a frame it has begun reading, by its own record:
  *        a check whose deadline is 0 closes nothing, and answers a due time only for a peer
  *        that owes. It stamps the record at `now` 1, as @ref judge's first check does.
  */
 template <class Link>
-bool owes(Link& link) {
-    for (int i = 0; i < 500; ++i) {
-        if (link.sweep(1, 0) != 0) return true;
-        std::this_thread::sleep_for(10ms);
-    }
-    return false;
+bool owes(tr::net::wait_module_t& io, Link& link) {
+    return pump(io, [&] { return link.sweep(1, 0) != 0; });
 }
 
-/** @brief Wait (bounded) until @p server carries @p n open peers. */
+/** @brief Drive @p io (bounded) until @p server carries @p n open peers. */
 template <class Server>
-bool wait_peers(Server& server, std::size_t n) {
-    for (int i = 0; i < 200; ++i) {
+bool wait_peers(tr::net::wait_module_t& io, Server& server, std::size_t n) {
+    return pump(io, [&] {
         std::size_t open = 0;
         server.enumerate_peers([&](std::string_view) { ++open; });
-        if (open == n) return true;
-        std::this_thread::sleep_for(10ms);
-    }
-    return false;
+        return open == n;
+    });
 }
 
 /** @brief The one peer @p server lists, or an empty name when it lists none or several. */
@@ -216,16 +213,14 @@ std::string listed_peer(Server& server) {
     return listed == 1 ? name : std::string{};
 }
 
-/** @brief Wait (bounded) until @p server lists exactly one peer, a session other than
+/** @brief Drive @p io (bounded) until @p server lists exactly one peer, a session other than
  *         @p old: a session name carries its tenancy, so a new session never repeats it. */
 template <class Server>
-bool wait_new_peer(Server& server, const std::string& old) {
-    for (int i = 0; i < 500; ++i) {
+bool wait_new_peer(tr::net::wait_module_t& io, Server& server, const std::string& old) {
+    return pump(io, [&] {
         const std::string now = listed_peer(server);
-        if (!now.empty() && now != old) return true;
-        std::this_thread::sleep_for(10ms);
-    }
-    return false;
+        return !now.empty() && now != old;
+    });
 }
 
 /**
@@ -245,24 +240,23 @@ std::size_t judge(Link& link) {
     return link.frozen_closed() - before;
 }
 
-/** @brief Wait (bounded) until @p link reports its connection gone. */
+/** @brief Drive @p io (bounded) until @p link reports its connection gone. */
 template <class Link>
-bool goes_down(const Link& link) {
-    for (int i = 0; i < 200 && link.link_up(); ++i) std::this_thread::sleep_for(10ms);
-    return !link.link_up();
+bool goes_down(tr::net::wait_module_t& io, const Link& link) {
+    return pump(io, [&] { return !link.link_up(); });
 }
 
 /**
- * @brief Wait (bounded) until @p link reads down and @p downs counts the report, then settle:
- *        the link reads down at the egress close, before the driving thread reports it, so the
+ * @brief Drive @p io (bounded) until @p link reads down and @p downs counts the report, then
+ * settle: the link reads down at the egress close, before the driving thread reports it, so the
  *        count is read only once it has arrived, and once more a moment on.
  * @return The number of down reports after the settle; 0 if none arrived in the bound.
  */
 template <class Link>
-int goes_down(const Link& link, const std::atomic<int>& downs) {
-    if (!goes_down(link)) return 0;
-    for (int i = 0; i < 200 && downs.load() == 0; ++i) std::this_thread::sleep_for(10ms);
-    std::this_thread::sleep_for(50ms);  // a second report would land here
+int goes_down(tr::net::wait_module_t& io, const Link& link, const std::atomic<int>& downs) {
+    if (!goes_down(io, link)) return 0;
+    (void)pump(io, [&] { return downs.load() != 0; });
+    pump_for(io, 50ms);  // a second report would land here
     return downs.load();
 }
 
@@ -280,26 +274,28 @@ void test_tcp_dialer() {
     std::printf("tcp dialer:\n");
     {
         listener_t l;
-        tr::net::tcp_transport_t link("127.0.0.1", l.port, {});
+        tr::net::wait_module_t io;
+        tr::net::tcp_transport_t link("127.0.0.1", l.port, {.wait = &io});
         link.start_receiving();
         const int peer = ::accept(l.fd, nullptr, nullptr);
-        check(link.ok() && peer >= 0 && tr::testing::wait_until_up(link),
+        check(link.ok() && peer >= 0 && pump(io, [&] { return link.link_up(); }),
               "dialed, and the peer never reads");
         check(link.sweep(100, 50) == 0 && link.frozen_closed() == 0,
               "an idle peer owes nothing: kept, and nothing is due");
         link.send(std::span(kBig));  // cut short: the rest is held on the wire
         check(judge(link) == 1, "a frozen peer is closed past the deadline");
         check(link.frozen_closed() == 1, "and the close is counted");
-        check(sees_close(peer), "the peer sees the connection go");
+        check(sees_close(io, peer), "the peer sees the connection go");
         ::close(peer);
     }
     {
         listener_t l;
-        tr::net::tcp_transport_t link("127.0.0.1", l.port, {});
+        tr::net::wait_module_t io;
+        tr::net::tcp_transport_t link("127.0.0.1", l.port, {.wait = &io});
         link.start_receiving();
         const int peer = ::accept(l.fd, nullptr, nullptr);
         // A connect in flight is owed (#2857): every verdict below starts from a connected link.
-        check(tr::testing::wait_until_up(link), "  the dial connected");
+        check(pump(io, [&] { return link.link_up(); }), "  the dial connected");
         // Two records a window, the second sent once the reader has the first, and the check
         // once it has the second: a write of the first finished and recorded its progress
         // before the second's began, so every window moved bytes, however the threads are
@@ -310,9 +306,9 @@ void test_tcp_dialer() {
         bool kept_up = true;
         for (std::uint64_t now = 1; now <= 20 && kept_up; ++now) {
             link.send(std::span(kSmall));
-            kept_up = reaches(got, (2 * now - 1) * kRecord);
+            kept_up = reaches(io, got, (2 * now - 1) * kRecord);
             link.send(std::span(kSmall));
-            kept_up = kept_up && reaches(got, 2 * now * kRecord);
+            kept_up = kept_up && reaches(io, got, 2 * now * kRecord);
             (void)link.sweep(now * 10, now * 10 - 5);
         }
         stop = true;
@@ -325,19 +321,21 @@ void test_tcp_dialer() {
     // and stops, its socket open; the dialer's own TX is idle.
     for (const std::size_t sent : {std::size_t{2}, kPrefix16.size() + 5}) {
         listener_t l;
-        tr::net::tcp_transport_t link("127.0.0.1", l.port, {});
+        tr::net::wait_module_t io;
+        tr::net::tcp_transport_t link("127.0.0.1", l.port, {.wait = &io});
         link.start_receiving();
         const int peer = ::accept(l.fd, nullptr, nullptr);
         // A connect in flight is owed (#2857): every verdict below starts from a connected link.
-        check(tr::testing::wait_until_up(link), "  the dial connected");
+        check(pump(io, [&] { return link.link_up(); }), "  the dial connected");
         std::array<std::byte, 9> part{};
         std::copy(kPrefix16.begin(), kPrefix16.end(), part.begin());
         (void)::send(peer, part.data(), sent, MSG_NOSIGNAL);
-        check(owes(link), "  the driving thread reads the partial frame");
+        check(owes(io, link), "  the driving thread reads the partial frame");
         check(judge(link) == 1, sent == 2 ? "a server frozen mid-prefix is closed"
                                           : "a server frozen mid-body is closed");
-        check(link.frozen_closed() == 1 && goes_down(link), "  counted, and the link goes down");
-        check(sees_close(peer), "  the server sees the connection go");
+        check(link.frozen_closed() == 1 && goes_down(io, link),
+              "  counted, and the link goes down");
+        check(sees_close(io, peer), "  the server sees the connection go");
         ::close(peer);
     }
     {
@@ -345,18 +343,19 @@ void test_tcp_dialer() {
         // Each window closes only once the link has read its byte, so the verdict never
         // depends on how soon the driving thread is scheduled (#2928).
         listener_t l;
-        tr::net::tcp_transport_t link("127.0.0.1", l.port, {});
+        tr::net::wait_module_t io;
+        tr::net::tcp_transport_t link("127.0.0.1", l.port, {.wait = &io});
         link.start_receiving();
         const int peer = ::accept(l.fd, nullptr, nullptr);
         // A connect in flight is owed (#2857): every verdict below starts from a connected link.
-        check(tr::testing::wait_until_up(link), "  the dial connected");
+        check(pump(io, [&] { return link.link_up(); }), "  the dial connected");
         const int own = far_end_of(peer);
         (void)::send(peer, kPrefix16.data(), kPrefix16.size(), MSG_NOSIGNAL);
-        bool kept_up = own >= 0 && link_has_read(own, kPrefix16.size());
+        bool kept_up = own >= 0 && link_has_read(io, own, kPrefix16.size());
         for (std::uint64_t now = 1; now <= 12 && kept_up; ++now) {
             const std::byte b{0};
             (void)::send(peer, &b, 1, MSG_NOSIGNAL);
-            kept_up = link_has_read(own, kPrefix16.size() + now);
+            kept_up = link_has_read(io, own, kPrefix16.size() + now);
             (void)link.sweep(now * 10, now * 10 - 5);
         }
         check(kept_up, "  the link reads each byte in its own window");
@@ -368,35 +367,37 @@ void test_tcp_dialer() {
 
 void test_tcp_server() {
     std::printf("tcp server:\n");
-    tr::net::tcp_server_transport_t server(0, {});
+    tr::net::wait_module_t io;
+    tr::net::tcp_server_transport_t server(0, {.wait = &io});
     check(server.ok(), "the server listens");
     // TX owed: the client never reads, and a broadcast is held on its wire.
     const int tx = dial_raw(server.local_port());
-    check(wait_peers(server, 1), "the frozen-TX peer is accepted");
+    check(wait_peers(io, server, 1), "the frozen-TX peer is accepted");
     check(server.sweep(100, 50) == 0 && server.frozen_closed() == 0,
           "an idle peer owes nothing: kept, and nothing is due");
     server.send(std::span(kBig));
     check(judge(server) == 1, "a peer frozen with a frame held on its wire is closed");
     check(listed_peer(server).empty(), "  and it is no longer listed, at once (#2970)");
-    check(sees_close(tx), "it sees the connection go");
-    check(wait_peers(server, 0), "and its slot is torn down");
+    check(sees_close(io, tx), "it sees the connection go");
+    check(wait_peers(io, server, 0), "and its slot is torn down");
     ::close(tx);
     // RX owed: the client sends two bytes of a length prefix and nothing more.
     const int rx = dial_raw(server.local_port());
-    check(wait_peers(server, 1), "the frozen-RX peer is accepted");
+    check(wait_peers(io, server, 1), "the frozen-RX peer is accepted");
     const std::string rx_name = listed_peer(server);
     const std::byte half[2] = {std::byte{0x10}, std::byte{0}};
     (void)::send(rx, half, sizeof(half), MSG_NOSIGNAL);
-    check(owes(server), "  the poll thread reads the half prefix");
+    check(owes(io, server), "  the poll thread reads the half prefix");
     check(judge(server) == 1, "a peer frozen mid-frame is closed");
     check(listed_peer(server).empty(), "  and it is no longer listed, at once");
-    check(sees_close(rx), "it sees the connection go");
+    check(sees_close(io, rx), "it sees the connection go");
     ::close(rx);
     check(server.frozen_closed() == 2, "both closes are counted");
     // Draining: a reader keeps up with every broadcast.
     // Waited for by name: the broadcasts below go out only once its own session is open.
     const int ok = dial_raw(server.local_port());
-    check(wait_new_peer(server, rx_name), "the draining peer is accepted, a session of its own");
+    check(wait_new_peer(io, server, rx_name),
+          "the draining peer is accepted, a session of its own");
     // Two records a window, each sent once the reader has the one before (#2928).
     std::atomic<bool> stop{false};
     std::atomic<std::uint64_t> got{0};
@@ -404,9 +405,9 @@ void test_tcp_server() {
     bool kept_up = true;
     for (std::uint64_t now = 1; now <= 20 && kept_up; ++now) {
         server.send(std::span(kSmall));
-        kept_up = reaches(got, (2 * now - 1) * kRecord);
+        kept_up = reaches(io, got, (2 * now - 1) * kRecord);
         server.send(std::span(kSmall));
-        kept_up = kept_up && reaches(got, 2 * now * kRecord);
+        kept_up = kept_up && reaches(io, got, 2 * now * kRecord);
         (void)server.sweep(now * 10, now * 10 - 5);
     }
     stop = true;
@@ -422,7 +423,8 @@ void test_ws_server() {
     auto rx = [&](std::span<const std::byte>) {
         delivered.fetch_add(1, std::memory_order_release);
     };
-    tr::net::ws_server_transport_t server(0, {});
+    tr::net::wait_module_t io;
+    tr::net::ws_server_transport_t server(0, {.wait = &io});
     check(server.ok(), "the server listens");
     // A peer that connects and never finishes its opening handshake owes it.
     const int hs = dial_raw(server.local_port());
@@ -431,7 +433,7 @@ void test_ws_server() {
     // A WS slot owes its handshake from the accept on, so owing alone does not show the read:
     // the read is shown by the server's end having taken every byte sent. A read after this
     // would mark progress inside the verdicts below.
-    check(owes(server) && link_has_read(far_end_of(hs), part.size()),
+    check(owes(io, server) && link_has_read(io, far_end_of(hs), part.size()),
           "  the poll thread reads the partial handshake");
     // Not open before its 101: a broadcast skips it, and the skip is counted (#2970).
     const std::uint64_t shed = server.drop_stats().dropped_tx;
@@ -448,26 +450,23 @@ void test_ws_server() {
     (void)server.sweep(kWindow + 2, kWindow - 3);
     check(server.frozen_closed() == before + 1 && server.stats().request_expired == 1,
           "a peer stalled in its handshake is closed at the request window");
-    check(sees_close(hs), "it sees the connection go");
+    check(sees_close(io, hs), "it sees the connection go");
     ::close(hs);
     // A real client, open and idle, owes nothing; one that drains every broadcast is kept.
-    // The server writes the 101 partway through the poll pass that reads the handshake,
-    // and records the peer as owing nothing only when that pass returns, so the client can
-    // be open while the server still has it mid-handshake. Two checks back to back, with
-    // their fake clock already past the deadline, would close it there. One tiny frame the
-    // server delivers settles that: its pass starts only after the handshake pass is over.
+    // The server records the peer as owing nothing only when the pass that reads the handshake
+    // returns, and a check made before that would close it: its fake clock is already past the
+    // deadline. One tiny frame the server delivers shows that pass is over.
     server.set_receiver(rx);
-    tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(), {});
+    tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(), {.wait = &io});
     std::atomic<int> taken{0};
     auto take = [&](std::span<const std::byte>) { taken.fetch_add(1, std::memory_order_release); };
     client.set_receiver(take);
     client.start_receiving();
-    check(client.ok() && wait_peers(server, 1) && tr::testing::wait_until_up(client),
+    check(client.ok() && wait_peers(io, server, 1) && pump(io, [&] { return client.link_up(); }),
           "the client is open");
     const std::array<std::byte, 4> probe{};
     client.send(std::span<const std::byte>(probe));
-    for (int i = 0; i < 200 && delivered.load(std::memory_order_acquire) == 0; ++i)
-        std::this_thread::sleep_for(10ms);
+    (void)reaches(io, delivered, 1);
     check(delivered.load(std::memory_order_acquire) == 1, "the server has read past the handshake");
     check(server.sweep(100, 50) == 0 && server.sweep(200, 150) == 0 && server.frozen_closed() == 1,
           "an idle, open peer owes nothing: kept, and nothing is due");
@@ -481,9 +480,9 @@ void test_ws_server() {
     bool kept_up = true;
     for (int now = 1; now <= 10 && kept_up; ++now) {
         server.send(record);
-        kept_up = reaches(taken, 2 * now - 1);
+        kept_up = reaches(io, taken, 2 * now - 1);
         server.send(record);
-        kept_up = kept_up && reaches(taken, 2 * now);
+        kept_up = kept_up && reaches(io, taken, 2 * now);
         const auto at = static_cast<std::uint64_t>(1000 + now * 10);
         (void)server.sweep(at, at - 5);
     }
@@ -516,31 +515,30 @@ void test_ws_client() {
     listener_t l;
     // A server that answers the handshake and then never reads.
     int peer = -1;
-    std::thread srv([&] { peer = ws_accept(l, {}); });
-    tr::net::ws_client_transport_t client("127.0.0.1", l.port, {});
+    tr::net::wait_module_t io;
+    tr::net::ws_client_transport_t client("127.0.0.1", l.port, {.wait = &io});
     client.start_receiving();
-    srv.join();
-    check(client.ok() && peer >= 0 && tr::testing::wait_until_up(client),
+    pump_beside(io, [&] { peer = ws_accept(l, {}); });
+    check(client.ok() && peer >= 0 && pump(io, [&] { return client.link_up(); }),
           "the handshake completed, and the server never reads");
     check(client.sweep(100, 50) == 0 && client.frozen_closed() == 0,
           "an idle peer owes nothing: kept, and nothing is due");
     client.send(std::span(kBig));
     check(judge(client) == 1, "a frozen server is closed past the deadline");
     check(client.frozen_closed() == 1, "and the close is counted");
-    check(sees_close(peer), "the server sees the connection go");
+    check(sees_close(io, peer), "the server sees the connection go");
     ::close(peer);
     // RX owed (#2812): the server sends the first byte of a binary frame behind its 101 and
     // stops, its socket open; the client's own TX is idle.
     listener_t l2;
-    std::thread srv2([&] { peer = ws_accept(l2, std::string_view("\x82", 1)); });
-    tr::net::ws_client_transport_t stuck("127.0.0.1", l2.port, {});
+    tr::net::ws_client_transport_t stuck("127.0.0.1", l2.port, {.wait = &io});
     stuck.start_receiving();
-    srv2.join();
-    check(tr::testing::wait_until_up(stuck) && owes(stuck),
+    pump_beside(io, [&] { peer = ws_accept(l2, std::string_view("\x82", 1)); });
+    check(pump(io, [&] { return stuck.link_up(); }) && owes(io, stuck),
           "  the driving thread feeds the partial frame");
     check(stuck.ok() && judge(stuck) == 1, "a server frozen mid-frame is closed");
-    check(stuck.frozen_closed() == 1 && goes_down(stuck), "  counted, and the link goes down");
-    check(sees_close(peer), "  the server sees the connection go");
+    check(stuck.frozen_closed() == 1 && goes_down(io, stuck), "  counted, and the link goes down");
+    check(sees_close(io, peer), "  the server sees the connection go");
     ::close(peer);
 }
 
@@ -560,11 +558,14 @@ void test_self_heal_redials() {
         settings.port = l.port;
         settings.backoff_ms = 1;
         std::atomic<int> ups{0};
+        static tr::net::wait_module_t* s_io = nullptr;  // the factory captures nothing
+        tr::net::wait_module_t io;
+        s_io = &io;
         tr::net::self_heal_link_t engine(
             [](const tr::net::conn_settings_t& c, const tr::wire::tlv_node_t*,
                tr::mem::block_source_t& src) -> tr::graph::result_t<tr::net::transport_ptr_t> {
-                return tr::mem::make_poly<tr::net::tcp_transport_t>(src, c.addr, c.port,
-                                                                    tr::net::tcp_config_t{});
+                return tr::mem::make_poly<tr::net::tcp_transport_t>(
+                    src, c.addr, c.port, tr::net::tcp_config_t{.wait = s_io});
             },
             settings, std::span<const std::byte>{}, false, tr::mem::default_root());
         const auto publish = [&ups](tr::net::link_state_t s) {
@@ -577,14 +578,14 @@ void test_self_heal_redials() {
         for (auto s = engine.born(); s; s = engine.born()) publish(*s);
         for (auto s = engine.acquire(); s; s = engine.born()) publish(*s);
         const int first = ::accept(l.fd, nullptr, nullptr);
-        for (int i = 0; i < 500 && ups.load() == 0; ++i) std::this_thread::sleep_for(10ms);
+        (void)pump(io, [&] { return ups.load() != 0; });
         check(first >= 0 && ups.load() == 1, "the link dialed and came up");
         (void)::send(first, kPrefix16.data(), 2, MSG_NOSIGNAL);
-        check(owes(engine), "  the driving thread reads the partial frame");
+        check(owes(io, engine), "  the driving thread reads the partial frame");
         (void)engine.sweep(1, 0);
         (void)engine.sweep(2, 1);
         (void)engine.sweep(10, 5);
-        check(sees_close(first), "the frozen server is closed through the self-healing link");
+        check(sees_close(io, first), "the frozen server is closed through the self-healing link");
         ::close(first);
         // The heal waits `backoff` on the app's clock: keep calling until it redials.
         listener_t* const lp = &l;
@@ -592,7 +593,7 @@ void test_self_heal_redials() {
         std::thread acc([&] { second = ::accept(lp->fd, nullptr, nullptr); });
         for (std::uint64_t now = 11; now < 600 && ups.load() < 2; ++now) {
             (void)engine.sweep(now, now - 1);
-            std::this_thread::sleep_for(10ms);
+            pump_for(io, 10ms);
         }
         acc.join();
         check(ups.load() == 2 && second >= 0, "the link redialed and came up again");
@@ -615,12 +616,12 @@ template <class Link>
 struct dialed_t {
     listener_t l;               /**< @brief Where the far end listens. */
     int peer = -1;              /**< @brief The far end, raw. */
+    tr::net::wait_module_t io;  /**< @brief Drives @ref link, on the test's thread. */
     std::unique_ptr<Link> link; /**< @brief The link under test. */
     std::atomic<int> downs{0};  /**< @brief Link-down reports. */
     bool connected = false;     /**< @brief The dial connected before the arm began. */
     explicit dialed_t(bool ws) {
-        std::thread srv([&] { peer = ws ? ws_accept(l, {}) : ::accept(l.fd, nullptr, nullptr); });
-        link.reset(new Link("127.0.0.1", l.port, {}));
+        link.reset(new Link("127.0.0.1", l.port, {.wait = &io}));
         if (link->set_link_state_notifier(
                 [](void* c, bool up) {
                     if (!up) static_cast<std::atomic<int>*>(c)->fetch_add(1);
@@ -628,10 +629,10 @@ struct dialed_t {
                 &downs))
             downs.fetch_add(1);
         link->start_receiving();
-        srv.join();
+        pump_beside(io, [&] { peer = ws ? ws_accept(l, {}) : ::accept(l.fd, nullptr, nullptr); });
         // A send before the dial is up is a counted drop (#2857): every arm starts from a
         // connected link, so a burst lands on the socket, not on a dial.
-        connected = tr::testing::wait_until_up(*link);
+        connected = pump(io, [&] { return link->link_up(); });
     }
     ~dialed_t() {
         link.reset();
@@ -640,14 +641,17 @@ struct dialed_t {
     dialed_t(const dialed_t&) = delete;
     dialed_t& operator=(const dialed_t&) = delete;
 
-    /** @brief Send the whole burst as fast as the loop goes, sweeping nothing. */
+    /** @brief Send the whole burst as fast as the loop goes, sweeping nothing, on a sender
+     *         thread that races the driving one. */
     void burst() {
-        for (int i = 0; i < kBurst; ++i) link->send(std::span(kBurstFrame));
+        pump_beside(io, [&] {
+            for (int i = 0; i < kBurst; ++i) link->send(std::span(kBurstFrame));
+        });
     }
     /** @brief The link is still up a moment after the burst: a verdict reached in the burst
      *         would have shut the socket and the driving thread reported it down by now. */
-    [[nodiscard]] bool stays_up() const {
-        std::this_thread::sleep_for(300ms);
+    [[nodiscard]] bool stays_up() {
+        pump_for(io, 300ms);
         return link->link_up() && downs.load() == 0;
     }
 };
@@ -711,8 +715,8 @@ void stopped_reader_closed_by_the_sweep_alone(bool ws) {
         check(d.link->frozen_closed() == 0 && d.link->drop_stats().dropped_tx > 0,
               "  its excess is shed and counted, and nothing is frozen yet");
         check(judge(*d.link) == 1, "  the check closes it one full interval on");
-        check(goes_down(*d.link, d.downs) == 1, "  the link goes down, once");
-        check(sees_close(d.peer), "  the reader sees the connection go");
+        check(goes_down(d.io, *d.link, d.downs) == 1, "  the link goes down, once");
+        check(sees_close(d.io, d.peer), "  the reader sees the connection go");
     }
     if constexpr (tr::graph::kFaultInjection)
         check(opens.load() == 1 && closes.load() == 1,
@@ -733,7 +737,7 @@ void socket_error_condemns_at_once(bool ws) {
     ::close(d.peer);  // RST
     d.peer = -1;
     d.link->send(std::span(kSmall));  // resumes the held frame into the reset socket
-    check(goes_down(*d.link, d.downs) == 1, "  the link goes down once, with no check run");
+    check(goes_down(d.io, *d.link, d.downs) == 1, "  the link goes down once, with no check run");
     check(d.link->frozen_closed() == 0, "  and it was not the liveness check that closed it");
 }
 
@@ -758,7 +762,6 @@ void test_burst_keeps_a_live_link() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #2198: the application's liveness check closes frozen peers ==\n");
     test_tcp_dialer();
     test_tcp_server();
