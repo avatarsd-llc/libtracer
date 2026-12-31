@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# The delivery group (CONFIG_LIBTRACER_IRAM_DELIVERY, #3288): a write to a vertex and its fan-out
+# to the subscribers. Each entry names one function by its mangled name, as the 32-bit chips
+# mangle it, and tools/check_iram_fragment.py fails when the built library lacks one.
+#
+# Only a function defined in a .cpp file belongs here: it has one definition whatever the
+# compiler inlines, where an inline function leaves a copy in every object that did not inline it.
+# A hot function the symbol ratchet (cpp/bench/symbol_ratchet.json) pins is named below or in an
+# iram/*.lf file beside this one, or says here why it is not:
+#   not placed: tr::graph::vertex_t::copy_published: inline in vertex.hpp, one copy per object
+
+[mapping:libtracer_iram_delivery]
+archive: libtracer.a
+entries:
+    # The write doors.
+    graph:_ZN2tr5graph7graph_t5writeENS0_15vertex_handle_tENS_4view6rope_tESt17basic_string_viewIcSt11char_traitsIcEEPKNS_3net11link_kind_tE (noflash_text)
+    graph:_ZN2tr5graph7graph_t5writeERKNS0_6path_tENS_4view6rope_tE (noflash_text)
+    path_object:_ZN2tr5graph7graph_t5writeERKNS0_13path_object_tENS_4view6rope_tESt17basic_string_viewIcSt11char_traitsIcEE (noflash_text)
+    # Admission and the store.
+    graph:_ZNK2tr5graph7graph_t5admitEPNS0_8vertex_tERKNS0_7value_tESt17basic_string_viewIcSt11char_traitsIcEEPKNS_3net11link_kind_tE (noflash_text)
+    graph:_ZN2tr5graph7graph_t10write_implEPNS0_8vertex_tEmONS_4view6rope_tESt17basic_string_viewIcSt11char_traitsIcEEPKNS_3net11link_kind_tE (noflash_text)
+    graph:_ZN2tr5graph7graph_t11store_valueEPNS0_8vertex_tENS0_6role_tEmONS_4view6rope_tERNS2_13store_drops_tESt17basic_string_viewIcSt11char_traitsIcEEPKNS_3net11link_kind_tEPNS2_11ring_take_tE (noflash_text)
+    graph:_ZN2tr5graph7graph_t11store_valueEPNS0_8vertex_tEmRKNS0_7value_tERNS2_13store_drops_tESt17basic_string_viewIcSt11char_traitsIcEEPKNS_3net11link_kind_tE (noflash_text)
+    graph:_ZN2tr5graph7graph_t13publish_valueEPNS0_8vertex_tENS0_6role_tEmNS0_11value_ref_tERNS2_13store_drops_tEPNS2_11ring_take_tE (noflash_text)
+    graph:_ZNK2tr5graph7graph_t24composed_or_backpressureEONS_4view6rope_tE (noflash_text)
+    # A HANDLER vertex.
+    graph:_ZN2tr5graph7graph_t13handler_writeEPNS0_8vertex_tEmRKNS0_7value_tERKNS0_11write_ctx_tE (noflash_text)
+    graph:_ZN2tr5graph7graph_t18handler_write_ropeEPNS0_8vertex_tEmONS_4view6rope_tESt17basic_string_viewIcSt11char_traitsIcEEPKNS_3net11link_kind_tE (noflash_text)
+    graph:_ZN2tr5graph7graph_t21handler_write_deliverEPNS0_8vertex_tEmONS_4view6rope_tESt17basic_string_viewIcSt11char_traitsIcEEPKNS_3net11link_kind_tE (noflash_text)
+    # The fan-out.
+    graph:_ZN2tr5graph7graph_t14deliver_vertexEPNS0_8vertex_tERKNS0_7value_tE (noflash_text)
+    graph:_ZN2tr5graph7graph_t16deliver_unstoredEPNS0_8vertex_tERKNS_4view6rope_tEMS1_FvS3_RKNS0_7value_tEEj (noflash_text)
+    graph:_ZN2tr5graph7graph_t7fan_outEPNS0_8vertex_tERKNS0_7value_tE (noflash_text)
+    graph:_ZN2tr5graph7graph_t13fan_out_sliceEPNS0_8vertex_tERKNS_4view6view_tESt17basic_string_viewIcSt11char_traitsIcEE (noflash_text)
+    graph:_ZN2tr5graph7graph_t20dispatch_edge_targetERKNS0_11edge_view_tERKNS0_7value_tE (noflash_text)
+    graph:_ZN2tr5graph7graph_t20dispatch_edge_remoteERKNS0_11edge_view_tERKNS0_7value_tE (noflash_text)
+    # The read-side entry every bracket calls (kHotPathIram, #3283).
+    qsbr:_ZN2tr5graph11detail_qsbr12enter_placedEv (noflash_text)

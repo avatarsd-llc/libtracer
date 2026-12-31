@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# CI-only overlay for the IRAM placement check (#3288): every group on, so
+# tools/check_iram_fragment.py can read the linked image. NOT a default overlay: only the
+# full-node job's IRAM build passes it, through SDKCONFIG_DEFAULTS.
+CONFIG_LIBTRACER_IRAM_HOT_PATH=y
+# Off by default for its size; on here so its names are checked too.
+CONFIG_LIBTRACER_IRAM_ROUTER=y
