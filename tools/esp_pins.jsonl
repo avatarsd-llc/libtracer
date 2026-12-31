@@ -8,6 +8,6 @@
 
 {"gate": "flash", "image": "transport_footprint", "row": "WebSocket (server + client link)", "pin": 21455}
 
-{"gate": "stack", "image": "transport_footprint", "row": "one-piece owning", "pin": 6464}
+{"gate": "stack", "image": "transport_footprint", "row": "one-piece owning", "pin": 6384}
 
-{"gate": "stack", "image": "transport_footprint", "row": "owning", "pin": 7728}
+{"gate": "stack", "image": "transport_footprint", "row": "owning", "pin": 7648}

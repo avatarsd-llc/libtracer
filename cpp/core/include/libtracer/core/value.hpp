@@ -359,11 +359,7 @@ class value_t {
      * Acquire-release on the decrement, the canonical intrusive release: the thread that frees
      * sees every write the other holders made before they released.
      */
-    static void release(const value_t* v) noexcept {
-        if (v == nullptr) return;
-        if (v->refs_.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
-        destroy(const_cast<value_t*>(v));
-    }
+    static void release(const value_t* v) noexcept { release_inline(v); }
 
     /** @brief The current reference count (a snapshot; for tests and accounting). */
     [[nodiscard]] std::uint32_t use_count() const noexcept {
@@ -506,6 +502,17 @@ class value_t {
     }
 
    private:
+    friend class value_ref_t;  // %value_ref_t::reset names release_inline.
+
+    /** @brief @ref release with its fast path (null test, decrement, branch) always inlined;
+     *         the last reference's teardown stays one call. Reached through
+     *         %value_ref_t::reset only (#2710); @ref release itself is left to the inliner. */
+    [[gnu::always_inline]] static void release_inline(const value_t* v) noexcept {
+        if (v == nullptr) return;
+        if (v->refs_.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
+        destroy(const_cast<value_t*>(v));
+    }
+
     template <std::size_t N>
     friend class value_storage_t;
     friend class inline_value_backend_t;
@@ -782,9 +789,11 @@ class value_ref_t {
     }
     ~value_ref_t() { value_t::release(p_); }
 
-    /** @brief Drop the reference, leaving this empty. */
-    void reset() noexcept {
-        value_t::release(p_);
+    /** @brief Drop the reference, leaving this empty. Always inlined, the decrement and its test
+     *         included, so the size of a caller that drops a reference by name does not follow
+     *         the inliner's choice for the destructor (#2710). */
+    [[gnu::always_inline]] void reset() noexcept {
+        value_t::release_inline(p_);
         p_ = nullptr;
     }
 

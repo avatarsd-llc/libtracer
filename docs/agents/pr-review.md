@@ -2,8 +2,8 @@
 
 A cloud routine on the maintainer's Claude account runs this rubric when a pull
 request becomes **`reviewable`** — the label
-`.github/workflows/reviewable.yml` applies once every check run on the current
-head has concluded with none failed. The label is the trigger and the proof that
+`.github/workflows/reviewable.yml` applies once the newest run of every check on
+the current head has concluded with none failed. The label is the trigger and the proof that
 CI is done; the routine does not wait and does not poll.
 
 Two consequences worth knowing before you wonder why nothing happened:

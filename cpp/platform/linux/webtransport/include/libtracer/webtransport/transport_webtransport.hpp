@@ -178,7 +178,8 @@ class webtransport_transport_t final : public transport_t {
      * @brief LISTEN mode: serve WebTransport (ALPN `h3`) on @p bind_port with
      *        the PEM certificate at @p cert_file / key at @p key_file,
      *        accepting ONE session at a time (the quic_transport_t one-peer
-     *        model; re-accepts after a peer departs).
+     *        model; re-accepts after a peer departs, within the bound the
+     *        quic_transport_t LISTEN constructor states for a re-dial).
      *
      * Use ok() to confirm the listener started; the bound port is observable
      * via local_port(). The session peer opens the frame stream. Browser dev
