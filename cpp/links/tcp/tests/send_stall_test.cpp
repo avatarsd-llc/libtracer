@@ -27,12 +27,13 @@
  * #1295's residual arm is the concurrent directed batch on a real peer-named server, which
  * since #2144 costs the senders no wait at all, and the admission arm (#2247) admits 4,096
  * real peers, the injected cap alone.
+ *
+ * Every link is driven on the test's own thread through one wait module per case (#3489).
  */
 
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
-#include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -55,12 +56,15 @@
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/platform/posix_endpoint.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 namespace {
 
 using tr::testing::check;
+using tr::testing::pump;
+using tr::testing::pump_beside;
+using tr::testing::pump_readable;
 using clock_t_ = std::chrono::steady_clock;
 
 /**
@@ -277,7 +281,9 @@ void test_admits_4096_peers() {
     ::setrlimit(RLIMIT_NOFILE, &fds);
     check(fds.rlim_cur == kFds, "the descriptor limit holds 4,096 peers and their sessions");
 
-    tr::net::tcp_server_transport_t server(0, {.max_peers = kPeers, .peer_named = true});
+    tr::net::wait_module_t io;
+    tr::net::tcp_server_transport_t server(0,
+                                           {.max_peers = kPeers, .peer_named = true, .wait = &io});
     check(server.ok(), "the peer-named listener is up");
     check(server.max_peers() == kPeers,
           "a cap above the old window ceiling is enforced as given, not clamped to 100");
@@ -292,14 +298,17 @@ void test_admits_4096_peers() {
     };
     std::vector<int> clients(kPeers);
     std::size_t connected = 0;
-    for (int& c : clients) connected += (c = dial()) >= 0 ? 1U : 0U;
+    for (int& c : clients) {
+        connected += (c = dial()) >= 0 ? 1U : 0U;
+        (void)io.run_once(0);  // accept as they arrive, so the listen backlog never fills
+    }
     check(connected == kPeers, "every client connected");
 
     // The newcomer past the cap is accepted and closed at once: it reads end-of-stream.
     const int extra = dial();
-    ::pollfd p{extra, POLLIN, 0};
     char byte = 0;
-    check(::poll(&p, 1, 20000) == 1, "the 4,097th client hears from the server");
+    check(pump_readable(io, extra, std::chrono::seconds(20)),
+          "the 4,097th client hears from the server");
     check(::recv(extra, &byte, 1, 0) == 0, "the 4,097th peer is refused with a clean close");
     std::size_t admitted = 0;
     server.bus()->enumerate_peers([&admitted](std::string_view) { ++admitted; });
@@ -321,7 +330,9 @@ void test_admits_4096_peers() {
 void test_concurrent_directed_sends_cost_no_wait() {
     std::printf("N concurrent directed sends to N stalled peers cost the senders no wait:\n");
     const std::size_t peers = 4;
-    tr::net::tcp_server_transport_t server(0, {.max_peers = peers, .peer_named = true});
+    tr::net::wait_module_t io;
+    tr::net::tcp_server_transport_t server(0,
+                                           {.max_peers = peers, .peer_named = true, .wait = &io});
     check(server.ok(), "the peer-named listener is up");
     check(server.max_peers() == peers, "the injected cap is the one enforced");
 
@@ -342,13 +353,13 @@ void test_concurrent_directed_sends_cost_no_wait() {
     }
 
     // Wait for every slot to be accepted and named, so the directed lookups all resolve.
-    std::size_t seen = 0;
-    for (int i = 0; i < 400 && seen < peers; ++i) {
-        seen = 0;
-        server.bus()->enumerate_peers([&seen](std::string_view) { ++seen; });
-        if (seen < peers) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    check(seen == peers, "every peer occupies a slot and is directed-addressable");
+    const auto seen = [&server] {
+        std::size_t n = 0;
+        server.bus()->enumerate_peers([&n](std::string_view) { ++n; });
+        return n;
+    };
+    check(pump(io, [&] { return seen() == peers; }),
+          "every peer occupies a slot and is directed-addressable");
 
     // Each thread drives ONE peer: push frames until its socket stops taking bytes, then
     // keep pushing into the stall. Buffer fills are memcpy-speed; anything worth
@@ -370,12 +381,15 @@ void test_concurrent_directed_sends_cost_no_wait() {
                 to_peer->send(std::span<const std::byte>(frame));
             }
         });
-    while (ready.load(std::memory_order_relaxed) < static_cast<int>(peers))
-        std::this_thread::yield();
-    const auto t0 = clock_t_::now();
-    go.store(true, std::memory_order_release);
-    for (std::thread& t : senders) t.join();
-    const std::int64_t took = ms_since(t0);
+    std::int64_t took = 0;
+    pump_beside(io, [&] {  // the senders race the driving thread, which is this one
+        while (ready.load(std::memory_order_relaxed) < static_cast<int>(peers))
+            std::this_thread::yield();
+        const auto t0 = clock_t_::now();
+        go.store(true, std::memory_order_release);
+        for (std::thread& t : senders) t.join();
+        took = ms_since(t0);
+    });
 
     check(server.drop_stats().dropped_tx >= peers,
           "every peer did stall — the batch ran into full sockets and overflowed the rings, "
@@ -399,6 +413,7 @@ void test_concurrent_directed_sends_cost_no_wait() {
 struct parked_peer_t {
     int listener = -1; /**< @brief The listening socket. */
     int peer = -1;     /**< @brief The accepted end, which reads only in @ref read_records. */
+    tr::net::wait_module_t io; /**< @brief Drives @ref link, on the test's thread. */
     std::unique_ptr<tr::net::tcp_transport_t> link; /**< @brief The link under test. */
 
     /** @brief Dial, with a small peer receive buffer. */
@@ -416,14 +431,12 @@ struct parked_peer_t {
         socklen_t llen = sizeof(local);
         (void)::getsockname(listener, reinterpret_cast<sockaddr*>(&local), &llen);
         link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", ntohs(local.sin_port),
-                                                          tr::net::tcp_config_t{});
+                                                          tr::net::tcp_config_t{.wait = &io});
         link->start_receiving();
         peer = ::accept(listener, nullptr, nullptr);
         // A send before the connect completes is a counted drop (#2857): every case sends on
         // an up link.
-        (void)tr::testing::wait_until_up(*link);
-        const timeval tv{.tv_sec = 5, .tv_usec = 0};
-        ::setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        (void)pump(io, [&] { return link->link_up(); });
     }
     ~parked_peer_t() {
         link.reset();
@@ -439,10 +452,12 @@ struct parked_peer_t {
         std::uint8_t mark = 0; /**< @brief The body's first byte. */
     };
 
-    /** @brief Read exactly @p n bytes, or fail on EOF / the 5 s receive timeout. */
-    bool read_n(std::byte* dst, std::size_t n) const {
+    /** @brief Read exactly @p n bytes, driving the link while none is there; fail on EOF, or
+     *         on 5 s with nothing to read. */
+    bool read_n(std::byte* dst, std::size_t n) {
         std::size_t off = 0;
         while (off < n) {
+            if (!pump_readable(io, peer, std::chrono::seconds(5))) return false;
             const ssize_t r = ::recv(peer, dst + off, n - off, 0);
             if (r <= 0) return false;
             off += static_cast<std::size_t>(r);
@@ -451,7 +466,7 @@ struct parked_peer_t {
     }
 
     /** @brief Start reading now: collect up to @p want records, in arrival order. */
-    std::vector<record_t> read_records(std::size_t want) const {
+    std::vector<record_t> read_records(std::size_t want) {
         std::vector<record_t> out;
         std::vector<std::byte> body;
         while (out.size() < want) {
@@ -557,7 +572,6 @@ void test_full_ring_takes_its_arm() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     // #1438 — see tcp_test's twin of this guard: the directed-send cases resolve their
     // targets through `bus()->peer_link(...)`, which is null on a build with no bus module,
     // so this suite crashed there instead of reporting. Skip, do not crash.

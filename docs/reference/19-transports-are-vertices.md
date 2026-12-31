@@ -320,8 +320,9 @@ universal settings
 §5).
 
 The mechanism is the factory signature: a factory is
-`(const conn_settings_t&, const wire::tlv_node_t* raw_config, mem::block_source_t& src) -> result_t<transport_ptr_t>`
-(a `poly_ptr_t<transport_t>` drawn from `src`),
+`(const conn_settings_t&, const wire::tlv_node_t* raw_config, mem::block_source_t& src) -> transport_result_t`
+(a `poly_ptr_t<transport_t>` drawn from `src`, or a refusal: a status and the SPEC key that
+caused it),
 registered at runtime through `transport_vertex_t::register_transport_type`
 (`cpp/links/common/src/transport_vertex.cpp:transport_vertex_t::register_transport_type(std::string_view kind, transport_factory_t factory,`).
 The central parse reads the universal keys and nothing else

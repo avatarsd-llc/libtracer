@@ -73,6 +73,12 @@ target_compile_options(bench_compose_net PRIVATE -Wall -Wextra)
 add_executable(test_compose_record test_compose_record.cpp)
 target_compile_options(test_compose_record PRIVATE -Wall -Wextra)
 
+# The two-process benches' ROW rule (`bench_net.hpp`): every size prints one RESULT row, the last
+# included, even when all of its EOF markers were lost (#3601). No network. Not named bench_* for
+# the reason test_compose_record gives.
+add_executable(test_net_rows test_net_rows.cpp)
+target_compile_options(test_net_rows PRIVATE -Wall -Wextra)
+
 # The DELIVERY-FIGURE guard of the in-process rows (#1481): `delivery_count.hpp` driven
 # against a path-target topology built to shed, where a counted figure and `pub_s * fanout`
 # part company. Needs libtracer (the drop accounting is the graph's), no network and no

@@ -12,7 +12,8 @@
  * 2. The TCP dial link under two concurrent senders and a slow reader. Every frame arrives
  *    whole, in per-thread order, and accounted for. The retained path is proven taken (a send
  *    returned with the queue still holding its value). Once the link drains, every value is
- *    back to its caller's one reference.
+ *    back to its caller's one reference. The test's thread drives both ends (#3489) while the
+ *    two senders run on their own.
  *
  * The listener draws from a `source_backend_t` over the platform heap, which serves every frame
  * size here. The frames run past the receive-source capacity a heap-rooted build gives its
@@ -27,7 +28,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <mutex>
 #include <span>
 #include <thread>
 #include <utility>
@@ -35,7 +35,7 @@
 
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/tracer.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -116,20 +116,18 @@ constexpr std::size_t kHeadBytes = 10;
     return h;
 }
 
-/** @brief The receiving side of the race: checks every frame whole and in order. */
+/** @brief The receiving side of the race: checks every frame whole and in order. Written and
+ *         read on the driving thread alone. */
 struct race_sink_t {
-    std::mutex m;                                 /**< @brief Guards every field below. */
     std::size_t frames = 0;                       /**< @brief Frames received. */
     std::size_t torn = 0;                         /**< @brief Frames that did not parse whole. */
     std::size_t reordered = 0;                    /**< @brief Per-thread sequence regressions. */
     std::array<std::int64_t, 2> last_seq{-1, -1}; /**< @brief Last seq seen per thread. */
-    std::atomic<std::size_t> slow{0};             /**< @brief Arrivals, to pace the reader. */
+    std::size_t slow = 0;                         /**< @brief Arrivals, to pace the reader. */
 
     void on_frame(span_t f) {
         // A slow reader, now and then, so the socket fills and the other sender queues.
-        if ((slow.fetch_add(1, std::memory_order_relaxed) & 7u) == 0)
-            std::this_thread::sleep_for(300us);
-        const std::lock_guard lock(m);
+        if ((slow++ & 7u) == 0) std::this_thread::sleep_for(300us);
         ++frames;
         if (f.size() < kHeadBytes || f[0] != std::byte{0x5A} ||
             std::to_integer<std::uint8_t>(f[1]) > 1) {
@@ -166,13 +164,14 @@ void test_tcp_retained_race() {
     for (int round = 0; round < 12; ++round) {
         race_sink_t sink;
         tr::mem::source_backend_t rx_src(tr::mem::heap_source());  // serves every size (header)
-        tcp_transport_t listener(std::uint16_t{0}, {.memory = {.rx = &rx_src}});
+        tr::net::wait_module_t io;
+        tcp_transport_t listener(std::uint16_t{0}, {.memory = {.rx = &rx_src}, .wait = &io});
         auto rx = [&sink](span_t f) { sink.on_frame(f); };
         listener.set_receiver(rx);
-        tcp_transport_t dialer("127.0.0.1", listener.local_port());
+        tcp_transport_t dialer("127.0.0.1", listener.local_port(), {.wait = &io});
         dialer.start_receiving();
         // A send before the connect completes is a counted drop (#2857): wait for the dial.
-        check(tr::testing::wait_until_up(dialer), "  the dial is up");
+        check(tr::testing::pump(io, [&] { return dialer.link_up(); }), "  the dial is up");
 
         // The values, minted up front and held by the test for the whole round, so their
         // reference counts at the end say whether the link let go of each one.
@@ -200,37 +199,30 @@ void test_tcp_retained_race() {
                 if (v.use_count() > 1) queued.fetch_add(1, std::memory_order_relaxed);
             }
         };
-        std::thread a(sender, std::uint8_t{0});
-        std::thread b(sender, std::uint8_t{1});
-        a.join();
-        b.join();
+        tr::testing::pump_beside(io, [&] {
+            std::thread a(sender, std::uint8_t{0});
+            sender(std::uint8_t{1});
+            a.join();
+        });
 
         // Turns, not a clock: the link lets go of each value as its record leaves, and the
         // reader counts each frame as it lands. A link that kept a value, or a frame that
         // never lands, hangs here and the test's own deadline names it.
         const std::size_t sent = 2u * kPerThread;
         for (const auto& per : values)
-            while (per.back()->use_count() > 1) std::this_thread::yield();
-        for (;;) {
-            {
-                const std::lock_guard lock(sink.m);
-                if (sink.frames + dialer.drop_stats().dropped_tx >= sent) break;
-            }
-            std::this_thread::yield();
-        }
+            while (per.back()->use_count() > 1) (void)io.run_once(tr::testing::kPumpPassMs);
+        while (sink.frames + dialer.drop_stats().dropped_tx < sent)
+            (void)io.run_once(tr::testing::kPumpPassMs);
         bool released = true;
         for (const auto& per : values)
             for (const value_ref_t& v : per) released = released && v->use_count() == 1;
-        {
-            const std::lock_guard lock(sink.m);
-            check(sink.torn == 0, "no frame torn (each arrived whole and byte-exact)");
-            check(sink.reordered == 0, "each thread's frames arrived in order");
-            check(sink.frames + dialer.drop_stats().dropped_tx == sent,
-                  "every frame is accounted for: received, or dropped and counted");
-            check(dialer.drop_stats().dropped_tx == 0,
-                  "nothing was shed: one record in flight per sender");
-            check(sink.last_seq[0] >= 0 && sink.last_seq[1] >= 0, "both threads delivered");
-        }
+        check(sink.torn == 0, "no frame torn (each arrived whole and byte-exact)");
+        check(sink.reordered == 0, "each thread's frames arrived in order");
+        check(sink.frames + dialer.drop_stats().dropped_tx == sent,
+              "every frame is accounted for: received, or dropped and counted");
+        check(dialer.drop_stats().dropped_tx == 0,
+              "nothing was shed: one record in flight per sender");
+        check(sink.last_seq[0] >= 0 && sink.last_seq[1] >= 0, "both threads delivered");
         check(released, "the link let go of every value once it drained");
         retained_queued += queued.load(std::memory_order_relaxed);
         if (round >= 2 && retained_queued > 0) break;
@@ -241,7 +233,6 @@ void test_tcp_retained_race() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_default_lowering();
     test_tcp_retained_race();
     return tr::testing::summary("retained_send");

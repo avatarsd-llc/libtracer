@@ -459,6 +459,19 @@ class transport_vertex_t {
                                  transport_kind_traits_t traits);
 
     /**
+     * @brief The factory registered for config `kind` @p kind, empty when there is none.
+     *
+     * For an application that wants the SPEC key a refusal names (@ref factory_refusal_t,
+     * #3551): the creating write answers the status alone, so the application registers a
+     * factory of its own that calls this one and reads the refusal's `key`. This is how it
+     * reaches a built-in kind's factory, which the constructor registered. A replacement for a
+     * built-in point-to-point kind passes that kind's traits again; on a self-healing DIAL the
+     * vertex itself refuses a missing `addr` or `port`, before any factory runs.
+     * @param kind The config `kind` selector (e.g. "udp", "quic").
+     */
+    [[nodiscard]] transport_factory_t transport_factory(std::string_view kind) const;
+
+    /**
      * @brief A STANDING binding takes its hold on connection @p name's link (RFC-0014 §4).
      *
      * The S5 refcount seam: a standing subscription routed through the link holds it
@@ -922,7 +935,7 @@ class transport_vertex_t {
         ctl_txn_t& operator=(const ctl_txn_t&) = delete;
 
         /** @brief Collect the liveness publish for @p vertex (RFC-0014 §4's 1-byte VALUE). */
-        void publish(graph::vertex_handle_t vertex, link_state_t state);
+        void publish(const graph::vertex_handle_t& vertex, link_state_t state);
 
         /** @brief Collect `fwd_router_t::remove_child(name)` — the un-route, first in phase 2. */
         void unroute(mem::string_t name);
