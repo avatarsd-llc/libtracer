@@ -2358,6 +2358,8 @@ function(libtracer_test_dir_properties)
             egress                      # wall-clock bound: two sends past a stuck writer < 50 ms
             frozen_peer                 # 200 ms sleeps, then asserts the poll thread kept up
             server_broadcast_unlocked   # client reads under a 300 ms SO_RCVTIMEO
+            tcp_reply_backpressure      # fills real socket buffers under a wall-clock limit
+            ws_reply_backpressure       # the same, over the WebSocket framing
     )
         if(TEST ${_serial})
             set_tests_properties(${_serial} PROPERTIES RUN_SERIAL TRUE)
