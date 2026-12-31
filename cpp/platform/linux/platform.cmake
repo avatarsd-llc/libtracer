@@ -16,8 +16,11 @@
 # than fail its compile.
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "libtracer: platform 'linux' builds for a Linux system, and this build "
-                        "targets '${CMAKE_SYSTEM_NAME}'; no other platform is provided yet.")
+                        "targets '${CMAKE_SYSTEM_NAME}': select its platform with LIBTRACER_PLATFORM.")
 endif()
+# The std threads the std block's sync seam rests on, for core and everything over it.
+find_package(Threads REQUIRED)
+set(LIBTRACER_PLATFORM_CORE_LIBRARIES Threads::Threads)
 set(LIBTRACER_PLATFORM_SEAMS sync thread_id random socket wait bus crypto)
 set(LIBTRACER_PLATFORM_INCLUDE_DIRS
     "${LIBTRACER_BLOCKS_DIR}/std/include"            # sync

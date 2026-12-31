@@ -91,7 +91,7 @@ QUIC; a WebSocket arm in `bench_transports` would.
 
 | Target | Flash | RAM per link (host) |
 | --- | --- | --- |
-| NARROW | does not build | not measured |
+| NARROW | not in the required-modules node | not measured |
 | MID | TCP 7,862 B, plus the 11,736 B socket endpoint shared with UDP; WebSocket 20,905 B on the footprint image | not measured |
 | WIDE | not measured | TCP server 504 B plus 248 B per connection; WebSocket server 616 B plus 360 B per connection |
 
@@ -99,8 +99,9 @@ The MID figures are the pinned `stream (TCP)` and `socket endpoint (shared by UD
 of `tools/esp_size_gate.py`, linked into the ESP-IDF `full_node` image on an ESP32-C6. That image
 never creates a WebSocket connection, so the `WebSocket (server + client link)` row is
 pinned on the footprint-only `transport_footprint` image instead (`tools/esp_pins.jsonl`).
-On NARROW both transports need BSD sockets and an RTOS binding for `config_t::sync_t`, and the
-Cortex-M0 gate's row table says so. The WIDE figures are the `bench_conn_ram` pins. A receive
+The required-modules node of the NARROW gate has no graph runtime, so it carries no socket
+link; the baremetal platform builds one on a Cortex-M0 (`cpp/platform/baremetal/README.md` has the
+sizes). The WIDE figures are the `bench_conn_ram` pins. A receive
 also holds one frame-sized segment while a frame is being read, up to `max_frame`.
 
 ## What the library does not do

@@ -4,7 +4,9 @@
 # THE core source list (#1702) — the one place a `cpp/core/src/*.cpp`, a link module's
 # `cpp/links/<module>/src/*.cpp` (#3252, #3254), a platform block's
 # `cpp/platform/blocks/<block>/src/*.cpp` (#3253) or the esp-idf platform's
-# `cpp/platform/esp-idf/{src,twai/src}/*.cpp` (#3256) is named.
+# `cpp/platform/esp-idf/{src,twai/src}/*.cpp` (#3256) or the stm32-freertos platform's
+# `cpp/platform/stm32-freertos/{src,can/src}/*.cpp` (#3262) or the baremetal platform's
+# `cpp/platform/baremetal/src/*.cpp` (#3260) is named.
 #
 # Every build that compiles core takes its sources from the groups below:
 #   * cpp/core/CMakeLists.txt (the CMake build, host + every preset);
@@ -46,10 +48,15 @@ set(_libtracer_lwip_raw_src "${_libtracer_blocks}/lwip-raw/src")
 set(_libtracer_epoll_src "${_libtracer_blocks}/epoll/src")
 set(_libtracer_socketcan_src "${_libtracer_blocks}/socketcan/src")
 set(_libtracer_std_src "${_libtracer_blocks}/std/src")
+set(_libtracer_freertos_src "${_libtracer_blocks}/freertos/src")
 set(_libtracer_socketcan_stub_src "${_libtracer_blocks}/socketcan-stub/src")
 get_filename_component(_libtracer_esp_idf "${CMAKE_CURRENT_LIST_DIR}/../../platform/esp-idf" ABSOLUTE)
 set(_libtracer_esp_idf_src "${_libtracer_esp_idf}/src")
 set(_libtracer_esp_idf_twai_src "${_libtracer_esp_idf}/twai/src")
+get_filename_component(_libtracer_stm32 "${CMAKE_CURRENT_LIST_DIR}/../../platform/stm32-freertos" ABSOLUTE)
+set(_libtracer_stm32_src "${_libtracer_stm32}/src")
+set(_libtracer_stm32_can_src "${_libtracer_stm32}/can/src")
+get_filename_component(_libtracer_baremetal_src "${CMAKE_CURRENT_LIST_DIR}/../../platform/baremetal/src" ABSOLUTE)
 
 # The core module (#3251), always compiled into `libtracer_core`: the L2/L3 wire codec
 # (frame + tlv_arena), the L0/L1 substrate (backends + view/rope), path and the L4 graph
@@ -87,7 +94,7 @@ set(LIBTRACER_SOURCES_CORE_NET_PLANE
 # Always compiled beside core, outside it: the in-process loopback link, in the library around
 # the modules, and the static thread a link runs on (the `sync` seam's), with the platform's
 # adapters (the socket endpoint starts one): the std block's POSIX thread on a hosted platform,
-# the esp-idf platform's static FreeRTOS task on a chip (#3256).
+# the FreeRTOS block's static task on a chip (#3256, #3262).
 set(LIBTRACER_SOURCES_LOOPBACK
     "${_libtracer_src}/loopback.cpp"
 )
@@ -95,7 +102,7 @@ set(LIBTRACER_SOURCES_STATIC_THREAD
     "${_libtracer_std_src}/static_thread.cpp"
 )
 set(LIBTRACER_SOURCES_STATIC_THREAD_FREERTOS
-    "${_libtracer_esp_idf_src}/static_thread.cpp"
+    "${_libtracer_freertos_src}/static_thread.cpp"
 )
 
 # The links/common module (#3252), compiled into `libtracer_links_common` with the net plane:
@@ -249,6 +256,36 @@ set(LIBTRACER_SOURCES_CRITICAL_POOL
     "${_libtracer_esp_idf_src}/critical_pool.cpp"
 )
 
+# The stm32-freertos platform's own sources (#3262): the compile gate that pins its configuration to
+# the chip's facts; the two runtime calls the bare toolchain leaves out (the thread pointer and
+# 64-bit atomics), which core itself links; and its CAN module, one link over the HAL functions of
+# the controller the build selects (FDCAN or bxCAN).
+set(LIBTRACER_SOURCES_STM32_FACTS
+    "${_libtracer_stm32_src}/platform_facts.cpp"
+)
+set(LIBTRACER_SOURCES_STM32_RUNTIME
+    "${_libtracer_stm32_src}/atomic64.cpp"
+    "${_libtracer_stm32_src}/tls.cpp"
+)
+set(LIBTRACER_SOURCES_STM32_CAN
+    "${_libtracer_stm32_can_src}/stm32_can_link.cpp"
+)
+set(LIBTRACER_SOURCES_STM32_CAN_FDCAN
+    "${_libtracer_stm32_can_src}/hal_can_fdcan.cpp"
+)
+set(LIBTRACER_SOURCES_STM32_CAN_BXCAN
+    "${_libtracer_stm32_can_src}/hal_can_bxcan.cpp"
+)
+
+# The baremetal platform's own sources (#3260): the BSD socket calls by name over the lwip-raw
+# block, and the runtime calls the bare toolchain leaves out, which core itself links.
+set(LIBTRACER_SOURCES_BAREMETAL_BSD_CALLS
+    "${_libtracer_baremetal_src}/bsd_calls.cpp"
+)
+set(LIBTRACER_SOURCES_BAREMETAL_RUNTIME
+    "${_libtracer_baremetal_src}/runtime.cpp"
+)
+
 unset(_libtracer_src)
 unset(_libtracer_links)
 unset(_libtracer_links_common_src)
@@ -264,7 +301,12 @@ unset(_libtracer_lwip_raw_src)
 unset(_libtracer_epoll_src)
 unset(_libtracer_socketcan_src)
 unset(_libtracer_std_src)
+unset(_libtracer_freertos_src)
 unset(_libtracer_socketcan_stub_src)
 unset(_libtracer_esp_idf)
 unset(_libtracer_esp_idf_src)
 unset(_libtracer_esp_idf_twai_src)
+unset(_libtracer_stm32)
+unset(_libtracer_stm32_src)
+unset(_libtracer_stm32_can_src)
+unset(_libtracer_baremetal_src)

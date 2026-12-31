@@ -299,8 +299,7 @@ endif()
 # the SAME `libtracer::libtracer` name that `find_package(libtracer)` provides from
 # the installed package — one target spelling regardless of how libtracer was pulled in.
 add_library(libtracer::libtracer ALIAS libtracer)
-find_package(Threads REQUIRED)
-target_link_libraries(libtracer_core PUBLIC Threads::Threads)
+target_link_libraries(libtracer_core PUBLIC ${LIBTRACER_PLATFORM_CORE_LIBRARIES})
 target_include_directories(libtracer_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     "$<BUILD_INTERFACE:${LIBTRACER_PLATFORM_INCLUDE_DIRS}>"
@@ -591,6 +590,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
     # The lwip-raw block's suites (#2149), where linux runs it on lwIP's Unix port with NO_SYS 1.
     if(LIBTRACER_LINUX_LWIP_RAW)
         add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-raw/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_raw_tests)
+        # The seam contract on the seams the baremetal platform composes (#3260).
+        libtracer_lwip_raw_executable(seam_contract_test thread_id_test)
     endif()
     # The esp-idf platform's host suites (#3256): its chip TUs (the static FreeRTOS task, and the
     # twai module's TWAI link) compiled against host fakes of the IDF facilities they rest on.

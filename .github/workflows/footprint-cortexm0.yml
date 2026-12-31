@@ -57,6 +57,7 @@ on:
       - "cpp/links/**"
       - "cpp/platform/**"
       - "tools/cortexm0_footprint.py"
+      - "tools/baremetal_footprint.py"
       - "tools/check_no_heap.py"
       - ".github/workflows/footprint-cortexm0.yml"
       - "!**/*.md" # Markdown is never an input here (core-ci.yml, DOCS-ONLY PULL REQUESTS)
@@ -153,6 +154,20 @@ jobs:
         run: |
           python3 tools/check_no_heap.py --target cortex-m0 --archive libtracer.a \
             --objdump arm-none-eabi-objdump
+
+      # The baremetal platform (#3260): core, the udp and the tcp link over lwIP NO_SYS 1, built and
+      # linked for the same core, with no RTOS header. COMPILE ONLY: the CI image carries no
+      # emulator, so nothing here runs an image; the seam contract runs on a host, in core-ci's
+      # build-test-lwip-unix. lwIP is fetched at a pinned commit and checked against its SHA-256.
+      # The table says what each part of the node costs, and the lwip-raw block's row is pinned.
+      - name: Baremetal platform, build, link and size
+        run: |
+          cmake -S cpp/platform/baremetal/tests/node -B cpp/platform/baremetal/tests/node/build \
+            -DCMAKE_TOOLCHAIN_FILE=cortex-m.cmake
+          cmake --build cpp/platform/baremetal/tests/node/build -j 2 --target node check
+          python3 tools/baremetal_footprint.py --pins cpp/platform/baremetal/tests/node/build/node.map \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
 
       - name: Upload footprint artifact
         if: always() && startsWith(github.ref, 'refs/tags/v')
