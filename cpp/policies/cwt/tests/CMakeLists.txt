@@ -13,6 +13,14 @@ if(LIBTRACER_NOISE_CRYPTO STREQUAL "sodium")
     target_link_libraries(cwt_verifier_test PRIVATE libtracer_cwt)
     libtracer_test_warnings(cwt_verifier_test)
     add_test(NAME cwt_verifier COMMAND cwt_verifier_test)
+
+    # A laptop claims two boards and issues their credentials (#1996), signed with libsodium too.
+    # Recipe: docs/examples/enrol-two-boards.md.
+    add_executable(enrol_two_boards ../examples/enrol_two_boards.cpp)
+    target_link_libraries(enrol_two_boards PRIVATE libtracer_cwt libtracer_udp)
+    libtracer_test_warnings(enrol_two_boards)
+    add_test(NAME example_enrol_two_boards COMMAND enrol_two_boards)
+    set_tests_properties(example_enrol_two_boards PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 
 libtracer_link_module_tests(cwt)
