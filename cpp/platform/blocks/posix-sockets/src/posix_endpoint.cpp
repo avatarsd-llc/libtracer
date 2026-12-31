@@ -390,6 +390,8 @@ egress_step_t stream_endpoint_t::write_gather(int fd, std::span<const ::iovec> v
 }
 
 egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, std::size_t off) {
+    // What the frame still owes is paid at its first write, in the order of the wire.
+    if (kWsSeal && !const_cast<egress_frame_t&>(f).finish()) return {0, false, true};
     // One gathered write from byte off: the head the frame copied, then a kept value's
     // links straight from the published block (RFC-0028 §6.9).
     std::array<::iovec, kMaxInlineIov> inline_vec;
@@ -940,33 +942,15 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
                              std::span<const ::iovec> rec, const graph::delivery_lane_t& lane,
                              const std::atomic<std::uint32_t>& word, std::uint32_t want,
                              session_counters_t* counters) {
-    // The fd is read INSIDE the writer role: accept opens the egress only after publishing
-    // it, and teardown closes the egress (waiting the role out) before resetting it.
-    const auto fd = [&s] { return s.fd.load(std::memory_order_relaxed); };
-    // The arm runs inside the session's writer role, so its fd cannot be closed under it.
-    const egress_result_t r = egress_.send(
-        s.egress, lane, frame,
-        [&](function_ref_t<egress_frame_t*()> built) {
-            return note_moved(s.tx_moved, write_gather(fd(), rec, built));
+    std::size_t bytes = 0;
+    if (counters != nullptr)
+        for (const ::iovec& v : rec) bytes += v.iov_len;
+    send_with(
+        s, frame,
+        [&](int fd, function_ref_t<egress_frame_t*()> built) {
+            return write_gather(fd, rec, built);
         },
-        [&](const egress_frame_t& f, std::size_t off) {
-            return note_moved(s.tx_moved, write_frame(fd(), f, off));
-        },
-        [&] { condemn_fd(fd()); }, [&] { arm_write(s); },
-        // Asked inside the egress, where the session cannot close and reopen (#2911). A departure
-        // moves the epoch before it closes the egress, and an accept stores the generation before
-        // it opens one, whose release the role or lane lock held here pairs with.
-        [&] { return word.load(std::memory_order_acquire) == want; });
-    note_egress(r);
-    if (counters != nullptr) {
-        std::uint32_t bytes = 0;
-        for (const ::iovec& v : rec) bytes += static_cast<std::uint32_t>(v.iov_len);
-        const bool took = r.shed == r.displaced + r.abandoned;  // this call's own frame
-        counters->tx_frames.fetch_add(took ? 1U : 0U, std::memory_order_relaxed);
-        counters->tx_bytes.fetch_add(took ? bytes : 0U, std::memory_order_relaxed);
-        counters->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
-    }
-    settle(s);
+        bytes, lane, word, want, counters);
 }
 
 void slot_server_t::count_unopened(std::size_t n) noexcept { drops_.count_dropped_tx(n); }

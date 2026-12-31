@@ -107,6 +107,14 @@ libtracer_test_warnings(ws_mask_chunk_test)
 add_test(NAME ws_mask_chunk COMMAND ws_mask_chunk_test)
 libtracer_skips_own_thread_links(ws_mask_chunk)
 
+# #2296 — the dialer's opening request: the configured server name and path reach the server's
+# admission hook, the defaults are unchanged, and a value that would break the request is refused.
+add_executable(ws_dial_request_test ws_dial_request_test.cpp)
+target_link_libraries(ws_dial_request_test PRIVATE libtracer_ws)
+libtracer_test_warnings(ws_dial_request_test)
+add_test(NAME ws_dial_request COMMAND ws_dial_request_test)
+libtracer_skips_own_thread_links(ws_dial_request)
+
 # #2781 — a server session's first frame (the 101) that the socket cuts short is finished
 # on writability: the link-time wrap of send(2) lets the server's first write move one
 # byte, and the raw client still reads the whole 101 rather than waiting for a next send.

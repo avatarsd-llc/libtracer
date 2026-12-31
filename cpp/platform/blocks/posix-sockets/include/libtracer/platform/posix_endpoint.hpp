@@ -1550,6 +1550,48 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
                    const graph::delivery_lane_t& lane, std::uint32_t epoch);
 
     /**
+     * @brief One record of @p bytes to @p s through its egress, every write nonblocking:
+     *        @p direct when @p s is idle, else the frame @p frame builds, in @p lane. Shed
+     *        unless @p word, the session's generation or the link's epoch, still holds @p want.
+     *        What it did is counted into @p counters when there are any.
+     * @tparam Direct Callable `egress_step_t(int fd, function_ref_t<egress_frame_t*()> frame)`, as
+     *                @ref egress_send takes it.
+     */
+    template <class Direct>
+    void send_with(session_base_t& s, function_ref_t<egress_frame_t*()> frame, Direct&& direct,
+                   std::size_t bytes, const graph::delivery_lane_t& lane,
+                   const std::atomic<std::uint32_t>& word, std::uint32_t want,
+                   session_counters_t* counters) {
+        // The fd is read INSIDE the writer role: accept opens the egress only after publishing
+        // it, and teardown closes the egress (waiting the role out) before resetting it.
+        const auto fd = [&s] { return s.fd.load(std::memory_order_relaxed); };
+        // The arm runs inside the session's writer role, so its fd cannot be closed under it.
+        const egress_result_t r = egress_.send(
+            s.egress, lane, frame,
+            [&](function_ref_t<egress_frame_t*()> built) {
+                return note_moved(s.tx_moved, direct(fd(), built));
+            },
+            [&](const egress_frame_t& f, std::size_t off) {
+                return note_moved(s.tx_moved, write_frame(fd(), f, off));
+            },
+            [&] { condemn_fd(fd()); }, [&] { arm_write(s); },
+            // Asked inside the egress, where the session cannot close and reopen (#2911). A
+            // departure moves the epoch before it closes the egress, and an accept stores the
+            // generation before it opens one, whose release the role or lane lock held here pairs
+            // with.
+            [&] { return word.load(std::memory_order_acquire) == want; });
+        note_egress(r);
+        if (counters != nullptr) {
+            const bool took = r.shed == r.displaced + r.abandoned;  // this call's own frame
+            counters->tx_frames.fetch_add(took ? 1U : 0U, std::memory_order_relaxed);
+            counters->tx_bytes.fetch_add(took ? static_cast<std::uint32_t>(bytes) : 0U,
+                                         std::memory_order_relaxed);
+            counters->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
+        }
+        settle(s);
+    }
+
+    /**
      * @brief Send one record to ONE session through its egress — the directed facades'
      *        door. Parameters as @ref broadcast; a departed session sheds, counted.
      * @param tenancy The generation of the session the record is for (#2911). Once the

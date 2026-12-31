@@ -225,6 +225,48 @@ class more_follows_t {
 };
 
 /**
+ * @brief What completes a frame at its first write (`config_t::kWsSeal`): a cipher whose nonces
+ *        and keys must follow the order on the wire, which the lanes choose.
+ */
+class egress_finisher_t {
+   public:
+    /** @brief Complete @p frame in place for @p at , inside the peer's writer role; false drops
+     *         it. It must not wait for a writer role. */
+    [[nodiscard]] virtual bool finish(void* at, std::span<std::byte> frame) = 0;
+
+   protected:
+    /** @brief Destroyed only as what it is part of. */
+    ~egress_finisher_t() = default;
+};
+
+namespace detail {
+/** @brief What a frame still owes its first write, when the build has a finisher. */
+template <bool On>
+struct egress_owed_t {
+    egress_finisher_t* by = nullptr; /**< @brief Who completes the frame; null: nobody. */
+    void* at = nullptr;              /**< @brief What @ref by is told. */
+    /** @brief Owe the frame's completion to @p b , told @p a . */
+    void owe(egress_finisher_t& b, void* a) noexcept {
+        by = &b;
+        at = a;
+    }
+    /** @brief Have @p frame completed, once. */
+    [[nodiscard]] bool pay(std::span<std::byte> frame) {
+        // A frame that owes nothing may be shared by several writers: it is only read.
+        return by == nullptr || std::exchange(by, nullptr)->finish(at, frame);
+    }
+};
+/** @brief A build without a finisher: nothing is owed. */
+template <>
+struct egress_owed_t<false> {
+    /** @brief Named only by a send that such a build never makes. */
+    static void owe(egress_finisher_t&, void*) noexcept {}
+    /** @brief Always true. */
+    [[nodiscard]] static constexpr bool pay(std::span<std::byte>) noexcept { return true; }
+};
+}  // namespace detail
+
+/**
  * @brief One outbound frame, built once and shared by every peer it reaches.
  *
  * One block from the link's egress source: this header, then the copied head bytes. A frame
@@ -307,6 +349,14 @@ class egress_frame_t {
             },
             value);
     }
+
+    /** @brief Leave the copied part to be completed by @p by at the first write. The frame is
+     *         one peer's alone. */
+    void owe(egress_finisher_t& by, void* at) noexcept { owed_.owe(by, at); }
+
+    /** @brief Complete the frame, once; inside the writer role, before a byte of it is written.
+     *  @return False when it cannot be, and is dropped. */
+    [[nodiscard]] bool finish() noexcept { return owed_.pay({head_data(), head_len_}); }
 
     /** @brief One more reference (a peer's ring entry). */
     void retain() noexcept { refs_.fetch_add(1, std::memory_order_relaxed); }
@@ -435,6 +485,8 @@ class egress_frame_t {
                                1; /**< @brief The block's size, for the sized release. */
     std::size_t staged_ : 1 = 0;  /**< @brief The value goes out through its window record. */
     graph::value_ref_t value_;    /**< @brief The kept payload, or empty. */
+    /** @brief What the first write completes; nothing in a build without a finisher. */
+    [[no_unique_address]] detail::egress_owed_t<kWsSeal> owed_{};
 };
 
 /** @brief How one write turn on one frame ended — the link's write callback answers this. */
