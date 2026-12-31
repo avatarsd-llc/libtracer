@@ -185,6 +185,7 @@ void test_stale_receiver_is_dropped(bool ropes) {
         n.cli.inject(forwarded_read());
     check(n.b.sent.empty(), "nothing is forwarded over the descent");
     check(n.cli.sent.empty(), "and nothing is answered");
+    check(n.r.drop_stats().malformed_rx == 1, "and the drop is counted once (#3587)");
 }
 
 void test_tombstoned_name_is_dropped(bool ropes) {
@@ -194,6 +195,7 @@ void test_tombstoned_name_is_dropped(bool ropes) {
     check(n.r.remove_child(kIn), "the inbound child is removed");
     by_name(n.r, kIn, forwarded_read(), ropes);
     check(n.b.sent.empty(), "nothing is forwarded (no one-segment `net/downlink/cli`)");
+    check(n.r.drop_stats().malformed_rx == 1, "and the drop is counted once (#3587)");
 }
 
 void test_removed_child_write_is_not_applied() {

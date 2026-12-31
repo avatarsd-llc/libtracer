@@ -44,6 +44,8 @@
 #include <utility>
 #include <vector>
 
+#include "ctor_egress.hpp"
+#include "factory_refusal.hpp"
 #include "fwd_frame_builder.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/tlv_emit.hpp"
@@ -52,6 +54,7 @@
 #include "libtracer/tracer.hpp"
 #include "link_edge_log.hpp"
 #include "link_teardown_table.hpp"
+#include "reaccept_cycles.hpp"
 #include "test_support.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 #include "transport_vertex_test_access.hpp"
@@ -1135,16 +1138,33 @@ void test_dial_does_not_wait() {
           "the handshake that never completed ends in one link-down fire");
     if (hole >= 0) ::close(hole);
 
-    // A refusal that lands BEFORE any notifier is installed is kept, not lost: the install
-    // reports it, so the installer runs its notifier itself (what the router does).
+    // A refusal that races the install is told exactly once. `dial_ended()` reads true a moment
+    // before msquic's thread fires the down, so the install either finds the fire kept and
+    // reports it (the installer then runs its notifier itself, as the router does) or is in
+    // place in time to be called. The kept arm alone is pinned, without a race, by
+    // transport_vertex_test's `gone_at_birth_link_t`.
     quic_transport_t listener(std::uint16_t{0}, g_cert, g_key);
     std::atomic<int> late{0};
     quic_transport_t refused("127.0.0.1", listener.local_port(),
                              quic_dial_tls_t{.ca_file = g_other_cert});
     check(refused.ok() && await_ended(refused) && !refused.link_up(),
           "a wrong-CA dial is started, then ends on its refused handshake");
-    check(refused.set_link_state_notifier(count, &late) && late.load() == 0,
-          "the fire that found no notifier is reported to the late install");
+    const int kept = refused.set_link_state_notifier(count, &late) ? 1 : 0;
+    const auto told_by = std::chrono::steady_clock::now() + 5s;
+    while (kept + late.load() == 0 && std::chrono::steady_clock::now() < told_by)
+        std::this_thread::sleep_for(1ms);
+    check(kept + late.load() == 1,
+          "a down that races the install is told once, by the install or by the notifier");
+}
+
+/** @brief #3031: a listener whose peer left accepts the next one, one up for each. */
+void test_reaccept() {
+    std::printf("QUIC — a listener re-accepts after each peer leaves (#3031):\n");
+    quic_transport_t listener(std::uint16_t{0}, g_cert, g_key);
+    check(listener.ok(), "listener started");
+    tr::testing::check_reaccept(listener, [&](std::optional<quic_transport_t>& link) {
+        link.emplace("127.0.0.1", listener.local_port(), dev_tls());
+    });
 }
 
 /**
@@ -1172,6 +1192,46 @@ void test_up_at_every_connect() {
     // listener reports the down on that loss, without waiting for a close that a peer
     // closing at once may never send.
     check(log.wait_for("UD", 5000ms) && !listener.link_up(), "the peer leaving is one down");
+}
+
+/** @brief #3602: either role's constructor points the base's egress store at `memory.io`. */
+void test_ctor_wires_the_base_egress() {
+    std::printf("quic — the base's egress store is the link's memory.io (#3602):\n");
+    tr::testing::counted_io_t io;
+    quic_transport_t listener(std::uint16_t{0}, g_cert, g_key, {.memory = {.io = &io}});
+    check(listener.ok(), "the listener came up");
+    tr::testing::check_ctor_wires_egress(listener, io);
+    // No peer, so the dialer's own handshake threads draw nothing from the counted store.
+    tr::testing::counted_io_t dial_io;
+    quic_transport_t dialer("127.0.0.1", 9, dev_tls(), {.memory = {.io = &dial_io}});
+    tr::testing::check_ctor_wires_egress(dialer, dial_io);
+}
+
+/** @brief #3551: the factory's refusal names the key that caused it. */
+void test_factory_refusal_names_the_key() {
+    std::printf("the quic factory names the SPEC key it refuses (#3551):\n");
+    using tr::graph::status_t;
+    const auto factory = tr::net::quic_transport_factory(g_profiles);
+    const auto dial = tr::testing::whole_settings(tr::net::conn_role_t::DIAL);
+    const auto listen = tr::testing::whole_settings(tr::net::conn_role_t::LISTEN);
+    for (const std::string_view key : {"ca", "cert", "key"})
+        tr::testing::check_refusal(factory, dial, tr::net::conn_spec_t("x").text(key, "/none.pem"),
+                                   status_t::SCHEMA_NOT_FOUND, key);
+    tr::testing::check_refusal(factory, dial, tr::net::conn_spec_t("x").text("tls", "nope"),
+                               status_t::TYPE_MISMATCH, "tls");
+    tr::testing::check_refusal(factory, listen, tr::net::conn_spec_t("x"), status_t::TYPE_MISMATCH,
+                               "tls");
+    auto no_port = listen;
+    no_port.port_set = false;
+    tr::testing::check_refusal(factory, no_port, tr::net::conn_spec_t("x").text("tls", "dev"),
+                               status_t::TYPE_MISMATCH, "port");
+    auto no_addr = dial;
+    no_addr.addr = {};
+    tr::testing::check_refusal(factory, no_addr, tr::net::conn_spec_t("x"), status_t::TYPE_MISMATCH,
+                               "addr");
+    if constexpr (!tr::net::kAllowInsecureTls)
+        tr::testing::check_refusal(factory, dial, tr::net::conn_spec_t("x").flag("insecure", true),
+                                   status_t::PERMISSION_DENIED, "insecure");
 }
 
 }  // namespace
@@ -1232,6 +1292,7 @@ int main() {
                       .name = "wrongca", .ca_file = g_other_cert, .cert_file = {}, .key_file = {}}};
 
     test_dial_does_not_wait();
+    test_reaccept();
     test_raw_frame_duplex();
     test_split_and_coalesced();
     test_one_peer_stream_per_connection();
@@ -1247,6 +1308,8 @@ int main() {
     test_spec_dial_trust_keys();
     test_spec_cannot_name_tls_files();
     test_app_default_profile();
+    test_ctor_wires_the_base_egress();
+    test_factory_refusal_names_the_key();
     test_teardown_table();
     test_up_at_every_connect();
     return tr::testing::summary("quic");

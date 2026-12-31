@@ -1129,9 +1129,9 @@ void test_sweep_from_another_thread() {
     sweeper.join();
     check(server.stats().auth_expired == 0, "no session was expired while the clock stood still");
 
-    // Now the clock moves: the sweeper closes pending sessions from its own thread (the
-    // CLOSE through their egress, the shutdown under the peer lock) while the driving thread
-    // serves a session that sends all the while.
+    // Now the clock moves, in steps this thread takes: the sweeper closes pending sessions from
+    // its own thread (the CLOSE through their egress, the shutdown under the peer lock) while the
+    // driving thread serves a session that sends all the while.
     client_t served{server.local_port()};
     served.send_binary("hello");
     (void)served.next();
@@ -1144,23 +1144,40 @@ void test_sweep_from_another_thread() {
     // the 4408; one still before its 101 would be closed with no response (#3199).
     for (const auto& c : idle)
         check(c->upgraded(), "each idle one is upgraded before the clock moves");
+    // The mover checks at whatever the clock reads, over and over, and says what it has checked.
+    // The clock never passes the deadline by a second window: a check that finds a session
+    // already closing one window later stops waiting for its CLOSE to go out, and shuts it.
+    constexpr std::uint64_t kStamp = 1;
+    std::atomic<std::uint64_t> clock{kStamp};
+    std::atomic<std::uint64_t> swept{0};
     stop.store(false);
     std::thread mover([&] {
-        // A frozen-peer deadline of 0 closes no served session; only the auth window acts.
-        for (std::uint64_t now = 1; !stop.load(); now += tr::net::kWsAuthWindow / 4) {
+        while (!stop.load()) {
+            const std::uint64_t now = clock.load();
+            // A frozen-peer deadline of 0 closes no served session; only the auth window acts.
             (void)server.sweep(now, 0);
+            swept.store(now);
             std::this_thread::yield();
         }
     });
     const int before = app.delivered.load();
-    for (int i = 0; i < 200; ++i) served.send_binary("data");
-    check(eventually([&] { return server.stats().auth_expired == kIdle; }),
-          "every idle pending session expired off the driving thread");
+    const auto step_to = [&](std::uint64_t now) {
+        clock.store(now);
+        for (int i = 0; i < 50; ++i) served.send_binary("data");
+        return eventually([&] { return swept.load() == now; });
+    };
+    check(step_to(kStamp), "a check stamps the idle sessions");
+    check(step_to(kStamp + tr::net::kWsAuthWindow) && server.stats().auth_expired == 0,
+          "at the end of their window none has expired");
+    check(step_to(kStamp + tr::net::kWsAuthWindow + 1) && server.stats().auth_expired == kIdle,
+          "one past it, every idle pending session expired off the driving thread");
+    for (const auto& c : idle) check(c->close_code() == 4408, "each idle one read CLOSE 4408");
+    for (int i = 0; i < 50; ++i) served.send_binary("data");
     check(eventually([&] { return app.delivered.load() == before + 200; }),
           "the served session's frames were all delivered meanwhile");
     stop.store(true);
     mover.join();
-    for (const auto& c : idle) check(c->close_code() == 4408, "each idle one read CLOSE 4408");
+    check(server.stats().auth_expired == kIdle, "each counted once");
     check(listed(server) == 1, "the served session lives");
 }
 
