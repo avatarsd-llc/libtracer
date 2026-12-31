@@ -2244,8 +2244,8 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
     // bumps, not K allocations. The admission filter, the ring admission and the handler
     // reaction all still run, inside the adopting `store_value`, on the shared block.
     vertex_t::store_drops_t store_drops;
-    if (const auto stored = store_value(target, gen, value, store_drops, e.caller(), nullptr);
-        !stored) {
+    auto stored = store_value(target, gen, value, store_drops, e.caller(), nullptr);
+    if (!stored) {
         // The cause is now read off the status rather than assumed. Every refusal this leg
         // could see used to be a resource one (`BACKPRESSURE` — a declined slot publish, a
         // declined ring admission, or the rope arm's clone or block), so counting it as
@@ -2262,6 +2262,10 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
                        1);
         return;
     }
+    // Dropped by name, not by the destructor: `reset` always inlines the decrement, while the
+    // destructor's inlining followed the rest of this file and flipped this function's pinned
+    // size on unrelated edits (#2710).
+    stored->reset();
     count_store_drops(target, store_drops);
 }
 
