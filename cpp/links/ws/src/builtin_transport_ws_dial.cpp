@@ -62,6 +62,11 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
     //    must never widen it. Kind-private: an HTTP Upgrade budget is a property of the WS opening
     //    handshake, not of every kind, so it does not belong in the shared conn_settings_t
     //    (ADR-0043 §5 leanness).
+    // Two more, honored on the DIAL half (#2296): `server_name` (NAME), what the request's Host
+    // header says in place of the address, and `path` (NAME), what it asks for in place of `/`,
+    // so a server can hold several nodes behind one address. The application resolves the name;
+    // the library does no DNS. A value that cannot go into a request is TYPE_MISMATCH: no retry
+    // makes it one.
     // ws has both a dial and a listen shape, so it is TWO modules (RFC-0014 §1) — but the
     // library registers NEITHER (ADR-0073 §4): the application declares each module under a
     // name IT chooses via register_module (kWsClientSuggestedModule / kWsServerSuggestedModule
@@ -108,6 +113,15 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
             const auto max_peers = static_cast<std::size_t>(cfg.u32("max_peers").value_or(0));
             const auto max_handshake =
                 static_cast<std::size_t>(cfg.u32("max_handshake").value_or(0));
+            const ws_client_config_t dial{.memory = builtin_link_memory(rx_backend, egress, node),
+                                          .max_frame = s.max_frame,
+                                          .wait = wait,
+                                          .max_handshake = max_handshake,
+                                          .server_name = cfg.name("server_name").value_or(""),
+                                          .path = cfg.name("path").value_or("")};
+            if (!dial.request_ok())
+                return graph::result_t<transport_ptr_t>(
+                    std::unexpected(graph::status_t::TYPE_MISMATCH));
             return dial_or_listen(
                 s, wait,
                 [&] {
@@ -118,12 +132,7 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
                     // flight through that whole window, and a recv thread running inside it would
                     // decode it into an empty sink and drop it with no counter moving. The vertex
                     // calls `start_receiving()` once the link is fully wired.
-                    return make_checked<ws_client_transport_t>(
-                        src, s.addr, s.port,
-                        ws_client_config_t{.memory = builtin_link_memory(rx_backend, egress, node),
-                                           .max_frame = s.max_frame,
-                                           .wait = wait,
-                                           .max_handshake = max_handshake});
+                    return make_checked<ws_client_transport_t>(src, s.addr, s.port, dial);
                 },
                 [&]() -> transport_result_t {
                     if (listen == nullptr)
