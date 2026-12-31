@@ -1,4 +1,6 @@
 """@brief Tests for cpp/bench/store_prune.py (#2229, #2939)."""
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -94,8 +96,12 @@ class StorePrune(unittest.TestCase):
     def test_guard(self):
         d = self._dir(3)
         f = d / "data.js"
-        self.assertEqual(sp.guard(f, 60, 85), 0)
-        self.assertEqual(sp.guard(f, 0, 0.0001), 1)
+        # Captured, or GitHub turns the deliberate commands into annotations on a green job (#3582).
+        for warn_mb, fail_mb, rc, command in ((60, 85, 0, ""), (0, 85, 0, "::warning::"),
+                                              (0, 0.0001, 1, "::error::")):
+            with self.subTest(command=command), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(sp.guard(f, warn_mb, fail_mb), rc)
+                self.assertTrue(out.getvalue().startswith(f"{command}{f}"), out.getvalue())
 
 
 def _sh(cwd, *args):
@@ -146,7 +152,10 @@ class StoreSync(unittest.TestCase):
         return _sh(self.other, "rev-parse", "HEAD").strip()
 
     def _sync(self, races, **kw):
-        """@brief Run sync; before each of its first @p races pushes, the rival pushes first."""
+        """@brief Run sync; before each of its first @p races pushes, the rival pushes first.
+
+        Its stdout lands in `self.out`: a deliberate `::error::` must not reach the job log (#3582).
+        """
         real, rivals = sp._git, []
 
         def git(*args, **k):
@@ -155,8 +164,10 @@ class StoreSync(unittest.TestCase):
             return real(*args, **k)
 
         args = dict(keep=4, trigger=6, attempts=3, warn_mb=60, fail_mb=85) | kw
-        with mock.patch.object(sp, "_git", git):
+        out = io.StringIO()
+        with mock.patch.object(sp, "_git", git), contextlib.redirect_stdout(out):
             rc = sp.sync(self.D, self.wt, "prune", **args)
+        self.out = out.getvalue()
         return rc, rivals
 
     def _remote(self, name):
@@ -187,6 +198,8 @@ class StoreSync(unittest.TestCase):
         unpruned = len(sp.render(_store(8)).encode()) / 1e6
         rc, rivals = self._sync(9, fail_mb=unpruned * 0.9)  # a pruned local copy would pass
         self.assertEqual((rc, len(rivals)), (1, 3))
+        self.assertIn("::warning::the store prune push lost 3 races", self.out)
+        self.assertRegex(self.out, r"(?m)^::error::.*data\.js is .* MB guard")
         self.assertGreater(len(sp.parse(self._remote("data.js"))["entries"]["thr (bigger is better)"]), 6)
         self.assertFalse(self.wt.exists())
 

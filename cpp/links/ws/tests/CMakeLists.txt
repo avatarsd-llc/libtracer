@@ -83,10 +83,12 @@ libtracer_test_warnings(ws_handshake_bound_test)
 add_test(NAME ws_handshake_bound COMMAND ws_handshake_bound_test)
 libtracer_skips_own_thread_links(ws_handshake_bound)
 
-# #2305 — the client's masking-key stream is seeded from one getrandom read per dial, never
-# from a clock: two dials from one stack frame get different first masking keys.
+# #2305 — the client's masking-key stream is seeded from one read of the platform's `random`
+# seam per dial, never from a clock: two dials from one stack frame get different first masking
+# keys. #3442: the link-time wrap of the seam's own source injects a fixed seed and a failed read.
 add_executable(ws_mask_seed_test ws_mask_seed_test.cpp)
 target_link_libraries(ws_mask_seed_test PRIVATE libtracer_ws)
+target_link_options(ws_mask_seed_test PRIVATE "-Wl,--wrap=getrandom")
 libtracer_test_warnings(ws_mask_seed_test)
 add_test(NAME ws_mask_seed COMMAND ws_mask_seed_test)
 libtracer_skips_own_thread_links(ws_mask_seed)

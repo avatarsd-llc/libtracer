@@ -84,7 +84,7 @@ void run_sub(std::string_view proto, std::uint16_t port) {
     std::atomic<std::uint64_t> last_recv{0};
     auto rx = [&](std::span<const std::byte> f) {
         state.on_payload(f);
-        last_recv.store(now_ns(), std::memory_order_relaxed);
+        last_recv.store(now_ns(), std::memory_order_release);
     };
     auto ep = make_endpoint(proto, true, port);
     if (!ep) return;
@@ -97,9 +97,10 @@ void run_sub(std::string_view proto, std::uint16_t port) {
         // The receive thread may stamp a frame after this thread read the clock, so a stamp
         // newer than `now` is a live stream, not an unsigned wrap to "quiet for ages": that
         // wrap ended the subscriber mid-burst and reset the publisher's link (#2899).
-        const std::uint64_t last = last_recv.load(std::memory_order_relaxed);
+        const std::uint64_t last = last_recv.load(std::memory_order_acquire);
         if (now_ns() > last + 3'000'000'000ULL) break;
     }
+    state.finish();  // the last size, if its EOF markers were lost
     const tr::net::transport_drop_stats_t d = ep->drop_stats();
     std::fprintf(stderr, "LINK net-%.*s sub dropped_rx=%llu malformed_rx=%llu\n",
                  static_cast<int>(proto.size()), proto.data(),

@@ -1951,7 +1951,8 @@ void fwd_router_t::on_frame_bus(const child_rx_ctx_t& ctx, peer_handle_t peer,
     // routing call below, which is what the resolved view may point into.
     std::array<char, kPeerNameChars> scratch{};
     const std::string_view name = resolve_peer_name(*ctx.entry, peer, scratch);
-    if (name.empty()) return;  // no bus facet, or a handle this kind does not name
+    // No bus facet, or a handle this kind does not name ⇒ drop, counted (#3587).
+    if (name.empty()) return count_drop(malformed_rx_);
     graph::config_t::frame_observer_t::on_frame(name);  // #2580
     on_frame_impl(name, frame, nullptr, &ctx, peer);
 }
@@ -1966,7 +1967,7 @@ void fwd_router_t::on_frame_rope_bus(const child_rx_ctx_t& ctx, peer_handle_t pe
                                      view::rope_t frame) {
     std::array<char, kPeerNameChars> scratch{};
     const std::string_view name = resolve_peer_name(*ctx.entry, peer, scratch);
-    if (name.empty()) return;  // see on_frame_bus
+    if (name.empty()) return count_drop(malformed_rx_);  // see on_frame_bus
     // Counted (#2580), then one host link takes the span tier, as the point-to-point rope
     // receiver does (#2342).
     graph::config_t::frame_observer_t::on_frame(name);
@@ -2056,7 +2057,7 @@ template <class Cursor, class Reject, class Terminus, class Reply>
     if (inbound_ctx != nullptr
             ? inbound_ctx->retired.load(std::memory_order_acquire)
             : (door = registry_.entry_by_name(inbound_name)) != nullptr && !door->live())
-        return true;
+        return false;  // unrouted: the caller's cold arm counts it (#3587)
     // ONE peek classifies the `dst` and opens its window: canonical PATH, bound PATH_REF, or
     // neither. Its verdict is kept, because `resolve_mount_at` overwrites `pre.valid` to mean
     // something else entirely once the descent has run ("nothing to hand the rebuild"), and
@@ -2163,12 +2164,12 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
     // trailer straddling a link boundary is stitched by the cursor (grammar.hpp). Only
     // a terminus / reply / control frame — which still needs a contiguous decode (the
     // rope-aware sink is the migration ⑤/⑥ follow-on) — pays the one flatten fallback.
-    // A device link cannot be CPU-read, so a non-all-host rope skips straight to the
-    // fallback (flatten drops it, as before).
+    // A device link cannot be CPU-read, so a rope holding one is dropped, counted, as is a
+    // rope too short to hold a header.
     if (frame.total_length() >= 4 && frame.all_host()) {
         const wire::grammar::rope_cursor_t cur{frame};
         // A frame that is not a FWD is a type this router does not serve; a retired one is
-        // counted and answered (`refuse_unserved_type`), never dropped in silence (#1951).
+        // counted and answered (`refuse_unrouted`), never dropped in silence (#1951).
         if (!route_fwd_ingress(
                 inbound_name, cur, inbound_ctx, peer,
                 /* reject */
@@ -2211,6 +2212,8 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
                             (void)graph_.evict_route_edges(
                                 inbound_name, inbound_pair(inbound_ctx, inbound_name, peer),
                                 flat->bytes().subspan(ref->pos, ref->hdr.total));
+                        else
+                            count_drop(flatten_dropped_);  // the reclaim is lost (#3587)
                     }
                     // A REPLY that reaches its originator here is handed to the sink
                     // rope-native (ADR-0055): NO flatten — the sink materializes on demand.
@@ -2218,15 +2221,17 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
                     if (const auto sink = reply_target(cur, pre); sink.fn != nullptr)
                         sink.fn(sink.ctx, frame);
                 }))
-            refuse_unserved_type(std::byte{cur.byte_at(0)}, inbound_name, inbound_ctx);
+            refuse_unrouted(std::byte{cur.byte_at(0)}, inbound_name, inbound_ctx);
+    } else {
+        // A device or short rope is not CPU-readable here: not routed, and counted (#3587).
+        count_drop(malformed_rx_);
     }
-    // A device or short rope is not CPU-readable here and is not routed.
 }
 
 void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const std::byte> frame,
                                  const view_t* frame_view, const child_rx_ctx_t* inbound_ctx,
                                  peer_handle_t peer) {
-    if (frame.size() < 4) return;
+    if (frame.size() < 4) return count_drop(malformed_rx_);  // a runt (#3587)
 
     // The FWD plane never builds a tlv_t (ADR-0038 inv. #1 / ADR-0041 §5): the
     // forward-vs-terminus split and the op discriminant are read by OFFSET; a
@@ -2269,16 +2274,19 @@ void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const 
                 }
             }
         });
-    // A frame that is not a FWD is a type this router does not serve; a retired one is counted
-    // and answered, never dropped in silence (#1951).
-    if (!routed) refuse_unserved_type(frame[0], inbound_name, inbound_ctx);
+    // Not routed ⇒ counted, never dropped in silence; a retired type is answered too (#1951).
+    if (!routed) refuse_unrouted(frame[0], inbound_name, inbound_ctx);
 }
 
-void fwd_router_t::refuse_unserved_type(std::byte type, std::string_view inbound_name,
-                                        const child_rx_ctx_t* inbound_ctx) noexcept {
+void fwd_router_t::refuse_unrouted(std::byte type, std::string_view inbound_name,
+                                   const child_rx_ctx_t* inbound_ctx) noexcept {
     // The retired range (RFC-0032 §6.1): `0x11` ADVERTISE, `0x12` COMPACT, `0x13` HANDLE_NACK.
-    // Counted first, so a refused answer still counts.
-    if (type < std::byte{0x11} || type > std::byte{0x13}) return;
+    // Counted first, so a refused answer still counts. Any other type is counted as malformed
+    // (#3587), but for a bare `ERROR`: that is a peer's report, not work this node lost.
+    if (type < std::byte{0x11} || type > std::byte{0x13}) {
+        if (static_cast<type_t>(type) != type_t::ERROR) count_drop(malformed_rx_);
+        return;
+    }
     count_drop(retired_rx_);
     if (transport_t* const in = reply_link(inbound_name, inbound_ctx))
         emit_retired_type_answer(*in);
