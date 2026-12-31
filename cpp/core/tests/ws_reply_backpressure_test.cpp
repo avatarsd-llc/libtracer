@@ -8,11 +8,11 @@
  *        lives. Reply pressure pauses the session's reads; its close counts what it lost.
  *
  * A raw client writes requests faster than the replies drain, because it does not read its
- * replies for a while. Each request is answered on the server's driving thread, as the router
- * answers one, through the session's control lane. While the replies wait for the socket the
- * server stops reading that session, so the client's writes stall on a closed TCP window
- * instead of the server shedding replies. Once the client reads, every request gets exactly one
- * reply and no frame was dropped.
+ * replies for a while. Each request is answered on the server's driving thread (the test's own,
+ * #3489), as the router answers one, through the session's control lane. While the replies wait for
+ * the socket the server stops reading that session, so the client's writes stall on a closed TCP
+ * window instead of the server shedding replies. Once the client reads, every request gets exactly
+ * one reply and no frame was dropped.
  *
  * Then a reply write that cuts its frame mid-way closes the session: the close counts the
  * replies still queued in the server's close statistics and on its departure notification,
@@ -45,6 +45,7 @@
 #include <cstdio>
 #include <ctime>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -58,7 +59,7 @@
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
 #include "libtracer/ws/ws.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 
@@ -67,6 +68,9 @@ namespace {
 using namespace std::chrono_literals;
 namespace ws = tr::net::ws;
 using tr::testing::check;
+using tr::testing::pump;
+using tr::testing::pump_for;
+using tr::testing::pump_readable;
 
 /** @brief Each request's payload, and each reply's: small requests, large replies, so the
  *         replies fill the socket long before the requests do. */
@@ -103,14 +107,17 @@ bool write_all(int fd, const void* b, std::size_t n) {
     return true;
 }
 
-/** @brief Read exactly @p n bytes within @p budget ; the bytes read. */
-std::size_t read_n(int fd, std::size_t n, std::chrono::milliseconds budget) {
+/** @brief Read exactly @p n bytes within @p budget , driving @p io while none is there; the
+ *         bytes read. */
+std::size_t read_n(tr::net::wait_module_t& io, int fd, std::size_t n,
+                   std::chrono::milliseconds budget) {
     std::array<char, 16384> chunk{};
     std::size_t got = 0;
     const auto deadline = std::chrono::steady_clock::now() + budget;
-    while (got < n && std::chrono::steady_clock::now() < deadline) {
-        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
-        if (::poll(&pfd, 1, 25) <= 0) continue;
+    while (got < n) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (!pump_readable(io, fd, left)) break;
         const ssize_t r = ::recv(fd, chunk.data(), std::min(chunk.size(), n - got), 0);
         if (r <= 0) break;
         got += static_cast<std::size_t>(r);
@@ -118,10 +125,9 @@ std::size_t read_n(int fd, std::size_t n, std::chrono::milliseconds budget) {
     return got;
 }
 
-/** @brief No byte arrives on @p fd within @p quiet: nothing was sent twice. */
-bool stays_quiet(int fd, std::chrono::milliseconds quiet) {
-    pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
-    return ::poll(&pfd, 1, static_cast<int>(quiet.count())) == 0;
+/** @brief No byte arrives on @p fd within @p quiet of driving @p io: nothing was sent twice. */
+bool stays_quiet(tr::net::wait_module_t& io, int fd, std::chrono::milliseconds quiet) {
+    return !pump_readable(io, fd, quiet);
 }
 
 /** @brief Close @p fd with a reset (`SO_LINGER` 0), not a FIN. */
@@ -163,12 +169,15 @@ constexpr std::string_view kUpgrade =
     "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
 
-/** @brief The opening handshake; true once the whole 101 response is read. */
-bool handshake(int fd) {
+/** @brief The opening handshake, @p io driven for the server's part of it; true once the
+ *         whole 101 response is read. */
+bool handshake(tr::net::wait_module_t& io, int fd) {
     if (!write_all(fd, kUpgrade.data(), kUpgrade.size())) return false;
     std::string resp;
     char c = 0;
-    while (resp.find("\r\n\r\n") == std::string::npos && ::recv(fd, &c, 1, 0) == 1) resp += c;
+    while (resp.find("\r\n\r\n") == std::string::npos && pump_readable(io, fd, 10s) &&
+           ::recv(fd, &c, 1, 0) == 1)
+        resp += c;
     return resp.find("101 Switching Protocols") != std::string::npos;
 }
 
@@ -184,10 +193,11 @@ std::array<std::byte, 2 + 4 + kRequestBytes> request_frame() {
     return f;
 }
 
-/** @brief A server whose receiver answers every request with one reply on its own thread,
- *         as the router answers a request: the reply rides the session's control lane. */
+/** @brief A server whose receiver answers every request with one reply on the driving
+ *         thread, as the router answers a request: the reply rides the session's control lane. */
 struct echo_server_t {
-    tr::net::ws_server_transport_t server{0, tr::net::ws_server_config_t{}};
+    tr::net::wait_module_t io;  // driven by the test, and outlives the server on it
+    tr::net::ws_server_transport_t server{0, {.wait = &io}};
     std::atomic<std::size_t> requests{0};
     std::array<std::byte, kReplyBytes> reply{};
     /** @brief The receiver, bound by address. */
@@ -211,7 +221,7 @@ void fast_writer_case(std::size_t total, std::size_t burst) {
     echo_server_t e;
     check(e.server.ok(), "the server listens");
     const int fd = tcp_connect(e.server.local_port());
-    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    check(fd >= 0 && handshake(e.io, fd), "the client is upgraded");
     const auto frame = request_frame();
     std::thread writer([&] {
         for (std::size_t i = 0; i < total; ++i) {
@@ -225,15 +235,15 @@ void fast_writer_case(std::size_t total, std::size_t burst) {
     bool paused = false;
     for (int i = 0; i < 25 && !paused; ++i) {
         const std::size_t at = e.requests.load();
-        std::this_thread::sleep_for(200ms);
+        pump_for(e.io, 200ms);
         paused = e.requests.load() == at && at < total;
     }
     check(paused, "the server paused reading the session while requests waited");
     check(e.server.drop_stats().dropped_tx == 0, "no reply was shed while reads paused");
-    const std::size_t got = read_n(fd, total * kReplyWire, 20s);
+    const std::size_t got = read_n(e.io, fd, total * kReplyWire, 20s);
     writer.join();
     check(got == total * kReplyWire, "every request got exactly one reply");
-    check(stays_quiet(fd, 100ms), "and no reply came twice");
+    check(stays_quiet(e.io, fd, 100ms), "and no reply came twice");
     check(e.requests.load() == total, "every request was read");
     check(e.server.drop_stats().dropped_tx == 0, "and no reply was shed");
     ::close(fd);
@@ -244,14 +254,12 @@ void reset_with_nothing_held_case() {
     std::printf("-- a reset with nothing held is a socket-error close, nothing lost\n");
     echo_server_t e;
     const int fd = tcp_connect(e.server.local_port());
-    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    check(fd >= 0 && handshake(e.io, fd), "the client is upgraded");
     const auto frame = request_frame();
     check(write_all(fd, frame.data(), frame.size()), "one request sent");
-    check(read_n(fd, kReplyWire, 5s) == kReplyWire, "its reply read");
+    check(read_n(e.io, fd, kReplyWire, 5s) == kReplyWire, "its reply read");
     reset_close(fd);
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (e.server.stats().socket_error == 0 && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(5ms);
+    (void)pump(e.io, [&] { return e.server.stats().socket_error != 0; }, 5s);
     const auto stats = e.server.stats();
     check(stats.socket_error == 1, "the reset is counted as a socket error");
     check(stats.cut_frame == 0 && stats.lost == 0, "with no frame cut and none lost");
@@ -265,7 +273,7 @@ void concurrent_broadcaster_case() {
     std::printf("-- a broadcaster on another thread: one reply per request, none shed\n");
     echo_server_t e;
     const int fd = tcp_connect(e.server.local_port());
-    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    check(fd >= 0 && handshake(e.io, fd), "the client is upgraded");
     std::atomic<bool> stop{false};
     std::thread broadcaster([&] {
         static const int vertex = 0;
@@ -282,16 +290,20 @@ void concurrent_broadcaster_case() {
         for (std::size_t i = 0; i < kTotal; ++i)
             if (!write_all(fd, frame.data(), frame.size())) return;
     });
+    // The client reads on a thread of its own: broadcasts keep its socket readable, so a loop
+    // that drove the server only when nothing is there would never drive it.
     frame_counter_t count;
-    std::array<std::byte, 16384> chunk{};
-    const auto deadline = std::chrono::steady_clock::now() + 20s;
-    while (count.replies < kTotal && std::chrono::steady_clock::now() < deadline) {
-        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
-        if (::poll(&pfd, 1, 25) <= 0) continue;
-        const ssize_t r = ::recv(fd, chunk.data(), chunk.size(), 0);
-        if (r <= 0) break;
-        count.feed(std::span<const std::byte>(chunk.data(), static_cast<std::size_t>(r)));
-    }
+    tr::testing::pump_beside(e.io, [&] {
+        std::array<std::byte, 16384> chunk{};
+        const auto deadline = std::chrono::steady_clock::now() + 20s;
+        while (count.replies < kTotal && std::chrono::steady_clock::now() < deadline) {
+            pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
+            if (::poll(&pfd, 1, 25) <= 0) continue;
+            const ssize_t r = ::recv(fd, chunk.data(), chunk.size(), 0);
+            if (r <= 0) break;
+            count.feed(std::span<const std::byte>(chunk.data(), static_cast<std::size_t>(r)));
+        }
+    });
     stop.store(true);
     broadcaster.join();
     writer.join();
@@ -405,25 +417,14 @@ namespace {
  */
 void cut_frame_close_case() {
     std::printf("-- a write cut mid-frame closes as a cut frame, its queued replies counted\n");
-    tr::net::ws_server_config_t cfg{};
-    cfg.peer_named = true;
-    tr::net::ws_server_transport_t server{0, cfg};
+    tr::net::wait_module_t io;
+    tr::net::ws_server_transport_t server{0, {.peer_named = true, .wait = &io}};
     const std::array<std::byte, kReplyBytes> reply{};
     tr::net::bus_link_t* const bus = server.bus();
     check(bus != nullptr, "the server is peer-named");
     if (bus == nullptr) return;
-    struct asker_t {
-        std::mutex m;
-        std::condition_variable cv;
-        tr::net::peer_handle_t peer{};
-        bool asked = false;
-    } asker;
-    auto note = [&](tr::net::peer_handle_t from, std::span<const std::byte>) {
-        const std::lock_guard lock(asker.m);
-        asker.peer = from;
-        asker.asked = true;
-        asker.cv.notify_all();
-    };
+    std::optional<tr::net::peer_handle_t> asker;  // delivered on this thread, in a pass
+    auto note = [&](tr::net::peer_handle_t from, std::span<const std::byte>) { asker = from; };
     bus->set_peer_receiver(note);
     struct down_t {
         std::atomic<std::uint32_t> lost{0};
@@ -438,15 +439,11 @@ void cut_frame_close_case() {
         &down);
     check(server.ok(), "the server listens");
     const int fd = tcp_connect(server.local_port());
-    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    check(fd >= 0 && handshake(io, fd), "the client is upgraded");
     const auto frame = request_frame();
     check(write_all(fd, frame.data(), frame.size()), "one request sent");
     tr::net::transport_t* to = nullptr;
-    {
-        std::unique_lock lock(asker.m);
-        if (asker.cv.wait_for(lock, 5s, [&] { return asker.asked; }))
-            to = bus->peer_link_of(asker.peer);
-    }
+    if (pump(io, [&] { return asker.has_value(); }, 5s)) to = bus->peer_link_of(*asker);
     check(to != nullptr, "the request names its session's link");
     if (to == nullptr) {
         ::close(fd);
@@ -462,9 +459,7 @@ void cut_frame_close_case() {
     for (std::uint32_t i = 0; i < kQueued; ++i) to->send(std::span<const std::byte>(reply));
     release_park();
     holder.join();
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (down.calls.load() == 0 && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(5ms);
+    (void)pump(io, [&] { return down.calls.load() != 0; }, 5s);
     const auto stats = server.stats();
     std::printf("   lost %u on the departure, %u on the server; cut %u, error %u, shed %llu\n",
                 static_cast<unsigned>(down.lost.load()), static_cast<unsigned>(stats.lost),
@@ -479,8 +474,7 @@ void cut_frame_close_case() {
     std::array<std::byte, 64> b{};
     std::size_t got = 0;
     for (;;) {
-        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
-        const ssize_t r = ::poll(&pfd, 1, 5000) == 1 ? ::recv(fd, b.data(), b.size(), 0) : -1;
+        const ssize_t r = pump_readable(io, fd, 5s) ? ::recv(fd, b.data(), b.size(), 0) : -1;
         if (r <= 0) break;
         got += static_cast<std::size_t>(r);
     }
@@ -492,34 +486,13 @@ void cut_frame_close_case() {
  * @brief Sessions whose opening turn has ended (`ws_peer_published_hook_t`): the 101 written,
  *        the session open, and the driving thread out of its writer role.
  *
- * A client reads its 101 while the driver still holds that role, so a send it makes then can
- * find the role taken and leave its frame for the driver to write. A case that needs its own
- * thread to hold the egress waits for this instead.
+ * A send made while the driver still holds that role leaves its frame for the driver to
+ * write, so a case that needs another thread to hold the egress waits for this first. Counted
+ * and read on the test's thread, which is the driving one.
  */
-struct published_t {
-    std::mutex m;
-    std::condition_variable cv;
-    std::size_t n = 0;
-};
-published_t g_published;
+std::size_t g_published = 0;
 
-void published_hook() {
-    const std::lock_guard lock(g_published.m);
-    ++g_published.n;
-    g_published.cv.notify_all();
-}
-
-/** @brief Sessions published so far. */
-std::size_t published() {
-    const std::lock_guard lock(g_published.m);
-    return g_published.n;
-}
-
-/** @brief Whether a session past the first @p before has been published. */
-bool await_published(std::size_t before) {
-    std::unique_lock lock(g_published.m);
-    return g_published.cv.wait_for(lock, 5s, [&] { return g_published.n > before; });
-}
+void published_hook() { ++g_published; }
 
 /** @brief The process's CPU time. */
 std::chrono::nanoseconds cpu_now() {
@@ -536,10 +509,12 @@ std::chrono::nanoseconds cpu_now() {
 void paused_read_does_not_spin_case() {
     std::printf("-- an egress busy on another thread pauses the reads: no wake-up spin\n");
     echo_server_t e;
-    const std::size_t before = published();
+    const std::size_t before = g_published;
     const int fd = tcp_connect(e.server.local_port());
-    check(fd >= 0 && handshake(fd), "the client is upgraded");
-    check(await_published(before), "and its opening turn ended: the egress is idle");
+    check(fd >= 0 && handshake(e.io, fd), "the client is upgraded");
+    check(pump(
+              e.io, [&] { return g_published > before; }, 5s),
+          "and its opening turn ended: the egress is idle");
     arm_park(0);
     std::thread holder([&] {
         t_park_here = true;  // this thread's write holds the writer role until released
@@ -548,9 +523,15 @@ void paused_read_does_not_spin_case() {
     check(await_parked(), "another thread holds the session's egress");
     const auto frame = request_frame();
     check(write_all(fd, frame.data(), frame.size()), "a request arrives meanwhile");
-    std::this_thread::sleep_for(50ms);  // the driver sees it and pauses
+    pump_for(e.io, 50ms);  // the driver sees it and pauses
+    // One long pass after another, as an application's loop drives it: a session waited on for
+    // reads it will not make would end each at once, and burn the CPU this measures.
     const auto cpu0 = cpu_now();
-    std::this_thread::sleep_for(300ms);
+    const auto until = std::chrono::steady_clock::now() + 300ms;
+    for (auto now = until - 300ms; now < until; now = std::chrono::steady_clock::now()) {
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(until - now);
+        (void)e.io.run_once(static_cast<std::uint32_t>(left.count()));
+    }
     const auto spent = std::chrono::duration_cast<std::chrono::milliseconds>(cpu_now() - cpu0);
     std::printf("   %lld ms of CPU over 300 ms with the egress held\n",
                 static_cast<long long>(spent.count()));
@@ -558,7 +539,7 @@ void paused_read_does_not_spin_case() {
     check(e.requests.load() == 0, "and the request is not read yet");
     release_park();
     holder.join();
-    check(read_n(fd, 2 * kReplyWire, 5s) == 2 * kReplyWire,
+    check(read_n(e.io, fd, 2 * kReplyWire, 5s) == 2 * kReplyWire,
           "released, the held frame goes out and the request is answered");
     check(e.requests.load() == 1, "the request was read once");
     ::close(fd);
@@ -572,10 +553,12 @@ void paused_read_does_not_spin_case() {
 void dead_between_frames_case() {
     std::printf("-- a dead socket found between frames tears the session down, lost counted\n");
     echo_server_t e;
-    const std::size_t before = published();
+    const std::size_t before = g_published;
     const int fd = tcp_connect(e.server.local_port());
-    check(fd >= 0 && handshake(fd), "the client is upgraded");
-    check(await_published(before), "and its opening turn ended: the egress is idle");
+    check(fd >= 0 && handshake(e.io, fd), "the client is upgraded");
+    check(pump(
+              e.io, [&] { return g_published > before; }, 5s),
+          "and its opening turn ended: the egress is idle");
     arm_park(ECONNRESET);
     std::thread holder([&] {
         t_park_here = true;  // fails as a dead socket once released, before its first byte
@@ -586,9 +569,7 @@ void dead_between_frames_case() {
     for (std::uint32_t i = 0; i < kQueued; ++i) e.server.send(std::span<const std::byte>(e.reply));
     release_park();
     holder.join();
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (e.server.stats().socket_error == 0 && std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(5ms);
+    (void)pump(e.io, [&] { return e.server.stats().socket_error != 0; }, 5s);
     const auto stats = e.server.stats();
     std::printf("   lost %u, cut %u, error %u\n", static_cast<unsigned>(stats.lost),
                 static_cast<unsigned>(stats.cut_frame), static_cast<unsigned>(stats.socket_error));
@@ -596,8 +577,7 @@ void dead_between_frames_case() {
     check(stats.cut_frame == 0, "with no frame cut");
     check(stats.lost == kQueued, "and the frames still waiting are counted as lost");
     std::array<std::byte, 64> b{};
-    pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
-    check(::poll(&pfd, 1, 5000) == 1 && ::recv(fd, b.data(), b.size(), 0) == 0,
+    check(pump_readable(e.io, fd, 5s) && ::recv(fd, b.data(), b.size(), 0) == 0,
           "and the client reads the end");
     ::close(fd);
 }
@@ -672,10 +652,11 @@ void router_replies_case(std::size_t reads, std::size_t awaits, std::size_t ping
         graph.register_vertex(*tr::graph::path_t::parse("/sink"), tr::graph::role_t::STORED_VALUE);
     (void)graph.write(sink, tr::testing::make_value(big_value(0x11)));
     tr::net::fwd_router_t router(graph);
-    tr::net::ws_server_transport_t server{0, tr::net::ws_server_config_t{}};
+    tr::net::wait_module_t io;
+    tr::net::ws_server_transport_t server{0, {.wait = &io}};
     check(router.attach_link("cli", server), "the router attached");
     const int fd = tcp_connect(server.local_port());
-    check(fd >= 0 && handshake(fd), "the client is upgraded");
+    check(fd >= 0 && handshake(io, fd), "the client is upgraded");
 
     std::vector<std::byte> await_timeout(8);
     tr::detail::store_le<std::uint64_t>(await_timeout, 10'000'000'000ULL);
@@ -685,9 +666,7 @@ void router_replies_case(std::size_t reads, std::size_t awaits, std::size_t ping
         masked(tr::testing::b_fwd(tr::graph::fwd_op_t::AWAIT, tr::testing::b_path({"sink"}),
                                   tr::testing::b_path({"cli"}), {}, timeout));
     for (std::size_t i = 0; i < awaits; ++i) (void)write_all(fd, await.data(), await.size());
-    const auto parked = [&] { return router.pending_awaits() == awaits; };
-    for (int i = 0; i < 400 && !parked(); ++i) std::this_thread::sleep_for(5ms);
-    check(parked(), "every AWAIT parked");
+    check(pump(io, [&] { return router.pending_awaits() == awaits; }), "every AWAIT parked");
 
     auto read = masked(tr::testing::b_fwd(tr::graph::fwd_op_t::READ, tr::testing::b_path({"sink"}),
                                           tr::testing::b_path({"cli"})));
@@ -707,19 +686,22 @@ void router_replies_case(std::size_t reads, std::size_t awaits, std::size_t ping
     bool stalled = false;
     for (int i = 0; i < 25 && !stalled; ++i) {
         const std::size_t at = sent();
-        std::this_thread::sleep_for(200ms);
+        pump_for(io, 200ms);
         stalled = sent() == at && at < reads * (1 + pings);
     }
     check(stalled, "the replies stalled on the unread socket");
-    (void)graph.write(sink, tr::testing::make_value(big_value(0x22)));  // wakes every AWAIT
+    // Wakes every AWAIT, answered from the writer's thread. The passes stand still meanwhile,
+    // so the write is the graph's one executor, as `reclaim_strict_t` requires.
+    std::thread([&] { (void)graph.write(sink, tr::testing::make_value(big_value(0x22))); }).join();
 
     big_counter_t count;
     std::array<std::byte, 16384> chunk{};
     const auto want = reads + awaits;
     const auto deadline = std::chrono::steady_clock::now() + 10s;
-    while (count.big < want && std::chrono::steady_clock::now() < deadline) {
-        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
-        if (::poll(&pfd, 1, 50) <= 0) continue;
+    while (count.big < want) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (!pump_readable(io, fd, left)) break;
         const ssize_t r = ::recv(fd, chunk.data(), chunk.size(), 0);
         if (r <= 0) break;
         count.feed(std::span<const std::byte>(chunk.data(), static_cast<std::size_t>(r)));
@@ -735,9 +717,8 @@ void router_replies_case(std::size_t reads, std::size_t awaits, std::size_t ping
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #3154: a produced reply is never dropped silently ==\n");
-    // Installed before any endpoint thread starts, and inert but for the thread that parks.
+    // Installed before any link is up, and inert but for the thread that parks.
     tr::detail::write_fault_inject_hook_t::hook = &park_hook;
     tr::net::detail::ws_peer_published_hook_t::hook = &published_hook;
     fast_writer_case(2000, 0);

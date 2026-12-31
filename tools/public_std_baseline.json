@@ -83,11 +83,5 @@
     "counts": {
       "vector": 4
     }
-  },
-  "cpp/links/ws/src/transport_ws.cpp": {
-    "owner": "#3260: the masking-key seed's entropy read comes from the platform, which a bare-metal target answers",
-    "counts": {
-      "include:sys/random.h": 1
-    }
   }
 }

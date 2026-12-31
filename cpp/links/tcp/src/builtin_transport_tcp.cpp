@@ -63,15 +63,13 @@ void register_tcp_transport(transport_vertex_t& vertex, mem::mem_backend_t* rx_b
         [rx_backend, egress = builtin_egress(egress_src, vertex.link_memory()),
          node = vertex.link_memory(),
          wait = vertex.wait_module()](const conn_settings_t& s, const wire::tlv_node_t* raw_config,
-                                      mem::block_source_t& src) {
+                                      mem::block_source_t& src) -> transport_result_t {
             const wire::config_reader_t cfg(raw_config);
             const bool peer_named = cfg.flag("peer_named").value_or(false);
             // The bus-module refusal — the ws factory's twin; see its comment for why
             // TYPE_MISMATCH rather than TRANSPORT_DOWN (#375 deliverable 3).
             if constexpr (!kBusLinks)
-                if (peer_named)
-                    return graph::result_t<transport_ptr_t>(
-                        std::unexpected(graph::status_t::TYPE_MISMATCH));
+                if (peer_named) return refuse_key(graph::status_t::TYPE_MISMATCH, "peer_named");
             const auto max_peers = static_cast<std::size_t>(cfg.u32("max_peers").value_or(0));
             return dial_or_listen(
                 s, wait,

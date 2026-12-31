@@ -19,7 +19,7 @@ namespace tr::net {
 
 namespace {
 
-graph::result_t<transport_ptr_t> make_ws_listen(const ws_listen_args_t& a) {
+transport_result_t make_ws_listen(const ws_listen_args_t& a) {
     return make_checked<ws_server_transport_t>(
         a.src, a.settings.port,
         ws_server_config_t{.memory = a.memory,

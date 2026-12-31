@@ -955,9 +955,9 @@ void can_transport_t::deliver(std::uint16_t src_node, tr::view::rope_t frame) {
 
 transport_factory_t can_transport_factory(mem::block_source_t* reasm_src,
                                           mem::mem_backend_t* rx_backend, wait_module_t* wait) {
-    return [reasm_src, rx_backend, wait](
-               const conn_settings_t& /*settings*/, const wire::tlv_node_t* raw_config,
-               mem::block_source_t& src) -> graph::result_t<transport_ptr_t> {
+    return [reasm_src, rx_backend, wait](const conn_settings_t& /*settings*/,
+                                         const wire::tlv_node_t* raw_config,
+                                         mem::block_source_t& src) -> transport_result_t {
         // Every CAN-private key is parsed HERE from the raw config TLV (the
         // ADR-0043 §5 leanness ruling): nothing CAN-shaped lands in the shared
         // conn_settings_t. The shared config_reader_t walk, CAN's own keys.
@@ -988,9 +988,11 @@ transport_factory_t can_transport_factory(mem::block_source_t* reasm_src,
         if (const auto v = reader.u32("max_pending"))
             cfg.max_pending = static_cast<std::size_t>(*v);
         if (const auto v = reader.u32("rx_ttl_ms")) cfg.rx_ttl = std::chrono::milliseconds(*v);
-        if (ifname.empty() || !node || cfg.node > can::kNodeMax || cfg.version > can::kVersionMax) {
-            return std::unexpected(graph::status_t::TYPE_MISMATCH);
-        }
+        if (ifname.empty()) return refuse_key(graph::status_t::TYPE_MISMATCH, "ifname");
+        if (!node || cfg.node > can::kNodeMax)
+            return refuse_key(graph::status_t::TYPE_MISMATCH, "node");
+        if (cfg.version > can::kVersionMax)
+            return refuse_key(graph::status_t::TYPE_MISMATCH, "version");
         // The link and the transport are drawn from `src`, the receiving vertex's
         // store (#1780).
         mem::poly_ptr_t<socketcan_link_t> link =

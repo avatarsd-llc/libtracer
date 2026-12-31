@@ -8,6 +8,8 @@ in between resets the count, and entries from before per-run pairing are not cou
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import pathlib
 import sys
@@ -54,18 +56,23 @@ class Streak(unittest.TestCase):
 
 class Main(unittest.TestCase):
     def _run(self, pattern: str) -> int:
+        """@brief Run the tripwire; its stdout lands in `self.out`, not in the job log (#3582)."""
         with tempfile.TemporaryDirectory() as d:
             data = pathlib.Path(d, "data.js")
             data.write_text("window.BENCHMARK_DATA = " + json.dumps({"entries": {
                 "libtracer bench-local latency (ns, smaller is better, fixed pinned host)":
                     _entries(pattern)}}) + ";\n")
-            return zp.main(["--data", str(data)])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = zp.main(["--data", str(data)])
+        self.out = out.getvalue()
+        return rc
 
     def test_two_missing_pass(self):
         self.assertEqual(self._run("puu"), 0)
 
     def test_three_missing_red(self):
         self.assertEqual(self._run("puuu"), 1)
+        self.assertIn("::error::the newest 3 banked bench-local runs", self.out)
 
     def test_pairing_in_between_resets(self):
         self.assertEqual(self._run("uuupuu"), 0)

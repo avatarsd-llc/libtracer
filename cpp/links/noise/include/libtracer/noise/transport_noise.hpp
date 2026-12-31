@@ -471,6 +471,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
           host_(host),
           state_src_(&config.memory.state_or_default()),
           io_src_(&config.memory.io_or_default()) {
+        set_egress_source(*io_src_);  // the base's own draws too (#3602)
         if (!B::init() || !host_.node_key().installed()) return;
         void* const p = state_src_->try_alloc(sizeof(state_t), alignof(state_t));
         if (p == nullptr) return;
@@ -684,7 +685,10 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         return sw.next;
     }
 
-    /** @brief The connection's RFC-0014 liveness (reference/23 §10). */
+    /** @brief The connection's RFC-0014 liveness (reference/23 §10). A link that did not come
+     *         up (@ref ok false) answers `BIND_FAILED` in either role: for a DIAL link that is
+     *         this accessor's own diagnostic, outside §10, since an inert link never becomes a
+     *         connection vertex and publishes no state. */
     [[nodiscard]] link_state_t state() const {
         const std::lock_guard lock(mu_);
         return state_locked();
@@ -1482,11 +1486,13 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         release_hs();
     }
 
-    /** @brief The liveness byte (§10): a DIAL link is `UP` once its session is acknowledged. */
+    /** @brief The liveness byte (§10), a DIAL link being `UP` once its session is acknowledged.
+     *         An inert link answers `BIND_FAILED` in either role, a local diagnostic outside
+     *         §10 for a DIAL (#3533, @ref state). */
     [[nodiscard]] link_state_t state_locked() const noexcept {
-        if (role_ == conn_role_t::LISTEN)
-            return st_ != nullptr ? link_state_t::LISTENING : link_state_t::BIND_FAILED;
-        if (st_ != nullptr && st_->current.live) return link_state_t::UP;
+        if (st_ == nullptr) return link_state_t::BIND_FAILED;
+        if (role_ == conn_role_t::LISTEN) return link_state_t::LISTENING;
+        if (st_->current.live) return link_state_t::UP;
         if (stage_ == stage_t::IDLE) return link_state_t::DORMANT;
         return lost_ ? link_state_t::RECONNECTING : link_state_t::DIALING;
     }
@@ -1628,8 +1634,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
  * The deadlines are not SPEC keys. A SPEC that still carries one of the removed deadline keys
  * (`retry`, `retry_cap`, `attempt`, `pending_expiry`, `rekey_after`, `reject_after`), under any
  * value type, is refused with `SCHEMA_NOT_FOUND` (the key is not in this kind's schema), as a
- * retired `quic` or `webtransport` key is: building it on deadlines it did not ask for would
- * hide the change. The deadlines are the host's one set
+ * retired `quic` or `webtransport` key is, and the refusal names it: building it on deadlines it
+ * did not ask for would hide the change. The deadlines are the host's one set
  * (@ref tr::net::noise::timing_t), shared by every link built here, in the units of the `now`
  * the application passes to the node's `transport_vertex_t::sweep` (milliseconds on a node
  * with self-heal links). The universal `max_frame` is the largest Tracer frame, so the carrier
@@ -1669,19 +1675,18 @@ template <class Carrier, noise::crypto_backend B = noise::default_crypto_t, clas
                   "a mark-store host keeps the PSK name for the link's life, beyond the raw "
                   "config's; build such a link directly");
     using link_t = noise_link_t<B, Host, Carrier>;
-    return [host = &host, base = &carrier](
-               const conn_settings_t& s, const wire::tlv_node_t* raw_config,
-               mem::block_source_t& src) -> graph::result_t<transport_ptr_t> {
+    return [host = &host, base = &carrier](const conn_settings_t& s,
+                                           const wire::tlv_node_t* raw_config,
+                                           mem::block_source_t& src) -> transport_result_t {
         const wire::config_reader_t reader(raw_config);
         const std::optional<std::string_view> psk = reader.name("psk");
         const bool dial = s.role == conn_role_t::DIAL;
-        if (!psk || (dial ? s.addr.empty() || s.port == 0 : !s.port_set))
-            return std::unexpected(graph::status_t::TYPE_MISMATCH);
+        if (const std::string_view key = psk ? missing_endpoint_key(s) : "psk"; !key.empty())
+            return refuse_key(graph::status_t::TYPE_MISMATCH, key);
         // The deadline keys removed by #3412 are refused, never skipped (the host's
         // timing() holds the deadlines now).
-        if (std::ranges::any_of(noise::kRemovedDeadlineKeys,
-                                [&reader](std::string_view key) { return reader.has(key); }))
-            return std::unexpected(graph::status_t::SCHEMA_NOT_FOUND);
+        for (const std::string_view key : noise::kRemovedDeadlineKeys)
+            if (reader.has(key)) return refuse_key(graph::status_t::SCHEMA_NOT_FOUND, key);
         Config config = *base;
         if (s.max_frame != 0) config.max_frame = s.max_frame + noise::kTransportOverhead;
         const noise_config_t nc{.psk_ref = *psk, .max_frame = s.max_frame, .memory = base->memory};
