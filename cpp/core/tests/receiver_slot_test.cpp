@@ -1,7 +1,8 @@
 /**
  * @file
- * @brief #3413 — `tr::net::receiver_slot_t` guarded by one word: installs that race deliveries
- *        and each other hand every frame to a whole `{fn, ctx}` pair and lose none.
+ * @brief #3413 — `tr::net::receiver_slot_t` guarded by one word and one mutex all slots share:
+ *        installs that race deliveries and each other hand every frame to a whole `{fn, ctx}`
+ *        pair and lose none.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -10,7 +11,10 @@
  *     that the context it got is its own; every frame reaches exactly one sink.
  *  2. A sink that reinstalls its own slot from inside a delivery returns: a delivery holds
  *     nothing while it runs the sink.
- *  3. The slot is five words at most, on every target (also asserted in the header).
+ *  3. Two links deliver at once, and each sink installs on its own slot and on the other's, under
+ *     a lock of the application's that installs on a third slot also take. All of it ends: the
+ *     shared mutex is held around no sink and no other lock.
+ *  4. The slot is five words at most, on every target (also asserted in the header).
  */
 
 #include "libtracer/core/receiver_slot.hpp"
@@ -20,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <span>
 #include <thread>
 
@@ -102,6 +107,40 @@ void sink_may_reinstall_from_a_delivery() {
     check(!s.slot.has_any() && s.second == 1, "a cleared slot delivers to nobody");
 }
 
+/** @brief Two slots whose sinks install on both, under the application's lock. */
+struct crossed_t {
+    std::array<slot_t, 2> slots;
+    slot_t third;
+    std::mutex app; /**< @brief The application's own lock, held around installs. */
+    std::atomic<int> took{0};
+};
+
+void crossed_sink(void* c, std::span<const std::byte>) {
+    auto* const x = static_cast<crossed_t*>(c);
+    x->took.fetch_add(1, std::memory_order_relaxed);
+    const std::lock_guard lock(x->app);
+    for (slot_t& s : x->slots) s.set(&crossed_sink, x);
+}
+
+void sinks_may_install_on_each_others_slots() {
+    constexpr int kFrames = 20'000;
+    crossed_t x;
+    for (slot_t& s : x.slots) s.set(&crossed_sink, &x);
+    const std::array<std::byte, 1> frame{};
+    const auto deliver = [&](const slot_t& s) {
+        for (int i = 0; i < kFrames; ++i) s.deliver_borrowed(frame);
+    };
+    std::thread first([&] { deliver(x.slots[0]); });
+    std::thread second([&] { deliver(x.slots[1]); });
+    for (int i = 0; i < kFrames; ++i) {
+        const std::lock_guard lock(x.app);
+        x.third.set(&crossed_sink, &x);
+    }
+    first.join();
+    second.join();
+    check(x.took.load() == 2 * kFrames, "sinks that install on each other's slots all return");
+}
+
 }  // namespace
 
 int main() {
@@ -109,5 +148,6 @@ int main() {
     check(sizeof(slot_t) <= 5 * sizeof(void*), "the slot is five words at most");
     racing_installs_tear_and_lose_nothing();
     sink_may_reinstall_from_a_delivery();
+    sinks_may_install_on_each_others_slots();
     return tr::testing::summary("receiver_slot_test");
 }
