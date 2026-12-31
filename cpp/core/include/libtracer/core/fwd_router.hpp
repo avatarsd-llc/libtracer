@@ -1936,6 +1936,10 @@ class fwd_router_t {
      * no vertices at all. Runs on the transport's driving thread with no transport lock held.
      */
     void bus_peer_up(const child_rx_ctx_t& ctx, peer_handle_t handle, std::string_view peer);
+    /** @brief The room notifier of every child (`transport_t::room_fn_t`, #2252): send the
+     *         current value on each owed edge of @p peer , or of the whole link. @p ctx is the
+     *         child's `child_rx_ctx_t`. */
+    static bool send_owed(void* ctx, peer_handle_t peer);
     /**
      * @brief A bus mount's session @p peer departed — retire its anchor, THEN evict.
      *

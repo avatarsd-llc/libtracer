@@ -1543,6 +1543,44 @@ std::size_t graph_t::evict_route_edges(std::string_view link_name, link_pair_t l
     return total;
 }
 
+bool delivery_lane_t::owe() const noexcept {
+    // Release: a resend that finds the mark reads the value whose delivery was shed, or a newer.
+    if (sample)
+        static_cast<const subscriber_remote_t*>(key)->owed.store(true, std::memory_order_release);
+    return sample;
+}
+
+bool graph_t::resend_owed(std::string_view link_name, link_pair_t link) {
+    bool overtaken = false;
+    // The index's copy, as `evict_route_edges` takes it. Refused, it is empty: the marks stand,
+    // and the vertex's next write or the link's next report of room serves them.
+    for (vertex_t* const v : link_index_.candidates(link_name, /*take=*/false)) {
+        // One edge at a time, its record held by a reference and the lock let go: the sink does
+        // the link's I/O. The cursor only moves on, so an edge shed again waits for the next
+        // report and never holds this walk.
+        for (std::size_t i = 0;;) {
+            remote_ptr_t r;
+            v->with_edges([&](std::span<const pub_edge_t> edges) {
+                for (; i < edges.size() && !r; ++i)
+                    if (edges[i].active.load(std::memory_order_acquire) && edges[i].remote &&
+                        edges[i].remote->link.belongs_to(link) &&
+                        edges[i].remote->owed.load(std::memory_order_acquire))
+                        r = edges[i].remote;
+            });
+            if (!r) break;
+            const value_ref_t sent = v->read_stored();
+            if (!sent) continue;
+            dispatch_edge_remote(r.get(), *sent);
+            // A write that stored after the read above may have delivered BEFORE this older value
+            // went out. `sent` is still held, so the compare cannot meet a reused address.
+            if (v->read_stored().get() == sent.get()) continue;
+            r->owed.store(true, std::memory_order_release);
+            overtaken = true;
+        }
+    }
+    return overtaken;
+}
+
 bool graph_t::delivers_through(std::string_view link_name,
                                function_ref_t<bool(link_pair_t)> through) {
     if constexpr (kLastingNames == 0) return false;  // only a lasting name asks
@@ -2273,7 +2311,8 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
     count_store_drops(target, store_drops);
 }
 
-[[gnu::noinline]] void graph_t::dispatch_edge_remote(const edge_view_t& e, const value_t& value) {
+[[gnu::noinline]] void graph_t::dispatch_edge_remote(const subscriber_remote_t* r,
+                                                     const value_t& value) {
     // Remote delivery (#136): a write fans out to a remote subscriber as a
     // chain FWD{WRITE} via the injected sink — outside the
     // vertex lock, like every other dispatch leg, since the sink does transport I/O.
@@ -2292,19 +2331,22 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
     // disappeared is the pair of `std::string` copies and the pair of `view_t` clones the
     // SNAPSHOT paid, per remote edge, per delivery. `has_remote_leg()` gated this call, so
     // the handle is non-null here; assert it rather than re-testing on the hot path.
-    const subscriber_remote_t* r = e.remote.get();
     assert(r != nullptr && "dispatch_edge gates the remote leg on a populated cold half");
     // The lane key's contract (delivery_lane_t::key): an address aligned to at least 4 bytes,
     // whose two low bits a link may use for its own tag.
     static_assert(alignof(subscriber_remote_t) >= 4, "delivery_lane_t::key must be 4-aligned");
-    sink.fn(
-        sink.ctx,
-        remote_delivery_t{.link = r->link,
-                          .return_route = r->return_route,
-                          .reverse_route = r->reverse_route,
-                          .caller = r->caller(),
-                          .lane = {.key = r, .depth = r->lane_depth, .reliable = r->lane_reliable}},
-        value);
+    // This delivery is what an owed SAMPLE waited for; a link that sheds it too marks it again.
+    if (r->owed.load(std::memory_order_relaxed)) r->owed.store(false, std::memory_order_relaxed);
+    sink.fn(sink.ctx,
+            remote_delivery_t{.link = r->link,
+                              .return_route = r->return_route,
+                              .reverse_route = r->reverse_route,
+                              .caller = r->caller(),
+                              .lane = {.key = r,
+                                       .depth = r->lane_depth,
+                                       .reliable = r->lane_reliable,
+                                       .sample = r->lane_depth <= 1}},
+            value);
 }
 
 /**
@@ -2324,7 +2366,7 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
     if (e.callback != nullptr)
         e.callback(e.callback_ctx, value);  // the value by const ref (sink may clone links)
     if (e.target_key) dispatch_edge_target(e, value);
-    if (e.has_remote_leg() && remote_sink_.installed()) dispatch_edge_remote(e, value);
+    if (e.has_remote_leg() && remote_sink_.installed()) dispatch_edge_remote(e.remote.get(), value);
 }
 
 void graph_t::fan_out_slice(vertex_t* v, const view::view_t& slice, std::string_view caller) {

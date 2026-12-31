@@ -989,6 +989,10 @@ class ws_client_transport_t : public transport_t, protected stream_endpoint_t {
      *         or an RFC 6455 breach all end it (the push twin is
      *         @ref set_link_state_notifier). See `stream_endpoint_t::peer_up`. */
     [[nodiscard]] bool link_up() const noexcept override { return peer_up(); }
+    /** @brief The peer's room after a SAMPLE was shed for want of a block (#2252). */
+    void set_room_notifier(room_fn_t fn) noexcept override {
+        room_fn_.store(fn, std::memory_order_release);
+    }
 
     /** @brief Stalls a server cost (#838, #2144): offers past a full STREAM lane whose turn
      *         moved nothing, each one a frame shed. Counted, never a verdict (#2899): a server

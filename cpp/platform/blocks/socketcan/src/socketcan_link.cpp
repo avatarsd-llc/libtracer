@@ -136,19 +136,20 @@ void socketcan_link_t::write_raw(const can_frame_data_t& frame) {
     if (fd_ < 0) return;
     // A CAN_RAW write is all-or-nothing per frame: on error (or a short write,
     // which CAN_RAW never splits) the frame is dropped, best-effort — mirroring
-    // the RX side's skip-and-continue policy.
+    // the RX side's skip-and-continue policy. MSG_DONTWAIT: a socket whose send buffer is full
+    // drops the frame too, counted (#2252), so no producer waits for the bus.
     if (frame.fd) {
         canfd_frame f{};
         f.can_id = frame.id | CAN_EFF_FLAG;  // 29-bit extended id
         f.len = frame.len;
         std::memcpy(f.data, frame.data.data(), frame.len);
-        if (::write(fd_, &f, sizeof(f)) != static_cast<ssize_t>(sizeof(f))) return;
+        count_refused(::send(fd_, &f, sizeof(f), MSG_DONTWAIT));
     } else {
         can_frame f{};
         f.can_id = frame.id | CAN_EFF_FLAG;
         f.can_dlc = frame.len;
         std::memcpy(f.data, frame.data.data(), frame.len);
-        if (::write(fd_, &f, sizeof(f)) != static_cast<ssize_t>(sizeof(f))) return;
+        count_refused(::send(fd_, &f, sizeof(f), MSG_DONTWAIT));
     }
 }
 

@@ -520,6 +520,10 @@ struct egress_result_t {
                                              a verdict (#2899). A SAMPLE lane never stalls. */
     bool condemn = false;        /**< @brief A failed write cut a frame mid-way: the link
                                              closes the peer. */
+    bool room = false;           /**< @brief From @ref egress_t::flush only: a SAMPLE was shed for
+                                             want of a block and the socket has taken all there
+                                             was. The link reports it
+                                             (`transport_t::room_fn_t`). */
 };
 
 /** @brief What a session's egress lost as it closed (@ref egress_t::close). */
@@ -620,6 +624,11 @@ class egress_peer_t {
      *         writability to the holder (@ref egress_t::waiter_arms , #3396): the holder's
      *         release finds it, clears it and asks again. */
     static constexpr std::uint8_t kWriteWanted = 64;
+    /** @brief A SAMPLE toward this peer was shed because its link's source refused the block to
+     *         wait in, and its edge is marked (`delivery_lane_t::owe`, #2252): the waiter is
+     *         asked for the peer's next writable turn, whose @ref egress_t::flush clears this
+     *         and reports it (@ref egress_result_t::room). Cleared by the next open. */
+    static constexpr std::uint8_t kOwed = 128;
     /** @brief What a holder clears as it lets the role go: the role, and the waiter's mark. */
     static constexpr auto kLetGo = static_cast<std::uint8_t>(~(kWriter | kWriteWanted));
 
@@ -648,7 +657,7 @@ class egress_peer_t {
     std::uint32_t off_ = 0;          /**< @brief Bytes of `wire_` on the wire (writer only). */
     std::atomic<std::uint8_t> role_{kClosed}; /**< @brief `kWriter` | `kClosed` | `kLanes` |
                                                            `kLaneWait` | `kCut` | `kGone` |
-                                                           `kWriteWanted`. */
+                                                           `kWriteWanted` | `kOwed`. */
     std::atomic<bool> held_{false};           /**< @brief @ref wants_write. */
 };
 
@@ -673,6 +682,9 @@ class egress_t {
    public:
     /** @brief An egress whose lanes are drawn from @p src. */
     explicit egress_t(mem::block_source_t& src) noexcept : src_(&src) {}
+
+    /** @brief That source: the link's one egress store, which its frames come from too. */
+    [[nodiscard]] mem::block_source_t& source() const noexcept { return *src_; }
 
     egress_t(const egress_t&) = delete;
     egress_t& operator=(const egress_t&) = delete;
@@ -760,6 +772,7 @@ class egress_t {
                 } else {
                     ++r.shed;
                     r.condemn = cut(p, s.moved != 0);  // half a record went out, the rest cannot
+                    owe(p, lane);
                 }
             }
             drain_owned(p, std::forward<Write>(write), condemn, std::forward<Arm>(arm), r, held, 0,
@@ -771,6 +784,7 @@ class egress_t {
         std::uint16_t lost = 0;  // the depth of the full lane this offer cost a frame of
         if (f == nullptr) {
             ++r.shed;
+            owe(p, lane);
         } else {
             f->retain();
             const lanes_guard_t lock(p);
@@ -803,11 +817,28 @@ class egress_t {
         // nothing, it would send a send that lands meanwhile down the waiting path, where a
         // frame its builder cannot keep is shed. A lane pushed after this read is drained by
         // its pusher's own claim, and a sender that holds a frame after it arms the waiter.
-        if (p.tail_.load(std::memory_order_seq_cst) == nullptr && !p.wants_write()) return r;
+        if (p.tail_.load(std::memory_order_seq_cst) == nullptr && !p.wants_write() && !owes(p))
+            return r;
         if (!claim(p)) return r;
         ::tr::detail::fire_fault_hook<::tr::detail::egress_flush_hook_t>();
         drain_owned(p, std::forward<Write>(write), condemn, no_arm_t{}, r);
+        // The socket took everything: what was shed meanwhile can go now. Cleared before the
+        // report, so a SAMPLE shed again by the resend asks for another turn.
+        if (owes(p) && !p.wants_write()) {
+            p.role_.fetch_and(static_cast<std::uint8_t>(~egress_peer_t::kOwed),
+                              std::memory_order_seq_cst);
+            r.room = true;
+        }
         return r;
+    }
+
+    /** @brief Ask for @p p 's next writable turn to be reported as room (@ref
+     *         egress_result_t::room). It leaves the waiter's mark too, so whoever holds the
+     *         writer role asks for that turn as it leaves; the waiter's own thread arms by
+     *         @ref waiter_arms instead. */
+    static void owe(egress_peer_t& p) noexcept {
+        p.role_.fetch_or(egress_peer_t::kOwed | egress_peer_t::kWriteWanted,
+                         std::memory_order_seq_cst);
     }
 
     /**
@@ -875,7 +906,8 @@ class egress_t {
                                               std::memory_order_seq_cst))
                 return false;
         return (r & egress_peer_t::kGone) == 0 &&
-               (p.tail_.load(std::memory_order_seq_cst) != nullptr ||
+               ((r & egress_peer_t::kOwed) != 0 ||
+                p.tail_.load(std::memory_order_seq_cst) != nullptr ||
                 p.held_.load(std::memory_order_seq_cst));
     }
 
@@ -977,6 +1009,18 @@ class egress_t {
         return cut;
     }
 
+    /** @brief The store refused @p lane 's record the block to wait in: mark its edge, then the
+     *         peer, so a flush that finds the peer's mark finds the edge's. A STREAM or control
+     *         record has no mark, and its loss is final. */
+    static void owe(egress_peer_t& p, const graph::delivery_lane_t& lane) noexcept {
+        if (lane.owe()) owe(p);
+    }
+
+    /** @brief Whether a marked edge waits for @p p to have room. */
+    [[nodiscard]] static bool owes(const egress_peer_t& p) noexcept {
+        return (p.role_.load(std::memory_order_seq_cst) & egress_peer_t::kOwed) != 0;
+    }
+
     /** @brief @p gone , marked on @p p when true: the caller holds the writer role and a write
      *         found the socket dead. Released with the role, seq_cst, for @ref
      *         egress_peer_t::busy . */
@@ -1046,8 +1090,9 @@ class egress_t {
      *             the peer's, and sets nothing. Its frame is shed, counted: keeping it for the
      *             next drain would need the storage the source just refused (the peer's slot
      *             has no room to name a vertex, and parking it in another lane could let a
-     *             stale SAMPLE overtake a newer one), so the vertex's next publish is what
-     *             reaches the peer.
+     *             stale SAMPLE overtake a newer one). A SAMPLE's edge is marked instead
+     *             (@ref owe): the vertex's value of that moment is sent once the peer has
+     *             room, or its next publish, whichever comes first.
      * @return The reference the call must release: a displaced frame, @p f itself when the
      *         reliable arm or the source refused it, or null.
      */
@@ -1062,6 +1107,7 @@ class egress_t {
             l = draw(p, lane);
             if (l == nullptr) {
                 ++r.shed;  // no block for the lane: refused, counted
+                owe(p, lane);
                 return f;
             }
         }
@@ -1174,7 +1220,7 @@ class egress_t {
             r.stalled += (moved == 0) & (std::exchange(lost, 0) > 1);
             if (r.condemn) condemn();  // still inside the role: the socket is the peer's own
             p.held_.store(held, std::memory_order_release);
-            if (held) arm();  // after the flag: see send's @p arm
+            if (held | owes(p)) arm();  // after the flag: see send's @p arm
             // The writer's half of the store-buffering pair: let the role go, then look for a
             // lane. A pusher draws its lane, then claims (both seq_cst, no mutex here): either
             // this read finds the lane, or that claim finds the role free. Either way it leaves.
@@ -1192,9 +1238,11 @@ class egress_t {
                 return;
             }
             if ((was & egress_peer_t::kGone) != 0) return;  // nothing more goes to it
-            if (held ? (was & egress_peer_t::kWriteWanted) == 0
-                     : p.tail_.load(std::memory_order_seq_cst) == nullptr)
-                return;  // a held frame's request stands; or nothing waits
+            // A sender whose SAMPLE was shed for want of a block leaves the same mark (@ref owe),
+            // so a role let go just before it is claimed again, and asks.
+            if (((was & egress_peer_t::kWriteWanted) == 0) &
+                (held | (p.tail_.load(std::memory_order_seq_cst) == nullptr)))
+                return;  // the request stands; or nothing waits
             if (!claim(p)) return;
             held = drained = false;  // a fresh turn: the wire frame is written again, or held
         }

@@ -52,6 +52,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
              COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/vcan_private_ns.sh"
                      $<TARGET_FILE:transport_can_vcan_test>)
 
+    # #2252 — a SocketCAN write never waits: a full socket drops the frame, counted. The calls
+    # that open the socket are wrapped to hand the link a socketpair nobody reads, so it runs
+    # with no CAN interface.
+    add_executable(socketcan_nonblocking_test socketcan_nonblocking_test.cpp)
+    target_link_libraries(socketcan_nonblocking_test PRIVATE libtracer_can)
+    target_link_options(socketcan_nonblocking_test
+                        PRIVATE "-Wl,--wrap=socket,--wrap=ioctl,--wrap=bind")
+    libtracer_test_warnings(socketcan_nonblocking_test)
+    add_test(NAME socketcan_nonblocking COMMAND socketcan_nonblocking_test)
+    set_tests_properties(socketcan_nonblocking PROPERTIES TIMEOUT 60)
+
     # #3384 — a plane holding a CAN connection is torn down with no CAN thread anywhere: the
     # factory is given the test's wait module, which the test drives itself, and a build
     # without link threads refuses a link given none. Real vcan0, through the same wrapper.

@@ -645,8 +645,8 @@ void ws_server_transport_t::seal_to(session_t& s, std::span<const std::span<cons
     if constexpr (kWsSeal) {
         bool now = false;
         egress_once_t once([&] {
-            return sealed_frame(*io_src_, *seal_.get(), s.sealed.slot(), parts, total, nullptr,
-                                now);
+            return sealed_frame(egress_.source(), *seal_.get(), s.sealed.slot(), parts, total,
+                                nullptr, now);
         });
         send_with(
             s, once,
@@ -660,7 +660,7 @@ void ws_server_transport_t::seal_to(session_t& s, std::span<const std::span<cons
 }
 
 egress_frame_t* ws_server_transport_t::make_message(std::size_t bytes, ws_fill_t fill) {
-    return framed(*io_src_, bytes, nullptr, true, fill);
+    return framed(egress_.source(), bytes, nullptr, true, fill);
 }
 
 void ws_server_transport_t::send_message(std::uint32_t at, egress_frame_t* f) {
@@ -1281,7 +1281,7 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
             if (value != nullptr && wire > kRoom && wire - value->total_length() <= kRoom / 2) {
                 const auto head = frame.first(frame.size() - value->link_count());
                 return egress_frame_t::make(
-                    *io_src_, kRoom,
+                    egress_.source(), kRoom,
                     [&](std::span<std::byte> out) {
                         return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, head, key,
                                                             true, value->total_length());
@@ -1289,7 +1289,7 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
                     value, &mask_stage);
             }
         }
-        return egress_frame_t::make(*io_src_, wire, [&](std::span<std::byte> out) {
+        return egress_frame_t::make(egress_.source(), wire, [&](std::span<std::byte> out) {
             return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, frame, key, true);
         });
     });
@@ -1311,8 +1311,8 @@ void ws_client_transport_t::seal_to(std::span<const std::span<const std::byte>> 
         const std::uint32_t key = next_mask_key();
         bool now = false;
         egress_once_t once([&] {
-            return sealed_frame(*io_src_, *seal_.get(), seal_state_.slot(), parts, total, &key,
-                                now);
+            return sealed_frame(egress_.source(), *seal_.get(), seal_state_.slot(), parts, total,
+                                &key, now);
         });
         egress_send(
             once,
@@ -1327,7 +1327,7 @@ void ws_client_transport_t::seal_to(std::span<const std::span<const std::byte>> 
 
 egress_frame_t* ws_client_transport_t::make_message(std::size_t bytes, ws_fill_t fill) {
     const std::uint32_t key = next_mask_key();
-    return framed(*io_src_, bytes, &key, true, fill);
+    return framed(egress_.source(), bytes, &key, true, fill);
 }
 
 void ws_client_transport_t::send_message(std::uint32_t /*at*/, egress_frame_t* f) {
@@ -1512,7 +1512,10 @@ void ws_client_transport_t::on_conn(void* ctx, wait_source_t& /*self*/, std::uin
                 ws_framing_t<framing_t> framing{end};
                 return rx.ingress.read(fd, *link.backend_, framing) >= read_end_t::DRAINED;
             },
-            [&] { return rx.ingress.mid_frame() || (open() && rx.op.assembler.assembling()); }))
+            [&] { return rx.ingress.mid_frame() || (open() && rx.op.assembler.assembling()); },
+            [&link] {
+                return link.notify_room(link.room_fn_.load(std::memory_order_acquire), {});
+            }))
         return;
     // Departure seam (RFC-0009 §D extended): every death of the one connection lands here, so
     // report the link down, after the teardown and with no lock held. A dial that never came up

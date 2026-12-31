@@ -468,7 +468,7 @@ class stream_endpoint_t : protected posix_endpoint_t {
      */
     explicit stream_endpoint_t(mem::block_source_t& tx_src, bool dials = true,
                                wait_module_t* node = nullptr)
-        : posix_endpoint_t(node), io_src_(&tx_src), egress_(tx_src) {
+        : posix_endpoint_t(node), egress_(tx_src) {
         if (dials) egress_.open(peer_);
     }
 
@@ -524,11 +524,11 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * @brief One egress write turn: @p f from its byte @p off, gathered as one write — the
      *        copied head, then a kept value's links straight from the published block.
      *
-     * The gather table is inline; its overflow comes from @ref io_src_ and is refused rather
-     * than thrown, which writes nothing and reports a failed turn (a shed frame, never a
-     * desync). On a build with a link I/O pool (`%mem::kLinkIoBytes`) nothing is drawn: a frame
-     * of more spans than the table holds, or a staged one, goes out in several writes, each but
-     * the last held for the next (@ref more_follows_t), so a full pool cannot refuse a frame
+     * The gather table is inline; its overflow comes from the egress store (`egress_t::source`) and
+     * is refused rather than thrown, which writes nothing and reports a failed turn (a shed frame,
+     * never a desync). On a build with a link I/O pool (`%mem::kLinkIoBytes`) nothing is drawn: a
+     * frame of more spans than the table holds, or a staged one, goes out in several writes, each
+     * but the last held for the next (@ref more_follows_t), so a full pool cannot refuse a frame
      * that is part-written (#3505).
      *
      * @param fd  The destination fd.
@@ -691,12 +691,14 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * @tparam Read Callable `bool(int fd)`: read what the socket has; false when the
      *              connection must close.
      * @tparam Owed Callable `bool()`: the link's ingress is mid-frame.
+     * @param room The link's `transport_t::notify_room` (@ref flush_one).
      * @return False when the peer is gone: the caller runs @ref depart.
      */
     template <class Read, class Owed>
-    [[nodiscard]] bool peer_turn(std::uint8_t ready, Read&& read, Owed&& owed) {
+    [[nodiscard]] bool peer_turn(std::uint8_t ready, Read&& read, Owed&& owed,
+                                 function_ref_t<bool()> room) {
         const int fd = src_.fd.load(std::memory_order_relaxed);
-        if (writable(ready)) flush_one(fd);
+        if (writable(ready)) flush_one(fd, room);
         const bool in = readable(ready);
         if (in) rx_moved_.store(true, std::memory_order_relaxed);
         const bool alive = !in || std::forward<Read>(read)(fd);
@@ -707,9 +709,11 @@ class stream_endpoint_t : protected posix_endpoint_t {
 
     /**
      * @brief Resume the ONE peer's held frame on @p fd without waiting, then disarm write
-     *        interest once nothing is held (driving thread).
+     *        interest once nothing is held (driving thread). @p room reports that the peer
+     *        takes frames again after one was shed for want of a block (#2252), and answers
+     *        whether to report it again.
      */
-    void flush_one(int fd);
+    void flush_one(int fd, function_ref_t<bool()> room);
 
     /** @brief After a flush, set write interest on @p s to whether a frame of @p peer still
      *         waits, held or in a lane; while another thread holds its writer role, leave the
@@ -858,10 +862,11 @@ class stream_endpoint_t : protected posix_endpoint_t {
     /** @brief The application's `now` at the last liveness check that found the ONE peer
      *         moving or owing nothing (#2198). Written only by @ref sweep_one. */
     std::uint64_t live_since_ = 0;
-    /** @brief This link's egress store: shared frames, rings, a frame's gather overflow
-     *         (@ref write_frame), and a derived class's own link buffers (#1780). */
-    mem::block_source_t* io_src_;
-    /** @brief The egress module (ADR-0087 §2): the rings and frames, from @ref io_src_. */
+    /** @brief The room notifier the router installed (`transport_t::room_fn_t`, #2252): one per
+     *         link, never per session. */
+    std::atomic<transport_t::room_fn_t> room_fn_{nullptr};
+    /** @brief The egress module (ADR-0087 §2): the rings, and the source every frame
+     *         and gather overflow of the link comes from (`egress_t::source`). */
     egress_t egress_;
     /** @brief The ONE peer's egress — a dialer's or a one-peer listener's. A multi-peer
      *         server keeps one per session instead and leaves this one closed. */
@@ -997,6 +1002,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * deadlocks.
      */
     [[nodiscard]] bool link_up() const noexcept override;
+    /** @brief A session's room after a SAMPLE was shed for want of a block (#2252). */
+    void set_room_notifier(room_fn_t fn) noexcept override {
+        room_fn_.store(fn, std::memory_order_release);
+    }
 
     /**
      * @brief One open session's statistics, as @ref enumerate_peer_stats hands them out
@@ -1882,6 +1891,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /** @brief @p s reported writability: resume its held frame and drain its lanes
      *         (@ref egress_t::flush). */
     void flush_peer(session_base_t& s);
+    /** @brief The handle of the session in @p s now, copied out under the table lock. */
+    [[nodiscard]] peer_handle_t handle_of(const session_base_t& s) const;
 
     /** @brief Once @p s 's egress is idle: lift a reader's pause, and shut a session the
      *         application closed (@ref close_after_flush). Any thread, after a send or a

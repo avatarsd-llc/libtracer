@@ -111,7 +111,7 @@ namespace tr::graph {
  * A link that queues frames per peer keeps one ring per lane: one per (peer, vertex). The
  * graph fills this from the subscription edge, whose admission recorded the local vertex's
  * declaration; the link only applies it. Opaque to the link: @ref key is compared, never
- * dereferenced.
+ * dereferenced outside @ref owe.
  */
 struct delivery_lane_t {
     /** @brief The subscription edge the delivery comes from — one per (local vertex,
@@ -125,6 +125,15 @@ struct delivery_lane_t {
     /** @brief The vertex's §4.4 arm for a full STREAM ring: `false` sheds the oldest waiting
      *         frame, `true` refuses the newest. */
     bool reliable = false;
+    /** @brief The delivery is a SAMPLE of the edge @ref key names, so a shed one can be owed
+     *         (@ref owe). False: a STREAM or control record, whose loss is final. */
+    bool sample = false;
+
+    /** @brief Mark the edge as owed (#2252): a link that sheds this delivery because its store
+     *         refused the block to wait in calls it inside the send, then reports room
+     *         (@ref tr::net::transport_t::room_fn_t) once it can take a delivery again.
+     *  @return Whether there was an edge to mark (@ref sample). */
+    bool owe() const noexcept;
 };
 
 /**

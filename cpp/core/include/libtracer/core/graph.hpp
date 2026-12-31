@@ -2094,6 +2094,22 @@ class graph_t {
     std::size_t evict_route_edges(std::string_view link_name, link_pair_t link,
                                   std::span<const std::byte> route_wire);
 
+    /**
+     * @brief The link has room again: send the CURRENT value on every edge of @p link that is
+     *        owed one (#2252, `subscriber_remote_t::owed`).
+     *
+     * For the routing plane, on the link's report of room; calls the remote sink outside every
+     * graph lock. Nothing is stored per edge but the mark, so what goes out is the vertex's own
+     * retained value as it is now, once, however many deliveries were shed. An edge whose vertex
+     * retains none (a handler, or a branch whose descendants' writes it saw) gets nothing.
+     *
+     * @param link_name The index name the edges were admitted under, as @ref evict_link_edges.
+     * @param link      The pair whose edges are served (`link_pair_t::belongs_to`).
+     * @return True iff a write overtook a resend, so the older value may have gone out last: the
+     *         edge is owed again, and the caller comes back at the link's next writable turn.
+     */
+    [[nodiscard]] bool resend_owed(std::string_view link_name, link_pair_t link);
+
     /** @brief Whether an edge indexed under @p link_name delivers over a link @p through says yes
      *         to (RFC-0031 Amendment 1): how the net plane learns that a paused name is no longer
      *         used. Also true when the table source refuses the walk. @p through takes no lock. */
@@ -3740,7 +3756,7 @@ class graph_t {
     // re-dispatch to the target's own :subscribers[]. Propagation past a target is the
     // target's own logic; a dispatch cycle is impossible by construction (no depth cap).
     void dispatch_edge_target(const edge_view_t& e, const value_t& value);
-    void dispatch_edge_remote(const edge_view_t& e, const value_t& value);
+    void dispatch_edge_remote(const subscriber_remote_t* r, const value_t& value);
     // The cause a delivery was declined for — the argument of the ONE counting door
     // below. Kept private: the enum names the internal drop sites, while the public
     // surface is delivery_drops_t, whose fields are what an operator reads.

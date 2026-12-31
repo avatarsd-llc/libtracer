@@ -1541,6 +1541,24 @@ class transport_t {
         return state_fn_.exchange(fn, std::memory_order_acq_rel) == &missed_down;
     }
 
+    /** @brief The room notifier fn (#2252): @p peer (a session of a bus link, not valid for a
+     *         link that is one address) takes frames again after the link's store refused a SAMPLE
+     *         the block to wait in, and marked it (`graph::delivery_lane_t::owe`). Called on the
+     *         link's driving thread with none of its locks held; the installer sends what is
+     *         owed through the link's ordinary doors.
+     *  @return True to be called again at the peer's next writable turn. */
+    using room_fn_t = bool (*)(void* ctx, peer_handle_t peer);
+
+    /**
+     * @brief Install the room notifier (@ref room_fn_t): called with the ctx of @ref
+     *        set_link_state_notifier, which the installer sets first.
+     *
+     * A virtual and not a slot here, so a link that never queues, a session's facade included,
+     * carries no byte for it. The DEFAULT ignores the call: what such a link drops waits for its
+     * vertex's next write.
+     */
+    virtual void set_room_notifier(room_fn_t fn) noexcept { (void)fn; }
+
     /** @brief The session-departure notifier fn: the bus facet's departure shape, (ctx, the
      *         departed session's HANDLE, its name). The handle is retired by the call. */
     using session_down_fn_t = bus_link_t::peer_down_fn_t;
@@ -1604,6 +1622,13 @@ class transport_t {
     void notify_up() const {
         const link_state_fn_t fn = state_fn_.load(std::memory_order_acquire);
         if (fn != nullptr) fn(state_ctx_.load(std::memory_order_relaxed), true);
+    }
+
+    /** @brief Call @p fn , the notifier a link kept from @ref set_room_notifier, or do nothing
+     *         when it is null: driving thread, no lock held.
+     *  @return Whether to call again at the peer's next writable turn. */
+    bool notify_room(room_fn_t fn, peer_handle_t peer) const {
+        return fn != nullptr && fn(state_ctx_.load(std::memory_order_relaxed), peer);
     }
 
     /** @brief The delivery-tier slot (the ONE tier-select mechanism, ADR-0042 /
