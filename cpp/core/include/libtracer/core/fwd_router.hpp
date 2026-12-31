@@ -438,6 +438,10 @@ class fwd_router_t {
                                                                                         scratch);
                          },
                          this});
+        //  - peer_names (#3513): the names sessions keep across connections are the net plane's,
+        //    and a permanent edge is stored on one. A build without them stores nothing for it.
+        if constexpr (kNames)
+            graph_.set_hook(&graph::graph_hooks_t::peer_names, {names_seam(), this});
     }
 
     /**
@@ -811,6 +815,35 @@ class fwd_router_t {
      *         or the peer had no edges left to reclaim (a second call for the same peer).
      */
     std::size_t link_down(std::string_view link_name, peer_handle_t peer);
+
+    /**
+     * @brief Give a live session a LASTING name (RFC-0031 Amendment 1, #3513): the owner's half
+     *        of `<link>/<peer>:name`.
+     *
+     * @p name becomes the session's name in effect, over the one its admission supplied. It is
+     * the session's segment below the listener in every path this node spells, and the next
+     * session given it takes over the `permanent` subscriptions made through it. The session
+     * itself stays: its edges, its pending replies and `p<slot>~<gen>` go on working, and an
+     * earlier lasting name stops resolving at once.
+     *
+     * Permanent subscriptions that wait for @p name resume. Where one of them and one of this
+     * session deliver from one vertex to one target, the waiting one stays and the other ends.
+     *
+     * Whoever has a name gets the data that waits for it: give it only to a session whose device
+     * the application has identified. Not from a graph callback, or under a transport's lock.
+     *
+     * @param link_name The listener's registered name (`net/<module>/<name>`).
+     * @param peer      The session, by its lasting name or as `p<slot>~<gen>`.
+     * @param name      One path segment of at most `kLastingNameChars` bytes, with no `~`.
+     * @retval INVALID_PATH     @p name is not such a segment.
+     * @retval PATH_IN_USE      Another live session of the listener has the name; it keeps it.
+     * @retval NOT_FOUND        No such listener, or no such live session.
+     * @retval SCHEMA_NOT_FOUND The link's peers are not sessions, or `config_t::kLastingNames`
+     *                          is 0.
+     * @retval BACKPRESSURE     No room for one more name, or for the walk; nothing changed.
+     */
+    [[nodiscard]] graph::result_t<void> name_peer(std::string_view link_name, std::string_view peer,
+                                                  std::string_view name);
 
     /**
      * @brief This node's NAME for the link @p link names (#1941): its registry slot's name,
@@ -1219,6 +1252,12 @@ class fwd_router_t {
          * router's destructor. Written under `tenancy_m_`, read lock-free.
          */
         std::atomic<session_tenancy_t*> tenancy{nullptr};
+        /** @brief A build without lasting names keeps none. */
+        struct no_names_t {};
+        /** @brief The lasting names of the mount's sessions (#3513), made at its first
+         *         registration and kept across every re-add, as the tenancy words are. */
+        [[no_unique_address]] std::conditional_t<graph::kLastingNames != 0,
+                                                 std::optional<peer_names_t>, no_names_t> names{};
 
         /**
          * @brief @p peer's cached token, or an invalid one.
@@ -1561,11 +1600,41 @@ class fwd_router_t {
     }
     /** @brief @ref link_down with the departed link's pair in hand — the body every
      *         departure seam runs. Returns the number of edges the eviction reclaimed. */
-    std::size_t link_gone(std::string_view link_name, graph::link_pair_t link);
+    std::size_t link_gone(std::string_view link_name, graph::link_pair_t link,
+                          bool removed = false);
     /** @brief The `graph::stats_sampler_fn_t` trampoline: `ctx` is the router
      *         (RFC-0010 Amendment 2). */
     static bool stats_sampler_thunk(void* ctx, std::string_view seam_class,
                                     std::string_view seam_name, graph::stats_block_t* out);
+    /** @brief Whether this build keeps lasting names (`config_t::kLastingNames`). */
+    static constexpr bool kNames = graph::kLastingNames != 0;
+    /** @brief The lasting names of the sessions of @p door; null when its link has none. */
+    static peer_names_t* names_of(const child_registry_t::child_t& door) noexcept;
+    /** @brief What `names_of` answers for the mount @p link names; null for an unknown one. */
+    [[nodiscard]] peer_names_t* names_at(graph::link_pair_t link) const noexcept;
+    /** @brief Storage for a session's lasting name; no bytes in a build without them. */
+    using name_scratch_t = std::array<char, kNames ? kPeerNameChars : 0>;
+    /** @brief The name of session @p peer in effect: its lasting one, spelled in @p scratch, or
+     *         @p own, the one its listener made for it. */
+    static std::string_view name_in_effect(const child_registry_t::child_t& door,
+                                           peer_handle_t peer, std::string_view own,
+                                           std::span<char> scratch) noexcept;
+    /** @brief The same for a frame's arrival, by its receive context; @p own without one, and for
+     *         a frame of no session. */
+    static std::string_view name_in_effect(const child_rx_ctx_t* ctx, peer_handle_t peer,
+                                           std::string_view own, std::span<char> scratch) noexcept;
+    /** @brief Give a listener whose peers are sessions the table of their lasting names. */
+    void install_names(child_rx_ctx_t& ctx, bus_link_t& bus);
+    /** @brief The answer for a subscriber target that names a mount nothing can be delivered
+     *         through. Below a listener it may name a session that is not connected, by its
+     *         lasting name: the answer then says so (`%wire_target_split_t::absent`), and the
+     *         graph decides. @p walk is over @p key. */
+    [[nodiscard]] graph::wire_target_split_t unroutable_split(
+        std::span<const std::byte> key, wire::key_view_t::record_cursor_t& walk) const;
+    /** @brief `peer_names_t::in_use_fn_t`: @p ctx is the mount's receive context. */
+    static bool name_in_use(void* ctx, peer_handle_t id);
+    /** @brief The functions behind `graph::graph_hooks_t::peer_names`. */
+    static graph::peer_names_fn_t names_seam() noexcept;
     /** @brief The name @p peer spells under @p door: a bus peer's positional name, or the
      *         door's own when it has no bus facet (a flat link, or the bus module closed). */
     static std::string_view resolve_peer_name(const child_registry_t::child_t& door,
@@ -1576,14 +1645,13 @@ class fwd_router_t {
      *         one-link host rope goes to `on_frame_impl`, so this frame is never on its
      *         stack. */
     void on_frame_rope_impl(std::string_view inbound_name, view::rope_t frame,
-                            const child_rx_ctx_t* inbound_ctx, bool from_peer,
-                            peer_handle_t peer = {});
+                            const child_rx_ctx_t* inbound_ctx, peer_handle_t peer = {});
     /** @brief The shared routing body: @p frame_view is the owning frame when the
      *         link delivers ropes (nullptr on the borrowed-span path). @p bus_child is the
      *         owning child's qualified name when the frame came from a bus peer, else empty. */
     void on_frame_impl(std::string_view inbound_name, std::span<const std::byte> frame,
                        const view::view_t* frame_view, const child_rx_ctx_t* inbound_ctx = nullptr,
-                       bool from_peer = false, peer_handle_t peer = {});
+                       peer_handle_t peer = {});
     /**
      * @brief Terminus: arena-decode @p frame (ADR-0041) and resolve + reply.
      *
@@ -1704,8 +1772,8 @@ class fwd_router_t {
      */
     template <class Cursor, class Reject, class Terminus, class Reply>
     bool route_fwd_ingress(std::string_view inbound_name, const Cursor& cur,
-                           const child_rx_ctx_t* inbound_ctx, bool from_peer, peer_handle_t peer,
-                           Reject&& reject, Terminus&& terminus, Reply&& reply);
+                           const child_rx_ctx_t* inbound_ctx, peer_handle_t peer, Reject&& reject,
+                           Terminus&& terminus, Reply&& reply);
     /**
      * @brief The forward hop, read entirely by OFFSET — no decoded tree (ADR-0038 inv. #1).
      *
@@ -1731,8 +1799,8 @@ class fwd_router_t {
      */
     template <class Cursor>
     void route_fwd_forward(std::string_view inbound_name, const child_rx_ctx_t* inbound_ctx,
-                           const child_registry_t::child_t* door, bool from_peer, const Cursor& cur,
-                           const peer_route_t& child, const fwd_pre_t& pre);
+                           const child_registry_t::child_t* door, peer_handle_t peer,
+                           const Cursor& cur, const peer_route_t& child, const fwd_pre_t& pre);
     /**
      * @brief What an escape-headed `dst`'s head arm — RFC-0029's PAIR (`route_pair_forward`)
      *        — decided about one inbound frame.
@@ -1780,10 +1848,9 @@ class fwd_router_t {
     [[nodiscard]] head_dst_t route_pair_forward(std::string_view inbound_name,
                                                 const child_rx_ctx_t* inbound_ctx,
                                                 const child_registry_t::child_t* door,
-                                                bool from_peer, peer_handle_t peer,
-                                                const Cursor& cur, const fwd_pre_t& pre,
-                                                std::uint8_t op_byte, Reject&& reject,
-                                                wire::path_pair_t& out_target);
+                                                peer_handle_t peer, const Cursor& cur,
+                                                const fwd_pre_t& pre, std::uint8_t op_byte,
+                                                Reject&& reject, wire::path_pair_t& out_target);
     /**
      * @brief The right a `FWD` op byte carries at a hop's gate — READ for READ/AWAIT, WRITE
      *        for WRITE, `nullopt` for a REPLY or an opcode this build cannot name (masked,

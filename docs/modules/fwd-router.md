@@ -135,7 +135,7 @@ class fwd_router_t {
     bool attach_link(std::string_view name, transport_t& link, mem::block_source_t* rx = nullptr,
                      link_kind_t kind = {});
     bool remove_child(std::string_view name);   // removal, not departure
-    void link_down(std::string_view link_name); // departure: evict edges
+    void link_down(std::string_view link_name); // departure: evict temporary edges
     // One bus peer's departure by handle (#2237): the count of edges it reclaimed (#2591);
     // 0 for an unknown mount, a foreign handle, or a peer with nothing left to reclaim.
     std::size_t link_down(std::string_view link_name, peer_handle_t peer);
@@ -251,8 +251,8 @@ the same operation a peer's frame is:
   unpaired reply has always gone.
 - **Pairing by return route.** By default each request gets its own one-record `src`, a
   reserved `~o<hex>` name that no mount begins with, so the reply's `dst` names exactly one
-  record. A subscribe needs a chosen `src`, because the producer delivers to it, so
-  `reply_to` supplies one. Requests that share a route pair oldest first.
+  record. A subscribe that names no target needs a chosen `src`, because the producer
+  delivers to it, so `reply_to` supplies one. Requests that share a route pair oldest first.
 
 ```cpp
 got_t got;                                            // the caller's own reply state
@@ -423,11 +423,10 @@ declares none answers the empty `SETTINGS` envelope. The `CREATE`/`WRITE` gating
 in; the link-liveness engine (S5, `self_heal_link_t`) runs for
 kinds registered `self_heal_dial`, which since
 [#1548](https://github.com/avatarsd-llc/libtracer/issues/1548) includes the built-in
-point-to-point DIAL kinds. One further
-boundary is open by design: RFC-0014 delivers the *link*, while third-party multi-hop `SUBSCRIBER`
-origination — making one node subscribe to another and then departing — is a separate unanswered
-question, so an orchestrator can create the wires' **links** in band without being able to
-originate the **wires** ([#491]).
+point-to-point DIAL kinds. RFC-0014
+delivers the *link*. The wire over it is a subscription, which an orchestrator writes in the
+producer's own frame before it departs
+([13 §Departure](../reference/13-network-formation.md#departure)).
 
 ### Connection settings are transport-private
 
@@ -462,9 +461,9 @@ Inside the process a link is addressed by its connection vertex's handle (the ro
   was registered, so a caller that ignores it wires a link that is audible on its transport and
   resolvable by no `dst`, while `size()` and `live_size()` report the registry as healthy.
 - **`remove_child` is removal; `link_down` is departure.** A link that merely dropped must take
-  `link_down`, which evicts subscriber edges but keeps the registry entry. Calling
-  `remove_child` on a reconnecting `DIAL` link permanently unroutes it, because under the RFC-0014
-  model a connection's *vertex* outlives its *socket*. Conversely, call `remove_child` **before**
+  `link_down`, which evicts the temporary edges that deliver over it and keeps the registry entry.
+  Calling `remove_child` on a reconnecting `DIAL` link permanently unroutes it, because under the
+  RFC-0014 model a connection's *vertex* outlives its *socket*. Conversely, call `remove_child` **before**
   destroying the `transport_t`, or a forward can resolve a freed object.
 - **A NAME owns one receiver context, for the router's life (#884).** `remove_child` tombstones
   the child's `child_rx_ctx_t` where it stands — it stays on the lock-free published chain,
@@ -572,7 +571,8 @@ tested against hand-built frames with no live transport.
 ### Terminus resolution
 
 An inbound operation carries two claims, not one string: WHERE it arrived (the link name,
-which a remote subscription's deliveries route back through) and WHO sent it (the opaque
+which the deliveries of a subscription that named no target route back through) and WHO sent it
+(the opaque
 per-peer handle the transport minted at accept). The ACL subject is derived from the second
 at the terminus, which is what makes a per-writer subject reachable at `peer_named=false`
 — see [ADR-0082 — the auth subject and `peer_named` are decoupled claims](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0082-auth-subject-and-peer-named-are-decoupled-claims-default-stays-false.md).
