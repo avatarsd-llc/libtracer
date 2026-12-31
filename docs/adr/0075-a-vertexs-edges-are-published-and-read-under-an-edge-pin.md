@@ -115,14 +115,3 @@ that runs at control-plane rate. Without `membarrier` the announce stays `seq_cs
 is compiler-ordered. The edge site keeps its `seq_cst` announce. The host and ESP32-C6 benches on
 #3281 price the result. The Decision text above is unchanged: its "adds nothing to any read path"
 describes the first site.
-
-**Note (2026-12-30, [#2675](https://github.com/avatarsd-llc/libtracer/issues/2675)): the edge block
-and the extension block hang off one pointer.** `vertex_t::cold_` replaces `edges_` and `ext_`. It
-points at the block drawn last, with that block's kind in the low address bit, and a block drawn
-second holds the first where it would hold its source (`cold_block_t`), which both share. No block
-grows, so `sizeof(vertex_t)` drops 40 → 36 B on rv32 and 64 → 56 B on x86-64 for every vertex,
-subscribed or not. The Storage decision holds: each block is drawn once and never displaced, so the
-word only ever gains one. The delivery-skip pairing moves to `cold_`: the subscriber publishes the
-block under `kDeliverySkipOrder` before it raises the count, and a publisher that finds no edge
-block read the word before that store in the same total order. A fan-out reads the word once, not
-twice, and pays one bit test, plus one dependent load when the extension block is the newer.

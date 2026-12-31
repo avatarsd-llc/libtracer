@@ -2352,8 +2352,7 @@ void graph_t::fan_out(vertex_t* v, const value_t& value) {
     //
     // It does NOT gate bubbling: an ancestor's subscribers are listeners_above_'s business
     // and both callers check that separately.
-    edge_block_t* edges = nullptr;
-    const std::uint32_t own = v->own_subs_ordered(edges);
+    const std::uint32_t own = v->own_subs_ordered();
     if (own == 0) return;
 
     // ADR-0080's grace-point bracket, taken ONCE for this whole fan-out and deliberately
@@ -2389,7 +2388,7 @@ void graph_t::fan_out(vertex_t* v, const value_t& value) {
     mem::block_array_t<edge_view_t> overflow(frame ? static_cast<mem::block_source_t&>(*frame)
                                                    : *tables_);
     vertex_t::snapshot_drops_t drops;
-    const std::size_t n = v->snapshot_block(edges, inline_buf, overflow, drops);
+    const std::size_t n = v->snapshot_edges(inline_buf, overflow, drops);
     // Fold BEFORE dispatching: these deliveries were abandoned inside the snapshot, and
     // dispatch re-enters the graph (a callback may publish, and a nested publish must not be
     // able to swallow this tally).
@@ -3381,7 +3380,7 @@ bool graph_t::apply_delivery_mode(vertex_t* v, delivery_mode_t mode,
  *   model a guard it does not own, in a plane it cannot name. RULED OUT.
  *
  * What the graph DOES owe is that the race is well-defined rather than UB. Every member a
- * lock-free reader touches on this path is atomic: the LKV slot, `cold_` and its
+ * lock-free reader touches on this path is atomic: the LKV slot, `edges_`, `ext_` and its
  * value seam, the subscriber counters, `flags_`, `retire_gen_`, `delivery_mode_` (#895) and,
  * since #1477, `role_`. A write that races a retire may see the retiring occupant's role or
  * the placeholder default, and either answer is a legal outcome of an unordered pair of

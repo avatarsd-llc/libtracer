@@ -1074,50 +1074,6 @@ inline void destroy_edge_pub(mem::block_source_t& src, edge_pub_t* p) noexcept {
 }
 
 /**
- * @brief The head of a vertex's two lazy blocks, @ref edge_block_t and `%vertex_ext_t`: one word
- *        that lets both hang off ONE pointer of the vertex (#2675).
- *
- * A vertex draws each kind at most once and keeps both until it is destroyed. The block drawn
- * first holds the source it came from. The one drawn second comes from that same source, so it
- * holds the older block instead: neither block grows, and a vertex that has neither pays one null
- * pointer. The word is set before the block is published and never written again, so a
- * lock-free reader follows it with no further ordering.
- */
-class cold_block_t {
-   public:
-    cold_block_t(const cold_block_t&) = delete;
-    cold_block_t& operator=(const cold_block_t&) = delete;
-
-    /** @brief The block of the other kind this vertex drew earlier, or null. */
-    [[nodiscard, gnu::always_inline]] cold_block_t* older() const noexcept {
-        return (link_ & kOlder) != 0 ? reinterpret_cast<cold_block_t*>(link_ - kOlder) : nullptr;
-    }
-    /** @brief The source this block came from, and the one everything it owns is drawn from
-     *         (#1778). Valid while the older block lives, so a teardown destroys the newer
-     *         block first. */
-    [[nodiscard]] mem::block_source_t& source() const noexcept {
-        const cold_block_t* const first = older();
-        return *reinterpret_cast<mem::block_source_t*>((first != nullptr ? first : this)->link_);
-    }
-
-   protected:
-    /** @brief A block drawn after @p older, or the vertex's first, drawn from @p src. */
-    cold_block_t(cold_block_t* older, mem::block_source_t& src) noexcept
-        : link_(older != nullptr ? reinterpret_cast<std::uintptr_t>(older) + kOlder
-                                 : reinterpret_cast<std::uintptr_t>(&src)) {}
-    /** @brief Destroyed as its own kind, never through this head. */
-    ~cold_block_t() = default;
-
-   private:
-    /** @brief Set in `link_` when it holds the older block and not the source. */
-    static constexpr std::uintptr_t kOlder = 1;
-    static_assert(alignof(mem::block_source_t) > kOlder, "the source's low address bit is spare");
-
-    const std::uintptr_t link_; /**< @brief The source, or the older block with `kOlder`. */
-};
-static_assert(alignof(cold_block_t) > 1, "a block's low address bit is spare");
-
-/**
  * @brief A vertex's edge state, allocated on FIRST subscribe and freed with the vertex.
  *
  * Pay-for-what-you-use, the #361 §1 discipline: an edgeless vertex — the overwhelming
@@ -1133,10 +1089,11 @@ static_assert(alignof(cold_block_t) > 1, "a block's low address bit is spare");
  * occupied exactly when @ref pub holds a live entry naming it. The table's first growth alone
  * used to draw 8 slots, 256 B on LP64, for a vertex's first subscriber.
  */
-struct edge_block_t : cold_block_t {
-    /** @brief What the vertex's cold word carries in its low bit when this block is the newer
-     *         one (`vertex_t::cold_`). */
-    static constexpr std::uintptr_t kColdTag = 0;
+struct edge_block_t {
+    /** @brief The source that served this block and serves every published array (#1778).
+     *         Never written after construction: `scan_retired_edges` reads it outside the
+     *         stripe lock (#1919). */
+    mem::block_source_t* const src;
     std::atomic<edge_pub_t*> pub{nullptr}; /**< @brief The published array (null ⇒ no edges). */
     std::atomic<edge_pub_t*> retired{nullptr}; /**< @brief Displaced arrays awaiting a scan. */
     /**
@@ -1159,6 +1116,9 @@ struct edge_block_t : cold_block_t {
      */
     std::uint32_t slot_count = 0;
 
+    /** @brief The source every block of this edge state comes from. */
+    [[nodiscard]] mem::block_source_t& source() const noexcept { return *src; }
+
     /** @brief The current array's entries, in slot order; empty when nothing is published.
      *         Call with the stripe lock held. */
     [[nodiscard]] std::span<pub_edge_t> published() const noexcept {
@@ -1173,10 +1133,10 @@ struct edge_block_t : cold_block_t {
         return p == nullptr ? nullptr : p->views();
     }
 
-    /** @brief An empty block drawn after @p older, or first and from @p src. Its source serves
-     *         every published array too. */
-    edge_block_t(cold_block_t* older, mem::block_source_t& src) noexcept
-        : cold_block_t(older, src) {}
+    /** @brief An empty block drawing from @p src. */
+    explicit edge_block_t(mem::block_source_t& from) noexcept : src(&from) {}
+    edge_block_t(const edge_block_t&) = delete;
+    edge_block_t& operator=(const edge_block_t&) = delete;
 
     /**
      * @brief The teardown flush: free the published array AND everything still parked.
@@ -1188,10 +1148,10 @@ struct edge_block_t : cold_block_t {
      * on the joined-threads side of that line.
      */
     ~edge_block_t() {
-        destroy_edge_pub(source(), pub.exchange(nullptr, std::memory_order_acq_rel));
+        destroy_edge_pub(*src, pub.exchange(nullptr, std::memory_order_acq_rel));
         for (edge_pub_t* p = retired.exchange(nullptr, std::memory_order_acq_rel); p != nullptr;) {
             edge_pub_t* next = p->retire_next;
-            destroy_edge_pub(source(), p);
+            destroy_edge_pub(*src, p);
             p = next;
         }
     }
@@ -1283,7 +1243,8 @@ class detached_edges_t {
         block_ = &b;
         // seq_cst, as every exchange of the slot is (see `pin_t::acquire`).
         pub_ = b.pub.exchange(nullptr, std::memory_order_seq_cst);
-        // The table goes with its edges.
+        // The table goes with its edges; b's source is untouched: `scan_retired_edges` reads it
+        // outside the stripe lock, so nothing here may write it (#1919).
         b.slot_count = 0;
     }
     /** @brief Call @p fn once per edge that was occupying a slot (suspended ones included),
