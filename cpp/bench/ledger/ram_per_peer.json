@@ -69,9 +69,28 @@
       "arm": "udp-span",
       "metric": "link_base",
       "goal": 232,
-      "moved_by": "#3413 (the receiver slot is guarded by one word, not a std::mutex: 248 -> 216 B); before it #2147 (the epoll wait source records the descriptor its attach registered: sizeof udp_transport_t 232 -> 240 B, one 16 B glibc chunk class up, 232 -> 248 B); before it #2096 (Noise link over UDP: the link keeps the in-flight datagram's source, 8 B, sizeof 216 -> 224 B, one block class: 216 -> 232 B; re-pinned by #2512)",
-      "waiver": "#2147: +16 B per link. The link's wait source keeps the descriptor its attach registered (wait_source_t 24 -> 32 B), so disarm and want_write use the descriptor attach registered; sizeof grows 8 B and crosses a 16 B glibc chunk class. The row now reads 16 B over its 232 B goal. Each server session also inherits wait_source_t, so every connected peer of a socket server is 8 B larger: session_base_t 104 -> 112 B, the tcp-server session 248 -> 256 B and the ws-server session 336 -> 344 B on x86-64 (each 8 B more again with the READ budget on). Where a peer's draw is counted to the byte it rises 8 B: link_base_ram's connected WS peer reads 656 -> 664 B on x86_64. The census per_conn and after_td rows stay flat (tcp-server 296 B, ws-server 392 B, read at the change's head), since this instrument reads allocation sizes and each session's allocation keeps its size class. Earlier: #2096 (RFC-0033 §5.4): the Noise link answers a first message at that datagram's source and moves its session only on an authenticated message, so the UDP link must expose the source of the datagram being delivered. The goal (232 B) held then.",
-      "note": "Goal: no receive segment at rest (#2142 met it, 1,768 -> 216 B); 248 B is what the pool arm reads."
+      "moved_by": "#3413 (the receiver slot is guarded by one word, not a std::mutex: 232 -> 200 B); before it #2209 (the receive segment is a local of the readiness turn that fills it, not a link member: sizeof udp_transport_t 240 -> 232 B, one 16 B glibc chunk class down, 248 -> 232 B); before it #2147 (the epoll wait source records the descriptor its attach registered: sizeof udp_transport_t 232 -> 240 B, one 16 B glibc chunk class up, 232 -> 248 B); before it #2096 (Noise link over UDP: the link keeps the in-flight datagram's source, 8 B, sizeof 216 -> 224 B, one block class: 216 -> 232 B; re-pinned by #2512)",
+      "note": "Goal: no receive segment at rest (#2142 met it, 1,768 -> 216 B), and nothing but the link object: the link object, met again by #2209 after #2147's +16 B."
+    },
+    {
+      "id": "udp owning link at rest",
+      "target": "WIDE",
+      "source": "ram_census",
+      "arm": "udp-rope-heap",
+      "metric": "link_base",
+      "goal": 232,
+      "moved_by": "#2209 (udp: draw the receive segment after readiness): first row of its own; the pin moves 248 -> 232 B with the link object",
+      "note": "An owning (rope) link's bytes before its first datagram: the link object, 0 B of receive segment."
+    },
+    {
+      "id": "udp owning link, receive memory kept after traffic",
+      "target": "WIDE",
+      "source": "ram_census",
+      "arm": "udp-rope-heap",
+      "metric": "after_td",
+      "goal": 0,
+      "moved_by": "#2209 (udp: draw the receive segment after readiness): first row of its own; the pin moves 1536 -> 0 B, the segment that used to stay after a refused datagram",
+      "note": "Bytes over the at-rest link once a delivered and an over-cap datagram have been read and the peer is gone."
     },
     {
       "id": "tcp remote subscription",
