@@ -50,9 +50,10 @@ const tr::net::cwt::verifier_t<> policy{{&graph, issuers, revoked, {&app_now, ap
 - **The revocation list** is a flat array of 32-byte static keys in X25519 form.
 
 An ordinary write replaces either list, and the next `verify` reads it, so issuers are added and
-removed, and keys revoked, at run time. Who may write the two vertices is their ACL. A vertex never
-written is an empty list. A value that is not whole records refuses every credential
-(`BAD_POLICY_DATA`), so a damaged list never reads as a shorter one.
+removed, and keys revoked, at run time, by local code or by a peer over a link. Who may write the
+two vertices is their ACL. A vertex never written is an empty list. A local write is the records
+alone; a write over a link is stored with its `VALUE` header, which the scan skips. Any other value
+refuses every credential (`BAD_POLICY_DATA`), so a damaged list never reads as a shorter one.
 
 Ed25519 comes through the Noise link's crypto backend `B` (`tr::net::noise::ed25519_verify`, one
 acceptance policy over `B::ed25519_verify`: RFC 8032 strict `S < L`, and `R` and `A` each a
@@ -92,3 +93,6 @@ A key revoked before costs one walk of the links and changes nothing.
   On psa, as on ESP-IDF, Ed25519 is the psa-crypto block's vendored Monocypher, since mbedTLS has
   none. The ESP-IDF `examples/concepts/noise_link` app runs the module with
   `CONFIG_EXAMPLE_CWT_VERIFIER=y`; off, it is Noise alone, for a size compare.
+
+[A laptop enrols two boards](../examples/enrol-two-boards.md) issues these credentials and writes
+both lists over a link.
