@@ -73,9 +73,8 @@ struct udp_config_t {
      *        accepted (0 → `udp_transport_t::kDefaultMaxFrame`, one Ethernet MTU; values
      *        above `udp_transport_t::kMaxDatagram` are inert). A longer datagram is refused
      *        (`malformed_rx` ticks), provided the backend can furnish `max_frame + 1` bytes
-     *        (#1074). It also sizes the RX segment, so an owning link holds about
-     *        `max_frame` bytes at rest, not 64 KiB (#2132), and a borrowed-span link whose
-     *        cap fits `%graph::kUdpStackScratchBytes` holds none (#2142).
+     *        (#1074). It also sizes the RX segment a datagram draws, not 64 KiB
+     *        (#2132); a link holds none at rest (#2209).
      */
     std::size_t max_frame = 0;
     /** @brief Fallback-thread stack size in bytes, 0 = platform default. The receive loop keeps
@@ -113,11 +112,12 @@ struct udp_config_t {
  * datagram before the cap is ever consulted (#1074). On the borrowed-span path a datagram
  * longer than the smaller of the cap and the backend's `max_segment_size()` is refused whole
  * (#1783). That path receives on the receive thread's stack when the cap fits
- * `%graph::kUdpStackScratchBytes` (#2142), so the link holds nothing at rest; otherwise, and on
- * the owning path, the link holds ONE segment of `max_frame + 1` bytes from `memory.rx`.
+ * `%graph::kUdpStackScratchBytes` (#2142); otherwise, and on the owning path, each datagram is
+ * received into a segment of `max_frame + 1` bytes drawn from `memory.rx` once the wait reports
+ * the socket readable. Either way the link holds no receive memory at rest (#2209).
  *
  * The span a borrowed-span sink is handed is that receive buffer: the receive thread's stack
- * array or this link's own segment, writable for the duration of the call. An owner that
+ * array or the datagram's own segment, writable for the duration of the call. An owner that
  * decrypts in place, as the Noise link does (RFC-0033 §5.8), may write it; nothing else reads it
  * after the callback returns.
  */
@@ -273,9 +273,6 @@ class udp_transport_t final : public transport_t, private posix_endpoint_t {
 
     // RX segment source for view delivery (ADR-0042 §2).
     mem::mem_backend_t* backend_;
-    /** @brief The ONE held receive segment of an owning link, kept across readiness turns
-     *         until a datagram is handed up in it (#2142). */
-    view::segment_ptr_t rx_seg_;
     std::size_t max_frame_ = kDefaultMaxFrame;  // accepted-datagram cap (:settings; 0 => default)
     /** @brief This link's shed-frame counters (#2482), answered by @ref drop_stats. */
     drop_tally_t<> drops_;
