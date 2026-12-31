@@ -144,8 +144,8 @@ field_path_t subscribers(std::optional<std::uint16_t> slot) {
 /** @brief One wire subscribe at @p v over session @p link as @p subject: a routed edge. */
 tr::graph::result_t<void> wire_sub(graph_t& g, vertex_handle_t v, std::string_view link,
                                    std::string_view subject) {
-    return g.subscribe_wire(v, make_value(b_subscriber("t")), make_value(b_route(link)), link, {},
-                            subject, {}, test_link(link));
+    return g.subscribe_wire(v, make_value({0x04, 0x40, 0x00, 0x00}), make_value(b_route(link)),
+                            link, {}, subject, {}, test_link(link));
 }
 
 /**
@@ -155,8 +155,7 @@ tr::graph::result_t<void> wire_sub(graph_t& g, vertex_handle_t v, std::string_vi
 tr::graph::result_t<void> slot_write(graph_t& g, vertex_handle_t v, std::optional<std::uint16_t> n,
                                      const std::vector<std::byte>& payload, std::string_view caller,
                                      std::string_view link) {
-    return g.write(v, subscribers(n), tr::view::rope_t{make_value(payload)}, caller, nullptr, link,
-                   link.empty() ? tr::graph::link_pair_t{} : test_link(link));
+    return g.write(v, subscribers(n), tr::view::rope_t{make_value(payload)}, caller, nullptr, link);
 }
 
 /**
@@ -341,12 +340,12 @@ void test_refused_slot_verb() {
 
     check(slot_write(g, p, std::nullopt, sub, "peer", {}).has_value(),
           "a peer's field-write edge lands in slot 0");
-    check(ledger.reads(g, p, c, 1, 0, "peer", 1), "it holds a count and its session's charge");
+    check(ledger.reads(g, p, c, 1, 0, "", 1), "it holds a count and a charge to no session");
 
     const auto missing = slot_write(g, p, 5, sub, {}, "s1");
     check(!missing && missing.error() == status_t::INVALID_PATH,
           "the owner's replace of a slot that does not exist is refused");
-    check(ledger.reads(g, p, c, 1, 0, "peer", 1), "...and gives its count back");
+    check(ledger.reads(g, p, c, 1, 0, "", 1), "...and gives its count back");
     check(ledger.charged.count("s1") == 0 && g.link_edge_candidates("s1") == 0,
           "a local edge whose write carried a link is never offered nor indexed");
 
@@ -359,7 +358,7 @@ void test_refused_slot_verb() {
     ledger.race = nullptr;
     check(!changed && changed.error() == status_t::PERMISSION_DENIED,
           "a replace whose slot was reused after the slot gate is refused");
-    check(ledger.reads(g, p, c, 1, 0, "other", 1),
+    check(ledger.reads(g, p, c, 1, 0, "", 1),
           "...and only the edge that reused the slot is charged");
     check(slot_write(g, p, 0, b_clear(), {}, {}).has_value() && ledger.clear(g, p, c),
           "clearing that edge leaves nothing");
@@ -369,8 +368,8 @@ void test_refused_slot_verb() {
  * @brief Vector 3: a replace of a routed edge by the session it was admitted over, delivering or
  *        suspended.
  *
- * The replacement is a field-write edge carried over the same session: it delivers locally, so
- * it holds no link, and it is charged to that session. The displaced edge's whole record goes
+ * The replacement names a vertex of this node: it holds no link and is charged to no session
+ * (RFC-0021 Amendment 3 rule 5). The displaced edge's whole record goes
  * back, so the ledger reads the new edge alone.
  */
 /**
@@ -414,15 +413,15 @@ void test_replace_is_net_zero(bool suspended) {
                {&count_watch_t::on_event, &watch});
     check(slot_write(g, p, 0, b_subscriber("t"), "alice", "s1").has_value(),
           "the session it was admitted over replaces it");
-    check(ledger.reads(g, p, c, 1, 0, "s1", 1), "the ledger reads the replacement's record alone");
+    check(ledger.reads(g, p, c, 1, 0, "", 1), "the ledger reads the replacement's record alone");
     check(watch.seen == std::vector<std::uint32_t>{1, 1},
           "...and so did the observer's count, at the REMOVED and at the ADDED");
-    check(watch.owed == std::vector<int>{1, 1},
+    check(watch.owed == std::vector<int>{0, 0},
           "...and its charges: the displaced edge's went back before the first call");
     check(slot_write(g, p, 0, b_clear(), "alice", "s1").has_value() && ledger.clear(g, p, c),
           "clearing the replacement leaves nothing");
     check(watch.seen == std::vector<std::uint32_t>{1, 1, 0}, "...and its REMOVED reads none");
-    check(watch.owed == std::vector<int>{1, 1, 0}, "...and no charge");
+    check(watch.owed == std::vector<int>{0, 0, 0}, "...and no charge");
 }
 
 }  // namespace

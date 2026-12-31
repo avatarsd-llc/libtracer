@@ -138,9 +138,10 @@ bytes_t value_u8(std::uint8_t v) {
     return out;
 }
 
-/** @brief SUBSCRIBER{ PATH @p target, @p extra... } — @p extra is appended to the body. */
+/** @brief SUBSCRIBER{ PATH @p target, @p extra... } — @p extra is appended to the body, and an
+ *         empty @p target is no PATH at all: the writer itself. */
 bytes_t subscriber(std::string_view target, std::span<const std::byte> extra = {}) {
-    bytes_t body = b_path({target});
+    bytes_t body = target.empty() ? bytes_t{} : b_path({target});
     body.insert(body.end(), extra.begin(), extra.end());
     bytes_t out;
     tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, body);
@@ -251,12 +252,12 @@ struct node_t {
         conn.slot = g.vertex_slot(g.register_vertex(path_t("/net/l"), role_t::STORED_VALUE))->index;
         (void)g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
     }
-    /** @brief A `:subscribers[]` append of a SUBSCRIBER{@p target, @p extra} over @p from. */
-    bool append(std::string_view target, tr::graph::inbound_ref_t from,
+    /** @brief A `:subscribers[]` append of a SUBSCRIBER{@p extra} over @p from, from `/<back>`. */
+    bool append(std::string_view back, tr::graph::inbound_ref_t from,
                 std::span<const std::byte> extra = {}) {
         return resolve(resolver,
-                       b_fwd(fwd_op_t::WRITE, b_path({"p"}), b_path({"ret"}),
-                             subscribers_field(false), subscriber(target, extra)),
+                       b_fwd(fwd_op_t::WRITE, b_path({"p"}), b_path({back}),
+                             subscribers_field(false), subscriber({}, extra)),
                        from);
     }
     /** @brief A `:subscribers[@p n]` replace with an edge into the LOCAL vertex @p target. */

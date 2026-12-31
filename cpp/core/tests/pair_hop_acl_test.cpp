@@ -337,7 +337,7 @@ bytes_t b_subscribe_x() {
     bytes_t field;
     tr::wire::emit_tlv(field, type_t::FIELD, opt_t{.pl = true}, field_body);
     bytes_t sub;
-    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, tr::testing::b_path({"ret"}));
+    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, {});
     return tr::testing::b_fwd(fwd_op_t::WRITE, tr::testing::b_path({"x"}),
                               tr::testing::b_path({"ret"}), field, sub);
 }

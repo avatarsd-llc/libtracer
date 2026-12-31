@@ -106,10 +106,11 @@ std::uint16_t port_of(int fd, bool peer) {
     return rc == 0 ? ntohs(a.sin_port) : 0;
 }
 
-/** @brief Record the @p n bytes of @p iov a write on @p fd took, when it is under test. */
+/** @brief Record the @p n bytes of @p iov a write on @p fd took, when it is under test. Under
+ *         @ref g_m, held since before the write: a write the peer has seen is then recorded, or
+ *         passed over, before a recording that starts because of it. */
 void record(int fd, int flags, const iovec* iov, std::size_t iovcnt, ssize_t n) {
     if (n <= 0) return;
-    const std::lock_guard lock(g_m);
     if (g_port == 0 || port_of(fd, !g_local) != g_port) return;
     write_seen_t w{.more = (flags & MSG_MORE) != 0, .bytes = {}};
     auto left = static_cast<std::size_t>(n);
@@ -134,6 +135,7 @@ ssize_t __real_sendmsg(int fd, const msghdr* msg, int flags);
 
 /** @brief The link-time wrap of `send(2)`: write, then record what was written. */
 ssize_t __wrap_send(int fd, const void* buf, std::size_t len, int flags) {
+    const std::lock_guard lock(g_m);
     const ssize_t n = __real_send(fd, buf, len, flags);
     const iovec one{const_cast<void*>(buf), len};
     record(fd, flags, &one, 1, n);
@@ -142,6 +144,7 @@ ssize_t __wrap_send(int fd, const void* buf, std::size_t len, int flags) {
 
 /** @brief The link-time wrap of `sendmsg(2)`: write, then record what was written. */
 ssize_t __wrap_sendmsg(int fd, const msghdr* msg, int flags) {
+    const std::lock_guard lock(g_m);
     const ssize_t n = __real_sendmsg(fd, msg, flags);
     record(fd, flags, msg->msg_iov, msg->msg_iovlen, n);
     return n;

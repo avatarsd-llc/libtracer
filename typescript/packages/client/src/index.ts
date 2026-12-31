@@ -39,6 +39,7 @@ export {
   PAIR_ESCAPE_KIND,
   learnedChain,
   DELIVERY_DURABILITY_REQUEST,
+  DELIVERY_PERMANENT,
   DELIVERY_CLASS,
   deliveryClassBits,
   deliveryClassOf,

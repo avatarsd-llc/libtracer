@@ -83,9 +83,10 @@ the edge today, and they make the same edge.
 
 ### 3a. From A, the consumer: an append through the mount
 
-A sends the append through its mount with the router's `originate`. The payload is
-`SUBSCRIBER{ PATH }`, and the return route, `reply_to`, is A's sink: B delivers every later write
-to the route the request came from, so the sink is where the deliveries land.
+A sends the append through its mount with the router's `originate`. The payload is an empty
+`SUBSCRIBER{}`: a record that names no target means its writer. The return route, `reply_to`, is A's
+sink, so B composes the target from the link the request came over and that route, and every later
+write lands on the sink. A `PATH` in the record would be read from B's root, not A's.
 
 ```{literalinclude} /cpp/core/examples/two_nodes_one_value.cpp
 :language: cpp
@@ -156,8 +157,10 @@ two nodes, one value OK
 
 ## What the library does not do
 
-- It does not re-make an edge after the link goes down. A link going down evicts the
-  subscriber edges bound through it; the application subscribes again when the link is back.
+- It does not re-make a temporary edge. A link going down evicts the temporary edges that deliver
+  over it, both of these among them; the application subscribes again when the link is back, or
+  sets `permanent` in the record's `delivery_policy`
+  ([05 §Entry lifetime](../reference/05-protocol-tlvs.md#entry-lifetime)).
 - It does not retry a request or time it out. The application owns the deadline and calls
   `cancel`.
 - It does not authenticate the peer or gate anything here: this node is open. To restrict what

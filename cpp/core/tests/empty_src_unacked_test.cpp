@@ -290,7 +290,7 @@ void vector_f_delivery_draws_no_reply() {
         prod.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
     prod_router.on_frame("consumer",
                          b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"sink"}),
-                               b_field_subscribers_append(), b_subscriber(b_path({"sink"}))));
+                               b_field_subscribers_append(), b_subscriber({})));
     (void)prod_link.drain();  // discard the subscribe REPLY (its src was wired)
 
     check(prod.write(src_v, make_value(b_value_u32(kQuiet))).has_value(), "  producer writes");
