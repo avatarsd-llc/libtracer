@@ -594,10 +594,14 @@ void ws_server_transport_t::send_record(session_base_t* to,
                                         const graph::delivery_lane_t& lane, std::uint32_t tenancy) {
     if (ws_seal_t* const seal = seal_.get()) {
         if (value == nullptr) return send_sealed(*seal, to, parts, lane, tenancy);
-        return lower_retained(egress_source(), parts, *value,
-                              [&](std::span<const std::span<const std::byte>> iov) {
-                                  send_sealed(*seal, to, iov, lane, tenancy);
-                              });
+        bool gathered = false;  // false after a refused gather table: the frame is lost, count it
+        lower_retained(egress_source(), parts, *value,
+                       [&](std::span<const std::span<const std::byte>> iov) {
+                           gathered = true;
+                           send_sealed(*seal, to, iov, lane, tenancy);
+                       });
+        if (!gathered) drops_.count_dropped_tx();
+        return;
     }
     // Encode the ONE server frame header for the whole gathered payload, then hand
     // [header, span0, span1, ...] to every open peer (@p to null) or to the one session as a
