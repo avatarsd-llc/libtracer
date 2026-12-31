@@ -55,6 +55,8 @@ struct ingress_header_t {
         MORE,  /**< @brief Not whole yet: the header needs @ref size bytes in all. */
         BODY,  /**< @brief Whole: it took @ref size bytes and a body of @ref body bytes follows. */
         CLOSE, /**< @brief The header broke the link's rules: close, drawing nothing. */
+        SKIP,  /**< @brief As `BODY`, but the body is read past and nothing is drawn for it:
+                           `body` is told of it with no segment. */
     };
     kind_t kind = kind_t::MORE; /**< @brief The verdict. */
     std::size_t size = 0;       /**< @brief Header bytes (needed on `MORE`, taken on `BODY`). */
@@ -221,14 +223,15 @@ class frame_ingress_t {
             }
             const ingress_header_t h =
                 framing.header(std::span<const std::byte>(hdr_.data(), hdr_have_));
-            if (h.kind != ingress_header_t::kind_t::BODY)
+            const bool skip = kWsSeal && h.kind == ingress_header_t::kind_t::SKIP;
+            if (h.kind != ingress_header_t::kind_t::BODY && !skip)
                 return h.kind == ingress_header_t::kind_t::MORE ? done : -1;
             // Drawn at the exact length, from the receiving link's own source; a refusal
             // leaves `blk_` empty and the body is read past and shed. The framing's cap keeps
             // a body under 4 GiB, so its length fits the 32-bit count.
             in_body_ = true;
             body_len_ = static_cast<std::uint32_t>(h.body);
-            if (h.body != 0) blk_ = view::alloc_rx(rx, h.body);
+            if (h.body != 0 && !skip) blk_ = view::alloc_rx(rx, h.body);
             const std::size_t rest = hdr_have_ - h.size;
             body_have_ = static_cast<std::uint32_t>(std::min(rest, h.body));
             if (blk_.seg && body_have_ != 0)
