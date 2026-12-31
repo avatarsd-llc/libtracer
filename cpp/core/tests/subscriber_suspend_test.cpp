@@ -239,17 +239,6 @@ struct link_counts_t {
     int b = 0; /**< @brief Deliveries routed over link "b". */
 };
 
-/** @brief A SUBSCRIBER{ PATH @p marker } TLV, as a peer's SUBSCRIBE carries it. */
-tr::view::view_t subscriber_tlv(std::string_view marker) {
-    std::vector<std::byte> path;
-    (void)tr::wire::emit_path_segment(path, marker);
-    std::vector<std::byte> body;
-    tr::wire::emit_tlv(body, tr::wire::type_t::PATH, tr::wire::opt_t{}, path);
-    std::vector<std::byte> out;
-    tr::wire::emit_tlv(out, tr::wire::type_t::SUBSCRIBER, tr::wire::opt_t{.pl = true}, body);
-    return make_value(out);
-}
-
 /** @brief A return route naming @p link. */
 tr::view::view_t route_to(std::string_view link) {
     std::vector<std::byte> path;
@@ -269,11 +258,11 @@ void test_remote_slot_toggles() {
         g, [&](const tr::graph::remote_delivery_t& d, const value_t&) {
             (d.link == tr::testing::test_link("a") ? seen.a : seen.b) += 1;
         });
-    check(g.subscribe_wire(v, subscriber_tlv("pa"), route_to("a"), "a", {}, {}, {},
+    check(g.subscribe_wire(v, make_value({0x04, 0x40, 0x00, 0x00}), route_to("a"), "a", {}, {}, {},
                            tr::testing::test_link("a"))
                   .has_value() &&
-              g.subscribe_wire(v, subscriber_tlv("pb"), route_to("b"), "b", {}, {}, {},
-                               tr::testing::test_link("b"))
+              g.subscribe_wire(v, make_value({0x04, 0x40, 0x00, 0x00}), route_to("b"), "b", {}, {},
+                               {}, tr::testing::test_link("b"))
                   .has_value(),
           "two routed edges, slots 0 (link a) and 1 (link b)");
     tr::graph::vertex_t& raw_v = *std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(v)[0];

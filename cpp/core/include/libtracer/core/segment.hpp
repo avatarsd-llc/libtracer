@@ -217,8 +217,11 @@ class segment_ptr_t {
     }
     ~segment_ptr_t() { reset(); }
 
-    /** @brief Drop this reference (acq_rel); fires the backend's `destroy` at zero. */
-    void reset() noexcept {
+    /** @brief Drop this reference (acq_rel); fires the backend's `destroy` at zero. Always
+     *         inlined, so the count of a caller that drops views does not follow what the
+     *         inliner has left for its file: called, it cost a folded read 9 instructions a drop
+     *         (#3517). The last reference's teardown stays a call. */
+    [[gnu::always_inline]] void reset() noexcept {
         if (seg_ && seg_->refcount.dec_acq_rel() == 1) {
             mem::destroy_dispatch(seg_);
         }

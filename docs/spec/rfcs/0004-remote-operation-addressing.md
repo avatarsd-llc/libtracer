@@ -150,6 +150,13 @@ where each level =
 > **in the producer's own frame**, and `SUBSCRIBE` is sufficient authority to install it. RFC-0021's
 > implementation is deferred past v0.7.0, so the reference implementation still discards that child;
 > the normative text is RFC-0021's.
+>
+> **Note (2026-12-30), RFC-0021 Amendments 2 and 3:** the reference implementation no longer
+> discards the child. A `PATH` names a place on the producer in every subscription write, whoever
+> sends it, and an omitted one means the writer: its return address (§B's accumulated `src`) is the
+> target. The record's `permanent` bit says whether the entry outlives the connection its target
+> routes through. The right is READ on the source and the target's own right
+> ([RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4); `SUBSCRIBE` is retired.
 
 | `op` | Payload | One-shot `REPLY` (`op=REPLY`, routed back via `src`) |
 | ---- | ---- | ---- |
@@ -182,7 +189,8 @@ A `READ` of an **array `:field`** (e.g. `:subscribers[]`) returns its members wr
 > [RFC-0022](0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) (both accepted 2026-08-01):**
 > RFC-0021 rules that a `SUBSCRIBER` carrying a `PATH` target binds the edge to the mount link the
 > route names rather than to the session the subscribe-write arrived on, so a subscription outlives
-> the orchestrator that installed it. RFC-0022 (as replaced by its Amendment 1) moves **delivery
+> the orchestrator that installed it (its Amendment 3, 2026-12-30, lets the record say whether it also
+> outlives that link). RFC-0022 (as replaced by its Amendment 1) moves **delivery
 > policy to the subscription** — two packed bytes in the `SUBSCRIBER`'s `SETTINGS` child — and
 > **deletes `settings_t`**, so the per-vertex `:settings.<knob>` write surface this section and §D
 > refer to no longer exists.

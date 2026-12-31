@@ -250,6 +250,7 @@ struct app_t {
     std::atomic<int> auths{0};
     std::atomic<int> delivered{0};
     std::string subject = "user:alice";
+    std::string name;
     std::string admit_subject;  // the admission's subject, unless the request names one
     std::string request;
 
@@ -261,9 +262,11 @@ struct app_t {
         a.admissions.fetch_add(1);
         const std::string_view text(reinterpret_cast<const char*>(req.data()), req.size());
         const std::size_t at = text.find(kSubjectHeader);
-        if (at == std::string_view::npos) return {.verdict = a.verdict, .subject = a.admit_subject};
+        if (at == std::string_view::npos)
+            return {.verdict = a.verdict, .subject = a.admit_subject, .name = a.name};
         const std::string_view value = text.substr(at + kSubjectHeader.size());
-        return {.verdict = a.verdict, .subject = value.substr(0, value.find("\r\n"))};
+        return {
+            .verdict = a.verdict, .subject = value.substr(0, value.find("\r\n")), .name = a.name};
     }
     static ws_auth_result_t auth(void* ctx, int, std::span<const std::byte> payload) {
         auto& a = *static_cast<app_t*>(ctx);
@@ -274,7 +277,7 @@ struct app_t {
             return {.verdict = ws_auth_verdict_t::CONTINUE,
                     .reply = std::as_bytes(std::span(kMore.data(), kMore.size()))};
         if (said == "let-me-in")
-            return {.verdict = ws_auth_verdict_t::ACCEPT, .subject = a.subject};
+            return {.verdict = ws_auth_verdict_t::ACCEPT, .subject = a.subject, .name = a.name};
         return {.verdict = ws_auth_verdict_t::REJECT};
     }
     void operator()(std::span<const std::byte>) { delivered.fetch_add(1); }
@@ -410,6 +413,71 @@ void test_reject_closes() {
     check(c.close_code() == ws_server_transport_t::kCloseAuthFailed, "CLOSE 4401");
     check(c.closed(), "and the connection ended");
     check(server.stats().auth_rejected == 1, "counted in auth_rejected");
+}
+
+/** @brief A credential's lasting name (RFC-0031 Amendment 1, #3513): the session is listed and
+ *         resolved by it, a second session of the name is refused before it is served, and the
+ *         name is free again once the first has left. */
+void test_lasting_name() {
+    if constexpr (tr::graph::kLastingNames != 0) {
+        std::printf("-- the credential brings a lasting name\n");
+        app_t app;
+        app.name = "cam";
+        tr::net::ws_server_config_t cfg = config_of(app);
+        cfg.peer_named = true;
+        // The server is destroyed first: its loop calls into the router until it stops.
+        tr::graph::graph_t graph;
+        tr::net::fwd_router_t router{graph};
+        ws_server_transport_t server{0, cfg};
+        check(router.attach_link("ws", server), "the server is mounted");
+        const auto names = [&] {
+            std::vector<std::string> out;
+            server.enumerate_peers([&](std::string_view n) { out.emplace_back(n); });
+            return out;
+        };
+        {
+            client_t c{server.local_port()};
+            c.send_binary("let-me-in");
+            check(eventually([&] { return names() == std::vector<std::string>{"cam"}; }),
+                  "the session is listed by it");
+            const tr::net::peer_route_t at = server.peer_route("cam");
+            std::array<char, tr::net::kPeerNameChars> buf;
+            const std::string_view own = server.peer_name(at.session, buf);
+            check(at.link != nullptr && own.contains('~') &&
+                      server.peer_route(own).session == at.session,
+                  "and resolves by it and by its own name");
+            client_t second{server.local_port()};
+            second.send_binary("let-me-in");
+            check(second.close_code() == ws_server_transport_t::kCloseAuthFailed,
+                  "a second session of the name is refused");
+            check(server.peer_route("cam").session == at.session && names().size() == 1,
+                  "and the first is not touched");
+        }
+        check(eventually([&] { return names().empty(); }), "the first leaves");
+        check(server.peer_route("cam").link == nullptr, "nobody has the name");
+        client_t again{server.local_port()};
+        again.send_binary("let-me-in");
+        check(eventually([&] { return names() == std::vector<std::string>{"cam"}; }),
+              "the next one gets it");
+        check(
+            server.close_peer("cam") && again.close_code() == ws_server_transport_t::kCloseRevoked,
+            "close_peer finds it by the name");
+        app.name = "not~one";
+        client_t bad{server.local_port()};
+        bad.send_binary("let-me-in");
+        check(bad.close_code() == ws_server_transport_t::kCloseAuthFailed,
+              "an illegal name is a REJECT");
+        // The same from the admission, for a session served at its 101.
+        app.verdict = ws_admission_t::ADMIT_AUTHENTICATED;
+        app.name = "door";
+        client_t door{server.local_port()};
+        check(door.upgraded() &&
+                  eventually([&] { return names() == std::vector<std::string>{"door"}; }),
+              "an admission brings one too");
+        client_t late{server.local_port()};
+        check(!late.upgraded() && server.stats().peers_refused == 1,
+              "and a second one is refused before its 101");
+    }
 }
 
 /** @brief A message behind a REJECT in the same read is counted in `dropped_rx`: a closing
@@ -1239,6 +1307,7 @@ int main() {
     test_reject_closes();
     test_no_auth_after_reject();
     test_illegal_subject_is_a_reject();
+    test_lasting_name();
     test_admit_authenticated_skips_the_frame();
     test_admission_binds_a_subject();
     test_accept_replaces_the_admission_subject();

@@ -40,8 +40,9 @@ Everything a third party can do with this device follows from the uniform surfac
   (load-bearing claim 2); the device's apply seam turns the written bytes into a PWM
   duty, a relay state, whatever the hardware does.
 - **Wire it to another device** — an orchestrator subscribes this widget's
-  `temperature` to another vendor's controller input, then departs. Neither vendor
-  ever heard of the other.
+  `temperature` to another vendor's controller input, then departs.
+  It names the input by its path from this device, and sets `permanent` so the wire stays
+  across a dropped link. Neither vendor ever heard of the other.
 
 The vendor's proprietary logic — filtering, safety interlocks, calibration — lives
 entirely *behind* the vertices, in the owner's handlers. Nothing of it leaks into
