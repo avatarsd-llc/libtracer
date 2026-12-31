@@ -11,6 +11,8 @@
  * class, 1 KiB, and a longer published value is masked through it a window at a time. The peer is
  * a raw socket that checks each frame byte for byte. A link-time wrap of the socket writes makes
  * the peer take a set number of bytes per wake, so a long frame leaves over many write turns.
+ * Where the build carries the seal seam (`config_t::kWsSeal`, #2296), the same is asked of a
+ * sealed client: a frame is sealed once, before it is masked, whichever turn writes it.
  */
 
 #include <arpa/inet.h>
@@ -48,6 +50,7 @@ namespace {
 /** @brief Bytes the socket takes per wake, after which one write finds it full; 0: no limit. */
 std::atomic<std::size_t> g_wake{0};
 std::atomic<std::size_t> g_left{0};   /**< @brief Of those, what this wake still takes. */
+std::atomic<bool> g_hold{false};      /**< @brief The socket takes nothing: every write is full. */
 std::atomic<unsigned> g_last{0};      /**< @brief Writes made without the hold-for-more hint. */
 std::atomic<std::size_t> g_masked{0}; /**< @brief Payload bytes copied through the mask. */
 
@@ -56,6 +59,7 @@ std::size_t allowed(std::size_t want, int flags) {
     if ((flags & MSG_MORE) == 0) g_last.fetch_add(1, std::memory_order_relaxed);
     const std::size_t wake = g_wake.load(std::memory_order_relaxed);
     if (wake == 0) return want;
+    if (g_hold.load()) return 0;
     const std::size_t left = g_left.load(std::memory_order_relaxed);
     const std::size_t take = std::min(want, left);
     g_left.store(left == 0 ? wake : left - take, std::memory_order_relaxed);
@@ -155,8 +159,8 @@ class raw_peer_t {
     raw_peer_t(const raw_peer_t&) = delete;
     raw_peer_t& operator=(const raw_peer_t&) = delete;
 
-    /** @brief Accept the dial and answer its Upgrade. */
-    void upgrade() {
+    /** @brief Accept the dial and answer its Upgrade, agreeing @p protocol unless it is empty. */
+    void upgrade(std::string_view protocol) {
         fd_ = ::accept(lfd_, nullptr, nullptr);
         const timeval limit{.tv_sec = 20, .tv_usec = 0};
         ::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
@@ -170,7 +174,9 @@ class raw_peer_t {
         const std::string resp =
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             "Sec-WebSocket-Accept: " +
-            std::string(tr::net::ws::accept_key(key).view()) + "\r\n\r\n";
+            std::string(tr::net::ws::accept_key(key).view()) +
+            (protocol.empty() ? "" : "\r\nSec-WebSocket-Protocol: " + std::string(protocol)) +
+            "\r\n\r\n";
         (void)::send(fd_, resp.data(), resp.size(), MSG_NOSIGNAL);
     }
 
@@ -257,12 +263,16 @@ std::vector<std::byte> joined(const std::vector<std::byte>& head,
 
 /** @brief An upgraded client and its raw peer. */
 struct link_t {
-    explicit link_t(tr::mem::block_source_t* io) : client(dial(io)) {
+    explicit link_t(tr::mem::block_source_t* io, tr::net::ws_seal_t* seal = nullptr)
+        : client(dial(io, seal)) {
         check(client.ok() && client.start_receiving(), "ws client dialled");
-        peer.upgrade();
+        peer.upgrade(seal == nullptr ? "" : kProtocol);
         check(tr::testing::wait_until_up(client), "ws client upgraded");
     }
-    ~link_t() { g_wake = 0; }
+    ~link_t() {
+        g_hold = false;
+        g_wake = 0;
+    }
     link_t(const link_t&) = delete;
     link_t& operator=(const link_t&) = delete;
 
@@ -278,8 +288,12 @@ struct link_t {
     tr::net::ws_client_transport_t client;
 
    private:
-    tr::net::ws_client_transport_t dial(tr::mem::block_source_t* io) const {
+    static constexpr std::string_view kProtocol = "sealed-test";
+    tr::net::ws_client_transport_t dial(tr::mem::block_source_t* io,
+                                        tr::net::ws_seal_t* seal) const {
         tr::net::ws_client_config_t cfg{};
+        cfg.seal = seal;
+        if (seal != nullptr) cfg.subprotocol = kProtocol;
         if (io != nullptr) cfg.memory.io = io;
         return tr::net::ws_client_transport_t("127.0.0.1", peer.port, cfg);
     }
@@ -464,6 +478,138 @@ void the_pool_serves_long_sends() {
     }
 }
 
+/**
+ * @brief A seal whose output only one order of work can produce: a counter for a nonce, a
+ *        keystream made from it, and a tag over the sealed bytes. A frame masked before it is
+ *        sealed, sealed twice, or sealed ahead of one written before it does not open.
+ */
+class counting_seal_t final : public tr::net::ws_seal_t {
+   public:
+    void opened(std::uint32_t /*at*/, tr::net::ws_seal_slot_t& slot) override {
+        slot.bound = 65536;
+    }
+    tr::view::view_t open(std::uint32_t /*at*/, tr::net::ws_seal_slot_t& /*slot*/,
+                          tr::view::view_t /*message*/) override {
+        return {};
+    }
+    bool admits(std::size_t /*bytes*/) override { return true; }
+    bool seal(tr::net::ws_seal_slot_t& /*slot*/, std::span<const std::byte> frame,
+              std::span<std::byte> out) override {
+        const std::uint64_t nonce = sealed.fetch_add(1);
+        out[0] = kType;
+        std::memcpy(out.data() + 1, &nonce, sizeof(nonce));
+        for (std::size_t i = 0; i < frame.size(); ++i)
+            out[kSealHead + i] = frame[i] ^ stream(nonce, i);
+        const auto tag = tag_of(out.first(kSealHead + frame.size()));
+        std::memcpy(out.data() + kSealHead + frame.size(), tag.data(), tag.size());
+        return true;
+    }
+    void gone(tr::net::ws_seal_slot_t& /*slot*/) noexcept override {}
+
+    /** @brief The frame inside message @p m, the @p nonce th sealed; empty when it is not that. */
+    static std::vector<std::byte> unseal(const std::vector<std::byte>& m, std::uint64_t nonce) {
+        if (m.size() < kSealBytes || m[0] != kType ||
+            std::memcmp(m.data() + 1, &nonce, sizeof(nonce)) != 0)
+            return {};
+        const std::size_t end = m.size() - (kSealBytes - kSealHead);
+        const auto tag = tag_of(std::span(m).first(end));
+        if (std::memcmp(m.data() + end, tag.data(), tag.size()) != 0) return {};
+        std::vector<std::byte> out(m.begin() + kSealHead, m.begin() + std::ptrdiff_t(end));
+        for (std::size_t i = 0; i < out.size(); ++i) out[i] ^= stream(nonce, i);
+        return out;
+    }
+
+    std::atomic<std::uint64_t> sealed{0}; /**< @brief Frames sealed, and the next nonce. */
+
+   private:
+    static constexpr std::byte kType{0x04};
+    static std::byte stream(std::uint64_t nonce, std::size_t i) {
+        return static_cast<std::byte>((nonce * 37 + i * 13 + (i >> 8) * 5 + 0x5A) & 0xFFu);
+    }
+    static std::array<std::byte, kSealBytes - kSealHead> tag_of(std::span<const std::byte> bytes) {
+        std::uint64_t h = 0xcbf29ce484222325u;
+        for (const std::byte b : bytes)
+            h = (h ^ std::to_integer<std::uint64_t>(b)) * 0x100000001b3u;
+        std::array<std::byte, kSealBytes - kSealHead> tag{};
+        std::memcpy(tag.data(), &h, sizeof(h));
+        std::memcpy(tag.data() + sizeof(h), &h, sizeof(h));
+        return tag;
+    }
+};
+
+/** @brief Sealed frames written a few bytes per turn: one sealed when it is built, two that wait
+ *         behind it and are sealed at their own first write, each in one block, never staged. */
+void a_sealed_frame_is_sealed_once_then_masked() {
+    std::printf("sealed sends, over many write turns:\n");
+    gate_source_t src;
+    counting_seal_t seal;
+    link_t link(&src, &seal);
+    check(returned(src), "the idle link holds nothing");
+    const std::vector<std::byte> head = pattern(37, 5);
+    std::uint64_t nonce = 0;
+    for (const std::size_t len : {std::size_t{300}, kRoom, std::size_t{16384}, 2 * kBlock + 77}) {
+        const std::vector<std::byte> bytes = pattern(len, 1);
+        const std::vector<std::byte> borrowed = pattern(len + 3, 2);
+        const tr::graph::value_ref_t value = publish(bytes);
+        src.arm(0);
+        g_left = 0;
+        g_wake = len / 7;
+        g_hold = true;
+        link.send_value(head, *value);
+        check(seal.sealed == nonce + 1, "a frame the writer takes at once is sealed there");
+        link.send_value(head, *value);
+        link.client.send(borrowed);
+        check(seal.sealed == nonce + 1, "one that waits is not sealed yet");
+        check(src.draws == 4 &&
+                  src.widest == sizeof(tr::net::egress_frame_t) +
+                                    tr::net::ws::detail::client_frame_bytes(
+                                        head.size() + len + tr::net::ws_seal_t::kSealBytes),
+              "three frames of one whole block each, pool or not, and the lane's queue");
+        check(value->use_count() == 1, "and keeps no reference to the value");
+        g_hold = false;
+        const std::vector<std::byte> whole = joined(head, bytes);
+        check(counting_seal_t::unseal(link.peer.next(), nonce) == whole, "the first opens");
+        check(counting_seal_t::unseal(link.peer.next(), nonce + 1) == whole, "the second opens");
+        check(counting_seal_t::unseal(link.peer.next(), nonce + 2) == borrowed, "the third opens");
+        g_wake = 0;
+        nonce += 3;
+        check(seal.sealed == nonce, "each was sealed once, in the order of the wire");
+        check(reads_as(*value, bytes), "the shared value's bytes never changed");
+        check(returned(src), "the blocks went back");
+    }
+    check(link.dropped() == 0, "nothing was dropped");
+}
+
+/** @brief On the pool itself: a sealed frame one block holds is served over many turns; a wider
+ *         one is refused before it is sealed, so the next one's nonce follows on. */
+void the_pool_serves_sealed_sends() {
+    if constexpr (tr::mem::kLinkIoBytes != 0) {
+        std::printf("sealed sends from the %zu B pool:\n", tr::mem::kLinkIoBytes);
+        counting_seal_t seal;
+        link_t link(nullptr, &seal);
+        const std::vector<std::byte> head = pattern(37, 5);
+        const std::size_t most = kRoom - head.size() - tr::net::ws_seal_t::kSealBytes - 8;
+        std::uint64_t nonce = 0;
+        for (const std::size_t len : {std::size_t{100}, most, most + 1, std::size_t{16384}, most}) {
+            const std::vector<std::byte> bytes = pattern(len, 1);
+            const tr::graph::value_ref_t value = publish(bytes);
+            const std::uint32_t dropped = link.dropped();
+            g_left = 0;
+            g_wake = 97;
+            link.send_value(head, *value);
+            if (len <= most) {
+                check(counting_seal_t::unseal(link.peer.next(), nonce++) == joined(head, bytes),
+                      "a frame of one block arrives and opens");
+                check(link.dropped() == dropped, "and nothing was dropped");
+            } else {
+                check(link.dropped() == dropped + 1, "a wider one is one counted drop");
+            }
+            g_wake = 0;
+            check(seal.sealed == nonce, "only a frame that is written is sealed");
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -475,5 +621,9 @@ int main() {
     }
     a_slow_peer_costs_one_mask();
     a_refused_block_drops_the_frame_whole();
+    if constexpr (tr::net::kWsSeal) {
+        a_sealed_frame_is_sealed_once_then_masked();
+        the_pool_serves_sealed_sends();
+    }
     return tr::testing::summary("ws_mask_chunk");
 }
