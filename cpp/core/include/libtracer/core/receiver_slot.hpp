@@ -191,10 +191,11 @@ class receiver_slot_t : private tr::detail::receiver_words_t {
      */
     void deliver(Tag... tag, view::view_t frame) const {
         const snapshot_t s = snapshot();
-        if (s.rope.fn != nullptr) {
-            call(s.rope, tag..., view::rope_t{std::move(frame)});
-        } else if (s.span.fn != nullptr) {
-            call(s.span, tag..., frame.bytes());
+        if (const auto rope_fn = reinterpret_cast<rope_fn_t>(s.rope.fn); rope_fn != nullptr) {
+            rope_fn(s.rope.ctx, tag..., view::rope_t{std::move(frame)});
+        } else if (const auto span_fn = reinterpret_cast<span_fn_t>(s.span.fn);
+                   span_fn != nullptr) {
+            span_fn(s.span.ctx, tag..., frame.bytes());
         }
     }
 
@@ -224,14 +225,15 @@ class receiver_slot_t : private tr::detail::receiver_words_t {
     [[nodiscard]] bool deliver_rope(Tag... tag, view::rope_t frame,
                                     mem::mem_backend_t& backend = mem::heap_backend()) const {
         const snapshot_t s = snapshot();
-        if (s.rope.fn != nullptr) {
-            call(s.rope, tag..., std::move(frame));
+        if (const auto rope_fn = reinterpret_cast<rope_fn_t>(s.rope.fn); rope_fn != nullptr) {
+            rope_fn(s.rope.ctx, tag..., std::move(frame));
             return true;
         }
-        if (s.span.fn == nullptr) return false;
+        const auto span_fn = reinterpret_cast<span_fn_t>(s.span.fn);
+        if (span_fn == nullptr) return false;
         const std::expected<view::view_t, view::flatten_err_t> flat =
             frame.try_materialize(backend);
-        if (flat) call(s.span, tag..., flat->bytes());
+        if (flat) span_fn(s.span.ctx, tag..., flat->bytes());
         return flat.has_value();
     }
 
@@ -247,17 +249,8 @@ class receiver_slot_t : private tr::detail::receiver_words_t {
      */
     void deliver_borrowed(Tag... tag, std::span<const std::byte> frame) const {
         const snapshot_t s = snapshot();
-        if (s.span.fn != nullptr) call(s.span, tag..., frame);
-    }
-
-   private:
-    /** @brief Call the borrowed-span sink @p s . */
-    static void call(sink_t s, Tag... tag, std::span<const std::byte> frame) {
-        reinterpret_cast<span_fn_t>(s.fn)(s.ctx, tag..., frame);
-    }
-    /** @brief Call the owning-rope sink @p s . */
-    static void call(sink_t s, Tag... tag, view::rope_t frame) {
-        reinterpret_cast<rope_fn_t>(s.fn)(s.ctx, tag..., std::move(frame));
+        if (const auto span_fn = reinterpret_cast<span_fn_t>(s.span.fn); span_fn != nullptr)
+            span_fn(s.span.ctx, tag..., frame);
     }
 };
 
