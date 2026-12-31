@@ -365,8 +365,8 @@ void transport_vertex_t::ctl_txn_t::release_lock() {
     lock_.unlock();
 }
 
-void transport_vertex_t::ctl_txn_t::publish(vertex_handle_t vertex, link_state_t state) {
-    publish_ = vertex;
+void transport_vertex_t::ctl_txn_t::publish(const vertex_handle_t& vertex, link_state_t state) {
+    publish_.emplace(vertex);
     publish_state_ = state;
 }
 
@@ -676,6 +676,12 @@ void transport_vertex_t::register_transport_type(std::string_view kind, transpor
         transport_types_.try_emplace(std::move(key), kind_entry_t{factory, traits}).value ==
             nullptr)
         mem::exhausted_at_init(*egress_src_, "transport_vertex_t::register_transport_type");
+}
+
+transport_factory_t transport_vertex_t::transport_factory(std::string_view kind) const {
+    const ctl_txn_t txn(*this);  // ADR-0063 §3 serialization
+    const kind_entry_t* const row = transport_types_.find(kind);
+    return row != nullptr ? row->factory : transport_factory_t{};
 }
 
 result_t<void> transport_vertex_t::register_module(std::string_view module, std::string_view kind,
@@ -1184,7 +1190,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
                 // already checked at the write (`conforms`, RFC-0014 §2 / Amendment 3); what
                 // a catalog cannot express — a value's range, a key's meaning — stays the
                 // factory's to refuse, at dial time.
-                if (settings.addr.empty() || settings.port == 0)
+                if (!missing_endpoint_key(settings).empty())
                     return std::unexpected(status_t::TYPE_MISMATCH);
                 // The engine re-reads the raw config on every dial from the connection's own
                 // copy, which outlives it (`ctl_txn_t::destroy_link` drops the copy after the
@@ -1206,7 +1212,7 @@ result_t<vertex_handle_t> transport_vertex_t::make_connection_locked(
             // The raw config TLV rides along so the kind's factory can parse its own
             // kind-private keys (ADR-0043 §5 leanness: they never land in settings).
             auto built = factory->factory(settings, config, *egress_src_);
-            if (!built) return std::unexpected(built.error());
+            if (!built) return std::unexpected(built.error().status);
             owned = std::move(*built);
             link = owned.get();
         }

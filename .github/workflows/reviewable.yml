@@ -20,7 +20,8 @@
 # `.github/CONTRIBUTING.md` say in this same diff.
 #
 # WHAT THE LABEL MEANS: *every check run on this head SHA has concluded, and none
-# failed.* It does NOT mean mergeable. That distinction matters more here than it
+# failed*, counting only the newest run of each check (#3599; the rule is at the
+# filter below). It does NOT mean mergeable. That distinction matters more here than it
 # looks, because of the next paragraph.
 #
 # WHY IT IS DELIBERATELY NOT "the required checks are green". The default branch
@@ -121,8 +122,9 @@ on:
 # be here explicitly:
 #   pull-requests: write — add and remove the label
 #   checks: read         — read the check runs on the head
-#   actions: read        — list this workflow's OWN runs for the head, which is
-#                          how they are excluded from the CI verdict. Without it
+#   actions: read        — list the head's workflow runs: this workflow's OWN are
+#                          excluded from the CI verdict, and the others say which
+#                          check runs a newer run superseded. Without it
 #                          the evaluating branch dies on "Resource not
 #                          accessible by integration" and the label NEVER lands.
 permissions:
@@ -284,13 +286,49 @@ jobs:
                   '[.[].check_runs[] | select((.details_url // "") | test($pat) | not)]' \
                   "$RUNFILE")
 
+          # A workflow can start twice on one head (`docs` runs on `edited` too),
+          # and its concurrency group then cancels the first run. The cancelled
+          # check runs stay on the head beside the ones that replaced them, so a
+          # check run is dropped when a NEWER one of the same check exists (#3599).
+          #
+          # A name alone does not make two check runs the same check: `changes`
+          # is a job of both `docs` and `core-ci`, and a dispatch of a workflow is
+          # not its pull_request run. Dropping by name would hide a real failure,
+          # so the newer one must have the same name AND come from a later run of
+          # the same workflow, event and branch, and not have started earlier (a
+          # re-run of the older one stays counted). Legs of one matrix share a run,
+          # so they never drop each other. A check run that belongs to no listed
+          # workflow run is never dropped.
+          #
+          # A SKIPPED check verified nothing: a label no job asked for starts a run
+          # that skips every job. So a skip replaces only a CANCELLED check run (the
+          # run that replaces a cancelled `docs` skips `deploy`), and nothing from a
+          # run that skipped every job replaces anything.
+          RUNS=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
+                   | jq -s '[.[].workflow_runs[]
+                             | {key: (.id | tostring),
+                                value: {of: [.workflow_id, .event, .head_repository.id, .head_branch],
+                                        ran: (.conclusion != "skipped")}}] | from_entries')
+          SEEN=$(printf '%s' "$ALL" | jq 'length')
+          ALL=$(printf '%s' "$ALL" | jq --argjson runs "$RUNS" '
+                  map(. + {run: (((.details_url // "")
+                                  | capture("/actions/runs/(?<id>[0-9]+)/").id | tonumber) // 0)})
+                  | . as $all
+                  | map(. as $old | $runs["\($old.run)"] as $r
+                        | select($r == null or (any($all[];
+                            .name == $old.name and .run > $old.run
+                            and $runs["\(.run)"].of == $r.of and $runs["\(.run)"].ran
+                            and .started_at >= $old.started_at
+                            and (.conclusion != "skipped" or $old.conclusion == "cancelled"))
+                          | not)))')
+
           TOTAL=$(printf '%s' "$ALL" | jq 'length')
           if [ "$TOTAL" -eq 0 ]; then
             echo "No check runs on $SHA besides this one — refusing to call that green."
             exit 0
           fi
 
-          echo "Check runs on $SHA ($TOTAL, excluding this run):"
+          echo "Check runs on $SHA ($TOTAL, excluding this run and $((SEEN - TOTAL)) superseded):"
           printf '%s' "$ALL" | jq -r '.[] | "  \(.name) \(.status) \(.conclusion // "-")"'
 
           PENDING=$(printf '%s' "$ALL" | jq '[.[] | select(.status != "completed")] | length')

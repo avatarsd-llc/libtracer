@@ -51,6 +51,7 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/core/link_id.hpp \
                          cpp/core/include/libtracer/core/link_index.hpp \
                          cpp/platform/linux/include/libtracer/platform/thread_id.hpp \
+                         cpp/platform/linux/include/libtracer/platform/random.hpp \
                          cpp/core/include/libtracer/core/transport.hpp \
                          cpp/links/http/include/libtracer/http/http_responder.hpp \
                          cpp/core/include/libtracer/core/frame.hpp \
