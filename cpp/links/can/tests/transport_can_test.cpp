@@ -44,6 +44,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "factory_refusal.hpp"
 #include "libtracer/can/can.hpp"
 #include "libtracer/can/can_framing.hpp"
 #include "libtracer/core/mem_heap.hpp"
@@ -1876,7 +1877,27 @@ void test_teardown_table() {
         [](bool ok, std::string_view what) { check(ok, what); });
 }
 
+/** @brief #3551: the `can` factory names the SPEC key it refuses. It has no retired key: one it
+ *         does not know is an unknown pair, ignored (RFC-0014 Amendment 4). */
+void test_factory_refusal_names_the_key() {
+    std::printf("the can factory names the SPEC key it refuses (#3551):\n");
+    using tr::graph::status_t;
+    using tr::net::conn_spec_t;
+    const auto factory = tr::net::can_transport_factory();
+    const auto s = tr::testing::whole_settings(tr::net::conn_role_t::DIAL);
+    const auto refused = [&](const conn_spec_t& spec, std::string_view key) {
+        tr::testing::check_refusal(factory, s, spec, status_t::TYPE_MISMATCH, key);
+    };
+    refused(conn_spec_t("x").u16("node", 1), "ifname");
+    refused(conn_spec_t("x").text("ifname", "none0"), "node");
+    refused(conn_spec_t("x").text("ifname", "none0").u16("node", 0xFFFF), "node");
+    refused(conn_spec_t("x").text("ifname", "none0").u16("node", 1).u8("version", 0xFF), "version");
+    tr::testing::check_refusal(factory, s, conn_spec_t("x").text("ifname", "none0").u16("node", 1),
+                               status_t::TRANSPORT_DOWN, {});
+}
+
 int main() {
+    test_factory_refusal_names_the_key();
     test_roundtrip(tr::net::can::can_frame_mode_t::CLASSIC, 20, "classic, multi-frame");
     test_roundtrip(tr::net::can::can_frame_mode_t::FD, 150, "CAN-FD, multi-frame");
     test_single_value();
