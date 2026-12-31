@@ -922,7 +922,7 @@ class transport_vertex_t {
         ctl_txn_t& operator=(const ctl_txn_t&) = delete;
 
         /** @brief Collect the liveness publish for @p vertex (RFC-0014 §4's 1-byte VALUE). */
-        void publish(graph::vertex_handle_t vertex, link_state_t state);
+        void publish(const graph::vertex_handle_t& vertex, link_state_t state);
 
         /** @brief Collect `fwd_router_t::remove_child(name)` — the un-route, first in phase 2. */
         void unroute(mem::string_t name);
