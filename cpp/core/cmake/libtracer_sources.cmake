@@ -5,7 +5,8 @@
 # `cpp/links/<module>/src/*.cpp` (#3252, #3254), a platform block's
 # `cpp/platform/blocks/<block>/src/*.cpp` (#3253) or the esp-idf platform's
 # `cpp/platform/esp-idf/{src,twai/src}/*.cpp` (#3256) or the stm32-freertos platform's
-# `cpp/platform/stm32-freertos/{src,can/src}/*.cpp` (#3262) is named.
+# `cpp/platform/stm32-freertos/{src,can/src}/*.cpp` (#3262) or the baremetal platform's
+# `cpp/platform/baremetal/src/*.cpp` (#3260) is named.
 #
 # Every build that compiles core takes its sources from the groups below:
 #   * cpp/core/CMakeLists.txt (the CMake build, host + every preset);
@@ -55,6 +56,7 @@ set(_libtracer_esp_idf_twai_src "${_libtracer_esp_idf}/twai/src")
 get_filename_component(_libtracer_stm32 "${CMAKE_CURRENT_LIST_DIR}/../../platform/stm32-freertos" ABSOLUTE)
 set(_libtracer_stm32_src "${_libtracer_stm32}/src")
 set(_libtracer_stm32_can_src "${_libtracer_stm32}/can/src")
+get_filename_component(_libtracer_baremetal_src "${CMAKE_CURRENT_LIST_DIR}/../../platform/baremetal/src" ABSOLUTE)
 
 # The core module (#3251), always compiled into `libtracer_core`: the L2/L3 wire codec
 # (frame + tlv_arena), the L0/L1 substrate (backends + view/rope), path and the L4 graph
@@ -275,6 +277,15 @@ set(LIBTRACER_SOURCES_STM32_CAN_BXCAN
     "${_libtracer_stm32_can_src}/hal_can_bxcan.cpp"
 )
 
+# The baremetal platform's own sources (#3260): the BSD socket calls by name over the lwip-raw
+# block, and the runtime calls the bare toolchain leaves out, which core itself links.
+set(LIBTRACER_SOURCES_BAREMETAL_BSD_CALLS
+    "${_libtracer_baremetal_src}/bsd_calls.cpp"
+)
+set(LIBTRACER_SOURCES_BAREMETAL_RUNTIME
+    "${_libtracer_baremetal_src}/runtime.cpp"
+)
+
 unset(_libtracer_src)
 unset(_libtracer_links)
 unset(_libtracer_links_common_src)
@@ -298,3 +309,4 @@ unset(_libtracer_esp_idf_twai_src)
 unset(_libtracer_stm32)
 unset(_libtracer_stm32_src)
 unset(_libtracer_stm32_can_src)
+unset(_libtracer_baremetal_src)

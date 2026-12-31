@@ -72,6 +72,8 @@ SCAN_ROOTS = ("cpp/core/include", "cpp/core/src",
               *(f"cpp/platform/esp-idf/{d}" for d in ("include", "src", "twai/include", "twai/src")),
               # The stm32-freertos platform's own, and its CAN module's (#3262).
               *(f"cpp/platform/stm32-freertos/{d}" for d in ("include", "tls", "src", "can")),
+              # The baremetal platform's own (#3260).
+              *(f"cpp/platform/baremetal/{d}" for d in ("include", "src")),
               *(f"cpp/policies/{m}/{part}" for m in POLICY_MODULES for part in ("include", "src")))
 SUFFIXES = (".h", ".hpp", ".c", ".cc", ".cpp")
 # Generated, vendored and third-party code. None lives under SCAN_ROOTS today; the

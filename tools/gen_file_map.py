@@ -94,6 +94,8 @@ PAGES = {
         "esp-idf/twai/twai_link.hpp",
         "stm32-freertos/random.hpp", "stm32-freertos/stm32_config.hpp",
         "stm32-freertos/can/stm32_can_link.hpp",
+        "baremetal/sync.hpp", "baremetal/thread_id.hpp", "baremetal/random.hpp",
+        "baremetal/baremetal_config.hpp",
         "blocks/posix-sockets/socket.hpp", "blocks/posix-sockets/wait.hpp",
     ],
     "connection-config.md": ["conn_spec.hpp", "config_reader.hpp", "linux/quic/tls_profile.hpp"],

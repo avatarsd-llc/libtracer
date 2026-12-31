@@ -24,6 +24,9 @@
  * The FreeRTOS arm cannot be exercised on the host — it is compiled and linked by the esp-idf
  * CI's `full_node` build for every target, which is where its gate lives. The S6 behaviour
  * itself is unchanged and stays bound by `cpp/core/tests/net_lock_order_test.cpp`.
+ *
+ * On a single-executor build (`tr::kSingleExecutor`, #2596) no second context exists to compare
+ * with, so what remains is that the one context's identity is stable and is not the sentinel.
  */
 
 #include "libtracer/platform/thread_id.hpp"
@@ -32,6 +35,7 @@
 #include <cstdio>
 #include <vector>
 
+#include "libtracer/core/sync.hpp"
 #include "test_support.hpp"
 #include "test_thread.hpp"
 
@@ -46,6 +50,7 @@ void identities_distinguish_contexts() {
     const thread_id_t here = tr::detail::this_thread_id();
     check(here == tr::detail::this_thread_id(),
           "the same context answers the same identity twice (it is a stamp, not a nonce)");
+    if constexpr (tr::kSingleExecutor) return;
 
     std::atomic<bool> differed{false};
     std::atomic<bool> stable{false};
@@ -73,6 +78,7 @@ void the_sentinel_is_never_a_live_identity() {
           "a running context's identity is NEVER the unowned sentinel (#1532's inversion)");
     check(tr::detail::unowned_thread_id() == tr::detail::unowned_thread_id(),
           "and the sentinel is itself — a stamp cleared twice stays cleared");
+    if constexpr (tr::kSingleExecutor) return;
 
     std::atomic<int> live{0};
     std::vector<tr::testing::test_thread_t> pool;
@@ -104,11 +110,13 @@ void the_stamp_cycle_reads_back() {
     owner.store(tr::detail::this_thread_id());
     check(owner.load() == tr::detail::this_thread_id(), "stamped: this thread holds it");
 
-    std::atomic<bool> other_sees_held{true};
-    tr::testing::test_thread_t other(
-        [&] { other_sees_held.store(owner.load() == tr::detail::this_thread_id()); });
-    other.join();
-    check(!other_sees_held.load(), "... and ANOTHER thread does not read the stamp as its own");
+    if constexpr (!tr::kSingleExecutor) {
+        std::atomic<bool> other_sees_held{true};
+        tr::testing::test_thread_t other(
+            [&] { other_sees_held.store(owner.load() == tr::detail::this_thread_id()); });
+        other.join();
+        check(!other_sees_held.load(), "... and ANOTHER thread does not read the stamp as its own");
+    }
 
     owner.store(tr::detail::unowned_thread_id());
     check(owner.load() != tr::detail::this_thread_id(), "cleared: nobody holds it again");

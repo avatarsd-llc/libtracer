@@ -115,9 +115,10 @@ image compiles CAN and the WebSocket links but never creates such a connection, 
 `--gc-sections` drops them there. Their rows are pinned instead on the footprint-only
 `transport_footprint` image, which links them. NARROW is the `TRANSPORT_ROWS` table in
 `tools/cortexm0_footprint.py`: the flash a row's code adds to the Cortex-M0 required-modules
-node. Only the portable half of CAN builds there. A transport vertex needs an RTOS binding for
-`config_t::sync_t`, and the socket transports also need BSD sockets, which a bare-metal
-toolchain lacks. The WIDE figures are the `bench_conn_ram` pins in `cpp/bench/ram_census_pins.json`.
+node. Only the portable half of CAN builds there. A transport vertex needs the
+graph runtime, which that node leaves out. The baremetal platform builds the socket links on a
+Cortex-M0, and `cpp/platform/baremetal/README.md` says what a node with one costs.
+The WIDE figures are the `bench_conn_ram` pins in `cpp/bench/ram_census_pins.json`.
 
 ## What the library does not do
 

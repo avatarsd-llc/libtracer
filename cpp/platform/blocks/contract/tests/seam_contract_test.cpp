@@ -18,6 +18,11 @@
  * - **socket**: a datagram socket is made, bound, read and written with the BSD calls.
  * - **wait**: the module reports a readable source to its callback from one pass, reports
  *   nothing once the source is detached, and a stopped module's pass returns false.
+ *
+ * On a build whose sync policy is a single executor (`tr::kSingleExecutor`, #2596) there is no
+ * second context to exclude, wake or start, so the sync half checks what that policy promises
+ * instead: a lock never refuses, and a wait whose predicate holds returns (#3260). Where lwIP has
+ * no thread (`NO_SYS` 1) the suite feeds it, as the application's main loop does.
  */
 
 #include <arpa/inet.h>
@@ -40,9 +45,21 @@
 #include "test_support.hpp"
 #include "test_thread.hpp"
 
+#if __has_include(<lwip/opt.h>)
+#include <lwip/init.h>
+#include <lwip/netif.h>
+#endif
+
 namespace {
 
 using tr::testing::check;
+
+/** @brief The part of a main loop's turn that moves loopback traffic, where nothing else does. */
+void feed_stack() {
+#if defined(NO_SYS) && NO_SYS
+    netif_poll_all();
+#endif
+}
 
 /** @brief sync: the build's primitives lock, share and wake with the std lock templates. */
 void sync_primitives_lock_and_wake() {
@@ -60,12 +77,20 @@ void sync_primitives_lock_and_wake() {
         std::shared_lock reader(rw);
         check(rw.try_lock_shared(), "tr::shared_mutex_t admits a second reader beside the first");
         rw.unlock_shared();
-        check(!rw.try_lock(), "... and no writer while one reads");
+        if constexpr (!tr::kSingleExecutor)
+            check(!rw.try_lock(), "... and no writer while one reads");
     }
     check(rw.try_lock(), "a writer takes it once the readers are gone");
     rw.unlock();
 
     tr::condvar_t cv;
+    if constexpr (tr::kSingleExecutor) {
+        std::unique_lock lock(m);
+        cv.notify_one();
+        cv.wait(lock, [] { return true; });
+        check(lock.owns_lock(), "tr::condvar_t returns from a wait whose predicate holds");
+        return;
+    }
     bool ready = false;
     std::atomic<bool> woke{false};
     tr::testing::test_thread_t waiter([&] {
@@ -89,10 +114,12 @@ void sync_execution_helpers() {
     tr::nap_thread(std::chrono::microseconds{1});
     check(true, "tr::yield_thread and tr::nap_thread return to the caller");
 
-    tr::testing::test_thread_t other([] {});
-    other.join();
-    check(!tr::process_single_threaded(),
-          "tr::process_single_threaded answers false once a second thread has started");
+    if constexpr (!tr::kSingleExecutor) {
+        tr::testing::test_thread_t other([] {});
+        other.join();
+        check(!tr::process_single_threaded(),
+              "tr::process_single_threaded answers false once a second thread has started");
+    }
 
     if (!tr::kHaveMembarrier) {
         check(!tr::membarrier_register() && !tr::membarrier_fence(),
@@ -166,6 +193,7 @@ void socket_round_trip() {
     udp_socket_t b;
     check(a.fd >= 0 && b.fd >= 0 && b.addr.sin_port != 0, "two datagram sockets are bound");
     check(a.send_to(b, std::byte{0x5A}), "one writes a datagram to the other");
+    feed_stack();
     std::array<std::byte, 4> buf{};
     ::iovec iov{buf.data(), buf.size()};
     ::msghdr msg{};
@@ -203,11 +231,13 @@ void wait_reports_ready_sources() {
     counted_source_t source(reader.fd);
     check(module.attach(source.src), "a source attaches");
     check(writer.send_to(reader, std::byte{1}), "a datagram is on its way");
+    feed_stack();
     for (int i = 0; i < 4 && source.reads.load() == 0; ++i) (void)module.run_once(1000);
     check(source.reads.load() == 1, "one pass reports the readable source to its callback");
 
     module.detach(source.src);
     check(writer.send_to(reader, std::byte{2}), "a second datagram arrives after the detach");
+    feed_stack();
     (void)module.run_once(50);
     check(source.reads.load() == 1, "a detached source is not reported");
 
@@ -219,9 +249,12 @@ void wait_reports_ready_sources() {
 
 int main() {
     std::printf("seam contract (#3253)\n\n");
+#if defined(NO_SYS) && NO_SYS
+    lwip_init();  // no tcpip thread does it
+#endif
     sync_primitives_lock_and_wake();
     sync_execution_helpers();
-    sync_static_thread_runs_and_joins();
+    if constexpr (!tr::kSingleExecutor) sync_static_thread_runs_and_joins();
     random_fills_and_varies();
     socket_round_trip();
     wait_reports_ready_sources();

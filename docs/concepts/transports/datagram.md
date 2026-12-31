@@ -84,14 +84,15 @@ in the performance workflows, so this page quotes no figure from it.
 
 | Target | Flash | RAM per link |
 | --- | --- | --- |
-| NARROW | does not build | not measured |
+| NARROW | not in the required-modules node | not measured |
 | MID | 2,360 B, plus the 11,650 B socket endpoint shared with TCP | not measured |
 | WIDE | not measured | 232 B, nothing per peer |
 
 The MID figures are the pinned `datagram (UDP)` and `socket endpoint (shared by UDP and TCP)`
 rows of `tools/esp_size_gate.py`, linked into the ESP-IDF `full_node` image on an ESP32-C6.
-On NARROW the transport needs BSD sockets and an RTOS binding for `config_t::sync_t`, and the
-Cortex-M0 gate's row table says so. The WIDE figure is the `bench_conn_ram` pin; on its rope-heap
+The required-modules node of the NARROW gate has no graph runtime, so it carries no socket
+link; the baremetal platform builds one on a Cortex-M0 (`cpp/platform/baremetal/README.md` has the
+sizes). The WIDE figure is the `bench_conn_ram` pin; on its rope-heap
 arm each datagram draws a 1,536 B receive segment, and the link holds none between datagrams.
 
 ## What the library does not do

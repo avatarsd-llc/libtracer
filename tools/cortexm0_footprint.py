@@ -93,6 +93,8 @@ DEFAULT_BUDGET = 16 * 1024  # 16 KiB — the ADR-0016 §3 / ADR-0047 §5 Cortex-
 # toolchain skips the comparison (#1138). A transport that cannot be built on a bare-metal
 # Cortex-M0 says why instead of carrying a number.
 PINNED_TOOLCHAIN = "arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009"
+_IN_NODE = ("not built here: it needs the graph runtime and lwIP, so the baremetal node "
+            "(tools/baremetal_footprint.py, #3260) sizes it")
 _NO_SOCKETS = ("not built: needs BSD sockets (newlib has none) and the graph runtime's "
                "net plane, which needs an RTOS binding for config_t::sync_t")
 TRANSPORT_ROWS = (
@@ -101,9 +103,9 @@ TRANSPORT_ROWS = (
     ("CAN transport vertex", None, (), None,
      "not built: can_transport_t is a net-plane vertex (needs an RTOS sync_t binding) and runs "
      "its receive loop on a pthread"),
-    ("stream (TCP)", None, (), None, _NO_SOCKETS),
+    ("stream (TCP)", None, (), None, _IN_NODE),
     ("WebSocket", None, (), None, _NO_SOCKETS),
-    ("datagram (UDP)", None, (), None, _NO_SOCKETS),
+    ("datagram (UDP)", None, (), None, _IN_NODE),
     ("Noise link", None, (), None,
      "not built: header-only, needs a crypto backend (PSA or libsodium) the bare-metal "
      "toolchain does not carry"),

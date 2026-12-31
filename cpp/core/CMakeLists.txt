@@ -590,6 +590,8 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR
     # The lwip-raw block's suites (#2149), where linux runs it on lwIP's Unix port with NO_SYS 1.
     if(LIBTRACER_LINUX_LWIP_RAW)
         add_subdirectory(${LIBTRACER_BLOCKS_DIR}/lwip-raw/tests ${CMAKE_CURRENT_BINARY_DIR}/lwip_raw_tests)
+        # The seam contract on the seams the baremetal platform composes (#3260).
+        libtracer_lwip_raw_executable(seam_contract_test thread_id_test)
     endif()
     # The esp-idf platform's host suites (#3256): its chip TUs (the static FreeRTOS task, and the
     # twai module's TWAI link) compiled against host fakes of the IDF facilities they rest on.

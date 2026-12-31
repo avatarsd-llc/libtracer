@@ -5,7 +5,8 @@
 
 ``cpp/core/cmake/libtracer_sources.cmake`` is the only place a ``cpp/core/src/*.cpp``, a link
 module's ``cpp/links/<module>/src/*.cpp`` (#3252, #3254), a platform block's ``src/*.cpp``
-(#3253), the esp-idf platform's (#3256) or the stm32-freertos platform's (#3262) is named. ``cpp/core/CMakeLists.txt`` (with the platform it selects,
+(#3253), the esp-idf platform's (#3256) the stm32-freertos platform's (#3262) or the
+baremetal platform's (#3260) is named. ``cpp/core/CMakeLists.txt`` (with the platform it selects,
 ``cpp/platform/<platform>/platform.cmake``, and the link modules' ``cpp/links/<module>/CMakeLists.txt``)
 and the ESP-IDF component
 (``cpp/platform/esp-idf/libtracer/CMakeLists.txt``) ``include()`` it and select
@@ -56,6 +57,8 @@ SOURCE_DIRS = {
     # The stm32-freertos platform's own sources, and its CAN module's (#3262).
     "_libtracer_stm32_src": ROOT / "cpp" / "platform" / "stm32-freertos" / "src",
     "_libtracer_stm32_can_src": ROOT / "cpp" / "platform" / "stm32-freertos" / "can" / "src",
+    # The baremetal platform's own sources (#3260).
+    "_libtracer_baremetal_src": ROOT / "cpp" / "platform" / "baremetal" / "src",
 }
 SOURCE_LIST = ROOT / "cpp" / "core" / "cmake" / "libtracer_sources.cmake"
 CORE_CMAKE = ROOT / "cpp" / "core" / "CMakeLists.txt"
@@ -63,6 +66,7 @@ CORE_CMAKE = ROOT / "cpp" / "core" / "CMakeLists.txt"
 # groups for it, so together with core's CMakeLists they are the one CMake consumer the check reads.
 CORE_PLATFORMS = (ROOT / "cpp" / "platform" / "linux" / "platform.cmake",
                   ROOT / "cpp" / "platform" / "stm32-freertos" / "platform.cmake",
+                  ROOT / "cpp" / "platform" / "baremetal" / "platform.cmake",
                   *sorted((ROOT / "cpp" / "links").glob("*/CMakeLists.txt")))
 # The ESP-IDF component, with the esp-idf platform composition it includes (#3256).
 ESP_CMAKE = ROOT / "cpp" / "platform" / "esp-idf" / "libtracer" / "CMakeLists.txt"
@@ -88,6 +92,9 @@ ESP_IDF_OPT_OUT: set[str] = {
     "STM32_CAN",
     "STM32_CAN_FDCAN",
     "STM32_CAN_BXCAN",
+    # The baremetal platform's own sources (#3260): core's CMake builds them.
+    "BAREMETAL_BSD_CALLS",
+    "BAREMETAL_RUNTIME",
 }
 
 # Each PlatformIO deny-list and the source groups it must name exactly.

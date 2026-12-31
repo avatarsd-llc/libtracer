@@ -37,11 +37,11 @@ The blocks, and the platform that composes them:
 | Block | Answers | Used by |
 | --- | --- | --- |
 | `std` | `sync` with the standard library, and its static thread with `pthread_create` | linux, esp-idf's `linux` target, the footprint builds |
-| `inline` | `tr::inline_sync_t`, the single-executor policy a fragment binds as `config_t::sync_t` (not yet a whole `sync` seam) | on the include path of linux, esp-idf, stm32-freertos and the footprint builds, whose fragment binds it |
+| `inline` | `tr::inline_sync_t`, the single-executor policy a fragment binds as `config_t::sync_t`; the baremetal platform's own header adds the rest of `sync` | on the include path of linux, esp-idf, stm32-freertos, baremetal and the footprint builds, whose fragment binds it |
 | `freertos` | `sync` with static FreeRTOS primitives (`tr::static_sync_t`) and its static task, `thread_id` with the running task's handle, and the interrupt-masked guard and pool (`tr::critical_guard_t`, `tr::mem::critical_pool_t`) | esp-idf on a chip, stm32-freertos |
-| `posix-sockets` | `socket`, `wait` (the descriptor wait), the socket endpoint and the C library's socket write | linux, esp-idf, stm32-freertos (not its socket write) |
+| `posix-sockets` | `socket`, `wait` (the descriptor wait), the socket endpoint and the C library's socket write | linux, esp-idf, stm32-freertos and baremetal (not its socket write) |
 | `lwip-sockets` | the wait adapter on lwIP's socket callbacks and lwIP's socket write | esp-idf on a chip, stm32-freertos, a host test |
-| `lwip-raw` | `socket` and `wait` over lwIP's raw pcbs with `NO_SYS` 1: a descriptor table the BSD calls reach, a wait adapter that is one pass on the application's main loop, and its socket write | linux with `LIBTRACER_LINUX_LWIP_RAW` (a host test), and the bare-metal platform to come (#3260) |
+| `lwip-raw` | `socket` and `wait` over lwIP's raw pcbs with `NO_SYS` 1: a descriptor table the BSD calls reach, a wait adapter that is one pass on the application's main loop, and its socket write | linux with `LIBTRACER_LINUX_LWIP_RAW` (a host test), and baremetal |
 | `epoll` | the `epoll` wait adapter | linux, esp-idf's `linux` target |
 | `socketcan` | `bus` with SocketCAN | linux, esp-idf's `linux` target |
 | `socketcan-stub` | the always-off SocketCAN link the CAN module's config factory names where there is no SocketCAN | esp-idf on a chip, stm32-freertos, the PlatformIO package |
@@ -88,6 +88,15 @@ for two chips and runs neither image: it has not run on a board.
 `cpp/platform/stm32-freertos/README.md` lists what an application's project provides, and
 [a node over TCP and CAN](../examples/stm32-freertos-node.md) is one.
 
+The baremetal platform (`cpp/platform/baremetal/platform.cmake`, #3260) composes `inline`,
+`lwip-raw` and the `posix-sockets` headers and endpoint for a Cortex-M with no operating system. It
+provides no `bus` and no `crypto`. Its own pieces are the rest of `sync` and a `thread_id` for one
+context, a `random` header over the project's `_getentropy`, the socket calls by their BSD names,
+and the thread pointer and atomics the toolchain leaves out. CI compiles and links it for a
+Cortex-M0; it has not run on a board. `cpp/platform/baremetal/README.md` lists what a project
+provides and what each part costs, and [a node in a main loop](../examples/baremetal-node.md) is
+one.
+
 ## Selecting a platform
 
 ```sh
@@ -96,7 +105,8 @@ cmake -S cpp/core -B build -DLIBTRACER_PLATFORM=linux
 
 `linux` is the default. `esp-idf` builds through ESP-IDF: its
 component, `cpp/platform/esp-idf/libtracer`, selects it, and Kconfig selects the links.
-`stm32-freertos` is core's CMake build added to an STM32CubeMX project. A link
+`stm32-freertos` is core's CMake build added to an STM32CubeMX project, and `baremetal` the same
+added to a project with no operating system. A link
 whose seam the platform does not provide fails the configure with a message naming the seam, for
 example:
 
@@ -128,7 +138,10 @@ ctest --test-dir build -L seam_contract
 On esp-idf the same two suites are an IDF project, `cpp/platform/esp-idf/tests/seam_contract/`,
 built for the chips and built and run on the `linux` target, whose exit code is their verdict.
 On stm32-freertos they are the `seam_contract` image of
-`cpp/platform/stm32-freertos/tests/cubemx/`, which CI links and does not run.
+`cpp/platform/stm32-freertos/tests/cubemx/`, which CI links and does not run. The blocks
+baremetal composes run them on a host, in the `LIBTRACER_LINUX_LWIP_RAW` build. On a
+single-executor build the suite checks that a lock never refuses and that a wait whose predicate
+holds returns, in place of the checks that need a second thread.
 
 ## The main loop, with no OS
 
