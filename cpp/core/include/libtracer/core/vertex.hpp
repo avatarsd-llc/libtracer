@@ -2281,9 +2281,9 @@ class vertex_t {
      *
      * @return The occupied slot's index (the `:subscribers[N]` slot number), or @ref kNoSlot
      *         when the edge array could not be allocated, or when every slot up to
-     *         `pub_edge_t::kMaxSlot` is taken (65,536 on every target, #3509) — nothing was admitted
-     *         and the previously published array is untouched, so the vertex is unchanged
-     *         (an append may leave one more cleared slot at the end of the table).
+     *         `pub_edge_t::kMaxSlot` is taken (65,536 on every target, #3509) — nothing was
+     * admitted and the previously published array is untouched, so the vertex is unchanged (an
+     * append may leave one more cleared slot at the end of the table).
      */
     std::size_t add_edge(subscriber_t s, edge_latch_t* latch = nullptr,
                          tr::mem::block_source_t& tables = tr::mem::table_source(),
