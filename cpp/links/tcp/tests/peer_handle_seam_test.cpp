@@ -22,17 +22,15 @@
  * positional kind — the one where slot reuse can confuse identity at all. The announce-census
  * arm (`can_transport_t`, one constant generation) is covered by `transport_can_test`'s
  * peer-named rope delivery, which resolves its `n<node>` name back through this same seam.
+ *
+ * The listener and both dialers are driven on the test's own thread (#3489), so the sink and
+ * the notifiers run there too, and nothing they record needs a lock.
  */
 
 #include <array>
-#include <atomic>
-#include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <mutex>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -42,73 +40,38 @@
 #include "libtracer/core/pair.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 namespace {
 
-using namespace std::chrono_literals;
 using tr::net::bus_link_t;
 using tr::net::peer_handle_t;
 using tr::net::tcp_transport_t;
 using tr::testing::check;
+using tr::testing::pump;
 
 /** @brief Records what the peer-named seam handed down, handle and all. */
 struct handle_sink_t {
-    std::mutex m;                       /**< @brief Guards the two vectors. */
-    std::condition_variable cv;         /**< @brief Signalled on every delivery. */
     std::vector<peer_handle_t> handles; /**< @brief One entry per delivered frame. */
 
     /** @brief The peer-named receiver callable (bound by address). */
-    void operator()(peer_handle_t peer, std::span<const std::byte>) {
-        {
-            const std::lock_guard lock(m);
-            handles.push_back(peer);
-        }
-        cv.notify_all();
-    }
-    /** @brief True once at least @p n frames arrived before @p timeout. */
-    bool wait_count(std::size_t n, std::chrono::milliseconds timeout) {
-        std::unique_lock lock(m);
-        return cv.wait_for(lock, timeout, [&] { return handles.size() >= n; });
-    }
-    /** @brief The handle the @p i-th delivery carried. */
-    peer_handle_t at(std::size_t i) {
-        const std::lock_guard lock(m);
-        return handles[i];
-    }
+    void operator()(peer_handle_t peer, std::span<const std::byte>) { handles.push_back(peer); }
 };
 
 /** @brief What the arrival/departure notifiers observed — the mint and the retire. */
 struct lifecycle_probe_t {
-    std::mutex m;                      /**< @brief Guards the two vectors. */
-    std::condition_variable cv;        /**< @brief Signalled on every event. */
     std::vector<peer_handle_t> up;     /**< @brief Handles minted at arrival. */
     std::vector<std::string> up_names; /**< @brief The names they arrived under. */
     std::vector<peer_handle_t> down;   /**< @brief Handles retired at departure. */
 
     /** @brief Record one arrival. */
     void note_up(peer_handle_t h, std::string_view name) {
-        {
-            const std::lock_guard lock(m);
-            up.push_back(h);
-            up_names.emplace_back(name);
-        }
-        cv.notify_all();
+        up.push_back(h);
+        up_names.emplace_back(name);
     }
     /** @brief Record one departure. */
-    void note_down(peer_handle_t h) {
-        {
-            const std::lock_guard lock(m);
-            down.push_back(h);
-        }
-        cv.notify_all();
-    }
-    /** @brief True once @p n arrivals AND @p d departures landed before @p timeout. */
-    bool wait_for(std::size_t n, std::size_t d, std::chrono::milliseconds timeout) {
-        std::unique_lock lock(m);
-        return cv.wait_for(lock, timeout, [&] { return up.size() >= n && down.size() >= d; });
-    }
+    void note_down(peer_handle_t h) { down.push_back(h); }
 };
 
 /** @brief The `{fn, ctx}` arrival notifier — the seam's own shape, not the sugar. */
@@ -147,11 +110,12 @@ void test_seam_over_slot_server() {
     std::printf("#1294 — the handle across the slot_server_t seam:\n");
 
     // Sink and probe BEFORE the transport (the destruction-order idiom every transport test
-    // in this tree follows: the poll thread must not outlive what it delivers into).
+    // in this tree follows: a link must not outlive what it delivers into).
     handle_sink_t sink;
     lifecycle_probe_t probe;
 
-    tr::net::tcp_server_transport_t server(0, {.peer_named = true});
+    tr::net::wait_module_t io;
+    tr::net::tcp_server_transport_t server(0, {.peer_named = true, .wait = &io});
     check(server.ok(), "listen socket bound");
     bus_link_t* const bus = server.bus();
     check(bus != nullptr, "a peer_named server exposes the bus facet");
@@ -178,20 +142,19 @@ void test_seam_over_slot_server() {
     peer_handle_t first_handle{};
     std::string first_name;
     {
-        tcp_transport_t dialer("127.0.0.1", port);
+        tcp_transport_t dialer("127.0.0.1", port, {.wait = &io});
         dialer.start_receiving();
-        check(dialer.ok() && tr::testing::wait_until_up(dialer), "the dialer connected");
+        check(dialer.ok() && pump(io, [&] { return dialer.link_up(); }), "the dialer connected");
         const std::vector<std::byte> frame(4, std::byte{0x5A});
         dialer.send(frame);
-        check(sink.wait_count(1, 2000ms), "the frame reached the peer-named sink");
-        check(probe.wait_for(1, 0, 2000ms), "the arrival notifier fired for that session");
-        first_handle = sink.at(0);
+        check(pump(io, [&] { return sink.handles.size() >= 1; }),
+              "the frame reached the peer-named sink");
+        check(pump(io, [&] { return probe.up.size() >= 1; }),
+              "the arrival notifier fired for that session");
+        first_handle = sink.handles.at(0);
         check(first_handle.valid(), "the seam never hands down an absent handle");
-        {
-            const std::lock_guard lock(probe.m);
-            check(!probe.up.empty() && probe.up[0] == first_handle,
-                  "the handle a frame carries is the one the ARRIVAL minted");
-        }
+        check(!probe.up.empty() && probe.up[0] == first_handle,
+              "the handle a frame carries is the one the ARRIVAL minted");
         first_name = name_of(*bus, first_handle);
         check(!first_name.empty(), "the delivered handle resolves to a name");
         // ...and that name is the one the peer is ADDRESSABLE under, which is the whole
@@ -202,29 +165,25 @@ void test_seam_over_slot_server() {
         check(bus->peer_link(first_name) != nullptr, "and the one peer_link resolves");
         check(bus->peer_link_of(first_handle) == bus->peer_link(first_name),
               "peer_link_of resolves the live handle to that same endpoint (#1941)");
-        {
-            const std::lock_guard lock(probe.m);
-            check(!probe.up_names.empty() && probe.up_names[0] == first_name,
-                  "the arrival announced that same name beside the handle");
-        }
+        check(!probe.up_names.empty() && probe.up_names[0] == first_name,
+              "the arrival announced that same name beside the handle");
     }  // the dialer hangs up here
 
     // --- property 4: a recycled slot is a NEW session, and the handle says so ---
-    check(probe.wait_for(1, 1, 2000ms), "the departure notifier fired");
-    {
-        const std::lock_guard lock(probe.m);
-        check(!probe.down.empty() && probe.down[0] == first_handle,
-              "the retired handle is the one that was minted (a whole session's identity)");
-    }
+    check(pump(io, [&] { return probe.up.size() >= 1 && probe.down.size() >= 1; }),
+          "the departure notifier fired");
+    check(!probe.down.empty() && probe.down[0] == first_handle,
+          "the retired handle is the one that was minted (a whole session's identity)");
 
-    tcp_transport_t successor("127.0.0.1", port);
+    tcp_transport_t successor("127.0.0.1", port, {.wait = &io});
     successor.start_receiving();
-    check(successor.ok() && tr::testing::wait_until_up(successor),
+    check(successor.ok() && pump(io, [&] { return successor.link_up(); }),
           "a second dialer connected onto the freed slot");
     const std::vector<std::byte> frame(4, std::byte{0xA5});
     successor.send(frame);
-    check(sink.wait_count(2, 2000ms), "the successor's frame reached the sink");
-    const peer_handle_t second_handle = sink.at(1);
+    check(pump(io, [&] { return sink.handles.size() >= 2; }),
+          "the successor's frame reached the sink");
+    const peer_handle_t second_handle = sink.handles.at(1);
     check(second_handle.valid(), "the successor's handle is valid too");
     check(name_of(*bus, second_handle) != first_name &&
               tr::net::session_slot_of(name_of(*bus, second_handle)) ==
@@ -249,7 +208,6 @@ void test_seam_over_slot_server() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_handle_pod_contract();
     test_seam_over_slot_server();
     // `summary`, not a literal 0: this harness used to print "OK" and return 0 whatever the
