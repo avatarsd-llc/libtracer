@@ -46,6 +46,7 @@
 #include <thread>
 #include <vector>
 
+#include "factory_refusal.hpp"
 #include "fwd_frame_builder.hpp"
 #include "libtracer/common/builtin_transports.hpp"
 #include "libtracer/core/backend.hpp"
@@ -609,6 +610,60 @@ void declare_stub_kind(transport_vertex_t& net, std::string module, std::string 
             ++g_stub_built;
             return tr::net::make_transport<stub_link_t>(src);
         });
+}
+
+/**
+ * @brief #3551: each built-in factory names the SPEC key it refuses, read off the catalog
+ *        through `transport_factory`; an application's own factory wraps one of them to learn
+ *        why a create was refused.
+ *
+ * These three kinds have no retired key they refuse: a key they do not know is an unknown
+ * pair, ignored (RFC-0014 Amendment 4).
+ */
+void test_builtin_factory_refusal_names_the_key() {
+    std::printf("#3551: a built-in factory's refusal names the SPEC key:\n");
+    graph_t node;
+    fwd_router_t router(node);
+    transport_vertex_t net(node, router);
+    for (const std::string_view kind : {"udp", "tcp", "ws"}) {
+        std::printf("  %.*s:\n", static_cast<int>(kind.size()), kind.data());
+        const auto factory = net.transport_factory(kind);
+        const conn_spec_t none("x");
+        auto s = tr::testing::whole_settings(conn_role_t::DIAL);
+        s.addr = {};
+        tr::testing::check_refusal(factory, s, none, status_t::TYPE_MISMATCH, "addr");
+        s = tr::testing::whole_settings(conn_role_t::DIAL);
+        s.port = 0;
+        tr::testing::check_refusal(factory, s, none, status_t::TYPE_MISMATCH, "port");
+        s = tr::testing::whole_settings(conn_role_t::LISTEN);
+        s.port_set = false;
+        tr::testing::check_refusal(factory, s, none, status_t::TYPE_MISMATCH, "port");
+        if constexpr (!tr::net::kBusLinks)
+            if (kind != "udp")
+                tr::testing::check_refusal(factory,
+                                           tr::testing::whole_settings(conn_role_t::LISTEN),
+                                           conn_spec_t("x").flag("peer_named", true),
+                                           status_t::TYPE_MISMATCH, "peer_named");
+    }
+    check(!net.transport_factory("no-such-kind"), "an unregistered kind has no factory");
+
+    // The application's reach: a wrapper registered over the built-in kind.
+    struct seen_t {
+        tr::net::transport_factory_t inner;
+        std::string_view key{};
+    } seen{.inner = net.transport_factory("udp")};
+    net.register_transport_type(
+        "udp", [&seen](const tr::net::conn_settings_t& s, const tr::wire::tlv_node_t* config,
+                       tr::mem::block_source_t& src) {
+            auto made = seen.inner(s, config, src);
+            if (!made) seen.key = made.error().key;
+            return made;
+        });
+    (void)net.register_module("wrapped", "udp", conn_role_t::DIAL);
+    const auto w = node.write(path_t("/net/wrapped/conn"),
+                              conn_spec_t("x").kind("udp").port(kNeverBound).view());
+    check(!w.has_value() && w.error() == status_t::TYPE_MISMATCH && seen.key == "addr",
+          "a wrapping factory reads the key, and the create answers the status");
 }
 
 /**
@@ -2922,6 +2977,7 @@ int main() {
     test_local_path_untouched();
     test_slim_net_reports_its_injected_egress_store();
     test_config_constructed_udp();
+    test_builtin_factory_refusal_names_the_key();
     test_provide_link_wins();
     test_same_leaf_name_under_two_modules();
     test_ambiguous_leaf_name_refused();

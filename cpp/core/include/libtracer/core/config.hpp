@@ -1167,8 +1167,8 @@ struct default_config_t {
      * A borrowed-span UDP link (no rope receiver) receives each datagram into a stack array
      * of this many bytes plus one, so it holds no receive buffer at rest and pays one
      * `recvfrom` per datagram with no copy. A link whose `max_frame` is above it, and every
-     * owning (rope) link, receives into one held segment of `max_frame + 1` bytes from its
-     * `memory.rx` instead.
+     * owning (rope) link, receives into a segment of `max_frame + 1` bytes drawn from its
+     * `memory.rx` once the datagram is waiting, so it holds none at rest either (#2209).
      *
      * It defaults to `0` so that a packaging nobody has audited fails safe: on an RTOS target
      * the stack is a real allocation per receive thread, and a scratch the task's stack cannot

@@ -22,6 +22,9 @@
  *     parked walk then resumes over it without touching a closed descriptor;
  *  3. broadcasts race peer churn for a while, the case ThreadSanitizer judges (run it with
  *     `setarch $(uname -m) -R` here).
+ *
+ * The parked broadcast runs on a sender thread; the test's own drives the server (#3489), so a
+ * driving pass that waited on the parked write would outlast the backstop and redden.
  */
 
 #include <arpa/inet.h>
@@ -44,14 +47,15 @@
 #include <vector>
 
 #include "libtracer/tcp/transport_tcp.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 #if defined(LIBTRACER_BROADCAST_WS)
 #include "libtracer/ws/transport_ws.hpp"
-#include "own_thread_links.hpp"
 #endif
 
 using tr::testing::check;
+using tr::testing::pump;
 using namespace std::chrono_literals;
 using clock_t_ = std::chrono::steady_clock;
 
@@ -128,17 +132,6 @@ void release() {
     g_release.store(true);
 }
 
-/** @brief Wait up to @p d for @p pred. */
-template <class Pred>
-bool wait_for(Pred pred, std::chrono::milliseconds d = 2000ms) {
-    const auto until = clock_t_::now() + d;
-    while (!pred()) {
-        if (clock_t_::now() >= until) return false;
-        std::this_thread::sleep_for(2ms);
-    }
-    return true;
-}
-
 /** @brief A raw client of the server: connects, reads records, never writes. */
 struct client_t {
     int fd = -1; /**< @brief The connected socket. */
@@ -187,6 +180,11 @@ struct client_t {
         if (!read_n(body.data(), len)) return std::nullopt;
         return body;
     }
+    /** @brief The same, from the driving thread: @p io runs until the record arrives. */
+    [[nodiscard]] std::optional<std::vector<std::byte>> record(tr::net::wait_module_t& io) const {
+        if (!tr::testing::pump_readable(io, fd, 300ms)) return std::nullopt;
+        return record();
+    }
 };
 
 /** @brief A @p n byte frame of @p mark bytes. */
@@ -204,14 +202,18 @@ std::set<std::string> names(Server& server) {
 
 /** @brief A peer-named server with clients @p a and @p b admitted. */
 struct rig_t {
-    tr::net::tcp_server_transport_t server{0, {.peer_named = true}}; /**< @brief Under test. */
-    std::optional<client_t> a, b;                                    /**< @brief Two peers. */
+    /** @brief Drives the server, on the test's thread. */
+    tr::net::wait_module_t io;
+    /** @brief Under test. */
+    tr::net::tcp_server_transport_t server{0, {.peer_named = true, .wait = &io}};
+    /** @brief Two peers. */
+    std::optional<client_t> a, b;
 
     rig_t() {
         g_server.store(server.local_port());
         a.emplace(server.local_port());
         b.emplace(server.local_port());
-        check(wait_for([&] { return names(server).size() == 2; }), "two peers admitted");
+        check(pump(io, [&] { return names(server).size() == 2; }), "two peers admitted");
     }
     ~rig_t() { g_server.store(0); }
     rig_t(const rig_t&) = delete;
@@ -223,7 +225,7 @@ struct rig_t {
                                client_t*& other) {
         arm();
         std::thread t([this, &f] { server.send(std::span(f)); });
-        check(wait_for([] { return g_entered.load(); }), "the broadcast is parked in a write");
+        check(pump(io, [] { return g_entered.load(); }), "the broadcast is parked in a write");
         const std::uint16_t port = peer_port(g_parked_fd.load());
         parked = a->port() == port ? &*a : &*b;
         other = parked == &*a ? &*b : &*a;
@@ -249,12 +251,13 @@ void test_parked_write_holds_nobody() {
     r.server.send(std::span(y));
     check(clock_t_::now() - t0 < 500ms, "and a second broadcast returns at once");
     bool other_got_y = false;
-    for (int i = 0; i < 2 && !other_got_y; ++i) other_got_y = other->record() == y;
+    for (int i = 0; i < 2 && !other_got_y; ++i) other_got_y = other->record(r.io) == y;
     check(other_got_y, "the peer the parked write is not aimed at receives the second record");
 
     const std::set<std::string> before = names(r.server);
     client_t c(r.server.local_port());
-    check(wait_for([&] { return names(r.server).size() == 3; }, 1000ms),
+    check(pump(
+              r.io, [&] { return names(r.server).size() == 3; }, 1000ms),
           "a new peer is accepted while the write is parked");
     std::string c_name;
     for (const std::string& n : names(r.server))
@@ -264,14 +267,14 @@ void test_parked_write_holds_nobody() {
     const auto z = frame(0x33);
     if (to_c != nullptr) to_c->send(std::span(z));
     bool c_got_z = false;
-    for (int i = 0; i < 3 && !c_got_z; ++i) c_got_z = c.record() == z;
+    for (int i = 0; i < 3 && !c_got_z; ++i) c_got_z = c.record(r.io) == z;
     check(c_got_z, "and a directed send reaches it");
     check(!g_expired.load(), "all of it while the first write stayed parked");
 
     release();
     t.join();
-    check(parked->record() == x, "the parked peer gets its record once the write goes");
-    check(parked->record() == y, "then the second one, queued behind it in order");
+    check(parked->record(r.io) == x, "the parked peer gets its record once the write goes");
+    check(parked->record(r.io) == y, "then the second one, queued behind it in order");
 }
 
 /** @brief Arm 2: a peer leaves, and its slot is recycled, under a parked walk. */
@@ -285,24 +288,26 @@ void test_peer_leaves_mid_broadcast() {
 
     const bool other_is_b = other == &*r.b;
     (other_is_b ? r.b : r.a).reset();  // the peer the walk has not reached yet departs
-    check(wait_for([&] { return names(r.server).size() == 1; }, 1000ms),
+    check(pump(
+              r.io, [&] { return names(r.server).size() == 1; }, 1000ms),
           "its teardown runs while the broadcast is parked");
     client_t n(r.server.local_port());
-    check(wait_for([&] { return names(r.server).size() == 2; }, 1000ms),
+    check(pump(
+              r.io, [&] { return names(r.server).size() == 2; }, 1000ms),
           "and a newcomer takes the freed slot");
     check(!g_expired.load(), "both while the broadcast stayed parked");
 
     release();
     t.join();
-    check(parked->record() == x, "the parked peer gets the record");
+    check(parked->record(r.io) == x, "the parked peer gets the record");
     // The newcomer may take the record (it opened before the walk reached its slot) or not;
     // either way what it reads is whole, never a torn or foreign write.
-    const std::optional<std::vector<std::byte>> got = n.record();
+    const std::optional<std::vector<std::byte>> got = n.record(r.io);
     check(!got || *got == x, "the newcomer reads the whole record or nothing");
     const auto y = frame(0x55);
     r.server.send(std::span(y));
-    check(parked->record() == y, "the server still broadcasts to the survivor");
-    check(n.record() == y, "and to the newcomer");
+    check(parked->record(r.io) == y, "the server still broadcasts to the survivor");
+    check(n.record(r.io) == y, "and to the newcomer");
 }
 
 /**
@@ -313,7 +318,7 @@ void test_peer_leaves_mid_broadcast() {
  *        @p read_some what a peer that reads a little reads.
  */
 template <class Server, class Join, class Read>
-void broadcasts_race_churn(Server& server, Join join, Read read_some) {
+void broadcasts_race_churn(tr::net::wait_module_t& io, Server& server, Join join, Read read_some) {
     const std::uint16_t port = server.local_port();
     std::atomic<bool> stop{false};
     std::vector<std::thread> senders;
@@ -323,34 +328,39 @@ void broadcasts_race_churn(Server& server, Join join, Read read_some) {
             while (!stop.load()) server.send(std::span(f));
         });
     std::size_t admitted = 0;
-    for (int i = 0; i < 200; ++i) {
-        client_t c(port, /*rcv_ms=*/20);
-        admitted += c.fd >= 0 && join(c) ? 1 : 0;
-        if (i % 4 == 0) read_some(c);  // some read a little, most leave at once
-    }
-    stop.store(true);
-    for (std::thread& s : senders) s.join();
+    tr::testing::pump_beside(io, [&] {  // the peers block on a thread of their own
+        for (int i = 0; i < 200; ++i) {
+            client_t c(port, /*rcv_ms=*/20);
+            admitted += c.fd >= 0 && join(c) ? 1 : 0;
+            if (i % 4 == 0) read_some(c);  // some read a little, most leave at once
+        }
+        stop.store(true);
+        for (std::thread& s : senders) s.join();
+    });
     check(admitted == 200, "every churned peer connected");
-    check(wait_for([&] { return names(server).empty(); }), "and every one was torn down");
+    check(pump(io, [&] { return names(server).empty(); }), "and every one was torn down");
 }
 
 void test_broadcasts_race_churn() {
     std::printf("broadcasts racing peer arrivals and departures:\n");
-    tr::net::tcp_server_transport_t server(0, {.peer_named = true});
+    tr::net::wait_module_t io;
+    tr::net::tcp_server_transport_t server(0, {.peer_named = true, .wait = &io});
     broadcasts_race_churn(
-        server, [](const client_t&) { return true; }, [](const client_t& c) { (void)c.record(); });
+        io, server, [](const client_t&) { return true; },
+        [](const client_t& c) { (void)c.record(); });
 }
 
 #if defined(LIBTRACER_BROADCAST_WS)
 /** @brief Arm 3 on the WebSocket server, whose reads pause on a busy egress the same way. */
 void test_ws_broadcasts_race_churn() {
     std::printf("WebSocket broadcasts racing peer arrivals and departures:\n");
-    tr::net::ws_server_transport_t server(0, {.peer_named = true});
+    tr::net::wait_module_t io;
+    tr::net::ws_server_transport_t server(0, {.peer_named = true, .wait = &io});
     constexpr std::string_view kUpgrade =
         "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
     broadcasts_race_churn(
-        server,
+        io, server,
         [&](const client_t& c) {
             // The reply may take a while on a loaded host: wait for it longer than for a read.
             const timeval wait{.tv_sec = 5, .tv_usec = 0};
@@ -376,7 +386,6 @@ void test_ws_broadcasts_race_churn() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     if constexpr (!tr::net::kBusLinks)
         return tr::testing::skipped("server_broadcast_unlocked",
                                     "this build closed the ADR-0044 bus module out "
