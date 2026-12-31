@@ -110,6 +110,11 @@ inside the vertex `SETTINGS` namespace.
    (subscriber lists, ACL slots, LKV) that a static descriptor never uses. The
    fw estimates table lists "owner-writable app property fields +
    owner-defined `:schema`" as **Gate-A blocking**.
+
+   > **Erratum (2026-12-30), [#3532](https://github.com/avatarsd-llc/libtracer/issues/3532), at the
+   > end of this document:** the ≈ 900 B is a 2026-07-09 measurement of the implementation of
+   > that day, not what a child vertex costs now.
+
 4. **The roadmap already names it.** The 2026-07-08 architecture-review
    backlog carries a "field descriptor table" item in the vertex-verbs /
    lazy-validation / field-descriptor-table cluster. Item 2 of that backlog
@@ -425,6 +430,13 @@ The memory model, stated normatively so the MCU cost is explicit:
   uses. The property plane exists precisely so that *only subscribable things
   are vertices* (fw ADR-0076 decision 1); this RFC is what lets a consumer
   actually obey that rule.
+
+  > **Erratum (2026-12-30), [#3532](https://github.com/avatarsd-llc/libtracer/issues/3532), at the end
+  > of this document:** the ≈ 900 B and the "~10×" drawn from it describe the 2026-07-09
+  > implementation. Computed from today's layout, a plain child is about 62 to 66 B at rest and
+  > about 118 to 130 B with one 4-byte value, depending on the memory root. The rule this contrast
+  > supports is unchanged.
+
 - Reference-implementation seam (informative): app-field storage and the
   descriptor table slot behind the **`vertex_t` verb interface** (#338) as
   one more verb pair — the exact `set_acl(raw, parsed)` / `acl_bytes()`
@@ -547,6 +559,11 @@ tests where the surface is local:
   descriptor never uses; and doubles the enumeration surface every walker
   must filter. It is a fine consumer-side interim precisely because it erases
   cleanly when this lands (same pattern as RFC-0009's tombstone interim).
+
+  > **Erratum (2026-12-30), [#3532](https://github.com/avatarsd-llc/libtracer/issues/3532), at the end
+  > of this document:** the ≈ 900 B/vertex is stale. The rejection stands on its other two
+  > reasons and on the smaller, still higher, cost.
+
 - **Runtime-enforced dtype/range validation of app-field writes.** Rejected —
   the runtime would be parsing application vocabulary it does not own (the
   ADR-0053/RFC-0008 layer argument: the runtime never interprets application
@@ -1548,3 +1565,66 @@ vocabulary counts monotonically since construction. This noun departs from both:
 
 A node that does not bound READs omits the noun, which is ordinary §D.3. A reader MUST NOT read
 the absence as 0 refusals under a budget.
+
+## Erratum (2026-12-30) — §Motivation, §D and §Alternatives price a child vertex at ≈ 900 B, which is no longer its cost ([#3532](https://github.com/avatarsd-llc/libtracer/issues/3532))
+
+**What the text said.** A child vertex costs "≈ 900 B of heap per vertex on the ESP32-C6". The
+figure stands in §Motivation item 3, in §D ("Contrast, measured", which adds that a descriptor
+pays "~10×" its own bytes as a vertex) and in §Alternatives considered ("Store descriptor records
+in child vertices"). Conformance sketch 6 and
+[RFC-0011](0011-node-identity-facet.md) §Alternatives considered refer to it.
+
+**What is true.** The figure was measured on 2026-07-09, on one integration's schema-bearing
+child vertices, and is correct for that day. In the current reference implementation a plain
+child, one with no handlers, ACL, ring, app fields or subscribers, takes roughly this on a 32-bit
+RISC-V target. The cost depends on which memory root serves the blocks, so the table prices both:
+
+- **Static arena** is the default root of the ESP-IDF component. A block has no header, and its
+  size is rounded up to a size class, a multiple of 16 B.
+- **Platform heap** is the component's opt-out (`CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP`). A block
+  keeps its own size and gets the 4 B header of ESP-IDF's TLSF allocator.
+
+| Part | Block size | Static arena | Platform heap | Drawn |
+| --- | ---: | ---: | ---: | --- |
+| vertex | 40 | 48 | 44 | at registration |
+| name record for `meta`, one length byte and the name, in a shared chunk | | 5 | 5 | at registration |
+| entry in the parent's child list, with growth slack | | about 9 | about 9 | at registration |
+| vertex index slot, in a shared chunk | | 4 | 4 | at registration |
+| **at rest** | | **about 66** | **about 62** | |
+| value block for a 4-byte value (44 + an 8-byte TLV) | 52 | 64 | 56 | on the first write |
+| **with one 4-byte value** | | **about 130** | **about 118** | |
+
+All figures are bytes. A child-list entry is 8 B; the list grows by four entries up to 16, then by a
+quarter, so a short list has more slack than the 9 B in the table. When it outgrows its block, on the
+heap the old block is freed; on the arena it stays on its class's free list for a later block of
+that class, and the table does not count it.
+
+**These are computed, not measured.** The type sizes come from the static layout for `rv32imac`,
+`ilp32`. No ESP32-C6 run has confirmed the totals. #3532 stays open for that measurement: a bare
+leaf, the same leaf after one 4-byte write, and a handler-bearing leaf.
+
+By the same arithmetic, the 40 to 120 bytes of descriptor TLV that §D discusses cost about 162 to
+242 B as a child vertex on the arena and about 150 to 230 B on the heap, so about 2 to 4 times
+their size and not 10.
+
+**Which change made them diverge.** Not one change but the reduction of the reference
+implementation's vertex since that date. The vertex's cold state moved into blocks drawn only
+when used. [RFC-0028](0028-lean-value-path.md) replaced the shared-pointer value with one block
+per publish. The name moved into a block the graph shares
+([#2672](https://github.com/avatarsd-llc/libtracer/issues/2672)), and the subscriber count into
+the edge block ([#2673](https://github.com/avatarsd-llc/libtracer/issues/2673)). The size pin's
+note in `cpp/core/include/libtracer/core/config.hpp` (`kMaxVertexBytes64`, `kMaxVertexBytes32`)
+records the steps. This RFC's figure was not updated with them.
+
+**The correction.** Each of the three statements carries a note that points here. The dated
+measurement stays as the record of why this RFC was written.
+
+**The decision stands.** A field that rides the vertex still costs its value and one table slot,
+and a child vertex still costs more than the bytes it holds. The other reasons, machinery a
+descriptor never uses and an enumeration surface every walker must filter, do not depend on the
+figure.
+
+**Instrument: erratum, not amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). The
+figure is informative. No rule, frame shape, type code, error identity or conformance vector
+changes, and no conforming implementation does anything different, so **no wire surface moves**.
+No normative page states the figure, so v1's revision list has no entry for this erratum.

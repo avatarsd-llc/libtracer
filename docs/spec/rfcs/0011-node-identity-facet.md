@@ -351,6 +351,11 @@ vector changes):
   §A); and a real vertex drags subscriber-list/ACL/LKV machinery for 32 static
   bytes — the exact per-vertex cost RFC-0010 §D measured at ≈ 900 B on the
   target MCU and exists to avoid.
+
+  > **Erratum (2026-12-30), [#3532](https://github.com/avatarsd-llc/libtracer/issues/3532):** the
+  > ≈ 900 B is a 2026-07-09 figure and is stale; see the erratum of that date in
+  > [RFC-0010](0010-owner-app-fields-and-schema.md). The rejection does not depend on it.
+
 - **Serving it from the ADR-0045 auth subtree** (`read /device/auth/pubkey`).
   Rejected as *the* standard surface: ADR-0045 decision 1 deliberately makes
   the auth dance **app-defined** vertices — there is no protocol-fixed auth

@@ -163,6 +163,10 @@ queue or shed — and what every other stage does instead.
   static regions. One slab, whole stack, one cap, tightest RAM; contention-free because the
   target has one thread ([ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md)
   §folded).
+- **Many small vertices**: a platform allocator adds a header to every block (4 B under ESP-IDF's
+  TLSF); a `pool_source_t` adds none. Size its slab as the sum, over the node's block shapes, of
+  peak count times block size: [the exact-size pool recipe](../examples/mem-exact-pool.md)
+  measures the counts and checks the result.
 - **TX**: per peer, one frame on the wire and one ring per lane behind it (ADR-0087 §2): a
   SAMPLE lane holds the newest frame, a STREAM lane its vertex's declared depth, and replies
   and control frames the control lane of `kEgressControlDepth` (11). Each send's waiting frame

@@ -235,9 +235,9 @@ endif()
 # every block above it was: `docs/examples/index.md` pins line-numbered citations into the
 # first block, and anything inserted there moves them.
 #
-# All eight are pure L0: no net plane, no transports, no threads, no build-configuration knob
-# that could forbid one of them. Nothing here skips at run time, so a `ctest -R example_mem_`
-# pass is a pass for eight examples that all demonstrated something.
+# None has a net plane, a transport, a thread or a build-configuration knob that could forbid
+# it (`mem_exact_pool` is L0 plus one graph). Nothing here skips at run time, so a
+# `ctest -R example_mem_` pass is a pass for nine examples that all demonstrated something.
 set(LIBTRACER_MEM_EXAMPLES
     mem_block_source      # the seam: nothrow try_alloc, sized release, nullptr on exhaustion
     mem_source_vs_backend # refcounted segment vs single-owner block — the owner count picks
@@ -245,6 +245,7 @@ set(LIBTRACER_MEM_EXAMPLES
     mem_bump_upstream     # the upstream decides: a fast path, or the hard bound
     mem_pool_source       # ADR-0067 — a long-lived bounded seam has to RECYCLE
     mem_size_classes      # classes do not share; classes_used()/overflowed() size the span
+    mem_exact_pool        # #3532 — peak count x size per shape: a node's pool with no headers
     mem_block_array       # a growable array whose growth returns false instead of throwing
     mem_source_resource   # ADR-0079 — the std::pmr adapter: placement and bounding, not failability
 )
