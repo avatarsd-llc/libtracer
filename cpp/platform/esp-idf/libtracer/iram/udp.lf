@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# The UDP group (CONFIG_LIBTRACER_IRAM_UDP, #3288): the udp link's send and receive, the socket
+# write and the wait module's pass that calls the receive.
+# What an entry may name, and what checks it: delivery.lf.
+
+[mapping:libtracer_iram_udp]
+archive: libtracer.a
+entries:
+    # Send.
+    transport_udp:_ZN2tr3net15udp_transport_t4sendESt4spanIKS2_IKSt4byteLj4294967295EELj4294967295EE (noflash_text)
+    transport_udp:_ZN2tr3net15udp_transport_t4sendESt4spanIKSt4byteLj4294967295EE (noflash_text)
+    transport_udp:_ZN2tr3net15udp_transport_t7send_toEySt4spanIKS2_IKSt4byteLj4294967295EELj4294967295EE (noflash_text)
+    socket_send_lwip:_ZN2tr3net6detail11socket_sendEiRK6msghdr (noflash_text)
+    # Receive.
+    transport_udp:_ZN2tr3net15udp_transport_t8on_readyEPvRNS0_13wait_source_tEh (noflash_text)
+    wait_lwip:_ZN2tr3net13wait_module_t8run_onceEm (noflash_text)
