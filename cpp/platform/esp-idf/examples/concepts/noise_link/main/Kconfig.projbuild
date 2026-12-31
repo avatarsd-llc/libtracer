@@ -3,6 +3,15 @@
 
 menu "noise_link example"
 
+    config EXAMPLE_OVER_WEBSOCKET
+        bool "Also carry the request over a WebSocket"
+        depends on LIBTRACER_WS_SEAL && LIBTRACER_WS_CLIENT && LIBTRACER_WS_SERVER
+        default n
+        help
+            After the UDP sessions, dial a WebSocket server in the same image with the
+            same hosts and PSK, and carry the request and its reply over that link
+            (reference/23 section 13). sdkconfig.websocket turns on what it needs.
+
     config EXAMPLE_CWT_VERIFIER
         bool "Also verify a CWT credential with the CWT verifier policy module"
         default n
