@@ -1729,6 +1729,13 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
     /** @brief Whether any slot's session is open; the caller holds @ref peers_m_. */
     [[nodiscard]] bool any_open_locked() const;
 
+    /** @brief The name door of a listener without a facet, which keeps no names: none is refused.
+     *         Hidden by @ref bus_slot_server_t::name_session, and called by the concrete server
+     *         on itself, so it needs no virtual. */
+    [[nodiscard]] static constexpr bool name_session(peer_handle_t, std::string_view) noexcept {
+        return true;
+    }
+
     /**
      * @name The peer-LIFECYCLE seam (#1438) — the only two places this tier needs the facet.
      *
@@ -1744,18 +1751,6 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      * runtime virtual at — and zero bytes per listener, since the vptr is already there.
      * @{
      */
-    /**
-     * @brief Give the session of @p handle the lasting name its admission supplied, before it is
-     *        served; an empty @p name takes it back from a session that never opened.
-     * @return False when the session must be refused: another one has the name, it is no legal
-     *         name, or there is no room for it. True where no name is kept (no facet, or none
-     *         installed).
-     */
-    [[nodiscard]] virtual bool name_session(peer_handle_t handle, std::string_view name) {
-        (void)handle;
-        (void)name;
-        return true;
-    }
     /** @brief Announce an arrival to the facet (no-op without one). */
     virtual void announce_peer_up(peer_handle_t handle, std::string_view peer) {
         (void)handle;
@@ -1942,7 +1937,7 @@ class flat_slot_server_t : public slot_server_t {
  * `server.enumerate_peers(...)` would otherwise be an ambiguous lookup; the override in the
  * most-derived tier hides both.
  */
-class bus_slot_server_t : public slot_server_t, public bus_link_t {
+class bus_slot_server_t : public slot_server_t, public session_bus_link_t {
    public:
     /** @brief The one visitor shape — declared here so the name reaching this tier through
      *         two bases (identical types, ambiguous LOOKUP) resolves to one declaration. */
@@ -1969,9 +1964,6 @@ class bus_slot_server_t : public slot_server_t, public bus_link_t {
     /** @brief The mode authority as the facet's own virtual — @ref slot_server_t::peer_named,
      *         so "which mode is this link in" still has exactly one answer (#889). */
     [[nodiscard]] bool peer_named() const noexcept override { return slot_server_t::peer_named(); }
-
-    /** @brief Every peer here is a session of its own. */
-    [[nodiscard]] bool names_sessions() const noexcept override { return true; }
 
     /** @brief The facet's spelling of @ref slot_server_t::enumerate_peers, each session by its
      *         name in effect: its lasting one when it has one (RFC-0031 Amendment 1). */
@@ -2033,8 +2025,13 @@ class bus_slot_server_t : public slot_server_t, public bus_link_t {
      *         the derived destructor's `stop_and_join` must run first. */
     ~bus_slot_server_t() = default;
 
-    /** @brief Give the session its lasting name, or take it back when @p name is empty. */
-    [[nodiscard]] bool name_session(peer_handle_t handle, std::string_view name) override {
+    /**
+     * @brief Give the session of @p handle the lasting name its admission supplied, before it is
+     *        served; an empty @p name takes it back from a session that never opened.
+     * @return False when the session must be refused: another one has the name, it is no legal
+     *         name, or there is no room for it. True where no name is kept (none installed).
+     */
+    [[nodiscard]] bool name_session(peer_handle_t handle, std::string_view name) {
         peer_names_t* const names = peer_names();
         if (names == nullptr) return true;
         if (!name.empty()) return names->give(handle, name) == name_verdict_t::TAKEN;

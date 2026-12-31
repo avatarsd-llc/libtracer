@@ -261,7 +261,7 @@ class wire_t final : public transport_t {
 };
 
 /** @brief A peer-named listener of six slots, whose sessions the test brings and takes. */
-class hall_t final : public transport_t, public tr::net::bus_link_t {
+class hall_t final : public transport_t, public tr::net::session_bus_link_t {
    public:
     struct seat_t {
         wire_t wire;
@@ -274,7 +274,6 @@ class hall_t final : public transport_t, public tr::net::bus_link_t {
     void send(std::span<const std::byte>) override {}
     void send(std::span<const std::span<const std::byte>>) override {}
     bus_link_t* bus() override { return this; }
-    [[nodiscard]] bool names_sessions() const noexcept override { return true; }
     void enumerate_peers(const peer_visitor_t& visit) const override {
         for (const seat_t& s : seats)
             if (s.live) visit(s.name);
