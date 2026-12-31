@@ -1497,14 +1497,13 @@ std::optional<wire::path_ref_element_t> fwd_router_t::reverse_hop_ref(
     return wire::path_ref_element_t{.index = slot->index, .generation = slot->generation};
 }
 
-transport_t* fwd_router_t::bound_egress(wire::path_ref_element_t e, std::string_view caller,
+transport_t* fwd_router_t::bound_egress(std::uint32_t slot, std::string_view caller,
                                         const child_rx_ctx_t* caller_ctx, peer_handle_t caller_peer,
                                         std::optional<graph::acl_right_t> right) const {
-    // §5.1 in order: bounds and generation (inside `deref_vertex_slot`, which also refuses a
-    // saturated element), then the door the vertex is and its ONE gate. The authorization
-    // comes last and is never skipped — a generation match authorizes nothing (§6.2).
-    if (!graph_.deref_vertex_slot(e.index, e.generation)) return nullptr;
-    const child_registry_t::child_t* const door = registry_.by_conn_slot(e.index);
+    // §5.1's bounds and generation are the caller's dereference, made once per element. What is
+    // left is the door the vertex is and its ONE gate. The authorization comes last and is
+    // never skipped — a generation match authorizes nothing (§6.2).
+    const child_registry_t::child_t* const door = registry_.by_conn_slot(slot);
     if (door == nullptr || !door_allows(door, caller, caller_ctx, caller_peer, right))
         return nullptr;
     // The link and its shape from ONE word (#882). A bus mount's door is never an egress:
@@ -1616,7 +1615,8 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(
         // `NOT_FOUND` (§10). A tail below a vertex that is no door names nothing below itself,
         // `INVALID_PATH` (§6 step 3) — asked only once the hop has refused, so a forwarded
         // hop scans the registry once.
-        egress.link = bound_egress(pair, inbound_name, inbound_ctx, peer, fwd_op_right(op_byte));
+        egress.link =
+            bound_egress(pair.index, inbound_name, inbound_ctx, peer, fwd_op_right(op_byte));
         if (egress.link == nullptr && registry_.by_conn_slot(pair.index) == nullptr) {
             reject(graph::status_t::INVALID_PATH, pre);
             return head_dst_t::HANDLED;
@@ -1977,11 +1977,9 @@ void fwd_router_t::on_frame_rope_bus(const child_rx_ctx_t& ctx, peer_handle_t pe
         on_frame_rope_impl(name, std::move(frame), &ctx, peer);
 }
 
-bool fwd_router_t::door_allows(const child_registry_t::child_t* door, std::string_view caller,
+bool fwd_router_t::door_judges(const child_registry_t::child_t* door, std::string_view caller,
                                const child_rx_ctx_t* caller_ctx, peer_handle_t caller_peer,
                                std::optional<graph::acl_right_t> right) const {
-    // One relaxed load on a graph that enforces no ACL, and nothing else.
-    if (door == nullptr || !graph_.acl_enforced()) return true;
     // The door's connection vertex, by the slot `add_child` recorded: a bounds check, a load
     // and the registration test, lock-free (`registered_vertex_at`, #1939). Enforcing, a door
     // whose vertex has retired has nothing to grant the right and refuses (fail closed), as
@@ -2837,9 +2835,9 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     const std::optional<wire::path_pair_t> e0 = rev.size() > 4u + wire::kPathPairRecordBytes
                                                     ? wire::path_pair_at(rev.subspan(4), 0)
                                                     : std::nullopt;
-    if (e0) {
+    if (e0 && graph_.deref_vertex_slot(e0->index, e0->generation)) {
         if (transport_t* const bound =
-                bound_egress(*e0, sub.caller, nullptr, {}, graph::acl_right_t::READ)) {
+                bound_egress(e0->index, sub.caller, nullptr, {}, graph::acl_right_t::READ)) {
             out = bound;
             if (bound != link) to = 0;  // another link's token is not this one's
             dst = rev.subspan(4u + wire::kPathPairRecordBytes);

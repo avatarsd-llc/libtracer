@@ -209,8 +209,9 @@ result_t<void> graph_t::write(const path_object_t& p, view::rope_t value, std::s
     const result_t<vertex_t*> made =
         find_or_create_ptr(p.key(), caller, [&]() -> const view::rope_t& { return value; });
     if (!made) return std::unexpected(made.error());
-    p.set_element0(vertex_slot(handle_of(*made)));
-    return write_impl(*made, std::move(value), caller, nullptr);
+    const vertex_handle_t at = handle_of(*made);
+    p.set_element0(vertex_slot(at));
+    return write_impl(*made, at.gen(), std::move(value), caller, nullptr);
 }
 
 result_t<void> graph_t::write(const path_object_t& p, const field_path_t& field, view::rope_t value,
