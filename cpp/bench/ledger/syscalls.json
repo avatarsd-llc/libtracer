@@ -198,6 +198,54 @@
       "moved_by": "#2140 (WS server frame ingress: stack read-ahead between frames, larger bodies into an exact-size segment)"
     },
     {
+      "id": "udp-relay-udp @64",
+      "target": "WIDE",
+      "source": "measured",
+      "arm": "udp-relay-udp",
+      "metric": "syscalls@64",
+      "payload": 64,
+      "value": 3,
+      "goal": 3,
+      "moved_by": "#2209 (first pin: the owning link draws its segment after readiness and still makes one receive call per datagram)",
+      "note": "Per datagram: one epoll_wait, one recvmsg, one sendto. A length probe before the receive would read 4."
+    },
+    {
+      "id": "udp-relay-udp @1024",
+      "target": "WIDE",
+      "source": "measured",
+      "arm": "udp-relay-udp",
+      "metric": "syscalls@1024",
+      "payload": 1024,
+      "value": 3,
+      "goal": 3,
+      "moved_by": "#2209 (first pin: the owning link draws its segment after readiness and still makes one receive call per datagram)",
+      "note": "Per datagram: one epoll_wait, one recvmsg, one sendto. A length probe before the receive would read 4."
+    },
+    {
+      "id": "udp-relay-udp @4096",
+      "target": "WIDE",
+      "source": "measured",
+      "arm": "udp-relay-udp",
+      "metric": "syscalls@4096",
+      "payload": 4096,
+      "value": 3,
+      "goal": 3,
+      "moved_by": "#2209 (first pin: the owning link draws its segment after readiness and still makes one receive call per datagram)",
+      "note": "Per datagram: one epoll_wait, one recvmsg, one sendto. A length probe before the receive would read 4."
+    },
+    {
+      "id": "udp-relay-udp @16384",
+      "target": "WIDE",
+      "source": "measured",
+      "arm": "udp-relay-udp",
+      "metric": "syscalls@16384",
+      "payload": 16384,
+      "value": 3,
+      "goal": 3,
+      "moved_by": "#2209 (first pin: the owning link draws its segment after readiness and still makes one receive call per datagram)",
+      "note": "Per datagram: one epoll_wait, one recvmsg, one sendto. A length probe before the receive would read 4."
+    },
+    {
       "id": "httpd-ws rx frame",
       "target": "MID",
       "source": "static",

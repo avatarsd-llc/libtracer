@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <string_view>
 #include <utility>
 
@@ -186,6 +187,52 @@ template <class T, class... Args>
     return mem::make_poly<T>(src, std::forward<Args>(args)...);
 }
 
+/**
+ * @brief Why a transport factory refused a SPEC: the status, and the SPEC key that caused it
+ *        (#3551).
+ *
+ * The error of a @ref transport_result_t. It converts from a bare status and back to one, so a
+ * factory that names no key returns `std::unexpected(status)` as before, and a caller that
+ * wants only the status compares the refusal with it.
+ */
+struct factory_refusal_t {
+    graph::status_t status; /**< @brief The refusal's status, which the creating write answers. */
+    /** @brief The offending key: a retired key the SPEC carries, a required one it lacks, or one
+     *         whose value the kind cannot take. The first one found, and empty when no key is at
+     *         fault (a link that did not come up, an exhausted store). Always static text, never
+     *         a view into the SPEC, so it outlives the call. */
+    std::string_view key{};
+
+    /** @brief A refusal by @p s, naming @p k when a key caused it. */
+    constexpr factory_refusal_t(  // NOLINT(google-explicit-constructor)
+        graph::status_t s, std::string_view k = {}) noexcept
+        : status(s), key(k) {}
+    /** @brief The status alone. */
+    constexpr operator graph::status_t() const noexcept {  // NOLINT(google-explicit-constructor)
+        return status;
+    }
+};
+
+/** @brief What a transport factory answers: the live transport, or a @ref factory_refusal_t. */
+using transport_result_t = std::expected<transport_ptr_t, factory_refusal_t>;
+
+/** @brief The error of a @ref transport_result_t that names @p key, which is static text. */
+[[nodiscard]] constexpr std::unexpected<factory_refusal_t> refuse_key(
+    graph::status_t status, std::string_view key) noexcept {
+    return std::unexpected(factory_refusal_t{status, key});
+}
+
+/**
+ * @brief The universal key @p s lacks for its role, or empty when it lacks none: a DIAL needs
+ *        `addr` and a nonzero `port`, a LISTEN the `port` key, whose `0` asks for an ephemeral
+ *        port (#1362).
+ */
+[[nodiscard]] constexpr std::string_view missing_endpoint_key(const conn_settings_t& s) noexcept {
+    const bool dial = s.role == conn_role_t::DIAL;
+    if (dial && s.addr.empty()) return "addr";
+    return (dial ? s.port != 0 : s.port_set) ? std::string_view{} : "port";
+}
+
 /** @brief Bytes a @ref transport_factory_t keeps inline for its captures: four pointers (a
  *         backend, a source and room for a kind's own two). A bigger capture fails to
  *         compile; capture a pointer to a context instead. */
@@ -203,10 +250,10 @@ inline constexpr std::size_t kTransportFactoryCapacity = 4 * sizeof(void*);
  * `transport_vertex_t` passes its own (receiver pays, ADR-0083 Q21), and the factory builds
  * with `%make_transport` over it. Its refusal is `BACKPRESSURE`.
  *
- * Returns the live transport, or a status: `TYPE_MISMATCH` for a config missing
- * the fields the kind requires (e.g. a DIAL without `addr`/`port`),
- * `TRANSPORT_DOWN` for a socket that failed to come up (bind/dial/handshake
- * failure).
+ * Returns the live transport, or a refusal (@ref factory_refusal_t) that names the SPEC key
+ * that caused it, when one did: `SCHEMA_NOT_FOUND` for a retired key, `TYPE_MISMATCH` for a config
+ * missing the fields the kind requires (e.g. a DIAL without `addr`/`port`), `TRANSPORT_DOWN` for a
+ * socket that failed to come up (bind/dial/handshake failure).
  *
  * The did-not-come-up status is `TRANSPORT_DOWN`, not `NOT_FOUND` (#929), and a
  * factory written outside the library owes the same answer: the address the SPEC
@@ -219,8 +266,8 @@ inline constexpr std::size_t kTransportFactoryCapacity = 4 * sizeof(void*);
  * captures live inline, and one that does not fit, or owns a resource, fails to compile.
  */
 using transport_factory_t =
-    inline_fn_t<graph::result_t<transport_ptr_t>(const conn_settings_t&, const wire::tlv_node_t*,
-                                                 mem::block_source_t&),
+    inline_fn_t<transport_result_t(const conn_settings_t&, const wire::tlv_node_t*,
+                                   mem::block_source_t&),
                 kTransportFactoryCapacity>;
 
 }  // namespace tr::net

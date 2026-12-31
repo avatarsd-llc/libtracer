@@ -14,6 +14,8 @@
  *        `max_sockets` gets the busy response whole, under lwIP's close rule (`shutdown` is
  *        wrapped to apply it). #3501: the admission hook's answer binds a subject, through the
  *        one check an ACCEPT's subject takes, and the `:acl` judges the session under it.
+ *        #3414: with `config_t::kWsBusyUpgrade`, an upgrade past `max_sockets` gets its 101
+ *        and a CLOSE of 1013, and only another request gets the busy response.
  */
 
 #include <arpa/inet.h>
@@ -127,6 +129,11 @@ namespace {
 constexpr std::string_view kUpgrade =
     "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+
+/** @brief The request a server past `max_sockets` answers with its busy response: any request,
+ *         or, with `config_t::kWsBusyUpgrade`, one that is not an upgrade (#3414). */
+constexpr std::string_view kGetsBusyResponse =
+    tr::net::kWsBusyUpgrade ? "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" : kUpgrade;
 
 /** @brief A raw client: the upgrade, masked frames out, the server's frames in. */
 struct client_t {
@@ -682,9 +689,16 @@ void test_pending_cap() {
     ws_server_transport_t server{0, config_of(app)};
     client_t c{server.local_port()};
     c.send_binary(std::string(tr::net::kWsPendingMaxMessage + 1, 'x'));
-    check(c.close_code() == 0 && c.closed(), "closed, the frame unread");
+    check(c.close_code() == 1009 && c.closed(), "closed with 1009, the frame unread");
     check(app.auths.load() == 0, "the hook never saw it");
-    check(server.stats().rx_dropped_oversize == 1, "counted in rx_dropped_oversize");
+    check(server.stats().rx_dropped_oversize == 1 && server.drop_stats().malformed_rx == 1,
+          "counted in rx_dropped_oversize and malformed_rx");
+    // A pending session's framing-rule breach is not an over-cap frame (#3534).
+    client_t broke{server.local_port()};
+    broke.send_frame(0x3, "x");
+    check(broke.close_code() == 1002 && broke.closed(), "a reserved opcode closes with 1002");
+    check(server.stats().rx_dropped_oversize == 1 && server.drop_stats().malformed_rx == 2,
+          "counted in malformed_rx alone");
     // The same size from a served session is a plain message.
     app_t open_app;
     ws_server_transport_t open_server{0, config_of(open_app, false)};
@@ -739,7 +753,7 @@ void test_busy_with_no_response() {
     std::printf("-- past max_sockets with no busy response: closed, nothing sent\n");
     busy_server_t b{1, 4, {}};
     check(b.served->upgraded(), "  the first connection is served");
-    client_t late{b.server->local_port()};
+    client_t late{b.server->local_port(), kGetsBusyResponse};
     check(late.head.empty() && late.closed(), "  the newest is closed with no byte sent");
     check(eventually([&] { return b.server->stats().busy_refused == 1; }),
           "  counted once in busy_refused");
@@ -769,7 +783,7 @@ void test_busy_larger_than_the_socket() {
     addr.sin_port = htons(b.server->local_port());
     ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
     check(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, "  connected");
-    (void)::send(fd, kUpgrade.data(), kUpgrade.size(), MSG_NOSIGNAL);
+    (void)::send(fd, kGetsBusyResponse.data(), kGetsBusyResponse.size(), MSG_NOSIGNAL);
     check(eventually([&] { return b.server->stats().busy_refused == 1; }),
           "  the newest is refused");
     // The client reads nothing: the response stops part-way, and the connection waits for it.
@@ -907,7 +921,7 @@ void test_busy_past_max_sockets() {
     lwip_resets.store(0);
     lwip_rule.store(true);
     // Its request, then bytes the server never asked for, in one write.
-    std::string req(kUpgrade);
+    std::string req(kGetsBusyResponse);
     req += "trailing bytes";
     client_t late{server.local_port(), req};
     std::string got = late.head;
@@ -927,6 +941,40 @@ void test_busy_past_max_sockets() {
     check(eventually([&] { return listed(server) == 2; }),
           "  the older connection is served once its request completes");
     ::close(quiet);
+}
+
+/**
+ * @brief With `config_t::kWsBusyUpgrade`, an upgrade past `max_sockets` gets its 101 and a CLOSE
+ *        of 1013, under lwIP's close rule, with (@p busy) or without a busy response set. It is
+ *        counted in `busy_refused` once, reaches neither hook, is never listed, and the served
+ *        session is untouched (#3414).
+ */
+void test_busy_upgrade(std::string_view busy) {
+    std::printf("-- an upgrade past max_sockets: 101, then 1013 (busy response: %zu bytes)\n",
+                busy.size());
+    busy_server_t b{1, 4, busy};
+    check(b.served->upgraded(), "  the first connection is served");
+    lwip_resets.store(0);
+    lwip_rule.store(true);
+    // Its request, then a frame sent before the answer came, in one write.
+    std::string req(kUpgrade);
+    const std::vector<std::byte> early = client_t::frame_of(0x2, "early");
+    req.append(reinterpret_cast<const char*>(early.data()), early.size());
+    client_t late{b.server->local_port(), req};
+    check(late.upgraded(), "  the newest completes its upgrade");
+    check(late.head.find("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") != std::string::npos,
+          "  with the accept value of its own key");
+    check(late.close_code() == 1013 && late.closed(), "  and is closed with 1013");
+    lwip_rule.store(false);
+    check(lwip_resets.load() == 0, "  shut with nothing unread: no reset under lwIP's rule");
+    const auto st = b.server->stats();
+    check(st.busy_refused == 1 && st.peers_refused == 0, "  counted once, in busy_refused");
+    check(b.app.admissions.load() == 1 && b.app.auths.load() == 0, "  it reached no hook");
+    check(b.server->drop_stats().dropped_tx == 0, "  nothing was shed");
+    b.served->send_binary("data");
+    check(eventually([&] { return b.app.delivered.load() == 1; }),
+          "  the served session works, and the early frame was not delivered");
+    check(listed(*b.server) == 1, "  and is the one session listed");
 }
 
 /** @brief A request handed to the raw-HTTP seam leaves the server with its socket: the
@@ -1296,6 +1344,10 @@ int main() {
     test_busy_past_max_sockets();
     test_busy_with_no_response();
     test_busy_larger_than_the_socket();
+    if constexpr (tr::net::kWsBusyUpgrade) {
+        test_busy_upgrade({});
+        test_busy_upgrade("HTTP/1.1 503 Service Unavailable\r\n\r\n");
+    }
     test_max_sockets_at_max_peers();
     test_cap_refusal_is_counted();
     test_cap_and_busy_counted_apart();

@@ -86,8 +86,9 @@ PAGES = {
     ],
     "platform.md": [
         "blocks/std/sync.hpp", "blocks/inline/inline_sync.hpp",
-        "linux/thread_id.hpp", "blocks/freertos/thread_id.hpp",
+        "linux/thread_id.hpp", "linux/random.hpp", "blocks/freertos/thread_id.hpp",
         "blocks/freertos/sync.hpp", "esp-idf/critical_guard.hpp", "esp-idf/critical_pool.hpp",
+        "esp-idf/random.hpp",
         "esp-idf/twai/twai_link.hpp",
         "blocks/posix-sockets/socket.hpp", "blocks/posix-sockets/wait.hpp",
     ],
