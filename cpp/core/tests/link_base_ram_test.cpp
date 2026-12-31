@@ -245,7 +245,9 @@ void run_idle_peer_after_16k() {
     std::printf("ws-server idle peer: %zu B before, %zu B after one 16 KiB message\n", before,
                 after);
     if constexpr (sizeof(void*) == 8) {
-        check(before == kWsPeerBytes64, "the connected peer's draw equals the 64-bit pin");
+        // A build that can seal a WebSocket link adds that seam's slot (#2296), others nothing.
+        const std::size_t seal = tr::net::kWsSeal ? sizeof(tr::net::ws_seal_slot_t) : 0;
+        check(before == kWsPeerBytes64 + seal, "the connected peer's draw equals the 64-bit pin");
     }
     check(frames == 1, "the message was handed up");
     check(after == before, "the idle peer holds 0 B more after it");

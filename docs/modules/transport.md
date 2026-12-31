@@ -723,6 +723,19 @@ the in-band credential check ([16-websocket-session-auth.md](../reference/16-web
 :members:
 ```
 
+The seam a build with `config_t::kWsSeal` hands every message to
+([the Noise link over a WebSocket](security-noise.md#over-a-websocket)):
+
+```{doxygenclass} tr::net::ws_seal_t
+:project: libtracer
+:members:
+```
+
+```{doxygenstruct} tr::net::ws_seal_slot_t
+:project: libtracer
+:members:
+```
+
 The HTTP/1.1 responder (`http_responder.hpp`) serves what the raw-HTTP hand-off passes
 on, on the same wait module: the application's routes, one buffer per connection in its own
 memory, which the application writes its header lines and pulled body pieces into, and a fixed

@@ -72,6 +72,7 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/platform/blocks/sodium/include/libtracer/platform/crypto.hpp \
                          cpp/platform/blocks/psa-crypto/include/libtracer/platform/crypto.hpp \
                          cpp/links/noise/include/libtracer/noise/transport_noise.hpp \
+                         cpp/links/noise/include/libtracer/noise/transport_noise_ws.hpp \
                          cpp/links/noise/include/libtracer/noise/identity_key.hpp \
                          cpp/links/noise/include/libtracer/noise/verifier.hpp \
                          cpp/policies/cwt/include/libtracer/cwt/cwt_verifier.hpp \
@@ -93,6 +94,7 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/core/include/libtracer/core/op_resolve.hpp \
                          cpp/core/include/libtracer/core/rope_decode.hpp \
                          cpp/links/common/include/libtracer/common/length_prefix_framer.hpp \
+                         cpp/links/common/include/libtracer/common/ws_seal.hpp \
                          cpp/core/include/libtracer/core/config_reader.hpp \
                          cpp/links/common/include/libtracer/common/conn_spec.hpp \
                          cpp/links/tcp/include/libtracer/tcp/transport_tcp.hpp \
