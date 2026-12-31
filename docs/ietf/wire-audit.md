@@ -112,7 +112,7 @@ The 24 verdicts that need a new instrument fold into 12 proposed follow-ups (F1�
 
 | Element | Codepoint | Status | Shipped use | Stage | Verdict | F |
 | --- | --- | --- | --- | --- | --- | --- |
-| `target_path` | PATH child | required by a local target; optional on a routed append | `parse_subscriber_tlv`; `tlv-types/subscriber-path`; `subscriber/no-target` | — | **keep**. The routed append's target is its return route: RFC-0021 erratum 2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016). | |
+| `target_path` | PATH child | a path from the producer's root; omitted on a routed write, the writer | `parse_subscriber_tlv`; `tlv-types/subscriber-path`; `subscriber/no-target` | — | **keep**. The frame is RFC-0021 Amendment 2 ([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)); optional on the routed append since its erratum 2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016). | |
 | `qos_settings` | SETTINGS child | optional | `parse_subscriber_tlv`; `subscriber/*` | — | **keep** | |
 | `capability` | ACL child | optional | none found: no reader | — | **delete**: subscribe is gated by the producer's `:acl`, not a carried token. | F1 |
 | `subscriber_id` | NAME child | optional | none found: no reader | — | **delete** | F1 |
@@ -127,7 +127,9 @@ The 24 verdicts that need a new instrument fold into 12 proposed follow-ups (F1�
 | `priority` | policy bits 2–4 | stored, not yet honoured | stored and read back | — | **keep**: the one egress hint; honouring it is transport work. | |
 | `durability_request` | policy bit 5 | honoured | the latch; `subscriber/policy-durability` | — | **keep** | |
 | `delivery_class` | policy bits 6–7 | decoded, not yet honoured | all three cores decode it; `subscriber/policy-reserved-bits` | — | **keep**: phase 3 of #1204 (delivery classes) honours it. | |
-| reserved policy bits | bits 8–15 | `MUST` write 0, `MUST` ignore | `subscriber/policy-reserved-bits` | — | **keep** | |
+| `one_shot`, `suspended` | policy bits 8 and 9 | assigned, not yet honoured | RFC-0030 §10.4, RFC-0035 §3 | — | **keep** | |
+| `permanent` | policy bit 10 | honoured | entry lifetime, RFC-0021 Amendment 3; `subscriber/policy-permanent` | — | **keep** | |
+| reserved policy bits | bits 11–15 | `MUST` write 0, `MUST` ignore | `subscriber/policy-reserved-bits` | — | **keep** | |
 | per-vertex `delivery_mode` | `:settings` key | "deferred" wire spelling | none: the core namespace is empty | — | **delete**: host-only state; the text contradicts RFC-0022. Done: erratum, PR [#2013](https://github.com/avatarsd-llc/libtracer/pull/2013). | F4 |
 
 ## 5. `POINT`, `ERROR`, `STATUS` (05 §`0x07`–`0x09`)

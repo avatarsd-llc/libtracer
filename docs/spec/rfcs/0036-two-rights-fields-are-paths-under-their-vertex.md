@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0036 |
 | **Title** | Two rights, and `:` fields are paths under their vertex |
-| **Status** | **accepted** (2026-10-10, maintainer approval; proposed the same day). The maintainer set the direction on 2026-10-10 and ruled **"all rec"** on every §12 question the same day. The rulings are folded into the text, and §12 records them. Comment window waived by the sole maintainer. **Amendment 1 (2026-12-10, §3.4)** replaces the holder test: any party creates, toggles, replaces or clears a subscription A→B with READ on A and WRITE on B, judged on this node (a remote B by the connection vertex the entry delivers through, an in-process callback by the owner alone), and §12 Q2's no-resolver rule no longer covers `:subscribers[]`. Ruled by the maintainer ([#2253](https://github.com/avatarsd-llc/libtracer/issues/2253)); comment window waived. |
+| **Status** | **accepted** (2026-10-10, maintainer approval; proposed the same day). The maintainer set the direction on 2026-10-10 and ruled **"all rec"** on every §12 question the same day. The rulings are folded into the text, and §12 records them. Comment window waived by the sole maintainer. **Amendment 1 (2026-12-10, §3.4)** replaces the holder test: any party creates, toggles, replaces or clears a subscription A→B with READ on A and WRITE on B, judged on this node (a remote B by the connection vertex the entry delivers through, an in-process callback by the owner alone), and §12 Q2's no-resolver rule no longer covers `:subscribers[]`. Ruled by the maintainer ([#2253](https://github.com/avatarsd-llc/libtracer/issues/2253)); comment window waived. **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 2** (2026-12-30): §3.4 refuses a peer's target that does not exist. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-10-10 |
 | **Comment window** | Waived by the maintainer, as is the default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). Invoke it explicitly if outside input is wanted. `docs/implementations.md` lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -200,6 +200,14 @@ The owner, the empty caller context (§3.3), passes every row, as it passes ever
 - **A local target** (the entry's `PATH` names a vertex of this node) is judged on that vertex.
   A target that does not exist yet is not judged at the write: the entry is admitted, and the
   delivery gate below judges it once the target exists.
+
+  > **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 2,
+  > rule 3 (2026-12-30, [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)).** That holds
+  > for the owner only. A peer's write naming a target that does not exist is refused
+  > `tr::path::not_found`, and no entry is added or replaced. A caller without READ on `v` is refused
+  > `tr::access::denied` first. A target below a peer of a peer-named link takes the same gate for
+  > every writer.
+
 - **A remote target** (the entry delivers over a return route) is judged by **READ on the
   connection vertex the entry delivers through** (RFC-0014 Amendment 6). WRITE on that vertex stays
   the right to forward a `WRITE` through it ([RFC-0029](0029-one-path-primitive.md) §6.4). A
@@ -603,7 +611,9 @@ owner wired was the owner's alone. §12 Q2 kept that test in force on a node wit
    admitted under.
 3. **WRITE on B is judged on this node:** on B for a local target; on the connection vertex the
    entry delivers through for a remote one; and an in-process callback is the owner's alone. A local
-   target that does not exist yet is judged by the delivery gate once it exists.
+   target that does not exist yet is judged by the delivery gate once it exists. (Since RFC-0021
+   Amendment 2, 2026-12-30, that is the owner's case only: a peer's write is refused
+   `tr::path::not_found`.)
 4. **A third party's clear of another principal's entry** needs exactly rule 1's rights, and nothing
    that names the entry's maker. The caller gets the ordinary reply. A host observer sees the removal
    attributed to the caller, and nothing is sent to the entry's subscriber (RFC-0035 §9.1).

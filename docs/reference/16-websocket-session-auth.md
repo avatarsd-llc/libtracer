@@ -149,6 +149,17 @@ a claim worth authorizing against. They compose, and neither implies the other â
 budget its per-peer session-anchor vertex), and read the subject when you need identity for
 an auth decision. `peer_named` stays **off** by default for exactly that reason.
 
+One check may still answer both questions. Beside the subject, an accepted session of a
+`peer_named` listener may be given a **lasting name** (`ws_auth_result_t::name`, or
+`ws_admission_result_t::name` for one served at its handshake): the segment below
+the listener that the device's next connection gets again, in place of `p<slot>~<gen>`
+([RFC-0031](../spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md)
+Amendment 1). It decides one thing, which device a paused subscription resumes toward, and it is
+never a subject, so it grants nothing. Take it from what the credential proved: whoever gets the
+name gets the data that waits for it. A name that a live session holds refuses the newcomer with
+`4401`, before it is served anything, and the holder is not touched. The names are closed out by
+default (`config_t::kLastingNames`).
+
 ## The deadline
 
 An unauthenticated session is a resource holder: it occupies one of the server's `max_peers`

@@ -1,0 +1,12 @@
+{
+  "name": "duplicate-other-party",
+  "category": "subscriber",
+  "hex": "0F405F00010001000106000C000673656E736F720474656D701040140002000B00737562736372696265727301000100010600020001780440280006002400036E65740977732D636C69656E7407636C69656E743107636F6E74726F6C05696E707574",
+  "total_bytes": 99,
+  "decoded": {
+    "type": "0x0F FWD",
+    "structured": true,
+    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/x, SUBSCRIBER{ target=/net/ws-client/client1/control/input } } — sent by two parties, it installs one entry and answers both the same identity",
+    "note": "RFC-0021 Amendment 2 (example) and Amendment 3 rule 7; the entry a peer composes by omitting the PATH is the same one; behaviour bound by the C++ suite (HARNESS.md)"
+  }
+}
