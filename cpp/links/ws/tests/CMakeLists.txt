@@ -136,4 +136,11 @@ add_executable(ws_fuzz_harness ws_fuzz_harness.cpp)
 target_link_libraries(ws_fuzz_harness PRIVATE libtracer_ws)
 libtracer_test_warnings(ws_fuzz_harness)
 
+# #3170 — the server's retained send gathers the head and the value's links once: byte-exact,
+# and no block drawn while they fit the stack table.
+add_executable(ws_retained_send_test ws_retained_send_test.cpp)
+target_link_libraries(ws_retained_send_test PRIVATE libtracer_ws)
+libtracer_test_warnings(ws_retained_send_test)
+add_test(NAME ws_retained_send COMMAND ws_retained_send_test)
+
 libtracer_link_module_tests(ws)
