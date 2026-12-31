@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 
 # The seam contract suite (#3253): what core and the links rely on from the platform's seams
-# (sync, thread_id, socket, wait), checked on the platform LIBTRACER_PLATFORM selects. Each test
+# (sync, thread_id, random, socket, wait), checked on the platform LIBTRACER_PLATFORM selects. Each test
 # links core and the platform's own adapters (`libtracer_platform`), never a link, and carries
 # the ctest label `seam_contract`, so `cmake --build <dir> --target libtracer_seam_contract_tests`
 # builds the platform, core and these alone and `ctest -L seam_contract` runs them. A platform
@@ -19,7 +19,7 @@ function(libtracer_seam_contract_test name)
     set_tests_properties(${name} PROPERTIES LABELS seam_contract)
 endfunction()
 
-# sync, socket and wait: the primitives, the execution helpers, a datagram round trip and the
+# sync, random, socket and wait: the primitives, the execution helpers, the generator, a datagram round trip and the
 # wait module over the platform's adapter.
 libtracer_seam_contract_test(seam_contract)
 # thread_id (#1532): an identity distinguishes contexts and is never the unowned sentinel.

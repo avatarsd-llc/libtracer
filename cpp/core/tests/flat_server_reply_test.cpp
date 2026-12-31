@@ -283,18 +283,53 @@ void a_departed_session_releases_its_awaits(const char* kind) {
 }
 
 #if defined(LIBTRACER_TEST_HAS_TCP)
-/** @brief What the directed-send seam does once: let A leave and C take A's slot. */
+/**
+ * @brief What the directed-send seam does once: let A leave and C take A's slot.
+ *
+ * Set before the server starts. While it runs, only `driver` is read off the test's thread;
+ * the rest is touched by the test's thread alone.
+ */
 struct slot_reuse_t {
+    std::thread::id driver; /**< @brief The test's thread, the one the reply's send runs on. */
     std::unique_ptr<tr::net::tcp_transport_t>* a = nullptr;
     std::unique_ptr<tr::net::tcp_transport_t>* c = nullptr;
     frame_sink_t* rx_c = nullptr;
     tr::net::tcp_server_transport_t* server = nullptr;
     std::uint16_t port = 0;
     std::string a_name; /**< @brief A's session name, read once A is open. */
+    bool armed = false;
     bool fired = false;
     bool reused = false;
 };
 slot_reuse_t g_reuse;
+
+/** @brief The seam: once armed, on the test's thread, A leaves and C holds A's slot. */
+void reuse_slot() {
+    if (std::this_thread::get_id() != g_reuse.driver || !std::exchange(g_reuse.armed, false))
+        return;
+    g_reuse.fired = true;
+    g_reuse.a->reset();  // A leaves ...
+    *g_reuse.c = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", g_reuse.port);
+    (*g_reuse.c)->set_receiver(*g_reuse.rx_c);
+    (void)(*g_reuse.c)->start_receiving();
+    // ... and C, answered once, holds A's slot under a session name that is not A's.
+    g_reuse.reused = eventually(
+        [&] {
+            (*g_reuse.c)->send(b_read("other"));
+            if (!g_reuse.rx_c->wait_count(1, 50ms)) return false;
+            const std::string now = session_in_slot(*g_reuse.server, 0);
+            return !now.empty() && now != g_reuse.a_name;
+        },
+        3s);
+}
+
+/** @brief Clears the seam when it leaves scope, after the server declared later has stopped. */
+struct hook_installed_t {
+    hook_installed_t() { tr::net::detail::directed_send_hook_t::hook = reuse_slot; }
+    ~hook_installed_t() { tr::net::detail::directed_send_hook_t::hook = nullptr; }
+    hook_installed_t(const hook_installed_t&) = delete;
+    hook_installed_t& operator=(const hook_installed_t&) = delete;
+};
 
 /**
  * @brief A deferred AWAIT whose session leaves, and whose slot a new session takes, between the
@@ -308,6 +343,8 @@ void slot_reuse_between_resolve_and_send(bool peer_named) {
         return;
     } else {
         node_t n;
+        g_reuse = slot_reuse_t{.driver = std::this_thread::get_id()};
+        const hook_installed_t hook;  // before the server's thread exists, cleared after it ends
         tr::net::tcp_server_transport_t server(
             0, tr::net::tcp_server_config_t{.max_peers = 4, .peer_named = peer_named});
         (void)n.router.attach_link("cli", server);
@@ -328,31 +365,16 @@ void slot_reuse_between_resolve_and_send(bool peer_named) {
         a->send(b_await("sink"));
         check(eventually([&] { return n.router.pending_awaits() == 1; }, 2s), "  A's AWAIT parks");
 
-        g_reuse = slot_reuse_t{.a = &a,
-                               .c = &c,
-                               .rx_c = &rx_c,
-                               .server = &server,
-                               .port = port,
-                               .a_name = session_in_slot(server, 0)};
-        tr::net::detail::directed_send_hook_t::hook = [] {
-            if (std::exchange(g_reuse.fired, true)) return;
-            g_reuse.a->reset();  // A leaves ...
-            *g_reuse.c = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", g_reuse.port);
-            (*g_reuse.c)->set_receiver(*g_reuse.rx_c);
-            (void)(*g_reuse.c)->start_receiving();
-            // ... and C, answered once, holds A's slot under a session name that is not A's.
-            g_reuse.reused = eventually(
-                [&] {
-                    (*g_reuse.c)->send(b_read("other"));
-                    if (!g_reuse.rx_c->wait_count(1, 50ms)) return false;
-                    const std::string now = session_in_slot(*g_reuse.server, 0);
-                    return !now.empty() && now != g_reuse.a_name;
-                },
-                3s);
-        };
+        g_reuse.a = &a;
+        g_reuse.c = &c;
+        g_reuse.rx_c = &rx_c;
+        g_reuse.server = &server;
+        g_reuse.port = port;
+        g_reuse.a_name = session_in_slot(server, 0);
         const std::uint64_t dropped0 = server.drop_stats().dropped_tx;
+        g_reuse.armed = true;
         (void)n.graph.write(n.sink, make_value(b_value_u32(3)));
-        tr::net::detail::directed_send_hook_t::hook = nullptr;
+        g_reuse.armed = false;
         check(g_reuse.fired && g_reuse.reused, "  C took A's slot while the reply was in flight");
         std::this_thread::sleep_for(300ms);
         // A's reply carries the written value; C's own READs of `/other` never do.

@@ -110,7 +110,7 @@ MODULES = (
 
 # The seam contract (#3253): the header names every platform provides under
 # `libtracer/platform/`, the one platform spelling core and the links may include.
-SEAMS = ("sync", "thread_id", "socket", "wait", "bus", "crypto")
+SEAMS = ("sync", "thread_id", "random", "socket", "wait", "bus", "crypto")
 
 # What a module never includes (#3251, #3252): platform and thread headers, and any libtracer
 # header outside the modules it may include and the seams. Checked on the raw `#include` line,

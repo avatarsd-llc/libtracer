@@ -145,6 +145,7 @@ struct quic_transport_t::impl_t : msquic_endpoint_t {
 quic_transport_t::quic_transport_t(std::string_view peer_host, std::uint16_t peer_port,
                                    quic_dial_tls_t tls, const quic_config_t& config)
     : impl_(mem::make_poly<impl_t>(config.memory.state_or_default())) {
+    set_egress_source(config.memory.io_or_default());  // the base's own draws too (#3602)
     if (!impl_) return;  // the link's store refused the endpoint: inert, ok() is false
     impl_t& i = *impl_;
     i.tx_src = &config.memory.io_or_default();
@@ -177,6 +178,7 @@ quic_transport_t::quic_transport_t(std::string_view peer_host, std::uint16_t pee
 quic_transport_t::quic_transport_t(std::uint16_t bind_port, std::string_view cert_file,
                                    std::string_view key_file, const quic_config_t& config)
     : impl_(mem::make_poly<impl_t>(config.memory.state_or_default())) {
+    set_egress_source(config.memory.io_or_default());  // the base's own draws too (#3602)
     if (!impl_) return;  // the link's store refused the endpoint: inert, ok() is false
     impl_t& i = *impl_;
     i.tx_src = &config.memory.io_or_default();
@@ -255,7 +257,7 @@ std::atomic<std::uint64_t> g_insecure_refusals{0};
 transport_factory_t quic_transport_factory(std::span<const tls_profile_t> profiles,
                                            mem::mem_backend_t* rx_backend) {
     return [profiles, rx_backend](const conn_settings_t& s, const wire::tlv_node_t* raw_config,
-                                  mem::block_source_t& src) -> graph::result_t<transport_ptr_t> {
+                                  mem::block_source_t& src) -> transport_result_t {
         // BOTH roles carry kind-private keys (`tls`, `insecure`), read module-side from the
         // raw config so the shared conn_settings_t never carries them (ADR-0043 §5), and
         // the read precedes the role split: the DIAL branch used to return before the
@@ -270,15 +272,17 @@ transport_factory_t quic_transport_factory(std::span<const tls_profile_t> profil
         if constexpr (!kAllowInsecureTls) {
             if (insecure) {
                 g_insecure_refusals.fetch_add(1, std::memory_order_relaxed);
-                return std::unexpected(graph::status_t::PERMISSION_DENIED);
+                return refuse_key(graph::status_t::PERMISSION_DENIED, "insecure");
             }
         }
-        const graph::result_t<const tls_profile_t*> selected = select_tls_profile(profiles, cfg);
+        const auto selected = select_tls_profile(profiles, cfg);
         if (!selected) return std::unexpected(selected.error());
         const tls_profile_t* const prof = *selected;
+        // `port = 0` on a LISTEN is the EPHEMERAL request (#1362), not a missing key: the
+        // OS picks and `local_port()` reports it.
+        if (const std::string_view key = missing_endpoint_key(s); !key.empty())
+            return refuse_key(graph::status_t::TYPE_MISMATCH, key);
         if (s.role == conn_role_t::DIAL) {
-            if (s.addr.empty() || s.port == 0)
-                return std::unexpected(graph::status_t::TYPE_MISMATCH);
             // Secure by default (#918): with no profile, or a profile with no anchor,
             // this verifies the server certificate against the system trust store.
             // `insecure = 1` is the explicit dev opt-out.
@@ -292,11 +296,9 @@ transport_factory_t quic_transport_factory(std::span<const tls_profile_t> profil
                                 .insecure_no_verify = insecure},
                 quic_config_t{.memory = {.rx = rx_backend, .io = &src}, .max_frame = s.max_frame});
         }
-        // `port = 0` on a LISTEN is the EPHEMERAL request (#1362), not a missing key: the
-        // OS picks and `local_port()` reports it. Only an ABSENT key is the config error,
-        // and so is a profile that carries no credential to serve.
-        if (!s.port_set || prof == nullptr || prof->cert_file.empty() || prof->key_file.empty())
-            return std::unexpected(graph::status_t::TYPE_MISMATCH);
+        // A LISTEN needs a profile that carries a credential to serve.
+        if (prof == nullptr || prof->cert_file.empty() || prof->key_file.empty())
+            return refuse_key(graph::status_t::TYPE_MISMATCH, "tls");
         // A bind/cred failure is a listener that did not come up (#929).
         return make_checked<quic_transport_t>(
             src, s.port, prof->cert_file, prof->key_file,

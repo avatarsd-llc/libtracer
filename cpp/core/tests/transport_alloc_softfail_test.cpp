@@ -1916,6 +1916,10 @@ void test_ws_ping_at_the_bound_is_answered() {
     ::close(cfd);
 }
 
+/** @brief All a server writes to a peer that broke the protocol: a CLOSE with 1002 (#3534). */
+const std::vector<std::byte> kProtocolErrorClose{std::byte{0x88}, std::byte{2}, std::byte{0x03},
+                                                 std::byte{0xEA}};
+
 /** @brief An OVERSIZED control frame fails the connection (RFC 6455 §5.5/§7.1.7) instead of
  *         being echoed — which is what removed both the abort and the amplification. */
 void test_ws_oversized_ping_fails_the_connection() {
@@ -1929,9 +1933,9 @@ void test_ws_oversized_ping_fails_the_connection() {
     write_bytes(cfd, masked_client_frame(ws::opcode_t::PING, payload));
 
     bool closed = false;
-    auto got =
-        read_until(cfd, [](const std::vector<std::byte>& b) { return !b.empty(); }, 2s, &closed);
-    check(got.empty(), "no PONG (and so no 4 KiB reflection) came back");
+    const auto got =
+        read_until(cfd, [](const std::vector<std::byte>&) { return false; }, 2s, &closed);
+    check(got == kProtocolErrorClose, "a CLOSE with 1002 alone: no PONG, no 4 KiB reflection");
     check(closed, "the server failed the connection");
     ::close(cfd);
 }
@@ -1948,9 +1952,10 @@ void test_ws_fragmented_control_fails_the_connection() {
     write_bytes(cfd, masked_client_frame(ws::opcode_t::PING, payload, /*fin=*/false));
 
     bool closed = false;
-    auto got =
-        read_until(cfd, [](const std::vector<std::byte>& b) { return !b.empty(); }, 2s, &closed);
-    check(got.empty() && closed, "no PONG, and the connection was failed");
+    const auto got =
+        read_until(cfd, [](const std::vector<std::byte>&) { return false; }, 2s, &closed);
+    check(got == kProtocolErrorClose && closed,
+          "a CLOSE with 1002 alone, no PONG, and the connection was failed");
     ::close(cfd);
 }
 
@@ -1979,9 +1984,9 @@ void drive_ws_reserved_opcode(std::uint8_t op, const char* label) {
     write_bytes(cfd, masked_client_frame(static_cast<ws::opcode_t>(op), payload));
 
     bool closed = false;
-    auto got =
-        read_until(cfd, [](const std::vector<std::byte>& b) { return !b.empty(); }, 2s, &closed);
-    check(got.empty(), "the server wrote nothing back");
+    const auto got =
+        read_until(cfd, [](const std::vector<std::byte>&) { return false; }, 2s, &closed);
+    check(got == kProtocolErrorClose, "the server wrote back a CLOSE with 1002 alone");
     check(closed, "the server FAILED the connection");
     check(server.drop_stats().malformed_rx == 1, "and COUNTED it as malformed, exactly once");
     ::close(cfd);

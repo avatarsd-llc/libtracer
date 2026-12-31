@@ -4563,8 +4563,10 @@ static_assert(sizeof(void*) != 4 || sizeof(vertex_t) <= config_t::kMaxVertexByte
 /** @brief The vertex while it still holds the registration @p this was minted for (#3428):
  *         a handle from an earlier registration, retired since and perhaps reused by another
  *         registration at the same path, answers null, and so does one whose generation
- *         saturated. Acquire, as @ref vertex_t::retire_gen reads it. */
-inline vertex_t* vertex_handle_t::get() const noexcept {
+ *         saturated. Acquire, as @ref vertex_t::retire_gen reads it. Always inlined (#3508):
+ *         called, it made a door write its two-word handle to the stack to pass its address,
+ *         and at -Os it had a frame of its own. */
+[[gnu::always_inline]] inline vertex_t* vertex_handle_t::get() const noexcept {
     return ptr_ != nullptr && bound_generation_matches(ptr_->retire_gen(), gen_) ? ptr_ : nullptr;
 }
 

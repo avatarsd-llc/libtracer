@@ -245,6 +245,20 @@ int main() {
         check(r.consumed == 0 && r.frame.payload.empty(), "  nothing consumed, nothing buffered");
     }
 
+    // #3534: a legal frame over the cap is OVER_CAP, off the header, with its declared length;
+    // a §5.5 breach that is over the cap too stays PROTOCOL_ERROR; at the cap it decodes on.
+    {
+        std::vector<std::byte> over = bytes_of({0x82, 0x7E, 0x01, 0x01});  // BINARY, 257 bytes
+        const decode_result_t r = decode_frame_checked(over, 256);
+        check(r.status == decode_status_t::OVER_CAP && r.consumed == 0,
+              "a declared length over the cap is OVER_CAP, off the header");
+        check(decode_header(over, 256).len == 257, "  and the header says what it declared");
+        check(decode_header(over, 257).status == decode_status_t::OK, "  at the cap it is OK");
+        std::vector<std::byte> ping = bytes_of({0x89, 0x7E, 0x01, 0x01});  // PING, 257 bytes
+        check(decode_frame_checked(ping, 256).status == decode_status_t::PROTOCOL_ERROR,
+              "an oversized PING over the cap is still PROTOCOL_ERROR");
+    }
+
     // The six DEFINED opcodes are untouched by the §5.2 rule: each still decodes, TEXT and
     // PONG included (what a transport then does with those is transport policy, not a decode
     // outcome). This is the guard that stops the new clause being written too wide.
