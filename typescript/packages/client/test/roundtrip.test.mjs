@@ -23,6 +23,9 @@ import {
   encodeValue,
   encodeSubscriber,
   encodeFwd,
+  decodeFwd,
+  pathSegments,
+  DELIVERY_PERMANENT,
   FWD_OP,
   FWD_KIND,
   entryLevel,
@@ -94,10 +97,10 @@ function guardedClear(entry, src = ['client', 'q1'], dst = ['sensor', 'temp']) {
 }
 
 /**
- * @brief A delivery: a FWD{WRITE} carrying a VALUE, addressed to a subscription's target.
+ * @brief A delivery: a FWD{WRITE} carrying a VALUE, addressed to a subscription's return path.
  *
  * A producer addresses a delivery by the subscribe request's `src`, which is the
- * subscription's own target below the reply endpoint (the first one is `/client/sub1`).
+ * subscription's own path below the reply endpoint (the first one is `/client/sub1`).
  */
 function delivery(valueBytes, dst = ['client', 'sub1'], src = ['sensor', 'temp']) {
   return encodeFwd({
@@ -194,14 +197,14 @@ test('subscribe emits a FWD{WRITE} to :subscribers[] and delivers injected VALUE
   });
 
   // Outbound: a FWD{WRITE, dst=/sensor/temp, FIELD=:subscribers[], src=/client/sub1,
-  // payload=SUBSCRIBER{ target=/client/sub1 }}: the subscription's own target.
+  // payload=SUBSCRIBER{}}: no target, so the producer takes the src, the subscription's own.
   assert.equal(t.sent.length, 1);
   const expected = encodeFwd({
     op: FWD_OP.WRITE,
     dst: ['sensor', 'temp'],
     field: ':subscribers[]',
     src: ['client', 'sub1'],
-    payload: encodeSubscriber(['client', 'sub1']),
+    payload: encodeSubscriber(null),
   });
   assert.ok(
     sameBytes(t.sent[0], expected),
@@ -329,10 +332,10 @@ test('two subscriptions to two producers: each handler gets only its own deliver
         dst: ['sensor', 'hum'],
         field: ':subscribers[]',
         src: ['client', 'sub2'],
-        payload: encodeSubscriber(['client', 'sub2']),
+        payload: encodeSubscriber(null),
       }),
     ),
-    'the second subscription targets its own path',
+    'the second subscription sends from its own path',
   );
   const ack = (dst, src, slot) =>
     encodeFwd({ op: FWD_OP.REPLY, dst, src, kind: FWD_KIND.RESULT, payload: entryValue(slot, 1) });
@@ -356,6 +359,66 @@ test('two subscriptions to two producers: each handler gets only its own deliver
   t.inject(delivery(new Uint8Array([0x04]), ['client', 'sub2'], ['sensor', 'hum']));
   assert.deepEqual(temp, [0x01], 'the detached handler stays silent');
   assert.deepEqual(hum, [0x02, 0x04], 'the other subscription keeps working');
+});
+
+test('two subscriptions to ONE producer send two return addresses and both deliver (#3517)', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const first = [];
+  const second = [];
+  const firstP = client.subscribe('/sensor/temp', (value) => first.push(value[0]));
+  const secondP = client.subscribe('/sensor/temp', (value) => second.push(value[0]));
+
+  // Neither record names a target, so each src is all the producer has to tell them apart: with
+  // one src it would keep one entry (RFC-0021 Amendment 3, rule 7) and one handler would starve.
+  const sent = t.sent.map((frame) => decodeFwd(frame));
+  for (const fwd of sent) assert.equal(fwd.payload.children.length, 0, 'the record names no target');
+  assert.deepEqual(sent.map((fwd) => pathSegments(fwd.src)), [['client', 'sub1'], ['client', 'sub2']]);
+
+  const ack = (n, slot) =>
+    encodeFwd({
+      op: FWD_OP.REPLY,
+      dst: ['client', `sub${n}`],
+      src: ['sensor', 'temp'],
+      kind: FWD_KIND.RESULT,
+      payload: entryValue(slot, slot + 1),
+    });
+  t.inject(ack(1, 0));
+  t.inject(ack(2, 1));
+  const { unsubscribe } = await firstP;
+  const { entry } = await secondP;
+  assert.deepEqual(entry, { slot: 1, generation: 2 });
+
+  // One producer write, one delivery per entry.
+  const publish = (byte, subs) => {
+    for (const sub of subs) t.inject(delivery(Uint8Array.of(byte), ['client', sub]));
+  };
+  publish(1, ['sub1', 'sub2']);
+  assert.deepEqual([first, second], [[1], [1]], 'each handler got the write once');
+
+  const unsubP = unsubscribe();
+  assert.ok(sameBytes(t.sent[2], guardedClear({ slot: 0, generation: 1 })), 'it clears its own entry');
+  t.inject(resultReply());
+  await unsubP;
+  publish(2, ['sub2']);
+  assert.deepEqual([first, second], [[1], [1, 2]], 'the other subscription keeps delivering');
+});
+
+test('a permanent subscribe the producer refuses rejects as INVALID_PATH and detaches', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const got = [];
+  const p = client.subscribe('/sensor/temp', (value) => got.push(value[0]), {
+    deliveryPolicy: DELIVERY_PERMANENT,
+  });
+  assert.ok(
+    sameBytes(encode(decodeFwd(t.sent[0]).payload), encodeSubscriber(null, { deliveryPolicy: 0x0400 })),
+    'the bit is sent, with no target',
+  );
+  t.inject(errorReply(0x0021)); // tr::path::invalid: this peer has no name that can come back
+  await assert.rejects(p, (err) => err.name === 'FwdError' && err.codeName === 'INVALID_PATH');
+  t.inject(delivery(Uint8Array.of(0x01)));
+  assert.deepEqual(got, [], 'the handler was detached');
 });
 
 test('a delivery routes by its dst tail; one naming no live subscription is dropped', async () => {

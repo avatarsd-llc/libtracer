@@ -100,6 +100,8 @@ struct instrumented_config_t : default_config_t {
     static constexpr bool kFaultInjection = true;
     static constexpr bool kCreationHooks = true;
     static constexpr bool kSessionAdmission = true;
+    /** @brief Few enough that a test can fill the table (#3513). */
+    static constexpr std::size_t kLastingNames = 4;
     /** @brief Count inbound frames per thread (#2580). */
     using frame_observer_t = counting_frame_observer_t;
     /** @brief The READ budget on, at its widest (#2774). */

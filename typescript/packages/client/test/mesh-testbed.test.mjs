@@ -361,7 +361,7 @@ test('mesh testbed: form a cyclic multi-node mesh in band, then route across it'
 
   await t.test('two subscriptions to two producers: no cross-delivery (#2240)', async () => {
     // Two producers on two nodes, both subscribed from ONE client: c's /sensor/temp two hops
-    // away and b's one hop away. Each subscription has its own target below the client's
+    // away and b's one hop away. Each subscription has its own return path below the client's
     // endpoint, so each delivery's dst names exactly one handler.
     const FROM_C = 0x0c0c0c0c;
     const FROM_B = 0x0b0b0b0b;

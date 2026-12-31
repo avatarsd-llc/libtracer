@@ -1421,6 +1421,30 @@ struct default_config_t {
     static constexpr bool kSessionAdmission = false;
 
     /**
+     * @brief How many LASTING names one listener keeps for its sessions (RFC-0031 Amendment 1,
+     *        #3513); 0 closes the names out.
+     *
+     * A session that dials in is named `p<slot>~<gen>`, and its next connection gets another
+     * name. With lasting names the application gives it one that its next connection gets again
+     * (`tr::net::fwd_router_t::name_peer`, or a WebSocket authentication result), so a route
+     * through it outlives a reconnect and a `permanent` subscription toward it pauses and
+     * resumes. The count covers the names in use and the paused ones a subscription waits on;
+     * past it a new name is refused.
+     *
+     * **Default `0` on every profile.** Closed out, nothing is stored and no path asks for a name;
+     * a forwarded frame costs 3 to 6 instructions more than before the feature (under 0.4 %),
+     * for the peer's handle it is passed. A `permanent` subscription toward a session is refused
+     * as before. Set, a
+     * graph grows by three words and a mounted listener by about 100 B on a 64-bit host; the first
+     * name takes 16 B per place, and each name in use about 56 B more.
+     *
+     * **Who sets it.** A node whose listeners devices dial, sized to the devices it serves:
+     * at least the listener's `max_peers`, plus the devices that may be away. Override fragment:
+     * `static constexpr std::size_t kLastingNames = 32;`
+     */
+    static constexpr std::size_t kLastingNames = 0;
+
+    /**
      * @brief Whether a connection SPEC may carry the `insecure` key of the `quic` and
      *        `webtransport` kinds — the dial-side switch that skips server-certificate
      *        verification.
@@ -1625,6 +1649,8 @@ inline constexpr bool kHotPathIram = config_t::kHotPathIram;
 inline constexpr bool kCreationHooks = config_t::kCreationHooks;
 /** @brief @ref default_config_t::kSessionAdmission for this build. */
 inline constexpr bool kSessionAdmission = config_t::kSessionAdmission;
+/** @brief @ref default_config_t::kLastingNames for this build. */
+inline constexpr std::size_t kLastingNames = config_t::kLastingNames;
 /** @brief @ref default_config_t::kUdpStackScratchBytes for this build. */
 inline constexpr std::size_t kUdpStackScratchBytes = config_t::kUdpStackScratchBytes;
 /** @brief @ref default_config_t::kMaxTlvBytes for this build. */

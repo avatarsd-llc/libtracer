@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0030 |
 | **Title** | The host API walks the graph: a graph-owned path object, creation refused by default, the reply as a remote write, `AWAIT` and `REPLY` retired |
-| **Status** | **accepted** (2026-10-07; proposed the same day), maintainer-approved with every §18 recommendation; comment window waived by default and not invoked. The direction of §§5–10 was **ruled** on 2026-10-07 in [#1938](https://github.com/avatarsd-llc/libtracer/issues/1938) (stage 4 of "one walk"). This document turns that ruling into normative text, and §18 lists the choices the ruling left open, each with a recommendation. |
+| **Status** | **accepted** (2026-10-07; proposed the same day), maintainer-approved with every §18 recommendation; comment window waived by default and not invoked. The direction of §§5–10 was **ruled** on 2026-10-07 in [#1938](https://github.com/avatarsd-llc/libtracer/issues/1938) (stage 4 of "one walk"). This document turns that ruling into normative text, and §18 lists the choices the ruling left open, each with a recommendation. **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3** (2026-12-30): §9.7 item 2's duplicate check is one entry per target. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-10-07 |
 | **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). Invoke it explicitly if outside input is wanted. At drafting, `docs/implementations.md` still lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -624,6 +624,15 @@ request whose idempotence the protocol, rather than the application, owns:
    same party is the same arrival link, the same caller and the same return route; two parties that
    append the same record each hold an entry. A retry after a lost reply therefore creates no second edge. The duplicate check is the
    producer's own subscriber list, so hops still hold nothing.
+
+   > **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3, rule 7
+   > (2026-12-30, [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)).** The party is no
+   > longer part of the identity: one resolved target has one entry, whoever wrote it. An append with
+   > the same `delivery_policy` (bit 9 aside) answers the live entry, and one with a different policy
+   > replaces it in its slot and answers a new generation. Only on a listener whose peers have no
+   > names does the arrival session still tell two entries apart. The text above is kept as the
+   > record.
+
 3. **Removal by identity.** A `FIELD` level with `index_mode = ELEMENT` MAY carry a second `VALUE`
    after `index`: a `u32` generation. An address that carries a generation names that one entry: it
    resolves only while the entry in slot N has that generation, and otherwise resolves
@@ -700,6 +709,12 @@ synchronous form never supplies a waiter.
 producer MUST remove an edge whose `one_shot` bit is set immediately after it emits the **first**
 delivery on that edge. That delivery is an ordinary `FWD{WRITE, src = <empty>}` to the edge's target
 (RFC-0004 §D). Bits 9–15 stay reserved.
+
+> **Note (2026-12-30).** Bit 9 is `suspended`
+> ([RFC-0035](0035-subscribers-slot-surface-suspend-and-manage.md) §3) and bit 10 is `permanent`
+> ([RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3), so bits 11–15 stay
+> reserved. "When its link goes down", below, is true of a temporary edge, which is what an await
+> sends.
 
 **Informative: how the host API realises await.**
 
@@ -1015,6 +1030,11 @@ replace and a clear alike. A generation on a field that holds none (every field 
 names nothing. A selector carries at most one generation, and one that does not follow an `ELEMENT`
 index is `tr::path::invalid`. The `FIELD` grammar change, one optional `VALUE` after `index`, is the
 one §9.7 already made to RFC-0004 §C.
+
+> **Superseded in part by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3,
+> rule 7 (2026-12-30).** Two parties that append the same record now share one entry, and a departure
+> removes a temporary entry only when it is the connection the entry's target routes through. The
+> next paragraph is kept as the record.
 
 **Who duplicates.** §9.7 item 2 now names the party as well as the record: an append duplicates a
 live entry only when it arrives over the same link, from the same caller, with the same return
