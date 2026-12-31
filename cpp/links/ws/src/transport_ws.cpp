@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -847,6 +846,16 @@ struct ws_client_transport_t::rx_t {
     frame_ingress_t<ws::kMaxClientFrameHeader> ingress;
 };
 
+bool ws_client_config_t::request_ok() const noexcept {
+    const auto text = [](std::string_view v, bool name) {
+        return v.size() <= kMaxRequestChars && std::ranges::all_of(v, [name](char c) {
+                   return c > ' ' && c < '\x7F' && c != '#' &&
+                          !(name && (c == '/' || c == '?' || c == '@'));
+               });
+    };
+    return text(server_name, true) && text(path, false) && (path.empty() || path.front() == '/');
+}
+
 ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_t port,
                                              const ws_client_config_t& config)
     // Every masked frame this link sends is egress store (#1661, #2267): drawn from
@@ -879,7 +888,7 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     sockaddr_in peer{};
     peer.sin_family = AF_INET;
     peer.sin_port = htons(port);
-    if (!rx_state_ || !parse_ipv4(host, peer.sin_addr)) return;
+    if (!rx_state_ || !config.request_ok() || !parse_ipv4(host, peer.sin_addr)) return;
 
     // A fresh 16-byte nonce (RFC 6455 §4.1) base64'd into Sec-WebSocket-Key.
     std::array<std::byte, 16>& nonce = rx_state_->hs.nonce;
@@ -890,28 +899,31 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     }
     std::array<char, ws::base64_len(16)> key_text{};
     const std::string_view key(key_text.data(), ws::base64_into(nonce, key_text));
-    // Built on the stack (#1780): `host` is an IPv4 literal (it parsed as one above), so the
-    // request is fixed text plus at most 15 + 5 + 24 characters; 192 holds the worst case
-    // (160) with room.
     std::array<char, 8> port_text{};
     const std::string_view port_view(
         port_text.data(),
         static_cast<std::size_t>(
             std::to_chars(port_text.data(), port_text.data() + port_text.size(), port).ptr -
             port_text.data()));
-    text_buf_t<192> req;
-    req << "GET / HTTP/1.1\r\nHost: " << host << ":" << port_view
-        << "\r\nUpgrade: websocket\r\n"
-           "Connection: Upgrade\r\n"
-           "Sec-WebSocket-Key: "
-        << key << "\r\nSec-WebSocket-Version: 13\r\n\r\n";
-    assert(req.ok);  // the worst case fits (above)
     // The request is the connection's FIRST frame, as the server's 101 is its own: the egress
     // opens with it held, and the turn the connect completes on writes it. Every send before
     // the 101 is a counted drop (`egress_send`), so no frame goes ahead of it or before the
-    // reply (RFC 6455 §4.1).
-    const ::iovec v{const_cast<std::byte*>(req.bytes().data()), req.bytes().size()};
-    egress_frame_t* const first = frame_of(std::span<const ::iovec>(&v, 1));
+    // reply (RFC 6455 §4.1). Gathered from its pieces into that one frame, so neither the path
+    // nor the name is copied anywhere else, and neither is bounded by a buffer here.
+    const auto piece = [](std::string_view t) {
+        return ::iovec{const_cast<char*>(t.data()), t.size()};
+    };
+    const std::array<::iovec, 9> req{
+        piece("GET "),
+        piece(config.path.empty() ? std::string_view("/") : config.path),
+        piece(" HTTP/1.1\r\nHost: "),
+        piece(config.server_name.empty() ? host : config.server_name),
+        piece(":"),
+        piece(port_view),
+        piece("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: "),
+        piece(key),
+        piece("\r\nSec-WebSocket-Version: 13\r\n\r\n")};
+    egress_frame_t* const first = frame_of(req);
     const int fd = first != nullptr ? ::socket(AF_INET, SOCK_STREAM, 0) : -1;
     egress_.open(peer_, first);
     // No Nagle (#3225), as on an accepted session; a refused socket (-1) takes no option.
