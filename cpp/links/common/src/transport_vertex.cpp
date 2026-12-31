@@ -365,8 +365,8 @@ void transport_vertex_t::ctl_txn_t::release_lock() {
     lock_.unlock();
 }
 
-void transport_vertex_t::ctl_txn_t::publish(vertex_handle_t vertex, link_state_t state) {
-    publish_ = vertex;
+void transport_vertex_t::ctl_txn_t::publish(const vertex_handle_t& vertex, link_state_t state) {
+    publish_.emplace(vertex);
     publish_state_ = state;
 }
 
