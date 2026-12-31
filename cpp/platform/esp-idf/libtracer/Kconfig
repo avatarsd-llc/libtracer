@@ -554,16 +554,26 @@ menu "libtracer"
             as before. Enabling it adds no .bss: the arena keeps its size
             and the default root gets the rest.
 
-            What enabling it means today. The pool's classes are powers of
-            two from 64 B up to the largest that fits; a frame needs one
-            block, so the largest class (or what is still uncarved of the
-            region) is the per-frame ceiling, and a draw beyond it is
-            refused: that frame is dropped, counted in the link's dropped_tx
-            and in io_source().stats().refused. A block stays in the class
-            it was first carved for and never merges with others, so once
-            the region is carved a draw of another class is refused even
-            with every block free. A WebSocket client copies each whole
-            frame into one block to mask it, so its large sends drop.
+            What enabling it means. The pool is split at build time between
+            blocks of 64, 128, 256, 512, 1024, 2048 and 4096 B (libtracer
+            #3505). The largest class is at most a quarter of the pool, and
+            each class takes half of what the larger ones left: 4096 gives
+            2 blocks each of 1024, 512, 256 and 128 B and 4 of 64 B. No
+            class can starve another: a draw takes a block of the smallest
+            class that holds it, and is refused when that class has none
+            free. A draw wider than the largest class is always refused. A
+            refused draw drops that frame, counted in the link's dropped_tx
+            and in io_source().stats().refused.
+
+            A WebSocket client masks a published value through one block of
+            the largest class, whatever the value's length. Any other frame
+            that is copied (a forwarded request or a reply from a WebSocket
+            client, a frame of borrowed bytes that has to wait on a TCP link
+            or a WebSocket server) needs one block as wide as the frame, and
+            is dropped when no class holds it.
+
+            To choose the counts, bind config_t::kLinkIoCounts in a config
+            fragment.
 
             Binds tr::graph::config_t::kLinkIoBytes.
 

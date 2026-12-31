@@ -526,7 +526,10 @@ class stream_endpoint_t : protected posix_endpoint_t {
      *
      * The gather table is inline; its overflow comes from @ref io_src_ and is refused rather
      * than thrown, which writes nothing and reports a failed turn (a shed frame, never a
-     * desync).
+     * desync). On a build with a link I/O pool (`%mem::kLinkIoBytes`) nothing is drawn: a frame
+     * of more spans than the table holds, or a staged one, goes out in several writes, each but
+     * the last held for the next (@ref more_follows_t), so a full pool cannot refuse a frame
+     * that is part-written (#3505).
      *
      * @param fd  The destination fd.
      * @param f   The frame.
