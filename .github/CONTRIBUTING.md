@@ -56,7 +56,7 @@ that is reviewed and pushed again before it counts.
 
 ### What happens to your PR automatically
 
-Once every check run on your PR's current head has concluded without failing, a
+Once the newest run of every check on your PR's current head has concluded without failing, a
 workflow applies the **`reviewable`** label, and that label dispatches an
 automated first-pass review judged against
 [`docs/agents/pr-review.md`](../docs/agents/pr-review.md) — the same rubric you

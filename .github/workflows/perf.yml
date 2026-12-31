@@ -322,10 +322,12 @@ jobs:
       # The receiver-side half of the same harness: the per-point nonce that rejects a
       # concurrent run of this bench at the same K, and the sample floor under which a point
       # publishes nothing. Bytes built in-process — no network, no subprocess, no timing.
-      - name: Composition-bench receiver guard tests
+      # test_net_rows: the UDP/TCP benches print one row per size, lost EOF markers or not (#3601).
+      - name: Two-process bench receiver tests
         run: |
-          cmake --build cpp/bench/build --target test_compose_record --parallel "$BUILD_JOBS"
+          cmake --build cpp/bench/build --target test_compose_record test_net_rows --parallel "$BUILD_JOBS"
           ./cpp/bench/build/test_compose_record
+          ./cpp/bench/build/test_net_rows
       # The in-process rows' delivery figure (#1481): `delivery_count.hpp` against a
       # path-target topology that sheds on purpose, where a counted figure and
       # `pub_s * fanout` part company. The happy path cannot show this — the two agree
