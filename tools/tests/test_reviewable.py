@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+"""Tests for the `reviewable` workflow's verdict (`.github/workflows/reviewable.yml`).
+
+The script is taken out of the workflow file and run under bash with a stub `gh` first on
+PATH. The stub serves one green, unlabelled pull request plus the check runs and workflow
+runs a test gives it, applies `--jq` with the real jq, and records every `gh pr edit`.
+Each test asks one question: is the head labelled? Needs bash and jq, as the workflow does.
+
+Run with ``python3 -m unittest discover -s tools/tests``.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/reviewable.yml"
+SHA = "a" * 40
+SELF_RUN = 900  # the evaluating run of `reviewable` itself
+
+STUB = f"""#!{sys.executable}
+import json, os, pathlib, subprocess, sys
+root, args = pathlib.Path(os.environ["STUB"]), sys.argv[1:]
+if args[:2] == ["pr", "edit"]:
+    with open(root / "edits", "a") as f:
+        f.write(" ".join(args[5:]) + "\\n")
+    sys.exit(0)
+url = "pr view" if args[:2] == ["pr", "view"] else next(a for a in args[1:] if a[:6] == "repos/")
+table = json.loads((root / "answers.json").read_text())
+answer = next(v for k, v in table if k in url)
+if answer is None:
+    sys.exit("stub gh: HTTP 502")
+expr = next((args[i + 1] for i, a in enumerate(args) if a in ("--jq", "-q")), None)
+for page in answer:
+    if expr is None:
+        print(json.dumps(page))
+    else:
+        subprocess.run(["jq", "-r", expr], input=json.dumps(page), text=True, check=True)
+"""
+
+
+def script() -> str:
+    """@brief The workflow's one `run: |` block, dedented."""
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    (at,) = [i for i, line in enumerate(lines) if line.strip() == "run: |"]
+    indent = len(lines[at]) - len(lines[at].lstrip())
+    body = []
+    for line in lines[at + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        body.append(line)
+    return textwrap.dedent("\n".join(body))
+
+
+def wf_run(run: int, workflow: int = 1, event: str = "pull_request",
+           conclusion: str = "success", branch: str = "topic") -> dict:
+    """@brief One entry of `actions/runs?head_sha=`."""
+    return {"id": run, "workflow_id": workflow, "event": event, "conclusion": conclusion,
+            "head_branch": branch, "head_repository": {"id": 7}}
+
+
+def check(name: str, run: int, conclusion: str | None, start: int = 0) -> dict:
+    """@brief One entry of `check-runs`; @p conclusion None is still running, @p run 0 is no
+    Actions run at all; @p start is the second it started."""
+    url = f"https://github.com/o/r/actions/runs/{run}/job/1" if run else "https://example.org/1"
+    return {"name": name, "status": "completed" if conclusion else "in_progress",
+            "conclusion": conclusion, "details_url": url,
+            "started_at": f"2026-12-29T21:10:{start or run % 60:02d}Z"}
+
+
+class ReviewableTest(unittest.TestCase):
+    """@brief Which check runs decide the label."""
+
+    def evaluate(self, runs, checks, runs_fail=False):
+        """@brief Run the script for a completed CI run; returns (process, `gh pr edit` lines)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            gh = root / "bin/gh"
+            gh.write_text(STUB)
+            gh.chmod(0o755)
+            # The first key found in the request's URL answers it, one JSON page per element.
+            # Check runs and workflow runs come one per page, so pagination is always exercised.
+            (root / "answers.json").write_text(json.dumps([
+                ("pr view", [{"headRefOid": SHA, "isDraft": False, "labels": []}]),
+                (f"commits/{SHA}/pulls", [[{"number": 5, "state": "open", "head": {"sha": SHA}}]]),
+                (f"commits/{SHA}/check-runs", [{"check_runs": [c]} for c in checks]),
+                ("workflows/reviewable.yml/runs", [{"workflow_runs": [{"id": SELF_RUN}]}]),
+                ("actions/runs?", None if runs_fail else [{"workflow_runs": [r]} for r in runs]),
+            ]))
+            proc = subprocess.run(
+                ["bash", "-c", script()], text=True, capture_output=True, check=False,
+                env={"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "STUB": tmp,
+                     "REPO": "o/r", "LABEL": "reviewable", "RUNFILE": str(root / "runs.json"),
+                     "EVENT": "workflow_run", "ACTION": "completed", "WR_SHA": SHA,
+                     "PR_NUM": "", "PR_SHA": "", "GITHUB_RUN_ID": str(SELF_RUN)})
+            edits = root / "edits"
+            return proc, edits.read_text().splitlines() if edits.exists() else []
+
+    def assert_labelled(self, want, runs, checks):
+        """@brief The script succeeds and labels the head exactly when @p want."""
+        proc, edits = self.evaluate(runs, checks)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(edits, ["--add-label reviewable"] if want else [], proc.stdout)
+
+    def test_a_green_head_is_labelled(self):
+        self.assert_labelled(True, [wf_run(1)], [check("build", 1, "success"),
+                                                 check("label", SELF_RUN, None)])
+
+    def test_a_failure_is_not_labelled(self):
+        self.assert_labelled(False, [wf_run(1)], [check("build", 1, "failure")])
+
+    # Modelled on the two `docs` runs GitHub recorded on head b7c1c195: names, conclusions, order.
+    DOCS_CANCELLED = [check("changes", 1, "cancelled", 10), check("docs-build", 1, "cancelled", 11),
+                      check("deploy", 1, "cancelled", 11), check("build", 1, "failure", 13)]
+    DOCS_PASSED = [check("changes", 2, "success", 17), check("docs-build", 2, "success", 20),
+                   check("deploy", 2, "skipped", 22), check("build", 2, "success", 23)]
+
+    def test_a_superseded_cancelled_run_is_ignored(self):
+        self.assert_labelled(True, [wf_run(2), wf_run(1, conclusion="cancelled")],
+                             self.DOCS_PASSED + self.DOCS_CANCELLED)
+
+    def test_a_cancelled_run_alone_is_red(self):
+        self.assert_labelled(False, [wf_run(1, conclusion="cancelled")], self.DOCS_CANCELLED)
+
+    def test_a_newer_cancelled_run_supersedes_a_pass(self):
+        later = [dict(c, started_at="2026-12-29T21:10:40Z") for c in self.DOCS_CANCELLED]
+        for c in later:
+            c["details_url"] = c["details_url"].replace("runs/1/", "runs/3/")
+        self.assert_labelled(False, [wf_run(3, conclusion="cancelled"), wf_run(2)],
+                             later + self.DOCS_PASSED)
+
+    def test_a_newer_run_still_going_is_waited_for(self):
+        self.assert_labelled(False, [wf_run(2, conclusion=None), wf_run(1)],
+                             [check("build", 2, None), check("build", 1, "success")])
+
+    def test_a_cancelled_check_its_replacement_never_ran_is_red(self):
+        self.assert_labelled(False, [wf_run(2), wf_run(1, conclusion="cancelled")],
+                             [check("build", 2, "success"), check("extra", 1, "cancelled")])
+
+    def test_the_same_name_elsewhere_supersedes_nothing(self):
+        """@brief A later pass hides a failure only within one workflow, event and branch."""
+        for what, other in (("workflow", {"workflow": 2}), ("event", {"event": "workflow_dispatch"}),
+                            ("branch", {"branch": "twin"})):
+            with self.subTest(other=what):
+                self.assert_labelled(False, [wf_run(2, **other), wf_run(1, conclusion="failure")],
+                                     [check("changes", 2, "success"), check("changes", 1, "failure")])
+
+    def test_matrix_legs_sharing_a_name_all_count(self):
+        self.assert_labelled(False, [wf_run(1, conclusion="failure")],
+                             [check("leg", 1, "failure", 1), check("leg", 1, "success", 2)])
+
+    def test_a_skip_never_hides_a_failure(self):
+        """@brief A run started by an unrelated label skips the job that failed."""
+        self.assert_labelled(False, [wf_run(2), wf_run(1, conclusion="failure")],
+                             [check("bench", 2, "skipped"), check("bench", 1, "failure")])
+
+    def test_a_run_that_skipped_everything_supersedes_nothing(self):
+        self.assert_labelled(False, [wf_run(2, conclusion="skipped"),
+                                     wf_run(1, conclusion="cancelled")],
+                             [check("bench", 2, "skipped"), check("bench", 1, "cancelled")])
+
+    def test_a_rerun_of_the_older_run_still_counts(self):
+        self.assert_labelled(False, [wf_run(2), wf_run(1, conclusion="failure")],
+                             [check("build", 2, "success", 2), check("build", 1, "failure", 50)])
+
+    def test_a_check_outside_actions_is_never_superseded(self):
+        self.assert_labelled(False, [wf_run(2)],
+                             [check("scan", 2, "success", 9), check("scan", 0, "failure", 1)])
+
+    def test_a_failed_listing_of_the_runs_labels_nothing(self):
+        proc, edits = self.evaluate([], [check("build", 1, "success")], runs_fail=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(edits, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

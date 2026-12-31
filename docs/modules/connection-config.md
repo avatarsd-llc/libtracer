@@ -171,6 +171,34 @@ keys the source reads, and this rule is bound on an ABSENT key).
 At the `conn` endpoint the module comes from the PATH, so an absent `kind` selects no
 module, and the refusal binds on the link resolution.
 
+### Which key was refused
+
+The creating write answers a status alone. The factory's own refusal,
+`tr::net::factory_refusal_t`, carries the status and the SPEC key that caused it: a retired key
+the SPEC carries, a required one it lacks, or one whose value the kind cannot take. It names the
+first one it finds, and none when no key is at fault (a link that did not come up, an exhausted
+store).
+
+An application reads it by registering a factory of its own over the kind's, which it takes from
+`transport_vertex_t::transport_factory(kind)`:
+
+```cpp
+static tr::net::transport_factory_t inner;  // outlives the registration
+inner = net.transport_factory("tcp");
+net.register_transport_type(
+    "tcp",
+    [](const tr::net::conn_settings_t& s, const tr::wire::tlv_node_t* config,
+       tr::mem::block_source_t& src) {
+        auto made = inner(s, config, src);
+        if (!made) log_refusal(made.error().status, made.error().key);  // the application's log
+        return made;
+    },
+    tr::net::kBuiltinPointToPointTraits);  // the kind keeps its traits
+```
+
+A self-healing DIAL runs its factory at dial time, not at the write. There the vertex itself
+refuses a missing `addr` or `port` with `TYPE_MISMATCH`, and the factory does not see that SPEC.
+
 ## Kind-private keys
 
 Each kind's factory parses its own keys out of the raw config TLV. Nothing here is
@@ -262,7 +290,7 @@ the units of the `now` passed to `transport_vertex_t::sweep`.
 | key | value | applies to | default | meaning |
 | --- | --- | --- | --- | --- |
 | `psk` | `NAME` utf-8 | both | — (required) | The PSK's key-store name, resolved through the host's `psk(ref)`, which answers the key store's `psk_t`. Never the key itself. Absent answers `TYPE_MISMATCH`; a name the store does not hold answers `TRANSPORT_DOWN`. |
-| `retry` | any (refused) | — | — | Removed by #3412: the deadlines are the host's `timing()`. A SPEC that carries it, under any value type, answers `SCHEMA_NOT_FOUND`: the key is not in this kind's schema. The status does not name which key; that is #3551. |
+| `retry` | any (refused) | — | — | Removed by #3412: the deadlines are the host's `timing()`. A SPEC that carries it, under any value type, answers `SCHEMA_NOT_FOUND`: the key is not in this kind's schema. The factory's refusal names the key ([below](#which-key-was-refused)). |
 | `retry_cap` | any (refused) | — | — | Removed by #3412, refused as `retry` is. |
 | `attempt` | any (refused) | — | — | Removed by #3412, refused as `retry` is. |
 | `pending_expiry` | any (refused) | — | — | Removed by #3412, refused as `retry` is. |

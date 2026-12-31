@@ -21,6 +21,7 @@ The seams (#3253, the seam contract):
 | --- | --- | --- |
 | `sync` | the blocking primitives' default policy (`tr::std_sync_t`), the lock templates, the yield and nap a spinner takes, the single-thread probe, the `membarrier` fence, and the static thread a link runs on (`tr::static_thread_t`) | header, plus the platform's thread |
 | `thread_id` | the running context's identity (`tr::detail::thread_id_t`) | header |
+| `random` | bytes from the platform's generator, without blocking (`tr::random_fill`) | header |
 | `socket` | the BSD socket calls and types | header |
 | `wait` | the socket wait module (`tr::net::wait_module_t`) | header, plus the platform's adapter |
 | `bus` | a CAN bus driver | optional; the platform's adapter |
@@ -46,9 +47,9 @@ The blocks, and the platform that composes them:
 | `socketcan-stub` | the always-off SocketCAN link the CAN module's config factory names where there is no SocketCAN | esp-idf on a chip, the PlatformIO package |
 | `openssl`, `sodium`, `psa-crypto` | `crypto` | linux; `psa-crypto` also esp-idf |
 
-The linux platform (`cpp/platform/linux/platform.cmake`) composes `std`, `posix-sockets`,
-`epoll`, `socketcan` and the three crypto blocks, plus its own `thread_id` header
-(`std::thread::id`). Its adapters are the `libtracer_platform` target (`libtracer::platform`):
+The linux platform (`cpp/platform/linux/platform.cmake`) composes `std`, `posix-sockets`, `epoll`,
+`socketcan` and the three crypto blocks, plus its own `thread_id` (`std::thread::id`) and `random`
+(`getrandom`) headers. Its adapters are the `libtracer_platform` target (`libtracer::platform`):
 the `epoll` wait and the static thread a host-side link runs on, and, when a socket link is on,
 the socket endpoint and the socket write. The bus driver compiles into the CAN link
 (`libtracer_can`), the one module that names it.
@@ -69,7 +70,8 @@ on a platform that does not carry it fails the configure, naming the module.
 
 The esp-idf platform (`cpp/platform/esp-idf/platform.cmake`, #3256) composes, on a chip, the
 `freertos` block's `sync` and `thread_id`, `posix-sockets` and `lwip-sockets` for the sockets and
-the wait, `psa-crypto`, and its own pieces: the static FreeRTOS task (`src/static_thread.cpp`),
+the wait, `psa-crypto`, and its own pieces: the static FreeRTOS task (`src/static_thread.cpp`), the
+`random` header over the chip's generator (`esp_fill_random`),
 the interrupt-masked guard and pool (`tr::critical_guard_t`, `tr::mem::critical_pool_t`) the
 component's generated configuration binds, and the twai module, `tr::net::twai_link_t`, for
 `bus`. Its `linux` target is a Linux host and takes the linux platform's execution seams, `epoll`
@@ -104,7 +106,8 @@ libtracer: LIBTRACER_WITH_QUIC selects the `quic` module, which platform 'x' doe
 `cpp/platform/blocks/contract/tests/` holds the suite every platform runs: the `sync`
 primitives lock and wake, the execution helpers behave, the static thread starts and joins, a
 datagram round-trips over the `socket` calls, the `wait` module reports a readable source and
-drops a detached one, and `thread_id` distinguishes contexts and never answers its sentinel.
+drops a detached one, `random` fills a buffer with bytes that differ from one read to the
+next, and `thread_id` distinguishes contexts and never answers its sentinel.
 Each test links core and `libtracer_platform` and no link, under the ctest label
 `seam_contract`:
 
@@ -183,11 +186,19 @@ participant.
 - The `thread_id` and `sync` seams are separate headers on purpose: a FreeRTOS `thread_id` is
   the running task's handle whatever `sync` binds, because ESP-IDF's `pthread_self()` asserts in
   a task it did not create (#1532, task identity on a bare RTOS task).
+- `random` is not part of `crypto`: that seam is a Noise backend a build may leave out, and the
+  WebSocket client needs varying bytes for its masking keys in every build.
+  It is not a cryptographic source and is never used for key material: Noise takes its entropy
+  from what the application injects ([reference/23](../reference/23-noise-link-binding.md) §2).
 - Two blocks declare `tr::static_thread_t`, each with its own layout, so one build includes one
   `sync` header: a platform never puts both the `std` and the `freertos` block's include folder on
   the path.
 
 ## API reference
+
+```{doxygenfunction} tr::random_fill
+:project: libtracer
+```
 
 ```{doxygenstruct} tr::inline_sync_t
 :project: libtracer
