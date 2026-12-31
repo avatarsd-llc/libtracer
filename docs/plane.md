@@ -168,9 +168,12 @@ its declared length. A PAIR is an address and grants no rights.
 
 ### Subscriptions across hops
 
-A subscribe is an ordinary `FWD{WRITE}` to `:subscribers[]`. On a routed subscribe the accumulated
-return route is the target, so the `SUBSCRIBER` needs no `target_path`. The producer then holds the
-edge and sends each delivery as `FWD{WRITE}` along that route with an empty `src`. Forwarders may
+A subscribe is an ordinary `FWD{WRITE}` to `:subscribers[]`. A `target_path` in the `SUBSCRIBER`
+is a path from the producer's root. A consumer that subscribes for itself leaves it out, and the
+accumulated return route is the target. The producer then holds the edge and sends each delivery as
+`FWD{WRITE}` to the target with an empty `src`. The edge ends when the connection its target routes
+through closes, unless the record sets `permanent`
+([entry lifetime](reference/05-protocol-tlvs.md#entry-lifetime)). Forwarders may
 add their reverse element to a `PATH_REF_REVERSE` (`0x15`) child, so that deliveries can use a
 shorter chain. A forwarder that does not issue PAIRs adds its name run.
 
@@ -432,7 +435,8 @@ with replies to `/reply-ep`.
 ```
 
 A subscribe is `fwd/fwd-write-subscriber-field`. It adds `FIELD{NAME "subscribers", VALUE
-u8 = ELEMENT}` after `dst` and carries a `SUBSCRIBER` as the payload.
+u8 = ELEMENT}` after `dst` and carries a `SUBSCRIBER` as the payload, whose `PATH` names a vertex on
+the producer.
 
 ## Cost
 

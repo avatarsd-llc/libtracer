@@ -276,6 +276,7 @@ is a knob the fragment does not state at all (#1244).
 | `kAllowInsecureTls` (`config.hpp:default_config_t::kAllowInsecureTls`) | capability | `false` — a SPEC `insecure` key is refused | inherited — only the `quic` workflow's second run binds it, through `cpp/core/tests/insecure-tls/` |
 | `kCreationHooks` (`config.hpp:default_config_t::kCreationHooks`) | capability | `false` — a vertex can carry a creation hook that decides whether a write to a missing child creates it (RFC-0030 §7.2) | menuconfig `CONFIG_LIBTRACER_CREATION_HOOKS`, default `n` |
 | `kSessionAdmission` (`config.hpp:default_config_t::kSessionAdmission`) | capability | `false` — the graph carries the session-admission seam, an embedder's per-session subscribe check (#1841) | menuconfig `CONFIG_LIBTRACER_SESSION_ADMISSION`, default `n` |
+| `kLastingNames` (`config.hpp:default_config_t::kLastingNames`) | count | `0` — closed out; above 0, how many lasting names one listener keeps for its sessions (#3513) | menuconfig `CONFIG_LIBTRACER_LASTING_NAMES`, default `0` |
 
 No knob has a CMake variable. The last two, `-DLIBTRACER_ACL_FULL` and `-DLIBTRACER_LKV_SLOT`,
 were removed after their one transition release (#1722): configuring with a value that would

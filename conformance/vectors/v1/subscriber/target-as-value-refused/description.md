@@ -16,13 +16,14 @@ SUBSCRIBER (PL=1) {
 04400b00010007002f636c69656e74
 ```
 
-The record names no `target_path`. Written to `<vertex>:subscribers[]` or
+The record names no `target_path`. Written in process to `<vertex>:subscribers[]` or
 `<vertex>:subscribers[N]`, it is refused `ERROR{tr::schema::type_mismatch}` (`0x0030`): no
 edge is admitted, and at `[N]` the slot keeps the subscriber it held.
 
-A routed subscribe (a `FWD{WRITE}` to `:subscribers[]`) never needed a target: its delivery
-rides the frame's return route. There the `VALUE` child is skipped like any unknown child, and
-it does not move the delivery anywhere.
+On a routed write the record reads as one with no `PATH`, which means the writer
+([RFC-0021](../../../../../docs/spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md)
+Amendment 2, rule 2). There the `VALUE` child is skipped like any unknown child, and it does not move
+the delivery anywhere.
 
 ## Why this is an erratum, not a change
 
