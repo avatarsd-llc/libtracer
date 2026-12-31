@@ -20,6 +20,7 @@
 #pragma once
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -122,12 +123,16 @@ struct link_pair_t {
     [[nodiscard]] friend constexpr bool operator==(link_pair_t, link_pair_t) noexcept = default;
     /** @brief True iff this names the link itself, one of its epochs or none, and no bus peer. */
     [[nodiscard]] constexpr bool whole_link() const noexcept {
-        return peer == net::peer_handle_t{} || peer.index == net::link_epoch_t::kIndex;
+        return no_peer(peer) || peer.index == net::link_epoch_t::kIndex;
     }
     /** @brief True iff this names a LASTING name of a session below the link, whoever has it now
      *         (`tr::net::peer_names_t`, RFC-0031 Amendment 1): @ref peer is that name's id. */
     [[nodiscard]] constexpr bool named() const noexcept {
-        return peer.generation == 0 && peer.index != 0;
+        return kLastingNames != 0 && peer.generation == 0 && peer.index != 0;
+    }
+    /** @brief True iff @p p names nobody: neither a session nor a lasting name. */
+    [[nodiscard]] static constexpr bool no_peer(net::peer_handle_t p) noexcept {
+        return !p.valid() && (kLastingNames == 0 || p.index == 0);
     }
     /** @brief This link in no one of its connections: a flat link's epoch dropped, a bus peer's
      *         handle kept. */
@@ -146,9 +151,8 @@ struct link_pair_t {
      *         its peer. */
     [[nodiscard]] constexpr bool belongs_to(link_pair_t link) const noexcept {
         return valid() && conn == link.conn &&
-               (peer == link.peer ||
-                (link.peer == net::peer_handle_t{} && (whole_link() || named())) ||
-                (peer == net::peer_handle_t{} && link.whole_link()));
+               (peer == link.peer || (no_peer(link.peer) && (whole_link() || named())) ||
+                (no_peer(peer) && link.whole_link()));
     }
 };
 
@@ -182,9 +186,25 @@ struct carried_link_t {
 
     /** @brief The peer's segment: its name in effect. */
     [[nodiscard]] std::string_view peer_segment() const noexcept {
-        return lasting_n != 0 ? std::string_view{lasting.data(), lasting_n} : peer;
+        if constexpr (kLastingNames != 0)
+            if (lasting_n != 0) return {lasting.data(), lasting_n};
+        return peer;
     }
 };
+
+/** @brief A lasting name in a build that keeps none: takes what a hook gives and stores nothing. */
+struct no_lasting_name_t {
+    constexpr no_lasting_name_t() = default;
+    /** @brief Drop @p name. */
+    template <class T>
+        requires std::convertible_to<const T&, std::string_view>
+    explicit(false) constexpr no_lasting_name_t(const T&) noexcept {}
+    /** @brief No name. */
+    explicit(false) constexpr operator std::string_view() const noexcept { return {}; }
+};
+/** @brief A lasting name that a result carries (RFC-0031 Amendment 1). It reads and is set as a
+ *         `std::string_view`; in a build whose `config_t::kLastingNames` is 0 it has no size. */
+using lasting_name_t = std::conditional_t<kLastingNames != 0, std::string_view, no_lasting_name_t>;
 
 /**
  * @brief The LASTING-NAMES seam (RFC-0031 Amendment 1, #3513): what the net plane answers about

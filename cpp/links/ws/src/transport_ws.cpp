@@ -597,8 +597,7 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // session served now takes its name now.
     const bool serve = admitted.verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
                        (admitted.verdict == ws_admission_t::ADMIT && auth_.fn == nullptr);
-    if (!bind_identity(s, admitted.subject, admitted.name,
-                       admitted.verdict != ws_admission_t::REFUSE, serve)) {
+    if (!bind_identity(s, admitted, admitted.verdict != ws_admission_t::REFUSE, serve)) {
         refused_.fetch_add(1, std::memory_order_relaxed);
         return read_end_t::CLOSED;
     }
@@ -730,16 +729,18 @@ void ws_server_transport_t::on_closing(session_base_t& base, bool expired) {
     close_with(static_cast<session_t&>(base), expired ? kCloseAuthTimeout : kCloseRevoked, false);
 }
 
+template <class Result>
 [[gnu::always_inline]] inline bool ws_server_transport_t::bind_identity(session_t& s,
-                                                                        std::string_view subject,
-                                                                        std::string_view name,
+                                                                        const Result& result,
                                                                         bool admitted, bool serve) {
-    if constexpr (graph::kLastingNames == 0) return bind_subject(s.hs_buf, subject, admitted);
+    if constexpr (graph::kLastingNames == 0)
+        return bind_subject(s.hs_buf, result.subject, admitted);
     // The name first: it may be a slice of the request, which binding the subject gives back. It
     // is the session's before it is served, so a subscription that waits for the name delivers
     // ahead of the session's first frame.
-    if (admitted && (!serve || name.empty() || name_session(s.handle, name)) &&
-        bind_subject(s.hs_buf, subject, admitted))
+    if (admitted &&
+        (!serve || std::string_view(result.name).empty() || name_session(s.handle, result.name)) &&
+        bind_subject(s.hs_buf, result.subject, admitted))
         return true;
     (void)name_session(s.handle, {});
     return false;
@@ -771,7 +772,7 @@ void ws_server_transport_t::authenticate(session_t& s, tr::view::rope_t message)
     if (r.verdict == ws_auth_verdict_t::CONTINUE) return;
     // An ACCEPT binds its subject into the slot's handshake buffer before the session is
     // served; one that fails the check is answered as a REJECT, as is a name it may not have.
-    if (!bind_identity(s, r.subject, r.name, r.verdict == ws_auth_verdict_t::ACCEPT, true)) {
+    if (!bind_identity(s, r, r.verdict == ws_auth_verdict_t::ACCEPT, true)) {
         rejected_.fetch_add(1, std::memory_order_relaxed);
         return close_with(s, kCloseAuthFailed);
     }
