@@ -40,8 +40,10 @@ struct ws_rx_frame_t {
  *
  * Core's WS server and dial-out client frame their streams with it. What differs between them
  * is reached through @p End, the end's own adapter: `cap()` (the live receive cap),
- * `malformed()` and `dropped()` (its counters), `pong(bytes)` (its PONG, masked or not),
- * `closing(bytes)` (its answer to a CLOSE) and `hand_up(message)` (its delivery), plus the
+ * `malformed()`, `oversize(bytes)` (a frame or message of that many bytes is over the cap) and
+ * `dropped()` (its counters), `pong(bytes)` (its PONG, masked or not), `closing(bytes)` (its
+ * CLOSE, carrying the status code that @p bytes starts with) and `hand_up(message)` (its
+ * delivery), plus the
  * `frame` (@ref ws_rx_frame_t) and `assembler` (@ref ws_assembler_t) state of the stream being
  * read.
  *
@@ -51,16 +53,17 @@ template <class End>
 struct ws_framing_t {
     End& end; /**< @brief The receiving end. */
 
-    /** @brief Judge the header bytes read so far; an over-cap length or a protocol breach
-     *         closes the stream before anything is drawn. */
+    /** @brief Judge the header bytes read so far; an over-cap length (1009) or a protocol
+     *         breach (1002) is counted and closes the stream before anything is drawn. */
     [[nodiscard]] ingress_header_t header(std::span<const std::byte> have) const {
         const ws::header_t h = ws::decode_header(have, end.cap());
         if (h.status == ws::decode_status_t::NEED_MORE)
             return {ingress_header_t::kind_t::MORE, h.size, 0};
-        if (h.status == ws::decode_status_t::PROTOCOL_ERROR) {
-            // An over-cap length, a §5.5 control breach or a §5.2 reserved opcode: a stream
-            // we refuse to keep reading. Count it; the stream is torn down (§7.1.7).
-            end.malformed();
+        if (h.status != ws::decode_status_t::OK) {
+            // An over-cap length, or a §5.5 control breach or a §5.2 reserved opcode: a stream
+            // we refuse to keep reading. Count it, say why, and the stream is torn down
+            // (§7.1.7).
+            refuse(h.status == ws::decode_status_t::OVER_CAP, h.len);
             return {ingress_header_t::kind_t::CLOSE, 0, 0};
         }
         end.frame = {h.op, h.fin, h.masked, h.mask_key};
@@ -111,7 +114,7 @@ struct ws_framing_t {
         // Fragments summing past the cap get the answer a single over-cap frame gets, so the
         // fragmented route is not a way around the bound.
         if (r.status == ws_assembler_t::status_t::OVERSIZE) {
-            end.malformed();
+            refuse(true, end.assembler.charged);
             return false;
         }
         // A refused chain is a refused body by another name: shed, counted, and the
@@ -119,6 +122,20 @@ struct ws_framing_t {
         if (r.status == ws_assembler_t::status_t::REFUSED) end.dropped();
         if (r.status == ws_assembler_t::status_t::COMPLETE) end.hand_up(std::move(r.message));
         return true;
+    }
+
+    /** @brief Count why the stream is refused, @p bytes past the cap when @p over and a breach of
+     *         the protocol otherwise, and send its last word, a CLOSE with the code that says so.
+     *         The bytes of the refused frame are not read, so a stack that answers a close with
+     *         unread bytes with a reset may still cost the peer the code. */
+    [[gnu::cold, gnu::noinline]] void refuse(bool over, std::size_t bytes) const {
+        const std::uint16_t code = over ? ws::kCloseMessageTooBig : ws::kCloseProtocolError;
+        if (over)
+            end.oversize(bytes);
+        else
+            end.malformed();
+        const std::array<std::byte, 2> word{std::byte(code >> 8), std::byte(code & 0xFFU)};
+        end.closing(word);
     }
 };
 
