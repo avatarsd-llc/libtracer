@@ -443,14 +443,17 @@ tr::mem::poly_ptr_t<transport_t> udp_of(std::uint16_t port) {
         tr::net::udp_config_t{.max_frame = kUdpMaxFrame});
 }
 
-/** @brief The listening side of kind @p k: a server link, or a UDP link that learns its peer. */
-tr::mem::poly_ptr_t<transport_t> server_of(kind_t k) {
+/** @brief The listening side of kind @p k (@p peer_named: a server names its peers): a server link,
+ * or a UDP link that learns its peer. */
+tr::mem::poly_ptr_t<transport_t> server_of(kind_t k, bool peer_named = false) {
     if (k == kind_t::TCP)
-        return tr::mem::make_poly<tr::net::tcp_server_transport_t>(tr::mem::heap_source(),
-                                                                   std::uint16_t{0});
+        return tr::mem::make_poly<tr::net::tcp_server_transport_t>(
+            tr::mem::heap_source(), std::uint16_t{0},
+            tr::net::tcp_server_config_t{.peer_named = peer_named});
     if (k == kind_t::WS)
-        return tr::mem::make_poly<tr::net::ws_server_transport_t>(tr::mem::heap_source(),
-                                                                  std::uint16_t{0});
+        return tr::mem::make_poly<tr::net::ws_server_transport_t>(
+            tr::mem::heap_source(), std::uint16_t{0},
+            tr::net::ws_server_config_t{.peer_named = peer_named});
     return udp_of(0);
 }
 
@@ -589,7 +592,8 @@ relay_sample_t run_relay(const char* self, const relay_t& r, std::size_t payload
     graph_t gb;
     tr::net::fwd_router_t rb(gb);
     tr::mem::poly_ptr_t<transport_t> to_c =
-        r.srv_egress ? server_of(r.out) : client_of(r.out, static_cast<std::uint16_t>(c_port));
+        r.srv_egress ? server_of(r.out, true)
+                     : client_of(r.out, static_cast<std::uint16_t>(c_port));
     const std::string mount = std::string("net/") + kind_name(r.out) + "/c";
     tr::mem::poly_ptr_t<transport_t> in = server_of(r.in);
     if (!rb.attach_link(mount, *to_c) || !rb.attach_link("in", *in)) return out;
@@ -603,11 +607,14 @@ relay_sample_t run_relay(const char* self, const relay_t& r, std::size_t payload
     };
     auto sub = gb.subscribe(path_t("/sensor/temp"), on_temp);
     if (!sub) return out;
-    auto bound = gb.subscribe(path_t("/sensor/temp"), path_t(("/" + mount + "/sink/temp").c_str()));
-    if (!bound) return out;
     pipe_put(peer.to_peer, "B " + std::to_string(port_of(r.in, *in)) + " " +
                                std::to_string(r.srv_egress ? port_of(r.out, *to_c) : 0) + "\n");
     if (pipe_line(peer.from_peer) != "R") return out;
+    // C's address under node B: the mount, then its own name where C dialed a server of B's.
+    std::string to = "/" + mount;
+    if (r.srv_egress)
+        to_c->bus()->enumerate_peers([&](std::string_view name) { to.append("/").append(name); });
+    if (!gb.subscribe(path_t("/sensor/temp"), path_t((to + "/sink/temp").c_str()))) return out;
 
     bool ok = true;
     auto drive = [&](std::size_t count) {

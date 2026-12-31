@@ -1,8 +1,8 @@
 # subscriber/no-target
 
 [RFC-0021](../../../../../docs/spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md)
-§4.D and §G.4, as restated by its erratum of 2026-10-08: **on a routed `:subscribers[]`
-append, `target_path` is optional; the return route is the target.**
+Amendment 2, rule 2: **a `SUBSCRIBER` with no `PATH` means the writer.** The producer composes the
+target from the request's return address.
 
 ```
 SUBSCRIBER (PL=1) { }                  ; no children: no target_path
@@ -17,21 +17,16 @@ SUBSCRIBER (PL=1) { }                  ; no children: no target_path
 arriving over a link:
 
 - the append is admitted and answered `REPLY{kind=RESULT}`;
-- a later write at the producer is delivered as `FWD{WRITE}` over the arrival link, with
-  `dst` = the accumulated `src` of the subscribe (the return route).
+- the target is the producer's own name for the arrival link (the mount run, and the peer segment on
+  a peer-named link), followed by the `src` as it arrived;
+- a later write at the producer is delivered as `FWD{WRITE}` over that link, with `dst` = the
+  accumulated `src` of the subscribe;
+- a `:subscribers[N]` read shows the composed `PATH`, not an empty record;
+- the same write with that `PATH` spelled names the same entry.
 
-The same bytes written through the local `:subscribers[]` or `:subscribers[N]` field door are
-refused `ERROR{tr::schema::type_mismatch}` (`0x0030`): that door delivers to a local target,
-and the record names none. The routed append needs no target because its delivery already
-rides the return route; a `PATH` child there is read only when it routes through a mount
-(RFC-0021 §4.B.1).
-
-## Why this is an erratum, not a change
-
-Reference/05 §`0x04` labelled `target_path` "required" in the record layout. RFC-0021 §4.D
-already said a `SUBSCRIBER` with no `PATH` child binds to the arrival session and delivers
-along the accumulated `src`, and `graph_t::subscribe_wire` (`cpp/core/src/graph.cpp`) has always
-admitted one. The label now says where the target is required. No wire byte moves.
+A routed `:subscribers[N]` write of these bytes replaces slot N's entry with one that delivers to the
+writer. The bytes name no target only when there is no return address: an owner's write in process,
+or a routed write with an empty `src`, is refused `ERROR{tr::schema::type_mismatch}` (`0x0030`).
 
 ## What this vector gates, and where the behaviour is bound
 
@@ -41,4 +36,4 @@ every core round-trips them. The admission is bound in `cpp/core/tests/op_resolv
 write reaches the remote sink on the arrival link with the subscribe's `src` as its return
 route, and the ablation writes the same bytes through the local field door and gets
 `TYPE_MISMATCH`. The bindings check that their SUBSCRIBER target reader finds no target in
-these bytes.
+these bytes, and that their builders for a writer's own subscribe produce them.

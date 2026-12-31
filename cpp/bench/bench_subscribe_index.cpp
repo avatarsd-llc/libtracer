@@ -829,9 +829,11 @@ constexpr const char* kControlArm = "S-sentinel";
     return out;
 }
 
-/** @brief SUBSCRIBER{ PATH @p marker } — the wire subscribe body the live arm binds. */
+/** @brief `SUBSCRIBER{ NAME @p marker }`: the wire subscribe body the live arm binds. It names
+ *         no target, so the edge is the writer's. */
 [[nodiscard]] std::vector<std::byte> b_subscriber(std::string_view marker) {
-    const std::vector<std::byte> body = b_path_one(marker);
+    std::vector<std::byte> body;
+    tr::wire::emit_name(body, marker);
     std::vector<std::byte> out;
     tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, body);
     return out;
