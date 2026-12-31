@@ -204,31 +204,32 @@ void udp_transport_t::on_ready(void* ctx, wait_source_t& self, std::uint8_t read
     const std::size_t span_cap = std::min(frame_cap, rx_cap);
     // The datagram adapter of frame ingress (ADR-0087 §1, #2142). A borrowed sink with a cap
     // inside kUdpStackScratchBytes receives on this thread's stack: nothing held at rest,
-    // one recvfrom per datagram, no copy. Every other link receives into ONE held segment of
-    // `alloc_cap` from its own `memory.rx`, drawn on the first readable turn (none at rest),
-    // kept across a refusal and redrawn on the next turn once handed up, so an owning sink gets the
-    // datagram with no copy. The stack array also drains a datagram that has no segment to land in.
+    // one recvmsg per datagram, no copy. Every other link receives into a segment of
+    // `alloc_cap` from its own `memory.rx`, drawn in the readable turn that fills it and handed
+    // up or released before the turn ends, so the link holds none at rest (#2209) and an owning
+    // sink gets the datagram with no copy. The stack array also drains a datagram that has no
+    // segment to land in.
     std::array<std::byte, graph::kUdpStackScratchBytes + 1> stack;
     const bool fits_stack = span_cap <= graph::kUdpStackScratchBytes;
-    view::segment_ptr_t& rx_seg = link.rx_seg_;
+    view::segment_ptr_t rx_seg;
 
     // The owning-vs-span RECEIVE STRATEGY is decided per iteration off the slot's
-    // link.rx_.has_rope() — BEFORE the blocking recvfrom (the segment must exist to
-    // receive into); a stack receive re-checks AFTER recvfrom so a rope sink
+    // link.rx_.has_rope() — BEFORE the recvmsg (the segment must exist to
+    // receive into); a stack receive re-checks AFTER it so a rope sink
     // installed DURING the call still delivers that datagram owning.
     // Sink snapshot/tier-select itself lives in the slot (receiver_slot.hpp).
     // One datagram per readiness turn: the wait reports the rest again.
     const bool on_stack = fits_stack && !link.rx_.has_rope();
     // Exhaustion is backpressure: the datagram drains through the stack array and is
     // dropped and counted, never an OOM.
-    if (!on_stack && !rx_seg) rx_seg = view::segment_ptr_t::adopt(link.backend_->alloc(alloc_cap));
+    if (!on_stack) rx_seg = view::segment_ptr_t::adopt(link.backend_->alloc(alloc_cap));
     const bool drained = !on_stack && !rx_seg;
-    // A held segment takes the datagram; otherwise the stack array does, for a stack
+    // A drawn segment takes the datagram; otherwise the stack array does, for a stack
     // receive (span_cap + 1 fits, by fits_stack) or a drain.
     const std::span<std::byte> buf =
         rx_seg ? rx_seg->bytes
                : std::span<std::byte>(stack.data(), std::min(span_cap + 1, stack.size()));
-    // recvmsg, not recvfrom, for MSG_TRUNC: a held segment bounded by a tight backend can
+    // recvmsg, not recvfrom, for MSG_TRUNC: a segment bounded by a tight backend can
     // be smaller than the cap plus one, and a datagram it truncated must be refused, not
     // delivered short (#1783). Linux returns the truncated length, lwIP the whole one;
     // the flag is set either way. Still one syscall per datagram.
@@ -240,7 +241,7 @@ void udp_transport_t::on_ready(void* ctx, wait_source_t& self, std::uint8_t read
     mh.msg_iov = &into;
     mh.msg_iovlen = 1;
     const ssize_t n = ::recvmsg(link.fd_, &mh, MSG_DONTWAIT);
-    if (n <= 0) return;  // EAGAIN / error: the next turn retries (rx_seg kept)
+    if (n <= 0) return;  // EAGAIN / error: the next turn retries
     // Listener mode: the latest datagram's source IS the peer (single-peer
     // UDP-server shape) — replies/sends target it from now on.
     link.source_ = pack_peer(from.sin_addr.s_addr, ntohs(from.sin_port));
@@ -251,16 +252,15 @@ void udp_transport_t::on_ready(void* ctx, wait_source_t& self, std::uint8_t read
         return;
     }
     if (len > span_cap || (mh.msg_flags & MSG_TRUNC) != 0) {
-        // Over the cap, or cut short by a held segment: refuse it whole. It is KEPT (it is
-        // still a clean buffer for the next datagram), so a peer spraying over-cap datagrams
-        // costs no allocator traffic at all.
+        // Over the cap, or cut short by a bounded segment: refuse it whole. Its segment goes
+        // back to `memory.rx`: a refused datagram costs the draw a delivered one does, and
+        // leaves nothing held (#2209).
         link.drops_.count_malformed_rx();
         return;
     }
     if (rx_seg) {
-        // A held segment (an owning sink, a cap above the stack bound, or a sink that
-        // stopped owning since it was drawn) is handed up whole and not redrawn for a
-        // stack receive. Narrow the whole-segment view to the received length and hand it up
+        // A drawn segment (an owning sink, or a cap above the stack bound) is handed up
+        // whole. Narrow the whole-segment view to the received length and hand it up
         // owning. Built by aggregate init, NOT over().subview(): `subview` copies the handle,
         // so a second reference would live across the receiver callback (#845).
         link.rx_.deliver(view::view_t{std::move(rx_seg), 0, len});
