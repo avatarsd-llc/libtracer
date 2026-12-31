@@ -58,9 +58,10 @@ void* volatile libtracer_stm32_tls_storage = __tls_base;
         ".ltorg");
 }
 
-/** @brief Register @p run for @p object at the end of this task; -1, and never run, when the
- *         task's table is full. */
+/** @brief Register @p run for @p object at the end of this task. A full table is the project's
+ *         `configASSERT`: raise `kExits`. Without one it answers -1, and @p run never runs. */
 int __cxa_thread_atexit(void (*run)(void*), void* object, void*) noexcept {
+    configASSERT(g_exit_count < kExits);
     if (g_exit_count == kExits) return -1;
     g_exits[g_exit_count++] = {run, object};
     return 0;

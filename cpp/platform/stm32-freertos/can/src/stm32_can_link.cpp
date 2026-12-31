@@ -9,9 +9,9 @@
 
 #include "libtracer/stm32_can/stm32_can_link.hpp"
 
-#include <cstring>
+#include <algorithm>
 #include <mutex>
-#include <type_traits>
+#include <new>
 #include <utility>
 
 #include "libtracer/core/reclaim.hpp"
@@ -22,14 +22,22 @@ namespace tr::net {
 namespace {
 /** @brief The frame length no received frame has: the destructor's word to the dispatch task. */
 constexpr std::uint8_t kStop = 0xFF;
-
-static_assert(std::is_trivially_copyable_v<can_frame_data_t>, "the queues hold raw records");
-
-/** @brief The one block both queues' records are drawn as. */
-constexpr std::size_t queue_bytes(std::uint32_t rx, std::uint32_t tx) noexcept {
-    return (std::size_t{rx} + tx) * sizeof(can_frame_data_t);
-}
 }  // namespace
+
+stm32_can_link_t::record_t stm32_can_link_t::pack(const can_frame_data_t& frame) noexcept {
+    record_t record{frame.id, frame.len, frame.fd, {}};
+    std::copy_n(frame.data.begin(), record.data.size(), record.data.begin());
+    return record;
+}
+
+can_frame_data_t stm32_can_link_t::unpack(const record_t& record) noexcept {
+    can_frame_data_t frame;
+    frame.id = record.id;
+    frame.fd = record.fd;
+    frame.len = record.len;
+    std::copy_n(record.data.begin(), record.data.size(), frame.data.begin());
+    return frame;
+}
 
 stm32_can_link_t::stm32_can_link_t(hal_can::handle_t& controller,
                                    const stm32_can_link_config_t& config)
@@ -40,11 +48,10 @@ stm32_can_link_t::stm32_can_link_t(hal_can::handle_t& controller,
       tx_depth_(config.tx_queue_depth),
       stack_size_(config.stack_size) {
     if constexpr (!graph::reclaim_policy_t::kDefersToDispatchExit) return;
-    frames_ = static_cast<can_frame_data_t*>(
-        src_->try_alloc(queue_bytes(rx_depth_, tx_depth_), alignof(can_frame_data_t)));
-    if (frames_ == nullptr) return;
-    rx_queue_ = xQueueCreateStatic(rx_depth_, sizeof(can_frame_data_t),
-                                   reinterpret_cast<std::uint8_t*>(frames_), &rx_queue_buf_);
+    records_ = static_cast<record_t*>(src_->try_alloc(queue_bytes(), alignof(record_t)));
+    if (records_ == nullptr) return;
+    rx_queue_ = xQueueCreateStatic(rx_depth_, sizeof(record_t),
+                                   reinterpret_cast<std::uint8_t*>(records_), &rx_queue_buf_);
     ok_ = rx_queue_ != nullptr && hal_can::start(*hal_);
 }
 
@@ -57,14 +64,12 @@ stm32_can_link_t::~stm32_can_link_t() {
     }
     if (ok_) hal_can::stop(*hal_);
     if (thread_.joinable()) {
-        can_frame_data_t last;
-        last.len = kStop;
+        const record_t last{0, kStop, false, {}};
         (void)xQueueSend(rx_queue_, &last, portMAX_DELAY);
         thread_.join();
     }
     if (rx_queue_ != nullptr) vQueueDelete(rx_queue_);
-    if (frames_ != nullptr)
-        src_->release(frames_, queue_bytes(rx_depth_, tx_depth_), alignof(can_frame_data_t));
+    if (records_ != nullptr) src_->release(records_, queue_bytes(), alignof(record_t));
 }
 
 void stm32_can_link_t::on_receive(rx_fn_t rx) { rx_ = std::move(rx); }
@@ -78,9 +83,9 @@ void stm32_can_link_t::start() {
 
 void stm32_can_link_t::run() {
     const callback_thread_scope_t delivering;  // a removal delivered here waits for nothing
-    can_frame_data_t frame;
-    while (xQueueReceive(rx_queue_, &frame, portMAX_DELAY) == pdTRUE && frame.len != kStop)
-        if (rx_ && !closing_.load(std::memory_order_relaxed)) rx_(frame);
+    record_t record;
+    while (xQueueReceive(rx_queue_, &record, portMAX_DELAY) == pdTRUE && record.len != kStop)
+        if (rx_ && !closing_.load(std::memory_order_relaxed)) rx_(unpack(record));
 }
 
 void stm32_can_link_t::write_raw(const can_frame_data_t& frame) {
@@ -95,13 +100,13 @@ void stm32_can_link_t::write_raw(const can_frame_data_t& frame) {
         tx_dropped_.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    std::memcpy(&frames_[rx_depth_ + (tx_head_ + tx_count_) % tx_depth_], &frame, sizeof frame);
+    ::new (&records_[rx_depth_ + (tx_head_ + tx_count_) % tx_depth_]) record_t(pack(frame));
     ++tx_count_;
 }
 
 void stm32_can_link_t::drain() noexcept {
     while (tx_count_ != 0 && !closing_.load(std::memory_order_relaxed) &&
-           hal_can::send(*hal_, frames_[rx_depth_ + tx_head_])) {
+           hal_can::send(*hal_, unpack(records_[rx_depth_ + tx_head_]))) {
         tx_head_ = (tx_head_ + 1) % tx_depth_;
         --tx_count_;
     }
@@ -117,7 +122,8 @@ void stm32_can_link_t::rx_isr() noexcept {
     can_frame_data_t frame;
     bool admit = false;
     while (hal_can::receive(*hal_, frame, admit))
-        if (admit && xQueueSendFromISR(rx_queue_, &frame, &woken) != pdTRUE)
+        if (const record_t record = pack(frame);
+            admit && xQueueSendFromISR(rx_queue_, &record, &woken) != pdTRUE)
             rx_dropped_.fetch_add(1, std::memory_order_relaxed);
     portYIELD_FROM_ISR(woken);
 }
