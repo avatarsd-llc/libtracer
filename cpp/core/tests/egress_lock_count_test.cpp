@@ -24,7 +24,6 @@
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -37,7 +36,7 @@
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/ws/transport_ws.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -69,12 +68,12 @@ int pthread_mutex_trylock(pthread_mutex_t* m) noexcept {
 
 namespace {
 
-using namespace std::chrono_literals;
 using tr::net::egress_frame_t;
 using tr::net::egress_peer_t;
 using tr::net::egress_step_t;
 using tr::net::egress_t;
 using tr::testing::check;
+using tr::testing::pump;
 
 /** @brief The mutexes this thread takes while @p op runs. */
 template <class F>
@@ -125,39 +124,35 @@ void test_egress_counts() {
     eg.close(p);
 }
 
-/** @brief Wait until @p done holds, or @p budget runs out. */
-template <class Done>
-bool wait_until(Done done, std::chrono::milliseconds budget) {
-    const auto until = std::chrono::steady_clock::now() + budget;
-    while (!done()) {
-        if (std::chrono::steady_clock::now() >= until) return false;
-        std::this_thread::sleep_for(2ms);
-    }
-    return true;
-}
-
-/** @brief The two dialers, end to end: a send to a peer that keeps up takes no mutex. */
+/** @brief The two dialers, end to end: a send to a peer that keeps up takes no mutex. One
+ *         thread drives both ends and sends, so once the warm-up frame is delivered nothing of
+ *         it is left on the dialer. */
 void test_dialer_counts() {
     std::printf("a dialer send to a peer that keeps up takes no mutex:\n");
     const std::array<std::byte, 64> payload{};
+    int delivered = 0;
+    auto rx = [&](std::span<const std::byte>) { ++delivered; };
+    tr::net::wait_module_t io;
     {
-        tr::net::tcp_server_transport_t server(0);
-        tr::net::tcp_transport_t dialer("127.0.0.1", server.local_port());
+        tr::net::tcp_server_transport_t server(0, {.wait = &io});
+        server.set_receiver(rx);
+        tr::net::tcp_transport_t dialer("127.0.0.1", server.local_port(), {.wait = &io});
         dialer.start_receiving();  // the connect completes on the wait (#2857)
-        check(dialer.ok() && wait_until([&] { return dialer.link_up(); }, 2s), "tcp dialed");
+        check(dialer.ok() && pump(io, [&] { return dialer.link_up(); }), "tcp dialed");
         dialer.send(std::span<const std::byte>(payload));  // warm-up: lazy state settles
-        std::this_thread::sleep_for(20ms);
+        check(pump(io, [&] { return delivered == 1; }), "the peer has taken the warm-up");
         const unsigned n = locks_in([&] { dialer.send(std::span<const std::byte>(payload)); });
         std::printf("    tcp dialer send: %u mutex(es)\n", n);
         check(n == 0, "a tcp dialer send takes no mutex");
     }
     {
-        tr::net::ws_server_transport_t server(0);
-        tr::net::ws_client_transport_t dialer("127.0.0.1", server.local_port());
+        tr::net::ws_server_transport_t server(0, {.wait = &io});
+        server.set_receiver(rx);
+        tr::net::ws_client_transport_t dialer("127.0.0.1", server.local_port(), {.wait = &io});
         dialer.start_receiving();
-        check(dialer.ok() && wait_until([&] { return dialer.link_up(); }, 2s), "ws dialed");
+        check(dialer.ok() && pump(io, [&] { return dialer.link_up(); }), "ws dialed");
         dialer.send(std::span<const std::byte>(payload));
-        std::this_thread::sleep_for(20ms);
+        check(pump(io, [&] { return delivered == 2; }), "the peer has taken the warm-up");
         const unsigned n = locks_in([&] { dialer.send(std::span<const std::byte>(payload)); });
         std::printf("    ws client send: %u mutex(es)\n", n);
         check(n == 0, "a ws client send takes no mutex");
@@ -167,7 +162,6 @@ void test_dialer_counts() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::mutex probe;
     const unsigned seen = locks_in([&] {
         probe.lock();

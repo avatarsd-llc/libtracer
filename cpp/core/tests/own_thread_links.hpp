@@ -17,7 +17,8 @@
  * and its `add_test` site calls `libtracer_skips_own_thread_links(<test>)`, which sets the one
  * `SKIP_RETURN_CODE`. Every other build compiles the suite unchanged. The line printed here is
  * what each CI leg's census counts (core-ci.yml, "Census: suites skipped for #3383"), so the
- * coverage gap is stated on every leg. A suite's migration deletes its two lines.
+ * coverage gap is stated on every leg. A suite's migration (#3489) drives its links with
+ * pumped_io.hpp and deletes its two lines.
  */
 #pragma once
 
