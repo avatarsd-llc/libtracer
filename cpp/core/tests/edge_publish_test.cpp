@@ -50,6 +50,7 @@
 #include <thread>
 #include <vector>
 
+#include "ctor_egress.hpp"
 #include "graph_sinks.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
@@ -560,6 +561,31 @@ void test_listing_table_outgrown_while_sized() {
 }
 
 /**
+ * @brief A read into a table with room draws nothing from the graph's table source up to 8
+ *        slots, and past them only what lasting names need (#3552).
+ */
+void test_short_listing_draws_nothing() {
+    std::printf("a short listing draws nothing on the graph's account (#3552):\n");
+    tr::testing::counted_io_t tables;  // outlives the graph
+    graph_t g(tables);
+    const path_t src = *path_t::parse("/t/list/src");
+    const auto v = g.register_vertex(src, role_t::STORED_VALUE);
+    const std::vector<path_t> targets = make_targets(g, "t", 9);
+    tr::mem::block_array_t<view_t> out(tr::mem::heap_source());
+    check(out.reserve(targets.size()), "the caller's table has the room");
+    for (std::size_t n = 0;; ++n) {
+        const std::size_t before = tables.served();
+        const auto got = g.read_subscribers(v, out);
+        const std::size_t drawn = tables.served() - before;
+        check(got && *got == n, "the listing is whole");
+        check(drawn == (n > 8 && tr::graph::kLastingNames != 0 ? 1 : 0),
+              "no draw up to 8 slots, one table past them with lasting names");
+        if (n == targets.size()) break;
+        check(g.subscribe(src, targets[n]).has_value(), "one more edge stands");
+    }
+}
+
+/**
  * @brief Listings race admissions, clears and the reclamation of what they displaced (#3552).
  *
  * Two edges stand in slots 0 and 1 throughout, so every listing must start with their records;
@@ -641,6 +667,7 @@ int main() {
     test_remote_cold_half_under_churn(4);
     test_teardown_flushes_the_retire_list();
     test_listing_table_outgrown_while_sized();
+    test_short_listing_draws_nothing();
     test_listing_under_churn();
     return tr::testing::summary("edge_publish");
 }

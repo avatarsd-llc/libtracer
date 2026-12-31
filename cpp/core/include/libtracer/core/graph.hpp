@@ -2623,7 +2623,9 @@ class graph_t {
      * on a thread past the `kEdgePinSlots` pin cells. A table that subscribes outgrew while it was
      * being sized is re-sized with the mutex released, so the listing is complete as of the copy,
      * in a bounded number of rounds. An @p out that arrives with room enough takes one hold, one
-     * without it two.
+     * without it two. On a build with lasting names (`config_t::kLastingNames`) the links
+     * beside the views take up to 8 entries on the stack, and past them a table from
+     * @ref table_source and the second hold.
      *
      * The listing is compacted today: a cleared slot is not in it, so entry `i` is not slot
      * `i`. It becomes positional, a hole per cleared slot, with #2092 (RFC-0035 §5.2).
