@@ -262,7 +262,7 @@ class egress_frame_t {
      *                   is only read, and each of its bytes is staged once however many write
      *                   turns it takes. The room is the peer's writer's, so such a frame is for
      *                   one peer, never shared by a fan-out. Null: the value goes out as it is.
-     *                   Only a build with a link I/O pool stages (`mem::kLinkIoBytes`). The
+     *                   Only a build with a link I/O pool stages (`%mem::kLinkIoBytes`). The
      *                   block, header included, is then a multiple of 8 bytes, and @p fill leaves
      *                   the room at least a window's record and one byte.
      * @return The frame with one reference (the caller's), or null when @p src refused the

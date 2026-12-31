@@ -2386,6 +2386,8 @@ function(libtracer_test_dir_properties)
             server_broadcast_unlocked   # client reads under a 300 ms SO_RCVTIMEO
             tcp_reply_backpressure      # fills real socket buffers under a wall-clock limit
             ws_reply_backpressure       # the same, over the WebSocket framing
+            ws_mask_chunk               # up to 1 MiB in short writes, 20 s receive budgets
+            ws_mask_chunk_pool          # the same, over the link I/O pool preset
     )
         if(TEST ${_serial})
             set_tests_properties(${_serial} PROPERTIES RUN_SERIAL TRUE)
