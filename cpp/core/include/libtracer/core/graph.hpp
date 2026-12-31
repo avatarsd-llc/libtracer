@@ -491,7 +491,7 @@ struct wire_target_split_t {
      *        @ref pair then names the mount and @ref residual the route below the name. The
      *        owner may have a permanent subscription wait for it.
      */
-    std::string_view absent{};
+    [[no_unique_address]] lasting_name_t absent{};
 };
 
 /**
