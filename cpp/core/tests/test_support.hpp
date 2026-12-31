@@ -257,6 +257,10 @@ struct tsan_cb_guard_t {
     tsan_cb_guard_t& operator=(const tsan_cb_guard_t&) = delete;
 };
 
+// A standard library built without threads (newlib's for arm-none-eabi, #3262) has no std::mutex:
+// the seam contract suites, which run there, use neither of the two inboxes below.
+#if !defined(__GLIBCXX__) || defined(_GLIBCXX_HAS_GTHREADS)
+
 /**
  * @brief A queue of encoded frames filled on a delivery thread and drained by the test thread.
  *
@@ -344,5 +348,7 @@ struct frame_sink_t {
         return cv.wait_for(lock, budget, [&] { return frames.size() >= n; });
     }
 };
+
+#endif  // std::mutex
 
 }  // namespace tr::testing

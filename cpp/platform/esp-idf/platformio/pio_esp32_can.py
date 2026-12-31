@@ -266,7 +266,7 @@ if not _shared.get("LIBTRACER_PIO_LINK_MODULES_ADDED"):
 # block's sync and thread_id, elsewhere the std block's sync with the linux platform's std
 # thread_id; and everywhere the posix-sockets block's socket and wait, plus the inline block's
 # single-executor policy for an override fragment to bind (#2596). Their headers go on the
-# library's and the consumer's include path; the static thread (the esp-idf platform's FreeRTOS
+# library's and the consumer's include path; the static thread (the FreeRTOS block's static
 # task on espressif32, the std block's POSIX thread elsewhere), the socket endpoint
 # (posix-sockets) and the select wait (lwip-sockets) compile here. Core's WS server and client
 # run on lwIP (#2152, #2816), and lwIP's socket write takes no flag it refuses (#3127), so
@@ -285,8 +285,8 @@ DefaultEnvironment().PrependUnique(CPPPATH=_seam_dirs)  # noqa: F821
 # socket_send.hpp, the posix-sockets block's private socket write the links and both socket
 # writes include: the library's path only.
 env.Append(CPPPATH=[os.path.join(_blocks, "posix-sockets", "src")])  # noqa: F821
-# espressif32: the esp-idf platform's public headers, the interrupt-masked guard and pool
-# (libtracer/platform/critical_guard.hpp, critical_pool.hpp), for the library and the consumer.
+# espressif32: the esp-idf platform's public header, the chip's generator as the random seam
+# (libtracer/platform/random.hpp), for the library and the consumer.
 if _espressif32:
     env.PrependUnique(CPPPATH=[os.path.join(_esp_idf, "include")])  # noqa: F821
     DefaultEnvironment().PrependUnique(CPPPATH=[os.path.join(_esp_idf, "include")])  # noqa: F821
@@ -297,6 +297,11 @@ if not _shared.get("LIBTRACER_PIO_BLOCKS_ADDED"):
             os.path.join("$BUILD_DIR", "libtracer_esp_idf"),
             os.path.join(_esp_idf, "src"),
             src_filter=["+<*>"] + _deny(DENY_ESPRESSIF32_PLATFORM),
+        )
+        env.BuildSources(  # noqa: F821
+            os.path.join("$BUILD_DIR", "libtracer_freertos"),
+            os.path.join(_blocks, "freertos", "src"),
+            src_filter=["+<*>"],
         )
     else:
         env.BuildSources(  # noqa: F821
