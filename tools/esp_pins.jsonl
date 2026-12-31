@@ -6,7 +6,7 @@
 
 {"gate": "flash", "image": "transport_footprint", "row": "CAN (transport_can + TWAI link)", "pin": 13464}
 
-{"gate": "flash", "image": "transport_footprint", "row": "WebSocket (server + client link)", "pin": 21569}
+{"gate": "flash", "image": "transport_footprint", "row": "WebSocket (server + client link)", "pin": 21513}
 
 {"gate": "stack", "image": "transport_footprint", "row": "one-piece owning", "pin": 6464}
 
