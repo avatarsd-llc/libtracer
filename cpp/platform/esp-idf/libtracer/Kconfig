@@ -642,4 +642,56 @@ menu "libtracer"
             tr::graph::default_config_t::kParkStripes in the generated
             config fragment.
 
+    config LIBTRACER_IRAM_HOT_PATH
+        bool "Place the hot path in IRAM"
+        default n
+        depends on !IDF_TARGET_LINUX
+        help
+            Place the functions a write, a delivery and a received frame run
+            in IRAM (#3288), so they do not wait on the flash cache. The
+            groups below pick which. Each is a linker fragment in the
+            component's iram/ folder that names its functions.
+
+            It costs RAM: on ESP32-C6 and the other chips whose IRAM and DRAM
+            are one memory, every byte placed is a byte less heap. Measure
+            your own image with it on and off (examples/delivery_bench)
+            before you keep it. OFF by default, and off, the image is the one
+            a build without the option makes.
+
+            Only code moves. Constants and jump tables stay in flash, so the
+            functions still cannot run while the flash cache is disabled. The
+            Noise link is a header-only template compiled into your
+            application's objects, which no group places.
+
+    config LIBTRACER_IRAM_DELIVERY
+        bool "The write path and the fan-out"
+        default y
+        depends on LIBTRACER_IRAM_HOT_PATH
+        help
+            graph_t's write, store and fan-out to the subscribers
+            (iram/delivery.lf). Binds tr::graph::config_t::kHotPathIram, which
+            makes the read-side entry one function a fragment can place.
+
+    config LIBTRACER_IRAM_ROUTER
+        bool "The router terminus"
+        default n
+        depends on LIBTRACER_IRAM_HOT_PATH
+        help
+            A received frame addressed to this node, from fwd_router_t's
+            receive entry to the operation it resolves to, and a delivery to a
+            remote subscriber (iram/router.lf). OFF by default, since it is by
+            far the largest group: about 19 KB on esp32c6 against 4.5 KB for the
+            write path and 1,680 B for UDP. Most of it is the operation
+            resolver, which is built twice, once per frame layout. Turn it on
+            when your own cycle counts earn that RAM.
+
+    config LIBTRACER_IRAM_UDP
+        bool "The UDP link's send and receive"
+        default y
+        depends on LIBTRACER_IRAM_HOT_PATH && LIBTRACER_TRANSPORT_UDP
+        help
+            udp_transport_t's send and receive, the socket write and the wait
+            module's pass (iram/udp.lf). lwIP's own code is placed by
+            CONFIG_LWIP_IRAM_OPTIMIZATION.
+
 endmenu
