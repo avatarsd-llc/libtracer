@@ -1594,7 +1594,8 @@ RISC-V target. The cost depends on which memory root serves the blocks, so the t
 | value block for a 4-byte value (44 + an 8-byte TLV) | 52 | 64 | 56 | on the first write |
 | **with one 4-byte value** | | **about 130** | **about 118** | |
 
-All figures are bytes. The parent's child list outgrows its block as children are added. On the
+All figures are bytes. A child-list entry is 8 B; the list grows by four entries up to 16, then by a
+quarter, so a short list has more slack than the 9 B in the table. When it outgrows its block, on the
 heap the old block is freed; on the arena it stays on its class's free list for a later block of
 that class, and the table does not count it.
 
