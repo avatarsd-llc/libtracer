@@ -491,7 +491,6 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             if (role_ == conn_role_t::LISTEN) mark_ = host_.restore_mark(ref_);
         }
         this->join(host_.link_list(), &revoke_step);
-        listed_ = true;
         carrier_->set_receiver(&on_carrier, this);
     }
 
@@ -501,7 +500,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     /** @brief Leave the link list, stop the carrier (joining its receive thread), then free the
      *         state. */
     ~noise_link_t() {
-        if (listed_) this->leave(host_.link_list());
+        this->leave(host_.link_list());  // nothing to do for one that never joined
         carrier_.reset();
         const std::lock_guard lock(mu_);
         release_hs();
@@ -1571,8 +1570,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     bool dated_ : 1 = false;        /**< @brief `born_` holds the current session's first sweep. */
     bool swept_ : 1 = false;        /**< @brief A sweep has given `now_` a value. */
     bool held_refused_ : 1 =
-        false;                /**< @brief DIAL: refused or revoked; no attempt until released. */
-    bool listed_ : 1 = false; /**< @brief On the host's link list. */
+        false; /**< @brief DIAL: refused or revoked; no attempt until released. */
     /** @brief DIAL: the retries this handshake stage has run, which give the next interval
      *         (`retry_step()`); saturates at `kMaxDoublings`. */
     std::uint8_t retries_ : 6 = 0;

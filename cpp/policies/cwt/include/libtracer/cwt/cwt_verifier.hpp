@@ -37,9 +37,10 @@
  * names in @ref tr::net::cwt::verifier_config_t hold the issuer set and the revocation list, as
  * flat arrays of fixed-size records (@ref tr::net::cwt::kIssuerRecordBytes, @ref
  * tr::net::cwt::kRevokedRecordBytes). An ordinary write replaces either list at run time, and the
- * next `verify` reads it; who may write them is the vertices' ACL. A vertex never written is an
- * empty list. A value that is not a whole number of records refuses every credential (@ref
- * tr::net::cwt::refusal_t::BAD_POLICY_DATA), so a damaged list never reads as a shorter one.
+ * next `verify` reads it, from local code or over a link; who may write them is the vertices' ACL.
+ * A vertex never written is an empty list. A value that is not a whole number of records refuses
+ * every credential (@ref tr::net::cwt::refusal_t::BAD_POLICY_DATA), so a damaged list never reads
+ * as a shorter one.
  *
  * **Cost.** Nothing is allocated. `verify` reads the two vertices lock-free, and its one buffer
  * is the COSE `Sig_structure` on the caller's stack, `Cap + 24` bytes. Cheap refusals come
@@ -399,18 +400,33 @@ enum class scan_t : std::uint8_t {
  * @brief Scan the fixed-size records of @p v's value, across its links, until @p match says so.
  *
  * Each record is copied to a stack buffer of @p N bytes, so a record split across two links
- * reads like any other.
+ * reads like any other. A write that came over a link is stored as the `VALUE` TLV it was sent in
+ * (reference/05), so the records may follow that one 4-byte header. The length alone tells the two
+ * apart, so a damaged list sent four bytes short of a whole record is read as records that start
+ * at its header, and is not @ref refusal_t::BAD_POLICY_DATA.
  */
 template <std::size_t N, class Match>
 [[nodiscard]] scan_t scan_records(const tr::graph::graph_t& g, tr::graph::vertex_handle_t v,
                                   Match&& match) {
     const auto value = g.read(v);
     if (!value) return value.error() == tr::graph::status_t::NOT_FOUND ? scan_t::MISS : scan_t::BAD;
-    if ((*value)->total_length() % N != 0 || !(*value)->all_host()) return scan_t::BAD;
+    const std::size_t total = (*value)->total_length();
+    const std::size_t head = total % N;
+    const std::size_t body = total - head;
+    const std::array<std::byte, 4> envelope{static_cast<std::byte>(tr::wire::type_t::VALUE),
+                                            std::byte{0}, static_cast<std::byte>(body),
+                                            static_cast<std::byte>(body >> 8)};
+    if ((head != 0 && (head != envelope.size() || body > 0xFFFF)) || !(*value)->all_host())
+        return scan_t::BAD;
     std::array<std::byte, N> record{};
+    std::size_t skipped = 0;
     std::size_t fill = 0;
     for (const tr::view::view_t& link : (*value)->links()) {
         for (const std::byte b : link.bytes()) {
+            if (skipped < head) {
+                if (b != envelope[skipped++]) return scan_t::BAD;
+                continue;
+            }
             record[fill++] = b;
             if (fill < N) continue;
             fill = 0;
