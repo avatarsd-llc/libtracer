@@ -8,8 +8,8 @@
  *        (#3262). The project's `FreeRTOSConfig.h` includes it.
  *
  * libtracer keeps per-task state in `thread_local` objects, and the kernel on its own gives every
- * task the same ones. This header fills in the kernel's C-runtime TLS hooks (FreeRTOS 10.5 and
- * later): each task's block is carved off the top of its own stack and initialised from the
+ * task the same ones. This header fills in the kernel's C-runtime TLS hooks (FreeRTOS 11;
+ * `freertos/task.h` refuses an older kernel): each task's block is carved off the top of its own stack and initialised from the
  * linker script's image, and a context switch points `__aeabi_read_tp` (`src/tls.cpp`) at it. It
  * takes over newlib's `struct _reent` as well, so `configUSE_NEWLIB_REENTRANT` stays 0.
  *

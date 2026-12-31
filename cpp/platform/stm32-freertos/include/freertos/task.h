@@ -13,6 +13,10 @@
 /* After FreeRTOS.h. */
 #include <task.h>
 
+#if tskKERNEL_VERSION_MAJOR < 11
+#error "libtracer needs FreeRTOS 11: older kernels end the wrong task's thread_local objects"
+#endif
+
 #if !defined(tskNO_AFFINITY)
 /** @brief No core preference; the kernel defines it from v11 on. */
 #define tskNO_AFFINITY ((UBaseType_t) - 1)
