@@ -1288,6 +1288,20 @@ struct default_config_t {
     static constexpr bool kWsBusyUpgrade = false;
 
     /**
+     * @brief Whether a WebSocket link can carry a sealed binding (`%tr::net::ws_seal_t`): the
+     *        Noise link over a WebSocket of reference/23 §13 (#2296).
+     *
+     * With it, a WebSocket client or server built with a seal hands every whole message to it
+     * and sends only what it sealed. An end built with no seal behaves as before.
+     *
+     * **Default `false`**: a plain WebSocket link then holds no byte of its state and none of the
+     * sealing code. What stays is the shared send and receive paths' new shape, 62 to 78 bytes of
+     * flash on an ESP32-C6. With it, every queued frame of every stream link is 8 bytes larger on
+     * a 32-bit target. Override fragment: `static constexpr bool kWsSeal = true;`
+     */
+    static constexpr bool kWsSeal = false;
+
+    /**
      * @brief Whether @ref tr::graph::graph_t carries its two INSTRUMENTATION counters —
      *        `ancestor_walks()` and `target_canonical_resolves()` (#1664).
      *
@@ -1905,5 +1919,13 @@ inline constexpr std::uint64_t kWsRequestWindow = tr::graph::config_t::kWsReques
  * carries the rationale. Its one consumer is `ws_server_transport_t`.
  */
 inline constexpr bool kWsBusyUpgrade = tr::graph::config_t::kWsBusyUpgrade;
+
+/**
+ * @brief Whether a WebSocket link can carry a sealed binding.
+ *
+ * The transport plane's spelling of @ref tr::graph::default_config_t::kWsSeal, which carries the
+ * rationale. Its consumers are the two WebSocket links and the framing they share.
+ */
+inline constexpr bool kWsSeal = tr::graph::config_t::kWsSeal;
 
 }  // namespace tr::net
