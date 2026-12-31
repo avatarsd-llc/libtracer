@@ -14,10 +14,11 @@
  * plain {function pointer, context} pairs (ADR-0047 hot-path shape), so the
  * per-frame snapshot is a trivial copy and the dirty flag ceases to exist.
  *
- * The storage is guarded by one generation word, not by a `tr::mutex_t` (#3413): every
- * link holds a slot for as long as it lives, and on an RTOS that mutex is a whole
- * semaphore, more than the four words it guarded. The `Tag...` pack prepends transport-defined
- * delivery tags (a bus link's sending-peer handle) to both sinks.
+ * The storage is guarded by one generation word in each slot and one `tr::mutex_t` that all
+ * slots share (#3413): every link holds a slot for as long as it lives, and on an RTOS a mutex
+ * is a whole semaphore, more than the four words it guarded. Installs are wiring, so one at a
+ * time is enough. The `Tag...` pack prepends transport-defined delivery tags (a bus link's
+ * sending-peer handle) to both sinks.
  */
 #pragma once
 
@@ -28,9 +29,83 @@
 #include <span>
 #include <utility>
 
-#include "libtracer/core/park.hpp"
 #include "libtracer/core/rope.hpp"
+#include "libtracer/core/sync.hpp"
 #include "libtracer/core/view.hpp"
+#include "libtracer/platform/sync.hpp"
+
+namespace tr::detail {
+
+/**
+ * @brief The words of a @ref tr::net::receiver_slot_t and the rules that guard them, for every tag
+ * pack: a function pointer is stored as `void (*)()` and cast back by the slot that knows it.
+ *
+ * An install runs under one mutex that all slots share, and keeps the slot's generation odd while
+ * it stores. A delivery loads the words and takes them when the generation was even and did not
+ * move. Otherwise it takes and gives back that mutex and loads them again, so a delivering task
+ * that met an install lends the installing one its priority and never spins against it (ADR-0063
+ * erratum 1). The mutex is a leaf: nothing is called and no other lock is taken under
+ * it, and no sink runs under it, so a sink may install and an install may hold any other lock.
+ */
+class receiver_words_t {
+   protected:
+    /** @brief Any sink's function pointer. */
+    using any_fn_t = void (*)();
+    /** @brief One sink: the function and the context it was installed with. */
+    struct sink_t {
+        any_fn_t fn;
+        void* ctx;
+    };
+    /** @brief Both sinks as one install left them. */
+    struct snapshot_t {
+        sink_t span;
+        sink_t rope;
+    };
+    /** @brief One sink's two words, which an install stores as one. */
+    struct words_t {
+        std::atomic<any_fn_t> fn{nullptr};
+        std::atomic<void*> ctx{nullptr};
+    };
+
+    /** @brief Store one sink as a single publish: the generation is odd while it runs. */
+    [[gnu::noinline]] void publish(words_t& words, any_fn_t fn, void* ctx) noexcept {
+        const std::lock_guard lock(install_mutex());
+        const std::uint32_t g = gen_.load(std::memory_order_relaxed);
+        gen_.store(g + 1, std::memory_order_relaxed);
+        words.fn.store(fn, std::memory_order_release);  // odd before either word moves
+        words.ctx.store(ctx, std::memory_order_release);
+        gen_.store(g + 2, std::memory_order_release);
+    }
+
+    /** @brief Both sinks as one install left them; loads only, unless an install is running. */
+    [[nodiscard]] snapshot_t snapshot() const noexcept {
+        for (;;) {
+            const std::uint32_t g = gen_.load(std::memory_order_acquire);
+            // Acquire: a word of a later install brings that install's odd generation with it.
+            const snapshot_t s{{span_.fn.load(std::memory_order_acquire),
+                                span_.ctx.load(std::memory_order_acquire)},
+                               {rope_.fn.load(std::memory_order_acquire),
+                                rope_.ctx.load(std::memory_order_acquire)}};
+            if ((g & 1U) == 0U && gen_.load(std::memory_order_relaxed) == g) return s;
+            const std::lock_guard met(install_mutex());  // sleep until that install is done
+        }
+    }
+
+    words_t span_; /**< @brief The borrowed-span sink. */
+    words_t rope_; /**< @brief The owning-rope sink. */
+
+   private:
+    /** @brief The one lock of every slot in the program, taken by an install and by a delivery
+     *         that met one. */
+    [[gnu::noinline]] static tr::mutex_t& install_mutex() noexcept {
+        static tr::mutex_t m;
+        return m;
+    }
+
+    std::atomic<std::uint32_t> gen_{0}; /**< @brief Even: settled. Odd: an install runs. */
+};
+
+}  // namespace tr::detail
 
 namespace tr::net {
 
@@ -47,15 +122,15 @@ namespace tr::net {
  * Thread contract: setters may race the transport's receive thread and each other. A
  * deliver takes one coherent snapshot of both pairs, never a new `fn` beside a stale
  * `ctx`, and dispatches from it holding nothing (a sink may re-enter the transport, this
- * slot's setters included). Two installs overlapping, or a deliver landing inside one, wait
- * for it asleep (`%tr::park_wait`), so no frame is lost to an install. The context pointer's
- * lifetime is the caller's responsibility and must cover every possible delivery.
+ * slot's setters included). Two installs overlapping, on any slots, or a deliver landing inside
+ * one, wait for it on a mutex all slots share, so no frame is lost to an install. The context
+ * pointer's lifetime is the caller's responsibility and must cover every possible delivery.
  *
  * @tparam Tag Extra leading sink parameters a transport tags deliveries with
  *             (e.g. `peer_handle_t` — a bus link's sending-peer handle, #1294).
  */
 template <typename... Tag>
-class receiver_slot_t {
+class receiver_slot_t : private tr::detail::receiver_words_t {
    public:
     /** @brief The borrowed-span sink: the frame is valid only for the call. */
     using span_fn_t = void (*)(void* ctx, Tag..., std::span<const std::byte>);
@@ -67,14 +142,18 @@ class receiver_slot_t {
      * @param fn  The sink; @p ctx is passed back as its first argument.
      * @param ctx Caller-owned context; must outlive every possible delivery.
      */
-    void set(span_fn_t fn, void* ctx) noexcept { publish(span_fn_, span_ctx_, fn, ctx); }
+    void set(span_fn_t fn, void* ctx) noexcept {
+        publish(span_, reinterpret_cast<any_fn_t>(fn), ctx);
+    }
 
     /**
      * @brief Install (or clear, with nullptr) the owning-rope sink.
      * @param fn  The sink; @p ctx is passed back as its first argument.
      * @param ctx Caller-owned context; must outlive every possible delivery.
      */
-    void set_rope(rope_fn_t fn, void* ctx) noexcept { publish(rope_fn_, rope_ctx_, fn, ctx); }
+    void set_rope(rope_fn_t fn, void* ctx) noexcept {
+        publish(rope_, reinterpret_cast<any_fn_t>(fn), ctx);
+    }
 
     /**
      * @brief True iff an owning-rope sink is currently installed.
@@ -84,7 +163,7 @@ class receiver_slot_t {
      * borrowed scratch) keys it off this, per iteration.
      */
     [[nodiscard]] bool has_rope() const noexcept {
-        return rope_fn_.load(std::memory_order_acquire) != nullptr;
+        return rope_.fn.load(std::memory_order_acquire) != nullptr;
     }
 
     /**
@@ -95,7 +174,8 @@ class receiver_slot_t {
      * higher-precedence slot iff it has a sink, else fall back.
      */
     [[nodiscard]] bool has_any() const noexcept {
-        return has_rope() || span_fn_.load(std::memory_order_acquire) != nullptr;
+        const snapshot_t s = snapshot();
+        return s.rope.fn != nullptr || s.span.fn != nullptr;
     }
 
     /**
@@ -111,10 +191,10 @@ class receiver_slot_t {
      */
     void deliver(Tag... tag, view::view_t frame) const {
         const snapshot_t s = snapshot();
-        if (s.rope_fn != nullptr) {
-            s.rope_fn(s.rope_ctx, tag..., view::rope_t{std::move(frame)});
-        } else if (s.span_fn != nullptr) {
-            s.span_fn(s.span_ctx, tag..., frame.bytes());
+        if (s.rope.fn != nullptr) {
+            call(s.rope, tag..., view::rope_t{std::move(frame)});
+        } else if (s.span.fn != nullptr) {
+            call(s.span, tag..., frame.bytes());
         }
     }
 
@@ -144,14 +224,14 @@ class receiver_slot_t {
     [[nodiscard]] bool deliver_rope(Tag... tag, view::rope_t frame,
                                     mem::mem_backend_t& backend = mem::heap_backend()) const {
         const snapshot_t s = snapshot();
-        if (s.rope_fn != nullptr) {
-            s.rope_fn(s.rope_ctx, tag..., std::move(frame));
+        if (s.rope.fn != nullptr) {
+            call(s.rope, tag..., std::move(frame));
             return true;
         }
-        if (s.span_fn == nullptr) return false;
+        if (s.span.fn == nullptr) return false;
         const std::expected<view::view_t, view::flatten_err_t> flat =
             frame.try_materialize(backend);
-        if (flat) s.span_fn(s.span_ctx, tag..., flat->bytes());
+        if (flat) call(s.span, tag..., flat->bytes());
         return flat.has_value();
     }
 
@@ -167,57 +247,18 @@ class receiver_slot_t {
      */
     void deliver_borrowed(Tag... tag, std::span<const std::byte> frame) const {
         const snapshot_t s = snapshot();
-        if (s.span_fn != nullptr) s.span_fn(s.span_ctx, tag..., frame);
+        if (s.span.fn != nullptr) call(s.span, tag..., frame);
     }
 
    private:
-    struct snapshot_t {
-        span_fn_t span_fn;
-        void* span_ctx;
-        rope_fn_t rope_fn;
-        void* rope_ctx;
-    };
-
-    /** @brief Store one pair as a single publish: the generation is odd while it runs. */
-    template <typename Fn>
-    void publish(std::atomic<Fn>& fn_word, std::atomic<void*>& ctx_word, Fn fn,
-                 void* ctx) noexcept {
-        std::uint32_t g = gen_.load(std::memory_order_relaxed);
-        while ((g & 1U) != 0U || !gen_.compare_exchange_weak(g, g + 1, std::memory_order_acquire,
-                                                             std::memory_order_relaxed)) {
-            if ((g & 1U) == 0U) continue;  // lost the word to another install: `g` is reloaded
-            tr::park_wait(gen_, g, std::memory_order_relaxed);
-            g = gen_.load(std::memory_order_relaxed);
-        }
-        std::atomic_thread_fence(std::memory_order_release);  // odd before either word moves
-        fn_word.store(fn, std::memory_order_relaxed);
-        ctx_word.store(ctx, std::memory_order_relaxed);
-        gen_.store(g + 2, std::memory_order_release);
-        tr::park_wake(gen_);
+    /** @brief Call the borrowed-span sink @p s . */
+    static void call(sink_t s, Tag... tag, std::span<const std::byte> frame) {
+        reinterpret_cast<span_fn_t>(s.fn)(s.ctx, tag..., frame);
     }
-
-    /** @brief Both pairs as one install left them; loads only, unless an install is running. */
-    [[nodiscard]] snapshot_t snapshot() const noexcept {
-        for (;;) {
-            const std::uint32_t g = gen_.load(std::memory_order_acquire);
-            if ((g & 1U) != 0U) {
-                tr::park_wait(gen_, g, std::memory_order_relaxed);
-                continue;
-            }
-            const snapshot_t s{span_fn_.load(std::memory_order_relaxed),
-                               span_ctx_.load(std::memory_order_relaxed),
-                               rope_fn_.load(std::memory_order_relaxed),
-                               rope_ctx_.load(std::memory_order_relaxed)};
-            std::atomic_thread_fence(std::memory_order_acquire);
-            if (gen_.load(std::memory_order_relaxed) == g) return s;
-        }
+    /** @brief Call the owning-rope sink @p s . */
+    static void call(sink_t s, Tag... tag, view::rope_t frame) {
+        reinterpret_cast<rope_fn_t>(s.fn)(s.ctx, tag..., std::move(frame));
     }
-
-    std::atomic<std::uint32_t> gen_{0}; /**< @brief Even: settled. Odd: an install runs. */
-    std::atomic<span_fn_t> span_fn_{nullptr};
-    std::atomic<void*> span_ctx_{nullptr};
-    std::atomic<rope_fn_t> rope_fn_{nullptr};
-    std::atomic<void*> rope_ctx_{nullptr};
 };
 
 // Every link carries this slot at rest, on every target (#3413): its two pairs and one word.
