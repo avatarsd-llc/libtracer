@@ -202,7 +202,24 @@ test(
       await again.unsubscribe();
       assert.equal(await edges(), 0);
 
-      // 7) await (timeout) — no concurrent writer, so the deadline elapses and the
+      // 7) two subscriptions of ONE client to one producer are two entries, and each delivers:
+      //    their return addresses differ, so the producer folds neither (RFC-0021 Amendment 3,
+      //    rule 7).
+      const both = [[], []];
+      const pair = [];
+      for (const seen of both)
+        pair.push(await client.subscribe('/sensor/temp', (value) => seen.push(new Uint8Array(value))));
+      assert.notDeepEqual(pair[0].entry, pair[1].entry, 'two identities');
+      assert.equal(await edges(), 2);
+      await client.write('/sensor/temp', encodeValue(le32(PUSHED_SAMPLE)));
+      const deadline = Date.now() + 5000;
+      while (both.some((seen) => seen.length === 0) && Date.now() < deadline)
+        await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(both, [[le32(PUSHED_SAMPLE)], [le32(PUSHED_SAMPLE)]], 'each handler, once');
+      for (const { unsubscribe: end } of pair) await end();
+      assert.equal(await edges(), 0);
+
+      // 8) await (timeout) — no concurrent writer, so the deadline elapses and the
       //    responder replies kind=ERROR(TIMEOUT), surfaced as a typed FwdError.
       await assert.rejects(
         client.await_('/sensor/temp', 200_000_000n), // 200 ms

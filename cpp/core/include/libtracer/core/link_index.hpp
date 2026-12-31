@@ -40,11 +40,11 @@ class vertex_t;
  * @brief Which vertices hold a subscriber edge for a given LINK NAME — the index that makes
  *        a peer's departure cost its OWN edges instead of the graph's (#1071).
  *
- * Keyed by the edge's ADMITTED-OVER spelling, which is what `vertex_t::evict_link_edges`
- * matches on: `remote->link`, falling back to `remote->caller` when the former is empty
- * (a `field_write` admission stores the inbound link only as the gate context — #943).
- * Computing the key any other way at the caller would silently un-index exactly the edges
- * that fix was about.
+ * Keyed by the NAME of the link whose pair the edge stores, which is what
+ * `vertex_t::evict_link_edges` matches on: the connection in the edge's target path. An edge
+ * into a vertex of this node stores none and is not indexed, whoever wrote it (RFC-0021
+ * Amendment 3 rule 5). Computing the key any other way at the caller would silently un-index
+ * the edges a departure must find.
  *
  * A SUPERSET, deliberately, and that asymmetry is the whole safety argument. An entry is
  * added when an edge is admitted and removed only when the whole link is evicted, so an
@@ -107,9 +107,9 @@ class vertex_t;
  * — "a path that runs once per peer hangup where the one it pays for runs once per
  * subscribe" — is true of the three doors above and was NOT true of the index insert
  * itself. @ref index_vertex falls back to the same scan whenever the carry misses, and
- * the carry misses on doors that run per SUBSCRIBE: a mount-routed target whose key is the mount's
- * name and not the arrival's (RFC-0021 §4.B.1), and the `field_write` `caller` fallback (#943). The
- * trade as documented was narrower than the trade as shipped, which is the whole of #1437.
+ * the carry misses on a door that runs per SUBSCRIBE: a mount-routed target, whose key is the
+ * mount's name and not the arrival's (RFC-0021 §4.B.1). The trade as documented was narrower than
+ * the trade as shipped, which is the whole of #1437.
  *
  * The answer is to CLOSE those doors, not to speed the scan up: a name→token map is the
  * shape #1416 already measured at 183.8 B/link against the 128.0 this one costs, and a

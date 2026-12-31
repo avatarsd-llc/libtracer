@@ -28,8 +28,8 @@ and shows which edge survived.
 - **This is the only owner-side eviction that exists today.** There is no per-subscriber
   heartbeat and no `:liveness.*` field. The transport-level counterpart
   ([04 §Link departure evicts edges](../reference/04-communication-flows.md)), evicting every
-  edge that fanned out over a departed link in one sweep without retiring the target vertices
-  (RFC-0009 §D), is
+  temporary edge that delivers over a departed link in one sweep without retiring the target
+  vertices (RFC-0009 §D), is
   `graph_t::evict_link_edges`, which needs a live link and so is not shown here.
 
 ## Source

@@ -76,7 +76,7 @@ using tr::testing::make_value;
 /** @brief The per-session budget the embedder enforces. */
 constexpr int kBudget = 3;
 
-/** @brief A SUBSCRIBER TLV whose PATH names @p marker. */
+/** @brief A SUBSCRIBER TLV whose PATH names the producer's own vertex @p marker. */
 std::vector<std::byte> b_subscriber(std::string_view marker) {
     std::vector<std::byte> path_body;
     (void)tr::wire::emit_path_segment(path_body, marker);
@@ -87,10 +87,11 @@ std::vector<std::byte> b_subscriber(std::string_view marker) {
     return out;
 }
 
-/** @brief A PATH TLV naming @p link — the return route a wire subscribe arrives with. */
-std::vector<std::byte> b_route(std::string_view link) {
+/** @brief A PATH TLV naming @p link, then @p at — the return route a subscribe arrives with. */
+std::vector<std::byte> b_route(std::string_view link, std::string_view at) {
     std::vector<std::byte> body;
     (void)tr::wire::emit_path_segment(body, link);
+    (void)tr::wire::emit_path_segment(body, at);
     std::vector<std::byte> out;
     tr::wire::emit_tlv(out, type_t::PATH, opt_t{}, body);
     return out;
@@ -99,16 +100,18 @@ std::vector<std::byte> b_route(std::string_view link) {
 /**
  * @brief One wire subscribe at @p v over session @p link, as subject @p subject.
  *
- * Each call names a target of its own, so it is a new subscription and not a retry of an
- * earlier one (a retry installs nothing, RFC-0030 §9.7 rule 2); @p target names one instead.
+ * The record names no target, so it means the return route. Each call has one of its own, so it is
+ * a new subscription and not a retry of an earlier one (a retry installs nothing, RFC-0030 §9.7
+ * rule 2); @p target names one instead.
  * @return The admission's status; `nullopt` for an admitted subscription.
  */
 std::optional<status_t> wire_sub(graph_t& g, vertex_handle_t v, std::string_view link,
                                  std::string_view subject, std::string target = {}) {
     static int next = 0;
     if (target.empty()) target = "t" + std::to_string(next++);
-    const auto r = g.subscribe_wire(v, make_value(b_subscriber(target)), make_value(b_route(link)),
-                                    link, {}, subject, {}, tr::testing::test_link(link));
+    const auto r =
+        g.subscribe_wire(v, make_value({0x04, 0x40, 0x00, 0x00}), make_value(b_route(link, target)),
+                         link, {}, subject, {}, tr::testing::test_link(link));
     if (r) return std::nullopt;
     return r.error();
 }
@@ -291,8 +294,7 @@ void test_refused_landing_is_released() {
           "a replace whose slot was reused after the check is refused");
     check(budget.callers.size() == 3, "the replace was offered to the hook");
     check(budget.releases == 2, "the cleared edge's charge and the refused replace's came back");
-    check(budget.charged["peer"] == 0, "the embedder's charge is exact");
-    check(budget.charged["other"] == 1, "the edge that reused the slot keeps its charge");
+    check(budget.charged[""] == 1, "the edge that reused the slot keeps its charge, and only it");
     check(budget.underflows == 0, "no RELEASE without its ADMIT");
 }
 
@@ -328,7 +330,7 @@ void test_replace_is_net_zero() {
     for (int i = 0; i < kBudget + 1; ++i)
         check(g.write(p, subscribers(0), sub(), "peer").has_value(),
               "replace: every [0] write is admitted");
-    check(budget.charged["peer"] == 1, "replace: one live edge, one charge");
+    check(budget.charged[""] == 1, "replace: one live edge, one charge");
     check(budget.releases == kBudget + 1, "replace: each displaced edge was RELEASEd");
 }
 
@@ -340,11 +342,14 @@ void test_route_refusal_and_retire_give_back() {
     budget_t budget;
     install(g, &budget);
 
-    for (int i = 0; i < kBudget; ++i) check(!wire_sub(g, p, "s1", "alice"), "route: admitted");
-    const std::vector<std::byte> route = b_route("s1");
-    check(g.evict_route_edges("s1", tr::testing::test_link("s1"), route) ==
-              static_cast<std::size_t>(kBudget),
-          "route: the refusal reclaims the session's edges");
+    std::size_t reclaimed = 0;
+    for (int i = 0; i < kBudget; ++i) {
+        const std::string at = "r" + std::to_string(i);
+        check(!wire_sub(g, p, "s1", "alice", at), "route: admitted");
+        reclaimed += g.evict_route_edges("s1", tr::testing::test_link("s1"), b_route("s1", at));
+    }
+    check(reclaimed == static_cast<std::size_t>(kBudget),
+          "route: each refusal reclaims the edge of that route");
     check(budget.charged["s1"] == 0 && budget.releases == kBudget,
           "route: one RELEASE per reclaimed edge");
 
@@ -356,7 +361,7 @@ void test_route_refusal_and_retire_give_back() {
     check(budget.underflows == 0, "no RELEASE without its ADMIT");
 }
 
-/** @brief Vector 5: a local subscription has no session and is never offered. */
+/** @brief Vector 5: the owner's local subscription is never offered. */
 void test_local_subscription_is_not_offered() {
     graph_t g;
     (void)g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
@@ -389,9 +394,9 @@ void test_retry_past_budget_answers_its_entry() {
           "retry: no second edge was installed");
 }
 
-/** @brief Two sessions appending the same record each hold an entry: a duplicate is one
- *         party's retry, never another party's subscription. */
-void test_same_record_two_sessions_two_entries() {
+/** @brief A peer's edge into a vertex of this node has no connection in its target: it is
+ *         offered with an empty session, and no session's departure ends it. */
+void test_peer_local_edge_has_no_session() {
     graph_t g;
     const vertex_handle_t p = g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
     (void)g.register_vertex(path_t("/t"), role_t::STORED_VALUE);
@@ -399,13 +404,18 @@ void test_same_record_two_sessions_two_entries() {
     install(g, &budget);
     const auto append = [&](std::string_view session) {
         return g.write(p, subscribers(std::nullopt),
-                       tr::view::rope_t{make_value(b_subscriber("t"))}, session);
+                       tr::view::rope_t{make_value(b_subscriber("t"))}, session, nullptr, session);
     };
-    check(append("s1").has_value() && append("s2").has_value(), "parties: both appends land");
-    check(budget.charged["s1"] == 1 && budget.charged["s2"] == 1 && budget.releases == 0,
-          "parties: each session holds its own entry");
-    check(append("s1").has_value() && budget.charged["s1"] == 1 && budget.releases == 1,
-          "parties: s1's retry is a duplicate of its own entry only");
+    check(append("s1").has_value() && budget.admits == std::vector<std::string>{""} &&
+              budget.charged[""] == 1,
+          "local: s1's append is offered, with no session");
+    check(append("s2").has_value() && budget.charged[""] == 1 && budget.releases == 1,
+          "local: s2's append of the same target answers that entry");
+    check(tr::testing::evict_test_link(g, "s1") == 0 && budget.charged[""] == 1,
+          "local: s1's departure ends nothing");
+    check(g.write(p, subscribers(0), tr::view::rope_t{make_value(b_clear())}, "s2").has_value() &&
+              budget.charged[""] == 0 && budget.underflows == 0,
+          "local: a clear gives the charge back");
 }
 
 /** @brief One observer event, copied out of the callback (its views are call-scoped). */
@@ -429,7 +439,7 @@ void test_observer_names_link_and_session() {
     });
     const auto clear = [&](std::uint16_t slot, std::string_view subject, std::string_view link) {
         return g.write(p, subscribers(slot), tr::view::rope_t{make_value(b_clear())}, subject,
-                       nullptr, link, tr::testing::test_link(link));
+                       nullptr, link);
     };
 
     // A peer-named session: the link is the peer's own name, and the peer writes as a subject
@@ -491,7 +501,7 @@ int main() {
         test_route_refusal_and_retire_give_back();
         test_local_subscription_is_not_offered();
         test_retry_past_budget_answers_its_entry();
-        test_same_record_two_sessions_two_entries();
+        test_peer_local_edge_has_no_session();
         test_observer_names_link_and_session();
         return tr::testing::summary("session_admission");
     }
