@@ -115,13 +115,12 @@ class value_probe_source_t final : public tr::mem::block_source_t {
 int main() {
     std::printf("graph_t value seam over the injected source (ADR-0060, #873 phase 1):\n");
 
-    // The field-write value: an 8-byte VALUE (5000 LE) written to an owner-declared app
+    // The field-write value: a 4-byte VALUE (5000 LE) written to an owner-declared app
     // field. Any field write flattens a multi-link value at the ONE ADR-0060 seam site
     // (`graph.cpp`'s `value.materialize(*value_backend_)`), so `settings.app.kp` exercises
     // exactly what `settings.history_keep_last` used to, before RFC-0022 deleted the flat
-    // knob namespace. Its width makes the flatten's block 60 B on a 64-bit host, a size no
-    // object has: a 4-byte one made it 56 B, which is sizeof(vertex_t) since #2675.
-    const std::array<std::byte, 8> le{std::byte{0x88}, std::byte{0x13}};  // 5000
+    // knob namespace.
+    const std::array<std::byte, 4> le{std::byte{0x88}, std::byte{0x13}};  // 5000
     const std::vector<std::byte> tlv = value_tlv_bytes(le);
     const auto fp = path_t::parse("/s/temp:settings.app.kp");
     check(fp.has_value() && !fp->field().steps.empty(), "field path parses");

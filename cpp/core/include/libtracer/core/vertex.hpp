@@ -895,17 +895,13 @@ struct acl_state_t {
  *        STORED_VALUE leaf with default storage policy, no handlers, and no `:acl` never touches.
  *
  * ADR-0021 rule 2 ("the machinery is pay-for-what-you-use") applied to RAM: the common
- * MCU leaf keeps no such block and pays nothing here. Allocated at most once —
+ * MCU leaf keeps `vertex_t::ext_` null and pays nothing here. Allocated at most once —
  * at registration when the identity needs it (STREAM role or user handlers), or later
  * under the vertex mutex on the first `:acl` write or owner-side storage declaration —
  * and never freed before the vertex (the insert-only ADR-0057 lifetime), so a published
  * pointer stays valid for every reader.
  */
-struct vertex_ext_t : cold_block_t {
-    /** @brief What the vertex's cold word carries in its low bit when this block is the newer
-     *         one (`vertex_t::cold_`). */
-    static constexpr std::uintptr_t kColdTag = 1;
-
+struct vertex_ext_t {
     /** @brief The VALUE seam (on_read/on_write/on_children), LAZILY allocated (ADR-0058
      *         Step 2) iff one of the three was installed at registration — handler
      *         PRESENCE, not role — so a plain leaf / app-field vertex keeps this null
@@ -977,23 +973,25 @@ struct vertex_ext_t : cold_block_t {
      *         fields and no apply seam keeps this null. Guarded by the vertex mutex,
      *         insert-only. Null ⇒ the closed `ENOTTY` default (pre-RFC `:schema` shape). */
     app_field_group_t* app = nullptr;
+    /** @brief The source this block was drawn from, and the one every block hung off it (the
+     *         value seam, @ref ring, @ref app and the app table) is drawn from and returned to
+     *         (#1778): the graph's table source. */
+    tr::mem::block_source_t* src;
 
-    /** @brief An empty block drawn after @p older, or first and from @p src (the graph's table
-     *         source). Every block hung off it (the value seam, @ref ring, @ref app and the app
-     *         table) is drawn from its source and returned there (#1778). */
-    vertex_ext_t(cold_block_t* older, tr::mem::block_source_t& src) noexcept
-        : cold_block_t(older, src) {}
-    /** @brief Free the live handler block, the ring state and the app group to the source.
+    /** @brief A block whose lazy members will draw from @p s, which also served it. */
+    explicit vertex_ext_t(tr::mem::block_source_t& s) noexcept : src(&s) {}
+    /** @brief Free the live handler block, the ring state and the app group to @ref src.
      *         `handlers` is a raw atomic pointer (for lock-free reads) so it does not
      *         self-free. Blocks parked by retirement live on the graph, not here. The ring's
      *         reservations go back through `~ring_state_t`, which owns that pairing. */
     ~vertex_ext_t() {
-        tr::mem::block_source_t& src = source();
-        tr::mem::drop_in(src, handlers.load(std::memory_order_acquire));
-        tr::mem::drop_in(src, ring);
-        tr::mem::drop_in(src, acl.load(std::memory_order_acquire));
-        tr::mem::drop_in(src, app);
+        tr::mem::drop_in(*src, handlers.load(std::memory_order_acquire));
+        tr::mem::drop_in(*src, ring);
+        tr::mem::drop_in(*src, acl.load(std::memory_order_acquire));
+        tr::mem::drop_in(*src, app);
     }
+    vertex_ext_t(const vertex_ext_t&) = delete;
+    vertex_ext_t& operator=(const vertex_ext_t&) = delete;
 };
 
 /**
@@ -1069,16 +1067,9 @@ class vertex_t {
      *         states the outlive-the-publishers contract that makes this safe). */
     ~vertex_t() {
         if (children_ != nullptr) tr::mem::drop_in(children_->sorted.source(), children_);
-        const std::uintptr_t w = cold_.load(std::memory_order_acquire);
-        if (w == 0) return;
-        // The newer cold block goes first: it reads its source through the older one (#2675).
-        tr::mem::block_source_t& src = newer_cold(w)->source();
-        vertex_ext_t* const e = cold_as<vertex_ext_t>(w);
-        edge_block_t* const b = cold_as<edge_block_t>(w);
-        const bool ext_first = (w & 1) == vertex_ext_t::kColdTag;
-        if (ext_first) tr::mem::drop_in(src, e);
-        tr::mem::drop_in(src, b);
-        if (!ext_first) tr::mem::drop_in(src, e);
+        if (vertex_ext_t* e = ext_.load(std::memory_order_acquire)) tr::mem::drop_in(*e->src, e);
+        if (edge_block_t* b = edges_.load(std::memory_order_acquire))
+            tr::mem::drop_in(b->source(), b);
     }
 
     /**
@@ -1105,7 +1096,9 @@ class vertex_t {
      * `settings()`'s returned ADDRESS against the shared `kDefaultSettings` constant; RFC-0022
      * deleted both, so the question needs a name of its own rather than an idiom.
      */
-    [[nodiscard]] bool has_extension_block() const noexcept { return ext_block() != nullptr; }
+    [[nodiscard]] bool has_extension_block() const noexcept {
+        return ext_.load(std::memory_order_acquire) != nullptr;
+    }
 
     /**
      * @brief This vertex's copy-or-share hint (RFC-0022 Amendment 3): the build's
@@ -1117,7 +1110,7 @@ class vertex_t {
      * default, whatever its ancestors hold. At the stock `DEFAULT` the mapping folds away.
      */
     [[nodiscard]] share_hint_t share_hint() const noexcept {
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         if (e == nullptr) return kDefaultShareHint;
         return effective_share_hint(
             static_cast<share_hint_t>(e->share_hint.load(std::memory_order_relaxed)));
@@ -1129,14 +1122,14 @@ class vertex_t {
      * the graph counts it there to size the park before a retirement.
      */
     [[nodiscard]] bool has_value_seam() const noexcept {
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         return e != nullptr && e->handlers.load(std::memory_order_relaxed) != nullptr;
     }
     /** @brief This vertex's user handlers (Handler role behavior + the `on_children` seam);
      *         an all-empty shared constant when no extension block. */
     [[nodiscard]] const value_handlers_t& handlers() const noexcept {
         static const value_handlers_t kNoHandlers{};
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         if (e == nullptr) return kNoHandlers;
         // Lock-free acquire load of the atomic seam pointer. It is published once at
         // registration and, on retirement, swapped to nullptr — the swapped-out block is
@@ -1771,7 +1764,7 @@ class vertex_t {
         // ring. That is a legal outcome of an unordered write/retire pair: under the #1477
         // write-vs-retire ruling the calling plane serialises the two, not the graph.
         if (!registered() || role() != role_t::STREAM) return true;
-        vertex_ext_t* e = ext_block();
+        vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         if (take != nullptr) take->engaged_ = true;
         if (e == nullptr) return true;  // no ext, no ring — nothing to admit into, nothing shed
         const bool admitted = admit_locked(e, sp, bytes, src, drops);
@@ -1787,7 +1780,7 @@ class vertex_t {
     bool admit_locked(vertex_ext_t* e, const value_ref_t& sp, std::size_t bytes,
                       tr::mem::block_source_t& src, store_drops_t& drops) {
         if (e->ring == nullptr) {  // first append (#388 lazy)
-            e->ring = tr::mem::make_in<ring_state_t>(e->source());
+            e->ring = tr::mem::make_in<ring_state_t>(*e->src);
             if (e->ring == nullptr) {
                 // No ring state, so no bound arm either: the best-effort default holds, and
                 // the loss is accounted like any refused admission (#1778).
@@ -1906,7 +1899,7 @@ class vertex_t {
      */
     std::size_t take_unflushed(ring_take_t& out) {
         const std::lock_guard lock(vertex_stripe_of(this).m);
-        vertex_ext_t* e = ext_block();
+        vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         out.engaged_ = true;
         return e != nullptr ? take_locked(*e, out) : 0;
     }
@@ -2054,7 +2047,7 @@ class vertex_t {
      */
     void mark_flushed() {
         const std::lock_guard lock(vertex_stripe_of(this).m);
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         if (e != nullptr && e->ring != nullptr) e->ring->appended_since_flush = 0;
     }
 
@@ -2116,7 +2109,7 @@ class vertex_t {
     template <class Out>
     std::size_t drain_unflushed_into(Out& out, std::uint64_t* gap_before) {
         const std::lock_guard lock(vertex_stripe_of(this).m);
-        vertex_ext_t* e = ext_block();
+        vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         if (e == nullptr) {
             if (gap_before != nullptr) *gap_before = 0;
             return 0;  // no ring — nothing was ever appended
@@ -2152,7 +2145,7 @@ class vertex_t {
      */
     [[nodiscard]] std::size_t history_into(std::span<value_ref_t> out) {
         const std::lock_guard lock(vertex_stripe_of(this).m);
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         if (e == nullptr || !e->ring || out.empty()) return 0;
         const std::size_t take = std::min<std::size_t>(out.size(), e->ring->count);
         if (take == 0) return 0;
@@ -2169,7 +2162,7 @@ class vertex_t {
      *         vertex that has never admitted an entry. */
     [[nodiscard]] std::size_t ring_reserved_bytes() const {
         const std::lock_guard lock(vertex_stripe_of(this).m);
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         if (e == nullptr || !e->ring) return 0;
         std::size_t n = 0;
         for (const ring_entry_t* it = e->ring->head; it != nullptr; it = it->next) n += it->bytes;
@@ -2181,7 +2174,7 @@ class vertex_t {
      *         is non-conforming). */
     [[nodiscard]] std::uint64_t ring_gap_count() const {
         const std::lock_guard lock(vertex_stripe_of(this).m);
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         return e != nullptr && e->ring ? e->ring->gaps : 0;
     }
 
@@ -2288,9 +2281,9 @@ class vertex_t {
      *
      * @return The occupied slot's index (the `:subscribers[N]` slot number), or @ref kNoSlot
      *         when the edge array could not be allocated, or when every slot up to
-     *         `pub_edge_t::kMaxSlot` is taken (65,536 on every target, #3509) — nothing was
-     * admitted and the previously published array is untouched, so the vertex is unchanged (an
-     * append may leave one more cleared slot at the end of the table).
+     *         `pub_edge_t::kMaxSlot` is taken (65,536 on every target, #3509) — nothing was admitted
+     *         and the previously published array is untouched, so the vertex is unchanged
+     *         (an append may leave one more cleared slot at the end of the table).
      */
     std::size_t add_edge(subscriber_t s, edge_latch_t* latch = nullptr,
                          tr::mem::block_source_t& tables = tr::mem::table_source(),
@@ -2772,15 +2765,10 @@ class vertex_t {
      */
     std::size_t snapshot_edges(edge_snapshot_t& inline_buf,
                                mem::block_array_t<edge_view_t>& overflow, snapshot_drops_t& drops) {
-        return snapshot_block(edge_block(), inline_buf, overflow, drops);
-    }
-    /** @brief @ref snapshot_edges of this vertex's edge block @p b, which the caller already
-     *         read (@ref own_subs_ordered): a block is never displaced, so it is still ours. */
-    std::size_t snapshot_block(edge_block_t* b, edge_snapshot_t& inline_buf,
-                               mem::block_array_t<edge_view_t>& overflow, snapshot_drops_t& drops) {
         inline_buf.clear();
         overflow.clear();
         drops = snapshot_drops_t{};
+        edge_block_t* b = edges_.load(std::memory_order_acquire);
         if (b == nullptr) return 0;  // never subscribed: no block was ever allocated
         detail_ep::pin_t pin;
         if (!pin.valid()) {  // domain exhausted: the pre-#635 path, for these threads only
@@ -2940,16 +2928,16 @@ class vertex_t {
         set_flag(flag_t::SCHEMA_CATALOG, false);
         set_flag(flag_t::ADMISSION, false);
         set_flag(flag_t::CREATION_HOOK, false);
-        vertex_ext_t* const e = ext_block();
+        vertex_ext_t* const e = ext_.load(std::memory_order_acquire);
         if (e == nullptr) return;
         const std::lock_guard lock(vertex_stripe_of(this).m);
         // `~ring_state_t` hands every held reservation back to the source that served it, so
         // dropping the block here cannot leak the ring's byte budget.
-        tr::mem::drop_in(e->source(), e->ring);
+        tr::mem::drop_in(*e->src, e->ring);
         e->ring = nullptr;
         e->retention_depth = 1;
         e->share_hint.store(0, std::memory_order_relaxed);
-        tr::mem::drop_in(e->source(), e->app);
+        tr::mem::drop_in(*e->src, e->app);
         e->app = nullptr;
     }
 
@@ -3021,7 +3009,7 @@ class vertex_t {
         lkv_.clear(std::memory_order_release);  // a mid-read reader holds its own
                                                 // reference — safe under either policy.
         // The count lives in the edge block (#2673); a vertex never subscribed has none.
-        if (edge_block_t* const b = edge_block(); b != nullptr)
+        if (edge_block_t* const b = edges_.load(std::memory_order_acquire); b != nullptr)
             b->own_subs.store(0, std::memory_order_relaxed);
         // The placeholder default (see graph.cpp). Relaxed, and atomic since #1477: the
         // lock-free readers on the write path (`write_impl`'s role forks) run with no map
@@ -3031,7 +3019,7 @@ class vertex_t {
         // graph drops the unconditional_ entry (graph_t::retire, once the map lock is out).
         delivery_mode_.store(delivery_mode_t::IF_NEWER, std::memory_order_relaxed);
         value_handlers_t* detached = nullptr;
-        if (vertex_ext_t* e = ext_block(); e != nullptr) {
+        if (vertex_ext_t* e = ext_.load(std::memory_order_acquire); e != nullptr) {
             // The value seam is read lock-free — swap it out atomically and hand the old
             // block back to the caller to PARK (never free it under a possible concurrent
             // reader). The remaining ext fields are mutated under the stripe lock.
@@ -3081,7 +3069,7 @@ class vertex_t {
         acl_state_t* const state = ensure_acl(*ext);
         if (state == nullptr) return false;
         acl_state_t& e = *state;
-        ace_table_t next(ext->source());
+        ace_table_t next(*ext->src);
         if (!next.append(aces)) return false;
         const std::lock_guard lock(vertex_stripe_of(this).m);
         std::swap(e.aces, next);
@@ -3179,7 +3167,7 @@ class vertex_t {
 
     /** @brief This vertex's `:acl` state, or null when no `:acl` was ever written here. */
     [[nodiscard]] acl_state_t* acl_state() const noexcept {
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         return e != nullptr ? e->acl.load(std::memory_order_acquire) : nullptr;
     }
 
@@ -3192,12 +3180,12 @@ class vertex_t {
     [[nodiscard]] static acl_state_t* ensure_acl(vertex_ext_t& e) noexcept {
         acl_state_t* a = e.acl.load(std::memory_order_acquire);
         if (a != nullptr) return a;
-        acl_state_t* const fresh = tr::mem::make_in<acl_state_t>(e.source(), e.source());
+        acl_state_t* const fresh = tr::mem::make_in<acl_state_t>(*e.src, *e.src);
         if (fresh == nullptr) return nullptr;
         if (e.acl.compare_exchange_strong(a, fresh, std::memory_order_acq_rel,
                                           std::memory_order_acquire))
             return fresh;
-        tr::mem::drop_in(e.source(), fresh);  // another thread won the publish
+        tr::mem::drop_in(*e.src, fresh);  // another thread won the publish
         return a;
     }
 
@@ -3391,7 +3379,7 @@ class vertex_t {
      *         the graph's `SCHEMA_NOT_FOUND`). */
     [[nodiscard]] std::optional<app_access_t> app_field_access(std::string_view name) {
         const std::lock_guard lock(vertex_stripe_of(this).m);
-        vertex_ext_t* e = ext_block();
+        vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         const std::ptrdiff_t i = find_app_slot(e, name);
         if (i < 0) return std::nullopt;
         return e->app->table.slots[static_cast<std::size_t>(i)].access;
@@ -3420,7 +3408,7 @@ class vertex_t {
         // registration at this address. The retire bumped the generation before it took this
         // lock.
         if (!same_registration(gen)) return std::unexpected(status_t::NOT_FOUND);
-        vertex_ext_t* e = ext_block();
+        vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         const std::ptrdiff_t i = find_app_slot(e, name);
         if (i < 0) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         app_field_table_t& t = e->app->table;
@@ -3465,7 +3453,7 @@ class vertex_t {
     [[nodiscard]] app_read_t app_field_get(std::string_view name, tr::mem::mem_backend_t& backend,
                                            view::view_t& out) {
         const std::lock_guard lock(vertex_stripe_of(this).m);
-        vertex_ext_t* e = ext_block();
+        vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         const std::ptrdiff_t i = find_app_slot(e, name);
         if (i < 0) return app_read_t::UNDECLARED;
         const app_field_table_t& t = e->app->table;
@@ -3492,7 +3480,7 @@ class vertex_t {
      */
     [[nodiscard]] app_fields_decl_t app_fields_snapshot(tr::mem::block_source_t& src) {
         const std::lock_guard lock(vertex_stripe_of(this).m);
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         app_fields_decl_t out;
         if (e == nullptr || e->app == nullptr || e->app->table.slots.empty()) return out;
         const app_field_table_t& t = e->app->table;
@@ -3545,7 +3533,7 @@ class vertex_t {
         set_flag(flag_t::RETAIN_NONE, r == retention_t::NONE);
         if (r != retention_t::NONE) return true;
         lkv_.clear(std::memory_order_release);  // a mid-read reader holds its own reference
-        if (vertex_ext_t* e = ext_block(); e != nullptr) {
+        if (vertex_ext_t* e = ext_.load(std::memory_order_acquire); e != nullptr) {
             const std::lock_guard lock(vertex_stripe_of(this).m);
             if (e->ring) e->ring->release_all();  // the drain cursor goes with the entries
         }
@@ -3570,7 +3558,7 @@ class vertex_t {
     /** @brief The ring depth a `STREAM` retains under @ref retention_t::N (1 when never
      *         declared). */
     [[nodiscard]] std::uint32_t retention_depth() const noexcept {
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         return e != nullptr ? e->retention_depth : 1;
     }
 
@@ -3607,7 +3595,7 @@ class vertex_t {
         // lazy pointer is that a vertex which never receives never pays for it.
         if (e.ring == nullptr) {
             if (src == nullptr && !reliable) return true;
-            e.ring = tr::mem::make_in<ring_state_t>(e.source());
+            e.ring = tr::mem::make_in<ring_state_t>(*e.src);
             if (e.ring == nullptr) return false;
         }
         e.ring->release_all();  // reservations go back to the source; the cursor resets
@@ -3619,14 +3607,14 @@ class vertex_t {
     /** @brief This receiver's §4.4 arm: `true` once declared RELIABLE (see
      *         @ref set_ring_source); `false` by default. */
     [[nodiscard]] bool ring_reliable() const noexcept {
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         return e != nullptr && e->ring ? e->ring->reliable : false;
     }
 
     /** @brief The installed app-field slots (empty when none) — what `graph_t::set_policy`
      *         compares a borrowed declaration against, so re-applying it keeps the values. */
     [[nodiscard]] std::span<const app_field_slot_t> app_field_slots() const {
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         if (e == nullptr) return {};
         const std::lock_guard lock(vertex_stripe_of(this).m);
         return e->app ? e->app->table.slots : std::span<const app_field_slot_t>{};
@@ -3635,7 +3623,7 @@ class vertex_t {
     /** @brief This receiver's bound ring source, or `nullptr` while it still draws the
      *         graph-level default (nothing admitted and nothing declared). */
     [[nodiscard]] tr::mem::block_source_t* ring_source() const noexcept {
-        const vertex_ext_t* e = ext_block();
+        const vertex_ext_t* e = ext_.load(std::memory_order_acquire);
         return e != nullptr && e->ring ? e->ring->source : nullptr;
     }
 
@@ -3691,7 +3679,7 @@ class vertex_t {
      *         which is what a subtree walk sums. Zero when nothing was ever subscribed: the
      *         count lives in the edge block (#2673), and such a vertex has none. */
     [[nodiscard]] std::uint32_t own_subs() const noexcept {
-        const edge_block_t* const b = edge_block();
+        const edge_block_t* const b = edges_.load(std::memory_order_acquire);
         return b == nullptr ? 0 : b->own_subs.load(std::memory_order_relaxed);
     }
     /**
@@ -3725,20 +3713,14 @@ class vertex_t {
      * paragraph (#1143).
      *
      * The count lives in the edge block (#2673), so the gate is two reads, and a vertex never
-     * subscribed to stops at the first: no edge block. That read is in the same total order
+     * subscribed to stops at the first: a null `edges_`. That read is in the same total order
      * too. The subscriber STORES the block pointer (`ensure_edges`, `kDeliverySkipOrder`)
      * before it raises the count, so a publisher that reads null is ordered before that store,
      * hence before the raise and the latch load after it, exactly as a publisher that reads a
      * zero count is. The edgeless write, the commonest there is, still pays one ordered load.
      */
     [[nodiscard]] std::uint32_t own_subs_ordered() const noexcept {
-        edge_block_t* b = nullptr;
-        return own_subs_ordered(b);
-    }
-    /** @brief @ref own_subs_ordered, handing back the edge block it read in @p b (null when
-     *         there is none), so the fan-out that goes on to snapshot finds it once (#2675). */
-    [[nodiscard]] std::uint32_t own_subs_ordered(edge_block_t*& b) const noexcept {
-        b = cold_as<edge_block_t>(cold_.load(kDeliverySkipOrder));
+        const edge_block_t* const b = edges_.load(kDeliverySkipOrder);
         return b == nullptr ? 0 : b->own_subs.load(kDeliverySkipOrder);
     }
     /**
@@ -3753,7 +3735,9 @@ class vertex_t {
     }
     /** @brief True iff this vertex has an edge block, i.e. was ever subscribed to (or
      *         reserved). A `:subscribers[N]` replace needs one to name any slot. */
-    [[nodiscard]] bool has_edges() const noexcept { return edge_block() != nullptr; }
+    [[nodiscard]] bool has_edges() const noexcept {
+        return edges_.load(std::memory_order_acquire) != nullptr;
+    }
     /**
      * @brief Adjust the own delivering-slot count by @p delta (subscribe/unsubscribe, and a
      *        suspend/resume toggle, #1533).
@@ -3764,7 +3748,8 @@ class vertex_t {
      *       lowering by the raise it undoes.
      */
     void bump_own_subs(std::int32_t delta) noexcept {
-        edge_block()->own_subs.fetch_add(static_cast<std::uint32_t>(delta), kDeliverySkipOrder);
+        edges_.load(std::memory_order_acquire)
+            ->own_subs.fetch_add(static_cast<std::uint32_t>(delta), kDeliverySkipOrder);
     }
     /** @brief The active subscriber slots on strict ancestors — the one relaxed load the
      *         write hot path pays before deciding whether to walk ancestors at all.
@@ -3880,71 +3865,24 @@ class vertex_t {
     // pinned reader's copy loop.
 
     /** @brief This vertex's edge block, or null when nothing was ever subscribed. Call with
-     *         the stripe lock held: only ensure_edges ever publishes it, under the same lock.
-     *         The extension block may be published beside it with no lock, so the load stays
-     *         an acquire one. */
-    [[nodiscard]] edge_block_t* edges_locked() const noexcept { return edge_block(); }
+     *         the stripe lock held (the relaxed load is enough under it — only ensure_edges
+     *         ever publishes, and only under the same lock). */
+    [[nodiscard]] edge_block_t* edges_locked() const noexcept {
+        return edges_.load(std::memory_order_relaxed);
+    }
 
     /** @brief This vertex's edge block, allocating it on first subscribe. Call with the
      *         stripe lock held.
      *  @return Null on OOM (#477 — the caller soft-fails; the vertex is unchanged). */
     [[nodiscard]] edge_block_t* ensure_edges(tr::mem::block_source_t& src) noexcept {
-        return ensure_cold<edge_block_t>(src);
-    }
-
-    /** @brief The block the cold word @p w points at, whatever its kind, or null (#2675). */
-    [[nodiscard]] static cold_block_t* newer_cold(std::uintptr_t w) noexcept {
-        return reinterpret_cast<cold_block_t*>(w & ~std::uintptr_t{1});
-    }
-    /** @brief Where this vertex's next block comes from: the source of the one it has, @p older,
-     *         else @p src. */
-    [[nodiscard]] static tr::mem::block_source_t& cold_source(
-        const cold_block_t* older, tr::mem::block_source_t& src) noexcept {
-        return older != nullptr ? older->source() : src;
-    }
-    /** @brief The block of kind @p B that the cold word @p w leads to, or null (#2675): the
-     *         newer block, or the one drawn before it. */
-    template <class B>
-    [[nodiscard, gnu::always_inline]] static B* cold_as(std::uintptr_t w) noexcept {
-        if ((w & 1) == B::kColdTag)
-            return static_cast<B*>(reinterpret_cast<cold_block_t*>(w - B::kColdTag));
-        return w == 0 ? nullptr : static_cast<B*>(newer_cold(w)->older());
-    }
-
-    /** @brief This vertex's edge block, or null when nothing was ever subscribed. */
-    [[nodiscard]] edge_block_t* edge_block() const noexcept {
-        return cold_as<edge_block_t>(cold_.load(std::memory_order_acquire));
-    }
-    /** @brief This vertex's extension block (#361 §1), or null for a plain leaf. */
-    [[nodiscard]] vertex_ext_t* ext_block() const noexcept {
-        return cold_as<vertex_ext_t>(cold_.load(std::memory_order_acquire));
-    }
-
-    /**
-     * @brief This vertex's block of kind @p B, drawn and published on first need.
-     *
-     * Callable under any lock regime: the word only ever gains a block, so a thread that loses
-     * the publish finds either the kind it wanted or a block of the other kind to draw the next
-     * attempt after, and never loops a third time. The publish pairs with every lock-free reader's
-     * acquire, and for the edge block it is the subscriber's first step in the delivery-skip
-     * total order (#2673, see own_subs_ordered): once per block, cold.
-     * @return The block, or null when the source refused it (#1778): nothing changed.
-     */
-    template <class B>
-    [[nodiscard]] B* ensure_cold(tr::mem::block_source_t& src) noexcept {
-        std::uintptr_t w = cold_.load(std::memory_order_acquire);
-        for (;;) {
-            if (B* const b = cold_as<B>(w)) return b;
-            cold_block_t* const older = newer_cold(w);
-            tr::mem::block_source_t& from = cold_source(older, src);
-            B* const fresh = tr::mem::make_in<B>(from, older, from);
-            if (fresh == nullptr) return nullptr;
-            if (cold_.compare_exchange_strong(w,
-                                              reinterpret_cast<std::uintptr_t>(fresh) | B::kColdTag,
-                                              kDeliverySkipOrder, std::memory_order_acquire))
-                return fresh;
-            tr::mem::drop_in(from, fresh);  // another thread published first
-        }
+        edge_block_t* b = edges_.load(std::memory_order_relaxed);
+        if (b != nullptr) return b;
+        b = tr::mem::make_in<edge_block_t>(src, src);
+        if (b == nullptr) return nullptr;
+        // Publishes the block to snapshot_edges' acquire, and is the subscriber's first step in
+        // the delivery-skip total order (#2673, see own_subs_ordered): once per vertex, cold.
+        edges_.store(b, kDeliverySkipOrder);
+        return b;
     }
 
     /**
@@ -4181,7 +4119,7 @@ class vertex_t {
     [[nodiscard]] static bool install_app_table(vertex_ext_t& e, app_field_table_t built) {
         if (built.slots.empty() && e.app == nullptr) return true;
         if (e.app == nullptr) {
-            e.app = tr::mem::make_in<app_field_group_t>(e.source(), e.source());
+            e.app = tr::mem::make_in<app_field_group_t>(*e.src, *e.src);
             if (e.app == nullptr) return false;
         }
         e.app->table = std::move(built);
@@ -4202,9 +4140,9 @@ class vertex_t {
         vertex_ext_t* const e = ensure_ext(tables);
         if (e == nullptr) return nullptr;
         const std::lock_guard lock(vertex_stripe_of(this).m);
-        if (ring && e->ring == nullptr) e->ring = tr::mem::make_in<ring_state_t>(e->source());
+        if (ring && e->ring == nullptr) e->ring = tr::mem::make_in<ring_state_t>(*e->src);
         if (app && e->app == nullptr)
-            e->app = tr::mem::make_in<app_field_group_t>(e->source(), e->source());
+            e->app = tr::mem::make_in<app_field_group_t>(*e->src, *e->src);
         return (ring && e->ring == nullptr) || (app && e->app == nullptr) ? nullptr : e;
     }
 
@@ -4264,7 +4202,16 @@ class vertex_t {
      * @return The block, or null when @p src refused it (#1778) — nothing changed.
      */
     [[nodiscard]] vertex_ext_t* ensure_ext(tr::mem::block_source_t& src) noexcept {
-        return ensure_cold<vertex_ext_t>(src);
+        vertex_ext_t* e = ext_.load(std::memory_order_acquire);
+        if (e != nullptr) return e;
+        vertex_ext_t* const fresh = tr::mem::make_in<vertex_ext_t>(src, src);
+        if (fresh == nullptr) return nullptr;
+        vertex_ext_t* expected = nullptr;
+        if (ext_.compare_exchange_strong(expected, fresh, std::memory_order_acq_rel,
+                                         std::memory_order_acquire))
+            return fresh;
+        tr::mem::drop_in(src, fresh);  // another thread won the publish
+        return expected;
     }
 
     /**
@@ -4289,11 +4236,10 @@ class vertex_t {
         // when given. Registration is single-threaded for this vertex, so no lock here.
         // Every block, the extension block last, is drawn BEFORE anything is published
         // (#1778), so a refusal installs nothing and the node stays the placeholder it was.
-        // The groups come from the source the extension block draws from: that of the cold block
-        // the vertex already has, else @p src, which the block about to be made records.
-        vertex_ext_t* e = ext_block();
-        tr::mem::block_source_t& from =
-            cold_source(newer_cold(cold_.load(std::memory_order_acquire)), src);
+        // The groups come from the source the extension block draws from: an existing
+        // block's own, else @p src, which the block about to be made records.
+        vertex_ext_t* e = ext_.load(std::memory_order_acquire);
+        tr::mem::block_source_t& from = e != nullptr ? *e->src : src;
         value_handlers_t* const seam =
             has_seam ? tr::mem::make_in<value_handlers_t>(
                            from, value_handlers_t{handlers.on_read, handlers.on_write,
@@ -4349,16 +4295,19 @@ class vertex_t {
      *         Its length is `%name_len_`, which packs beside `retire_gen_`. */
     const std::byte* name_ = nullptr;
 
-    // The vertex's lazy blocks, behind ONE word (#2675): the fan-out edges (`edge_block_t`,
-    // #635) and the cold half (`vertex_ext_t`, #361 §1: handlers, STREAM ring, ACL state, the
-    // owner-side declarations, the app fields). Null until the first of them is drawn, which on
-    // an MCU node is most vertices. It points at the block drawn LAST, with that block's
-    // `kColdTag` in the low bit; a block drawn second leads to the first (`cold_block_t`).
-    // `ensure_cold` publishes each with a seq_cst exchange, ~vertex_t frees them, and neither is
-    // ever displaced, which is why the publish path may read it with a plain acquire and no pin.
-    // The edge block also holds the own-subs count (#2673), so its absence is the fan-out's
-    // zero-subscriber gate.
-    std::atomic<std::uintptr_t> cold_{0};
+    // The fan-out edges (#635). Null until this vertex is first subscribed to, which is the
+    // overwhelming majority of an MCU node's vertices — where an always-present empty
+    // std::vector cost 24 B (12 on rv32) of pure header. Allocated once by ensure_edges under
+    // the stripe lock, published with a seq_cst store, freed by ~vertex_t and NEVER displaced,
+    // which is why the publish path may load it with a plain acquire and no pin. It also holds
+    // the own-subs count (#2673), so null is the fan-out's zero-subscriber gate.
+    std::atomic<edge_block_t*> edges_{nullptr};
+    // The lazily-allocated cold half (#361 §1): handlers, STREAM ring, the ACL state +
+    // ADR-0050 effective-merge cache, the owner-side storage magnitudes, and the stream
+    // drain cursor.
+    // Null for the common default leaf. Published once by ensure_ext (CAS), never
+    // cleared; freed by the destructor.
+    std::atomic<vertex_ext_t*> ext_{nullptr};
     // Subtree-subscription bookkeeping (RFC-0005): every subscription observes its
     // vertex AND all descendants, so a write must fan out to ancestor subscribers
     // too ("vertical bubbling"). These lock-free counters keep the idle write path

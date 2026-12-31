@@ -409,10 +409,10 @@ class subscription_selector_t {
         return static_cast<mask_t>((m & low) | ((m >> 1) & static_cast<mask_t>(~low)));
     }
 
-    /** @brief @p ref's address as a ref; empty for a default handle or a slot past 16 bits. */
+    /** @brief @p ref's address as a ref; empty for a default handle. A slot fits 16 bits (`pub_edge_t::kMaxSlot`). */
     [[nodiscard]] std::optional<ref_t> pack(const subscription_t& ref) const noexcept {
         const result_t<subscription_address_t> at = g_->subscription_address(ref);
-        if (!at || at->slot > UINT16_MAX) return std::nullopt;
+        if (!at) return std::nullopt;
         return ref_t{std::bit_cast<handle_bytes_t>(at->producer),
                      static_cast<std::uint16_t>(at->slot)};
     }

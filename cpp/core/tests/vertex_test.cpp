@@ -368,86 +368,6 @@ void test_bookkeeping_counters() {
     check(v.listeners_above() == 2, "listeners_above seeds then tracks deltas");
 }
 
-/** @brief A source that counts what it serves and takes back. */
-struct tally_source_t final : tr::mem::block_source_t {
-    tally_source_t() noexcept : block_source_t("tally") {}
-    std::atomic<int> live{0};  /**< @brief Blocks out now. */
-    std::atomic<int> drawn{0}; /**< @brief Blocks ever served. */
-    void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
-        ++live;
-        ++drawn;
-        return tr::mem::heap_source().try_alloc(bytes, align);
-    }
-    void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
-        --live;
-        tr::mem::heap_source().release(p, bytes, align);
-    }
-};
-
-/** @brief #2675: the edge block and the extension block share one pointer. Whichever is drawn
- *         first, both are found, neither is drawn twice, and both go back to the first's source. */
-void test_cold_blocks_in_either_order() {
-    std::printf("the two cold blocks behind one pointer:\n");
-    for (const bool ext_first : {true, false}) {
-        tally_source_t first;
-        tally_source_t second;
-        {
-            vertex_t v{role_t::STORED_VALUE, key_of({0x08}), {}};
-            const auto draw = [&v](bool ext, tr::mem::block_source_t& src) {
-                return ext ? v.set_share_hint(tr::graph::share_hint_t::COPY, src)
-                           : v.reserve_edges(src);
-            };
-            check(!v.has_edges() && !v.has_extension_block(), "a plain leaf has neither block");
-            check(draw(ext_first, first), "the first block is drawn");
-            check(v.has_extension_block() == ext_first && v.has_edges() == !ext_first,
-                  "the first block is not mistaken for the other kind");
-            check(draw(!ext_first, second), "the second block is drawn");
-            check(v.has_extension_block() && v.has_edges(), "both blocks are found");
-            v.bump_own_subs(+1);
-            check(draw(true, second) && draw(false, second), "a second request finds the block");
-            check(v.own_subs() == 1 && v.own_subs_ordered() == 1 &&
-                      v.share_hint() == tr::graph::share_hint_t::COPY,
-                  "each block keeps its own state");
-            check(first.drawn == 2 && second.drawn == 0, "both came from the first one's source");
-        }
-        check(first.live == 0, "the vertex gives both blocks back");
-    }
-}
-
-/** @brief #2675: a first subscribe racing a first declaration publishes both blocks. */
-void test_cold_blocks_race() {
-    std::printf("two first draws race for one pointer:\n");
-    tally_source_t src;
-    int lost = 0;
-    for (int round = 0; round < 400; ++round) {
-        vertex_t v{role_t::STORED_VALUE, key_of({0x09}), {}};
-        std::atomic<int> ready{0};
-        const auto start = [&ready] {
-            ++ready;
-            while (ready.load() < 3) std::this_thread::yield();
-        };
-        std::thread edges([&] {
-            start();
-            if (v.reserve_edges(src)) v.bump_own_subs(+1);
-        });
-        std::thread ext([&] {
-            start();
-            (void)v.set_share_hint(tr::graph::share_hint_t::COPY, src);
-        });
-        start();
-        // A lock-free reader beside both: whatever it finds is whole.
-        for (int i = 0; i < 16; ++i) {
-            lost += v.own_subs_ordered() > 1;
-            (void)v.share_hint();
-        }
-        edges.join();
-        ext.join();
-        lost += v.own_subs() != 1 || v.share_hint() != tr::graph::share_hint_t::COPY;
-    }
-    check(lost == 0, "neither block is lost to the other's publish");
-    check(src.live == 0, "a candidate that lost its publish was given back");
-}
-
 }  // namespace
 
 int main() {
@@ -458,7 +378,5 @@ int main() {
     test_snapshot_under_concurrent_add();
     test_acl_verbs();
     test_bookkeeping_counters();
-    test_cold_blocks_in_either_order();
-    test_cold_blocks_race();
     return tr::testing::summary("vertex");
 }

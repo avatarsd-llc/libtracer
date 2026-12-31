@@ -145,7 +145,7 @@ On a priority-preemptive single core that spin is a livelock, not a slowdown.
 ### 2.4 What has no lock
 
 The stripe's waiter-count read, the subtree-listener counters (`own_subs_`, `listeners_above_`), the ACL
-`OWN_ACES` bit, the branch/leaf fork bit, the cold-block pointer `cold_`, and the publish
+`OWN_ACES` bit, the branch/leaf fork bit, the cold-extension pointer `ext_`, and the publish
 itself when no waiter is parked
 ([#555](https://github.com/avatarsd-llc/libtracer/pull/555)).
 
