@@ -10,10 +10,8 @@
  * am I on?". A host thread stands in for a task, so a thread-local address is a faithful identity
  * token.
  *
- * The TWAI TU adds `vTaskDelay`, which its teardown drain uses instead of a spin
- * so a higher-priority destroying task cannot starve the writers it is waiting for
- * on a unicore chip (#962). A host thread sleep reproduces the only property that
- * matters to the suite: the caller stops holding the CPU for a tick.
+ * `vTaskDelay` is what the static task's join yields with while the task it ends is still on the
+ * CPU.
  */
 #pragma once
 

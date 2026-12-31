@@ -41,7 +41,8 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t semaphore);
 
 /**
  * @brief Give one count back from ISR context.
- * @param higher_priority_task_woken Set to pdFALSE by this fake — see queue.h.
+ * @param higher_priority_task_woken Set to pdFALSE by this fake: there is no host
+ *        equivalent of a context switch on return from an interrupt.
  * @return pdTRUE when it was accepted, pdFALSE when the count was already at max.
  */
 BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t semaphore,
@@ -56,8 +57,8 @@ typedef struct {
 /**
  * @brief Create a BINARY semaphore (max 1, starting empty) in caller-provided storage.
  *
- * Modelled by static_thread_freertos_test.cpp, for the static thread's join. fake_twai.cpp
- * models the counting API the TWAI link uses; the two are never linked into one binary, so
+ * Modelled by static_thread_freertos_test.cpp, for the static thread's join, and by
+ * fake_twai.cpp, for the wait module's doorbell; the two are never linked into one binary, so
  * each owns the semaphore model of the code it stands behind.
  */
 SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t* storage);

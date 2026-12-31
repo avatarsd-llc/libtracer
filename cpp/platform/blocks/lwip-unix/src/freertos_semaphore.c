@@ -58,6 +58,11 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t s) {
     return pdTRUE;
 }
 
+BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t s, BaseType_t* woken) {
+    *woken = pdFALSE;
+    return xSemaphoreGive(s);
+}
+
 void vSemaphoreDelete(SemaphoreHandle_t s) {
     pthread_cond_destroy(&s->cv);
     pthread_mutex_destroy(&s->m);

@@ -24,15 +24,17 @@
 extern "C" void app_main(void) {
     tr::graph::graph_t graph;
 
+    // One wait module delivers every link's frames, as on a chip node (#2148, #2261).
+    tr::net::wait_module_t wait;
     // CAN: the portable transport over the TWAI-backed raw link.
     tr::net::transport_can_config_t can_config;
     can_config.node = 1;
-    tr::net::can_transport_t can(tr::mem::make_poly<tr::net::twai_link_t>(
-                                     tr::mem::net_source(), tr::net::twai_link_config_t{}),
-                                 can_config);
-    // WebSocket: core's server and client on the node's wait module, as a chip node runs them
-    // (#2152, #2816: both on lwIP's sockets).
-    tr::net::wait_module_t wait;
+    tr::net::can_transport_t can(
+        tr::mem::make_poly<tr::net::twai_link_t>(tr::mem::net_source(),
+                                                 tr::net::twai_link_config_t{.wait = &wait}),
+        can_config);
+    // WebSocket: core's server and client on the same module (#2152, #2816: both on lwIP's
+    // sockets).
     tr::net::ws_server_transport_t ws_server(80, tr::net::ws_server_config_t{.wait = &wait});
     tr::net::ws_client_transport_t ws_client("192.0.2.1", 80,
                                              tr::net::ws_client_config_t{.wait = &wait});

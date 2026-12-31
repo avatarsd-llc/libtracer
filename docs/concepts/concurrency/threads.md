@@ -62,7 +62,7 @@ interrupt handler. Registration takes a stripe lock; a stored write draws a bloc
 stripe lock when an await is armed, and opens a reclamation bracket on the calling thread's
 records, which in a handler are the interrupted task's. A handler hands the sample to a task (a
 queue, a ring the task drains) and the task calls libtracer; the ESP-IDF TWAI link is that
-pattern.
+pattern, with a ring that the wait module's task drains.
 
 ## Cost
 

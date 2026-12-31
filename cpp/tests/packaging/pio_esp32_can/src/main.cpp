@@ -37,6 +37,7 @@
 #include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_poly_ptr.hpp"
+#include "libtracer/platform/wait.hpp"
 #include "libtracer/twai/twai_link.hpp"
 
 namespace {
@@ -55,7 +56,10 @@ volatile bool g_run_hardware = false;
  * the catalog factory.
  */
 void build_can_stack() {
+    // The application's task drives this (`wait.run()`), and the link delivers there (#2261).
+    static tr::net::wait_module_t wait;
     tr::net::twai_link_config_t link_cfg{};
+    link_cfg.wait = &wait;
     link_cfg.tx_gpio = 4;
     link_cfg.rx_gpio = 5;
     link_cfg.bitrate = 500000;

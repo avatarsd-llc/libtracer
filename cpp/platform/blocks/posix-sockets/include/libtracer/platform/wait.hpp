@@ -179,9 +179,15 @@ struct wait_source_t {
      *         empty member on the lwIP adapter.
      */
     [[no_unique_address]] listed_member_t<!kListedWaitSources, std::atomic<int>> registered{-1};
-    /** @brief The socket; -1 for none. Set before @ref wait_module_t::attach ; once attached,
-     *         the `epoll` adapter's disarm and `want_write` use @ref registered . Atomic
-     *         because a link's senders read it too (a server session's fd is this one).
+    /** @brief @ref fd of a source with no socket (#2261): a link whose frames reach it in an
+     *         interrupt, which queues them and calls @ref wait_module_t::wake_from_isr . Every
+     *         pass fires it with @ref ready_t::READ , so its callback first looks whether
+     *         anything is queued. The lwip-sockets adapter's alone: the others refuse it. */
+    static constexpr int kNoSocket = -2;
+    /** @brief The socket; -1 for none yet, @ref kNoSocket for a source that has none. Set before
+     * @ref wait_module_t::attach ; once attached, the `epoll` adapter's disarm and `want_write` use
+     * @ref registered . Atomic because a link's senders read it too (a server session's fd is this
+     * one).
      */
     std::atomic<int> fd{-1};
     /** @brief @ref interest : write interest is armed (@ref wait_module_t::want_write). */
@@ -369,10 +375,22 @@ class wait_module_t {
      * Thread-safe: any task may call it, at any time. Called on the driving thread it does
      * nothing on the lwIP adapter, since that thread looks again before it waits; on `epoll` it
      * makes the next pass return at once, which is harmless. Not ISR-safe on either adapter:
-     * it is an `eventfd` write or, on lwIP, a semaphore give, so an interrupt hands it to a
-     * task. Wakes coalesce: several before a pass end one wait.
+     * it is an `eventfd` write or, on lwIP, a semaphore give; an interrupt calls
+     * @ref wake_from_isr . Wakes coalesce: several before a pass end one wait.
      */
     void wake() noexcept { ring(); }
+
+    /**
+     * @brief @ref wake from an interrupt handler (#2261), after it queued what a source with no
+     *        socket (@ref wait_source_t::kNoSocket ) reads. Any number before a pass cost one
+     *        semaphore give.
+     *
+     * Defined by the lwip-sockets adapter alone; a program that calls it on another does not
+     * link.
+     * @return Whether the wake readied a task above the interrupted one: what the handler
+     *         passes to `portYIELD_FROM_ISR` or returns to its driver.
+     */
+    [[nodiscard]] bool wake_from_isr() noexcept;
 
     /** @brief Make @ref run return, and every later @ref run_once answer false: wakes a
      *         blocked pass. Idempotent. */

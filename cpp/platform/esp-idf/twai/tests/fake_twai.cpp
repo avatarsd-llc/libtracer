@@ -1,7 +1,7 @@
 /**
  * @file
- * @brief The model behind fake_twai.hpp — the TWAI node, the FreeRTOS queue and
- *        counting semaphore.
+ * @brief The model behind fake_twai.hpp — the TWAI node, the FreeRTOS counting and
+ *        binary semaphores, and the lwIP calls the wait adapter must not make.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -19,15 +19,16 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include "driver/gpio.h"
 #include "esp_twai_onchip.h"
-#include "freertos/queue.h"
 #include "freertos/semphr.h"
-#include "freertos/task.h"
+#include "lwip/priv/sockets_priv.h"
+#include "lwip/priv/tcpip_priv.h"
 
 namespace {
 
@@ -41,6 +42,12 @@ std::chrono::milliseconds ticks_to_wall(TickType_t ticks) { return kTickPeriod *
 std::atomic<unsigned> g_peak_waiters{0};
 /** @brief The tick budget the most recent `xSemaphoreTake` was given. */
 std::atomic<TickType_t> g_last_take_ticks{0};
+/** @brief The tick budget the wait module's most recent take was given. */
+std::atomic<TickType_t> g_last_bell_ticks{0};
+/** @brief Doorbells given from the "ISR" since the last reset. */
+std::atomic<std::size_t> g_isr_bells{0};
+/** @brief lwIP calls made, ever. */
+std::atomic<std::size_t> g_lwip_calls{0};
 /** @brief Frames `twai_node_transmit` accepted since the last reset, ever. */
 std::atomic<std::size_t> g_transmits_accepted{0};
 
@@ -54,22 +61,14 @@ void observe_waiters(unsigned seen) {
 
 }  // namespace
 
-/** @brief A FreeRTOS counting semaphore: a count, a bound, and its parked callers. */
+/** @brief A FreeRTOS semaphore: a count, a bound, and its parked callers. */
 struct fake_semaphore_t {
     std::mutex m;               /**< @brief Guards the count and the waiter tally. */
     std::condition_variable cv; /**< @brief Signalled by every give. */
     unsigned count = 0;         /**< @brief Counts currently available. */
     unsigned max_count = 0;     /**< @brief The ceiling a give will not pass. */
     unsigned waiters = 0;       /**< @brief Callers inside xSemaphoreTake right now. */
-};
-
-/** @brief A FreeRTOS queue of fixed-size items with a bounded depth. */
-struct fake_queue_t {
-    std::mutex m;                                 /**< @brief Guards the ring. */
-    std::condition_variable cv;                   /**< @brief Signalled by every send. */
-    std::size_t item_size = 0;                    /**< @brief Bytes per item. */
-    std::size_t capacity = 0;                     /**< @brief Maximum items held. */
-    std::deque<std::vector<unsigned char>> items; /**< @brief The ring itself. */
+    bool bell = false;          /**< @brief The wait module's doorbell, not the TX slot gate. */
 };
 
 /** @brief A TWAI node: its callbacks and the frame POINTERS the driver is holding. */
@@ -81,6 +80,9 @@ struct twai_node_base {
     std::deque<const twai_frame_t*> queued; /**< @brief Frames not yet completed. */
     std::deque<fake_twai::scripted_rx_frame_t>
         inbound; /**< @brief Scripted frames not yet reported. */
+    std::optional<fake_twai::scripted_rx_frame_t>
+        latched; /**< @brief The one being reported: the driver's receive buffer, which the next
+                      report overwrites whether or not the callback fetched it. */
 };
 
 namespace {
@@ -92,7 +94,7 @@ std::mutex g_node_m;
 
 }  // namespace
 
-// --- FreeRTOS: counting semaphore -------------------------------------------------
+// --- FreeRTOS: semaphores ---------------------------------------------------------
 
 SemaphoreHandle_t xSemaphoreCreateCountingStatic(UBaseType_t max_count, UBaseType_t initial_count,
                                                  StaticSemaphore_t* /*storage*/) {
@@ -102,13 +104,20 @@ SemaphoreHandle_t xSemaphoreCreateCountingStatic(UBaseType_t max_count, UBaseTyp
     return s;
 }
 
+SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t* storage) {
+    SemaphoreHandle_t const s = xSemaphoreCreateCountingStatic(1, 0, storage);
+    s->bell = true;
+    return s;
+}
+
 void vSemaphoreDelete(SemaphoreHandle_t semaphore) { delete semaphore; }
 
 BaseType_t xSemaphoreTake(SemaphoreHandle_t semaphore, TickType_t ticks_to_wait) {
-    g_last_take_ticks.store(ticks_to_wait, std::memory_order_relaxed);
+    (semaphore->bell ? g_last_bell_ticks : g_last_take_ticks)
+        .store(ticks_to_wait, std::memory_order_relaxed);
     std::unique_lock lock(semaphore->m);
     ++semaphore->waiters;
-    observe_waiters(semaphore->waiters);
+    if (!semaphore->bell) observe_waiters(semaphore->waiters);
     const bool got = semaphore->cv.wait_for(lock, ticks_to_wall(ticks_to_wait),
                                             [semaphore] { return semaphore->count > 0; });
     --semaphore->waiters;
@@ -118,11 +127,11 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t semaphore, TickType_t ticks_to_wait)
 }
 
 BaseType_t xSemaphoreGive(SemaphoreHandle_t semaphore) {
-    {
-        const std::lock_guard lock(semaphore->m);
-        if (semaphore->count >= semaphore->max_count) return pdFALSE;
-        ++semaphore->count;
-    }
+    // Signalled under the lock: the wait module's doorbell goes the moment its taker sees the
+    // count, so nothing here may touch it once the lock is let go.
+    const std::lock_guard lock(semaphore->m);
+    if (semaphore->count >= semaphore->max_count) return pdFALSE;
+    ++semaphore->count;
     semaphore->cv.notify_one();
     return pdTRUE;
 }
@@ -130,48 +139,20 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t semaphore) {
 BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t semaphore,
                                  BaseType_t* higher_priority_task_woken) {
     if (higher_priority_task_woken != nullptr) *higher_priority_task_woken = pdFALSE;
+    if (semaphore->bell) g_isr_bells.fetch_add(1, std::memory_order_relaxed);
     return xSemaphoreGive(semaphore);
 }
 
-// --- FreeRTOS: queue --------------------------------------------------------------
+// --- lwIP: what a node with no socket never calls -----------------------------------
 
-QueueHandle_t xQueueCreateStatic(UBaseType_t length, UBaseType_t item_size,
-                                 unsigned char* /*storage*/, StaticQueue_t* /*queue_buf*/) {
-    auto* q = new fake_queue_t();
-    q->capacity = static_cast<std::size_t>(length);
-    q->item_size = static_cast<std::size_t>(item_size);
-    return q;
+lwip_sock* lwip_socket_dbg_get_socket(int /*fd*/) {
+    g_lwip_calls.fetch_add(1, std::memory_order_relaxed);
+    return nullptr;
 }
 
-void vQueueDelete(QueueHandle_t queue) { delete queue; }
-
-BaseType_t xQueueReceive(QueueHandle_t queue, void* dst, TickType_t ticks_to_wait) {
-    std::unique_lock lock(queue->m);
-    const bool got = queue->cv.wait_for(lock, ticks_to_wall(ticks_to_wait),
-                                        [queue] { return !queue->items.empty(); });
-    if (!got) return pdFALSE;
-    std::memcpy(dst, queue->items.front().data(), queue->item_size);
-    queue->items.pop_front();
-    return pdTRUE;
-}
-
-BaseType_t xQueueSendFromISR(QueueHandle_t queue, const void* item,
-                             BaseType_t* higher_priority_task_woken) {
-    if (higher_priority_task_woken != nullptr) *higher_priority_task_woken = pdFALSE;
-    {
-        const std::lock_guard lock(queue->m);
-        if (queue->items.size() >= queue->capacity) return pdFALSE;
-        const auto* bytes = static_cast<const unsigned char*>(item);
-        queue->items.emplace_back(bytes, bytes + queue->item_size);
-    }
-    queue->cv.notify_one();
-    return pdTRUE;
-}
-
-// --- FreeRTOS: task ---------------------------------------------------------------
-
-void vTaskDelay(TickType_t ticks_to_delay) {
-    std::this_thread::sleep_for(ticks_to_wall(ticks_to_delay));
+err_t tcpip_api_call(tcpip_api_call_fn fn, tcpip_api_call_data* call) {
+    g_lwip_calls.fetch_add(1, std::memory_order_relaxed);
+    return fn(call);
 }
 
 // --- esp_driver_twai: the node API ------------------------------------------------
@@ -243,9 +224,8 @@ esp_err_t twai_node_receive_from_isr(twai_node_handle_t node, twai_frame_t* rx_f
     {
         const std::lock_guard lock(node->m);
         // The failure IDF gives when the callback fetches with nothing pending.
-        if (node->inbound.empty()) return ESP_FAIL;
-        got = std::move(node->inbound.front());
-        node->inbound.pop_front();
+        if (!node->latched) return ESP_FAIL;
+        got = *std::exchange(node->latched, std::nullopt);
     }
 
     // The header the HAL parsed, exactly as it parsed it: the DLC is the RAW code
@@ -284,6 +264,7 @@ void reset() {
     g_node = nullptr;
     g_peak_waiters.store(0, std::memory_order_relaxed);
     g_last_take_ticks.store(0, std::memory_order_relaxed);
+    g_isr_bells.store(0, std::memory_order_relaxed);
     g_transmits_accepted.store(0, std::memory_order_relaxed);
 }
 
@@ -331,6 +312,12 @@ bool complete_one_tx() {
 
 unsigned peak_tx_waiters() { return g_peak_waiters.load(std::memory_order_relaxed); }
 
+std::size_t isr_bells() { return g_isr_bells.load(std::memory_order_relaxed); }
+
+TickType_t last_bell_ticks() { return g_last_bell_ticks.load(std::memory_order_relaxed); }
+
+std::size_t lwip_calls() { return g_lwip_calls.load(std::memory_order_relaxed); }
+
 TickType_t last_take_ticks() { return g_last_take_ticks.load(std::memory_order_relaxed); }
 
 void script_rx(const scripted_rx_frame_t& frame) {
@@ -360,13 +347,15 @@ bool deliver_one_rx() {
     {
         const std::lock_guard lock(node->m);
         if (node->inbound.empty() || node->cbs.on_rx_done == nullptr) return false;
+        node->latched = std::move(node->inbound.front());
+        node->inbound.pop_front();
         cbs = node->cbs;
         ctx = node->ctx;
     }
     twai_rx_done_event_data_t edata{};
     // Outside the node lock, exactly as the driver's ISR is: the callback reaches
     // straight back in through twai_node_receive_from_isr to take the frame, and
-    // then hands it to the link's ISR->dispatch queue.
+    // then queues it in the link's ring.
     (void)cbs.on_rx_done(node, &edata, ctx);
     return true;
 }

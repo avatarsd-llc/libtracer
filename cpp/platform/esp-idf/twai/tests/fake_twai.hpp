@@ -50,7 +50,7 @@
 
 namespace fake_twai {
 
-/** @brief Drop all fake state: nodes, queues, semaphores and the instrumentation. */
+/** @brief Drop the node and the instrumentation. */
 void reset();
 
 /** @brief Whether a node is currently allocated (the link's `ok()` precondition). */
@@ -74,15 +74,28 @@ bool complete_one_tx();
 /**
  * @brief Peak number of callers parked in `xSemaphoreTake` at one moment.
  *
- * Across every counting semaphore this fake has handed out; the link creates
- * exactly one. A caller that takes a count without waiting still counts as one
+ * On the link's slot semaphore, the one counting semaphore it creates; the wait
+ * module's doorbell is not counted. A caller that takes a count without waiting still counts as one
  * parked caller, so the floor is 1 as soon as any write happens — the reading
  * that matters is whether it ever exceeded that.
  */
 [[nodiscard]] unsigned peak_tx_waiters();
 
-/** @brief The tick budget the most recent `xSemaphoreTake` was given. */
+/** @brief The tick budget the most recent take of the link's slot semaphore was given. */
 [[nodiscard]] TickType_t last_take_ticks();
+
+/**
+ * @brief Doorbells given from the "ISR" since @ref reset : what a chip pays in task switches
+ *        for the frames that arrived.
+ */
+[[nodiscard]] std::size_t isr_bells();
+
+/** @brief The tick budget of the wait module's most recent wait: `portMAX_DELAY` on a node
+ *         that polls nothing. */
+[[nodiscard]] TickType_t last_bell_ticks();
+
+/** @brief Calls made into lwIP, ever: none from a node whose only link is a bus. */
+[[nodiscard]] std::size_t lwip_calls();
 
 /**
  * @brief One scripted inbound frame — the DRIVER's view of it, not the seam's.

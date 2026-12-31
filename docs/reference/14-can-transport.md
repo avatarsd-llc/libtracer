@@ -338,7 +338,7 @@ with no sink to hand it to. `transport_can` drives both phases for the link it o
 (register, then start), so a caller that hands its link to the transport does nothing
 extra; a caller that keeps a link to itself calls `start()` explicitly. Nothing is
 buffered by libtracer to make this work and nothing is lost by it: the kernel socket
-buffer (SocketCAN) and the driver RX queue (TWAI) hold what arrives between open and
+buffer (SocketCAN) and the link's receive ring (TWAI) hold what arrives between open and
 the first read. Egress does not wait on `start()` — `write_raw` is live as soon as the
 link is open.
 
@@ -364,8 +364,9 @@ identifier, or an error flag, so the ingress rule has nothing to judge.)
   (`tr::net::kLinkThreads`, any build bound to `reclaim_strict_t`) reads only on the
   module and refuses a link given none (#3384): that policy rules out a second thread
   inside a dispatch frame, and a receive thread delivering while a plane is torn down is
-  one. The ESP-IDF `twai_link_t`, which delivers only on its own dispatch task, is
-  refused on such a build.
+  one. The ESP-IDF `twai_link_t` has no thread of its own on any build (#2261): its
+  receive interrupt queues a 16 B record and rings the wait module, the application's
+  thread delivers, and a link given no module is refused.
   Platform selection is a build-system concern, not an in-source `#ifdef`: the Linux
   translation unit compiles on Linux and a no-op stub — whose `ok()` stays false, so
   a port such as an ESP-IDF TWAI link can supply the real `can_link_t` — compiles
