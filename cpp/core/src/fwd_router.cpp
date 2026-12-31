@@ -1785,6 +1785,7 @@ void fwd_router_t::install_names(child_rx_ctx_t& ctx, bus_link_t& bus) {
 }
 
 bool fwd_router_t::name_in_use(void* ctx, peer_handle_t id) {
+    if constexpr (!kNames) return false;
     // Called under the names' own lock, so only its lock-free readers are asked here.
     const auto& door = *static_cast<const child_rx_ctx_t*>(ctx);
     const peer_names_t* const names = names_of(*door.entry);
@@ -1807,6 +1808,7 @@ constexpr graph::status_t name_status(name_verdict_t v) noexcept {
 
 graph::result_t<void> fwd_router_t::name_peer(std::string_view link_name, std::string_view peer,
                                               std::string_view name) {
+    if constexpr (!kNames) return std::unexpected(graph::status_t::SCHEMA_NOT_FOUND);
     const frame_scope_t scope;
     const child_rx_ctx_t* const ctx = ctx_by_name(link_name);
     if (ctx == nullptr) return std::unexpected(graph::status_t::NOT_FOUND);
@@ -1850,6 +1852,7 @@ constexpr graph::link_pair_t with_name(graph::link_pair_t link, peer_handle_t id
 }  // namespace
 
 graph::peer_names_fn_t fwd_router_t::names_seam() noexcept {
+    if constexpr (!kNames) return nullptr;
     static constexpr graph::peer_names_seam_t kSeam{
         .entry =
             [](void* ctx, graph::link_pair_t link) {
@@ -2741,8 +2744,10 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
     // the pair it stores (the TCP and WebSocket servers) takes a peer-hop edge. A listener whose
     // peers have no names is the same answer again: the path names none of them.
     if (hit.link == nullptr || hit.link->unnamed_peers() ||
-        (!hit.peer.empty() && !hit.session.valid()) || walk.end_of(hit.strip_k) >= key.size())
-        return unroutable_split(key, walk);
+        (!hit.peer.empty() && !hit.session.valid()) || walk.end_of(hit.strip_k) >= key.size()) {
+        if constexpr (kNames) return unroutable_split(key, walk);
+        return {.unroutable = true};
+    }
     // The residual packed records are reused verbatim: the key suffix IS the route payload.
     // The edge's pair names who it delivers to (#1941): a bus PEER first hop names that peer's
     // session, so `deliver_remote` reaches it alone and the session's departure evicts the edge

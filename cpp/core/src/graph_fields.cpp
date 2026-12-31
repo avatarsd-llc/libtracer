@@ -632,8 +632,8 @@ struct graph_t::field_surface_t {
         if (sel != field_sel_t::SLOT) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
         // An address with a generation names that entry only (RFC-0030 §9.7).
         link_pair_t link;
-        std::optional<view::view_t> sv =
-            v->edge_source(field.steps[0].index, field.steps.generation(), &link);
+        std::optional<view::view_t> sv = v->edge_source(
+            field.steps[0].index, field.steps.generation(), kLastingNames != 0 ? &link : nullptr);
         if (!sv) return std::unexpected(status_t::NOT_FOUND);
         if constexpr (kLastingNames != 0)
             if (!g.respell_peer(*sv, link)) return std::unexpected(status_t::BACKPRESSURE);
@@ -1251,15 +1251,14 @@ struct graph_t::name_hold_t {
     name_hold_t(const graph_t& g, wire_target_split_t& split, view::view_t& record, bool permanent,
                 bool owner)
         : names(g.peer_names_.get()) {
-        if constexpr (kLastingNames != 0) {
-            const bool awaited = owner && !split.absent.empty();
-            if (names.fn == nullptr || !permanent || !(awaited || split.pair.peer.valid())) return;
-            kept = names.fn->keep(names.ctx, split.pair, split.absent);
-            refused = awaited;
-            if (!kept.named()) return;
-            split = {.link = names.fn->spell(names.ctx, {.conn = kept.conn}, {}), .pair = kept};
-            refused = !g.respell_peer(record, kept);
-        }
+        const std::string_view name = split.absent;
+        const bool awaited = owner && !name.empty();
+        if (names.fn == nullptr || !permanent || !(awaited || split.pair.peer.valid())) return;
+        kept = names.fn->keep(names.ctx, split.pair, name);
+        refused = awaited;
+        if (!kept.named()) return;
+        split = {.link = names.fn->spell(names.ctx, {.conn = kept.conn}, {}), .pair = kept};
+        refused = !g.respell_peer(record, kept);
     }
     ~name_hold_t() {
         if (kept.named()) names.fn->settle(names.ctx, kept);
@@ -1270,6 +1269,12 @@ struct graph_t::name_hold_t {
     tr::sink_slot_t<peer_names_fn_t>::snapshot_t names;
     link_pair_t kept{};   /**< @brief The name; not `named` when the entry is made through none. */
     bool refused = false; /**< @brief No room for the name, or for the spelling. */
+};
+
+/** @brief @ref graph_t::name_hold_t in a build without lasting names: nothing is held. */
+struct no_name_hold_t {
+    no_name_hold_t(const graph_t&, wire_target_split_t&, view::view_t&, bool, bool) noexcept {}
+    static constexpr bool refused = false; /**< @brief Never. */
 };
 
 result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_t s,
@@ -1310,7 +1315,8 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
         }
     }
     const bool permanent = s.policy.permanent();
-    const name_hold_t hold(*this, split, s.source_view, permanent, gate.empty());
+    const std::conditional_t<kLastingNames != 0, name_hold_t, no_name_hold_t> hold(
+        *this, split, s.source_view, permanent, gate.empty());
     if (hold.refused) return std::unexpected(status_t::BACKPRESSURE);
     // RFC-0021 Amendment 3 rule 6: a permanent entry needs a target that can come back. A peer
     // of a nameless listener cannot, nor one whose name the listener made up for this one

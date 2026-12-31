@@ -282,8 +282,9 @@ menu "libtracer"
             N counts the names in use and the paused ones a subscription waits
             on, per listener; past it a new name is refused.
 
-            0, the default, closes the names out: they cost no RAM and no code,
-            and a permanent subscription toward such a device is refused.
+            0, the default, closes the names out: they cost no RAM and under
+            100 B of flash, and a permanent subscription toward such a device
+            is refused.
 
     config LIBTRACER_READ_BUDGET
         int "READs one session may send per run while another session reads"
