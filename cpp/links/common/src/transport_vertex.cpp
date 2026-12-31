@@ -5,6 +5,7 @@
 
 #include "libtracer/common/transport_vertex.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -787,15 +788,13 @@ result_t<void> transport_vertex_t::mint_module_locked(std::string_view module,
         // naming that same table is idempotent; naming any OTHER one would leave a
         // declaration whose keys the endpoint neither advertises nor enforces, so it is
         // refused by value, on the "already taken" convention `register_module` uses.
-        if (catalog.empty()) return {};
-        for (const auto& e : endpoints_) {
-            if (e->module == module)
-                return e->catalog.same_table(catalog) ? result_t<void>{}
-                                                      : std::unexpected(status_t::PATH_IN_USE);
-        }
-        // An endpoint this plane did not mint (another plane over the same graph and root).
-        // It serves no catalog of ours, so a catalog cannot be attached to it here.
-        return std::unexpected(status_t::PATH_IN_USE);
+        // An endpoint this plane did not mint (another plane over the same graph and root)
+        // serves no catalog of ours, so naming one there is refused the same way.
+        const auto at = std::ranges::find_if(
+            endpoints_, [module](const auto& e) { return e->module == module; });
+        const bool agrees =
+            catalog.empty() || (at != endpoints_.end() && (*at)->catalog.same_table(catalog));
+        return agrees ? result_t<void>{} : std::unexpected(status_t::PATH_IN_USE);
     }
 
     // `role_t::HANDLER` is what makes the endpoint WRITE-ONLY AND VALUELESS (RFC-0014 §2):
@@ -838,9 +837,10 @@ result_t<void> transport_vertex_t::mint_module_locked(std::string_view module,
                                            ? std::unexpected(status_t::NOT_FOUND)
                                            : e->self->endpoint_write(e->module, e->catalog, value);
             // Past the count's fall the plane may be gone. The context is not: the graph frees
-            // it only once this write has left its dispatch.
-            e->calls.fetch_sub(1, std::memory_order_release);
-            park_wake(e->calls);  // the destructor waits for the last one
+            // it only once this write has left its dispatch. Only the destructor waits, and only
+            // for the last call.
+            if (e->calls.fetch_sub(1, std::memory_order_release) == (endpoint_ctx_t::kGone | 1U))
+                park_wake(e->calls);
             return out;
         },
         ctx};
