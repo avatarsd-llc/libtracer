@@ -45,6 +45,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../quic/tests/reaccept_cycles.hpp"
 #include "../src/wt_h3.hpp"
 #include "fwd_frame_builder.hpp"
 #include "libtracer/core/byteorder.hpp"
@@ -386,6 +387,16 @@ void test_up_at_every_session() {
     // listener reports the down on that loss, without waiting for a close that a peer
     // closing at once may never send.
     check(log.wait_for("UD", 5000ms) && !listener.link_up(), "the peer leaving is one down");
+}
+
+/** @brief #3031: a listener whose session left accepts the next one, one up for each. */
+void test_reaccept() {
+    std::printf("WebTransport — a listener re-accepts after each session leaves (#3031):\n");
+    webtransport_transport_t listener(std::uint16_t{0}, g_cert, g_key);
+    check(listener.ok(), "listener started");
+    tr::testing::check_reaccept(listener, [&](std::optional<webtransport_transport_t>& link) {
+        link.emplace("127.0.0.1", listener.local_port(), "/", dev_tls());
+    });
 }
 
 void test_big_frame_chunking() {
@@ -1738,6 +1749,7 @@ int main() {
     test_wt_h3_field_sections();
     test_session_and_raw_duplex();
     test_up_at_every_session();
+    test_reaccept();
     test_big_frame_chunking();
     test_send_overload_parity();
     test_tx_drop_counters();
