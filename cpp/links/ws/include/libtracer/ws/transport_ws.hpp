@@ -62,6 +62,7 @@
 #include <string_view>
 
 #include "libtracer/common/length_prefix_framer.hpp"
+#include "libtracer/core/link_id.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/transport.hpp"
@@ -157,7 +158,7 @@ struct ws_admission_result_t {
      *         the session at its 101; a pending session takes one from its ACCEPT instead. A name
      *         it may not have refuses the handshake as REFUSE does, before any 101. Read before
      *         the hook's next call, as @ref subject is. */
-    std::string_view name;
+    [[no_unique_address]] graph::lasting_name_t name{};
 };
 
 /**
@@ -220,7 +221,7 @@ struct ws_auth_result_t {
      * lasting name, or that a live session already has, closes this session as a REJECT does;
      * the older one is not touched. Ignored by a server without `ws_server_config_t::peer_named`,
      * and in a build whose `config_t::kLastingNames` is 0. */
-    std::string_view name;
+    [[no_unique_address]] graph::lasting_name_t name{};
 };
 
 /**
@@ -691,10 +692,11 @@ class ws_server_transport_t final : public stream_server_base_t {
      *         it down. */
     void close_with(session_t& s, std::uint16_t code, bool shut = true,
                     std::string_view reason = {});
-    /** @brief Give a session its subject, and its lasting name when it is about to be served
-     *         (@p serve); false, with neither, when it is not @p admitted or may not have one. */
-    [[nodiscard]] bool bind_identity(session_t& s, std::string_view subject, std::string_view name,
-                                     bool admitted, bool serve);
+    /** @brief Give a session @p result's subject, and its lasting name when it is about to be
+     *         served (@p serve); false, with neither, when it is not @p admitted or may not have
+     *         that name. */
+    template <class Result>
+    [[nodiscard]] bool bind_identity(session_t& s, const Result& result, bool admitted, bool serve);
     /** @brief `open_session`, for one that may have its name: a session that a shut-down keeps
      *         closed gives the name back. */
     bool open_named(session_t& s, std::span<const std::byte> first, bool serve);

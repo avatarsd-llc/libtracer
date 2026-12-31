@@ -479,6 +479,11 @@ they are the reason a new binding is small.
 :members:
 ```
 
+```{doxygenclass} tr::net::session_bus_link_t
+:project: libtracer
+:members:
+```
+
 ```{doxygenclass} tr::net::receiver_slot_t
 :project: libtracer
 :members:

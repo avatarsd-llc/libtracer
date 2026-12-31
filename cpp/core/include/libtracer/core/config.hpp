@@ -1416,8 +1416,10 @@ struct default_config_t {
      * resumes. The count covers the names in use and the paused ones a subscription waits on;
      * past it a new name is refused.
      *
-     * **Default `0` on every profile.** Closed out, no path carries a load or a branch for it,
-     * and a `permanent` subscription toward a session is refused as before. Set, a
+     * **Default `0` on every profile.** Closed out, nothing is stored and no path asks for a name;
+     * a forwarded frame costs 3 to 6 instructions more than before the feature (under 0.4 %),
+     * for the peer's handle it is passed. A `permanent` subscription toward a session is refused
+     * as before. Set, a
      * graph grows by three words and a mounted listener by about 100 B on a 64-bit host; the first
      * name takes 16 B per place, and each name in use about 56 B more.
      *
