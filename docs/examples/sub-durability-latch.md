@@ -16,11 +16,14 @@ two subscribers on one producer that already holds a value, and differs them by 
   value, admitted through the same door, and they differ. Before RFC-0022 a single
   `settings.durability` knob on the *vertex* decided this for both, and this pair could not
   be expressed.
+- **Bit 10, `permanent`, is the other live bit.** It keeps an edge when the connection its target
+  routes through closes. This example has no connection, so it does not show it
+  ([05 §Entry lifetime](../reference/05-protocol-tlvs.md#entry-lifetime)).
 - **`reliability` (bits 0–1) and `priority` (bits 2–4) are stored and read back, not
   honoured.** They await the transport work that would consume them — the honest shape
   RFC-0022 §3.E chose over moving dead per-vertex fields. Do not read this example as
-  showing a QoS engine; it shows the one bit that is live today.
-- **Reserved bits are carried verbatim.** Bits 6–15 must be written zero and ignored on
+  showing a QoS engine; it shows one live bit.
+- **Reserved bits are carried verbatim.** Bits 11–15 are written zero and ignored on
   read, and a policy differing only there is not the same bytes.
 - **Storage stayed on the vertex.** History depth and the pin ratio are declared owner-side
   through the host API and have no wire surface at all (§3.B–§3.D); the vertex's `:settings`

@@ -110,7 +110,7 @@ std::vector<std::byte> subscribe_fwd() {
     tr::wire::emit_tlv(field, type_t::FIELD, opt_t{.pl = true}, field_body);
 
     std::vector<std::byte> sub;
-    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"sink"}));
+    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, {});
 
     return b_fwd(fwd_op_t::WRITE, b_path({"x"}), b_path({"ret"}), field, sub);
 }
