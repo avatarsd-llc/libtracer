@@ -47,6 +47,8 @@
 
 #include "../../quic/tests/reaccept_cycles.hpp"
 #include "../src/wt_h3.hpp"
+#include "ctor_egress.hpp"
+#include "factory_refusal.hpp"
 #include "fwd_frame_builder.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/tlv_emit.hpp"
@@ -1683,6 +1685,48 @@ void test_start_receiving_is_inert_where_it_must_be() {
     check(!dead.session_up(), "arming a link that never came up changed nothing");
 }
 
+/** @brief #3602: either role's constructor points the base's egress store at `memory.io`. */
+void test_ctor_wires_the_base_egress() {
+    std::printf("webtransport — the base's egress store is the link's memory.io (#3602):\n");
+    tr::testing::counted_io_t io;
+    webtransport_transport_t listener(std::uint16_t{0}, g_cert, g_key, {.memory = {.io = &io}});
+    check(listener.ok(), "the listener came up");
+    tr::testing::check_ctor_wires_egress(listener, io);
+    // No peer, so the dialer's own handshake threads draw nothing from the counted store.
+    tr::testing::counted_io_t dial_io;
+    webtransport_transport_t dialer("127.0.0.1", 9, "/", dev_tls(), {.memory = {.io = &dial_io}});
+    tr::testing::check_ctor_wires_egress(dialer, dial_io);
+}
+
+/** @brief #3551: the factory's refusal names the key that caused it. */
+void test_factory_refusal_names_the_key() {
+    std::printf("the webtransport factory names the SPEC key it refuses (#3551):\n");
+    using tr::graph::status_t;
+    const auto factory = tr::net::webtransport_transport_factory(g_profiles);
+    const auto dial = tr::testing::whole_settings(tr::net::conn_role_t::DIAL);
+    const auto listen = tr::testing::whole_settings(tr::net::conn_role_t::LISTEN);
+    for (const std::string_view key : {"ca", "cert", "key"})
+        tr::testing::check_refusal(factory, dial, tr::net::conn_spec_t("x").text(key, "/none.pem"),
+                                   status_t::SCHEMA_NOT_FOUND, key);
+    tr::testing::check_refusal(factory, dial, tr::net::conn_spec_t("x").text("tls", "nope"),
+                               status_t::TYPE_MISMATCH, "tls");
+    tr::testing::check_refusal(factory, listen, tr::net::conn_spec_t("x"), status_t::TYPE_MISMATCH,
+                               "tls");
+    auto no_port = listen;
+    no_port.port_set = false;
+    tr::testing::check_refusal(factory, no_port, tr::net::conn_spec_t("x").text("tls", "dev"),
+                               status_t::TYPE_MISMATCH, "port");
+    auto no_addr = dial;
+    no_addr.addr = {};
+    tr::testing::check_refusal(factory, no_addr, tr::net::conn_spec_t("x"), status_t::TYPE_MISMATCH,
+                               "addr");
+    tr::testing::check_refusal(factory, dial, tr::net::conn_spec_t("x").text("path", "tracer"),
+                               status_t::TYPE_MISMATCH, "path");
+    if constexpr (!tr::net::kAllowInsecureTls)
+        tr::testing::check_refusal(factory, dial, tr::net::conn_spec_t("x").flag("insecure", true),
+                                   status_t::PERMISSION_DENIED, "insecure");
+}
+
 }  // namespace
 
 /** @brief The teardown table's WebTransport rig (#2813): the listener under test, a dialled
@@ -1767,6 +1811,8 @@ int main() {
     test_peer_stream_cycling_is_bounded();
     test_push_on_session_waits_for_start_receiving();
     test_start_receiving_is_inert_where_it_must_be();
+    test_ctor_wires_the_base_egress();
+    test_factory_refusal_names_the_key();
     test_teardown_table();
     return tr::testing::summary("webtransport");
 }

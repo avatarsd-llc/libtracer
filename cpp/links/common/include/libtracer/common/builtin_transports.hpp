@@ -25,6 +25,7 @@
  */
 #pragma once
 
+#include <string_view>
 #include <utility>
 
 #include "libtracer/common/transport_vertex.hpp"
@@ -99,8 +100,7 @@ inline constexpr transport_kind_traits_t kBuiltinPointToPointTraits{
  * `BACKPRESSURE`, before any socket is opened.
  */
 template <class T, class... Args>
-[[nodiscard]] graph::result_t<transport_ptr_t> make_checked(mem::block_source_t& src,
-                                                            Args&&... args) {
+[[nodiscard]] transport_result_t make_checked(mem::block_source_t& src, Args&&... args) {
     mem::poly_ptr_t<T> t = mem::make_poly<T>(src, std::forward<Args>(args)...);
     if (!t) return std::unexpected(graph::status_t::BACKPRESSURE);
     if (!t->ok()) return std::unexpected(graph::status_t::TRANSPORT_DOWN);
@@ -111,7 +111,8 @@ template <class T, class... Args>
  * @brief The role dispatch every built-in socket factory repeats.
  *
  * DIAL requires `addr` + a nonzero `port` and constructs the dialer; LISTEN requires the
- * `port` KEY and constructs the listener (`TYPE_MISMATCH` on a missing field). The
+ * `port` KEY and constructs the listener (`TYPE_MISMATCH` on a missing field, which the
+ * refusal names). The
  * per-transport construction stays in the @p dial / @p listen thunks.
  *
  * A LISTEN may now spell `port = 0` (#1362): the key is present, so nothing is missing, and
@@ -128,16 +129,13 @@ template <class T, class... Args>
  * would otherwise come up inert and answer the TRANSIENT `TRANSPORT_DOWN` a retry never cures.
  */
 template <class Dial, class Listen>
-[[nodiscard]] graph::result_t<transport_ptr_t> dial_or_listen(const conn_settings_t& s,
-                                                              const wait_module_t* wait,
-                                                              Dial&& dial, Listen&& listen) {
+[[nodiscard]] transport_result_t dial_or_listen(const conn_settings_t& s, const wait_module_t* wait,
+                                                Dial&& dial, Listen&& listen) {
     if constexpr (!kLinkThreads)
         if (wait == nullptr) return std::unexpected(graph::status_t::TYPE_MISMATCH);
-    if (s.role == conn_role_t::DIAL) {
-        if (s.addr.empty() || s.port == 0) return std::unexpected(graph::status_t::TYPE_MISMATCH);
-        return dial();
-    }
-    if (!s.port_set) return std::unexpected(graph::status_t::TYPE_MISMATCH);
+    if (const std::string_view key = missing_endpoint_key(s); !key.empty())
+        return refuse_key(graph::status_t::TYPE_MISMATCH, key);
+    if (s.role == conn_role_t::DIAL) return dial();
     return listen();
 }
 
@@ -200,7 +198,7 @@ struct ws_listen_args_t {
  */
 struct ws_halves_t {
     /** @brief Build the core WS server for one LISTEN connection, or null. */
-    graph::result_t<transport_ptr_t> (*listen)(const ws_listen_args_t&) = nullptr;
+    transport_result_t (*listen)(const ws_listen_args_t&) = nullptr;
 };
 
 /** @brief Put the core WS server into @p ws as the `ws` kind's LISTEN half (needs
