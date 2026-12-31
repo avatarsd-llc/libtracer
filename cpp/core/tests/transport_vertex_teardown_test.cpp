@@ -229,6 +229,63 @@ void destruction_under_live_dial() {
 }
 
 /**
+ * @brief A write held inside the endpoint keeps the destructor at its drain (#3261): the endpoint
+ *        still resolves, a later write is turned away, and the plane goes once the call is out.
+ *
+ * The held call sits in the module's link factory. Without the drain the destructor would retire
+ * the endpoint while that call is still inside the plane.
+ */
+void destruction_waits_for_a_held_endpoint_write() {
+    const path_t endpoint("/net/m/conn");
+    graph_t g;
+    fwd_router_t router(g);
+    auto net = std::make_unique<transport_vertex_t>(g, router);
+    std::atomic<bool> inside{false};
+    std::atomic<bool> release{false};
+    net->register_transport_type(
+        "held",
+        [&](const tr::net::conn_settings_t&, const tr::wire::tlv_node_t*,
+            tr::mem::block_source_t&) -> tr::graph::result_t<tr::net::transport_ptr_t> {
+            inside.store(true);
+            while (!release.load()) std::this_thread::yield();
+            return std::unexpected(tr::graph::status_t::TRANSPORT_DOWN);
+        });
+    check(net->register_module("m", "held", conn_role_t::DIAL).has_value(), "module m is declared");
+    tr::net::conn_spec_t spec("x");
+    spec.kind("held");
+    std::optional<tr::graph::status_t> held;
+    std::thread writer([&] {
+        const auto r = g.write(endpoint, spec.view());
+        if (!r) held = r.error();
+    });
+    while (!inside.load()) std::this_thread::yield();
+    std::atomic<bool> gone{false};
+    std::thread destroyer([&] {
+        net.reset();
+        gone.store(true);
+    });
+    // No TLV at all: refused on its shape before the plane's lock, so this write never waits for
+    // the held one. It answers NOT_FOUND once the destructor has closed the endpoint.
+    const auto probe = [&] {
+        const auto r = g.write(endpoint, tr::view::rope_t{});
+        return r ? tr::graph::status_t::PATH_IN_USE : r.error();
+    };
+    while (probe() != tr::graph::status_t::NOT_FOUND) std::this_thread::yield();
+    bool resolves = true;
+    for (int i = 0; i < 2000 && resolves; ++i) {
+        std::this_thread::yield();
+        resolves = g.find(endpoint.key()).has_value();
+    }
+    check(resolves, "the endpoint is not retired while a write is held inside it");
+    check(!gone.load(), "and the plane is not gone");
+    release.store(true);
+    writer.join();
+    destroyer.join();
+    check(held == tr::graph::status_t::TRANSPORT_DOWN, "the held write got the plane's own answer");
+    check(!g.find(endpoint.key()), "the endpoint is retired once it is out");
+}
+
+/**
  * @brief A plane whose module `m` constructs its links (kind `own`), with one connection,
  *        `/net/m/x`, made through the endpoint and owned by the plane.
  */
@@ -613,6 +670,7 @@ int main() {
     std::printf("transport_vertex_t destruction retires its connection handler and drains\n");
     routed_dial_reaches_the_endpoint();
     destruction_under_live_dial();
+    destruction_waits_for_a_held_endpoint_write();
     surviving_link_forwards_after_destruction();
     forward_in_flight_across_removal();
     bus_children_read_after_destruction();
