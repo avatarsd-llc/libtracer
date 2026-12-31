@@ -486,6 +486,12 @@ if(CONFIG_LIBTRACER_WS_SERVER_BUSY_UPGRADE)
 else()
     set(LIBTRACER_WS_BUSY_UPGRADE false)
 endif()
+# The Noise link over a WebSocket (#2296): off by default, the same early-pass fallback.
+if(CONFIG_LIBTRACER_WS_SEAL)
+    set(LIBTRACER_WS_SEAL true)
+else()
+    set(LIBTRACER_WS_SEAL false)
+endif()
 # The router's per-frame observer (#2595, completing #2580). It is an APPLICATION type, so it
 # is not a Kconfig option: the application names the header that defines it and the type,
 # as two plain CMake variables set in its project CMakeLists.txt before project() (or with
@@ -548,6 +554,7 @@ struct esp_config_t : default_config_t {
     static constexpr std::uint64_t kWsAuthWindow = ${LIBTRACER_WS_AUTH_WINDOW_MS};
     static constexpr std::uint64_t kWsRequestWindow = ${LIBTRACER_WS_REQUEST_WINDOW_MS};
     static constexpr bool kWsBusyUpgrade = ${LIBTRACER_WS_BUSY_UPGRADE};
+    static constexpr bool kWsSeal = ${LIBTRACER_WS_SEAL};
     static constexpr bool kSlabPool = false;
     static constexpr std::size_t kArenaBytes = ${LIBTRACER_ARENA_BYTES};
     static constexpr std::size_t kRxMaxSegment = ${LIBTRACER_RX_MAX_SEGMENT};

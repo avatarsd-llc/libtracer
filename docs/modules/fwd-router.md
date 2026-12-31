@@ -96,9 +96,9 @@ not a shorter route but a wrong one: the skipped hop would later find one elemen
 itself the terminus, and dereference another host's element against its own vertex map.
 
 The origin's half lives in the graph-owned path object, which caches the learned chain beside
-the canonical bytes; the router keeps no origin-side calls of its own (#2436). Consuming an element,
-dereferencing it and egressing is one private `bound_egress`, shared by the forwarder hop and the
-remote-delivery leg's stored chain.
+the canonical bytes; the router keeps no origin-side calls of its own (#2436). The forwarder hop and
+the remote-delivery leg's stored chain share both steps: `graph_t::deref_vertex_slot` checks the
+element once, and the private `bound_egress` gates the door and answers its link.
 
 Alongside the routing legs the router installs the graph's **remote-delivery sink**: a write to a
 vertex that carries a remote subscriber fans out as `FWD{WRITE}` addressed by that subscriber's
