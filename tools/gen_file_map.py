@@ -75,7 +75,7 @@ PAGES = {
         "sink_slot.hpp",
     ],
     "transport.md": [
-        "transport.hpp", "peer_handle.hpp", "link_kind.hpp", "loopback.hpp",
+        "transport.hpp", "peer_handle.hpp", "peer_names.hpp", "link_kind.hpp", "loopback.hpp",
         "transport_udp.hpp", "transport_tcp.hpp", "transport_ws.hpp", "http_responder.hpp", "ws.hpp", "ws_http.hpp", "ws_assembler.hpp", "ws_framing.hpp",
         "frame_ingress.hpp", "linux/quic/transport_quic.hpp",
         "linux/webtransport/transport_webtransport.hpp", "blocks/posix-sockets/posix_endpoint.hpp", "iov_table.hpp",

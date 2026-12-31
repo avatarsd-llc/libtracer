@@ -91,17 +91,13 @@ std::vector<std::byte> b_field_subscribers_append() {
     return out;
 }
 
-/** @brief `SUBSCRIBER{ PATH /sink }` — the minimal wire subscriber. */
-std::vector<std::byte> b_subscriber_sink() {
-    std::vector<std::byte> out;
-    tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"sink"}));
-    return out;
-}
+/** @brief `SUBSCRIBER{}` — the minimal wire subscriber: its target is the writer. */
+std::vector<std::byte> b_subscriber_me() { return {std::byte{0x04}, std::byte{0x40}, {}, {}}; }
 
 /** @brief Subscribe the peer on link `peer` to @p g's `/src`, through @p router. */
 void subscribe_peer(fwd_router_t& router) {
     router.on_frame("peer", b_fwd(fwd_op_t::WRITE, b_path({"src"}), b_path({"sink"}),
-                                  b_field_subscribers_append(), b_subscriber_sink()));
+                                  b_field_subscribers_append(), b_subscriber_me()));
 }
 
 /** @brief An application subject seam that names the caller as the subject. */

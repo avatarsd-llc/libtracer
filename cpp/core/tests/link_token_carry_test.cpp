@@ -148,13 +148,8 @@ std::vector<std::byte> b_path_of(const std::vector<std::string>& segs) {
     return out;
 }
 
-/** @brief SUBSCRIBER{ PATH @p target } — the wire subscribe body. */
-std::vector<std::byte> b_subscriber_at(const std::vector<std::string>& target) {
-    const std::vector<std::byte> body = b_path_of(target);
-    std::vector<std::byte> out;
-    tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, body);
-    return out;
-}
+/** @brief SUBSCRIBER{} — "subscribe me", the wire subscribe body (RFC-0021 Amendment 2). */
+std::vector<std::byte> b_subscriber() { return {std::byte{0x04}, std::byte{0x40}, {}, {}}; }
 
 /** @brief FIELD{ NAME "subscribers", VALUE u8 ELEMENT } — the `:subscribers[]` append. */
 std::vector<std::byte> b_field_subscribers_append() {
@@ -175,9 +170,10 @@ std::vector<std::byte> b_field_subscribers_append() {
 bool wire_sub(graph_t& g, vertex_handle_t v, std::string_view link, std::string_view marker,
               link_id_t token = {}) {
     return g
-        .subscribe_wire(v, make_value(b_subscriber_at({std::string(marker)})),
-                        make_value(b_path_of({std::string(link)})), std::string(link), view_t{},
-                        std::string{}, token, tr::testing::test_link(std::string(link)))
+        .subscribe_wire(v, make_value(b_subscriber()),
+                        make_value(b_path_of({std::string(link), std::string(marker)})),
+                        std::string(link), view_t{}, std::string{}, token,
+                        tr::testing::test_link(std::string(link)))
         .has_value();
 }
 
@@ -461,7 +457,7 @@ void test_the_token_seam_is_asked_only_at_a_subscribe() {
 
     const std::size_t fallbacks_before = g.link_index_name_lookups();
     run(b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"cli"}), b_field_subscribers_append(),
-              b_subscriber_at({"ui"})));
+              b_subscriber()));
     // Twice: once to admit, and once more after the edge lands, to re-test the session.
     check(counter.asks == 2, "a remote SUBSCRIBE asks twice, and only a subscribe asks");
     check(g.link_edge_candidates("cli") == 1, "and the vertex is indexed under the link");
@@ -507,7 +503,7 @@ void test_a_census_bus_peer_is_indexed_and_evicts() {
 
     // `n7` speaks for the first time AND subscribes, with no arrival notifier ever fired.
     bus.inject_peer("n7", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n7"}),
-                                b_field_subscribers_append(), b_subscriber_at({"ui"})));
+                                b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("n7") == 1,
           "the never-announced peer IS indexed under its own name");
     // The lazy mint went through `intern_link`, so the INDEX itself never fell back to a
@@ -521,14 +517,14 @@ void test_a_census_bus_peer_is_indexed_and_evicts() {
     vertex_handle_t t = g.register_vertex(path_t("/t"), role_t::STORED_VALUE);
     (void)t;
     bus.inject_peer("n7", b_fwd(fwd_op_t::WRITE, b_path_of({"t"}), b_path_of({"n7"}),
-                                b_field_subscribers_append(), b_subscriber_at({"ui2"})));
+                                b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("n7") == 2, "its second subscribe joins the SAME list");
     check(g.link_index_name_lookups() == census_fallbacks,
           "the per-peer cache HIT — the second subscribe minted nothing and looked up nothing");
 
     // A bystander peer stays independent — the cache is per peer, not per mount.
     bus.inject_peer("n9", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n9"}),
-                                b_field_subscribers_append(), b_subscriber_at({"ui3"})));
+                                b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("n9") == 1, "a second census peer gets its own list");
     check(g.link_edge_candidates("n7") == 2, "and does not disturb the first's");
 
@@ -541,7 +537,7 @@ void test_a_census_bus_peer_is_indexed_and_evicts() {
     bus.peer_die("n9");
     check(g.link_edge_candidates("n9") == 0, "peer_die evicted n9 through link_down");
     bus.inject_peer("n9", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n9"}),
-                                b_field_subscribers_append(), b_subscriber_at({"ui4"})));
+                                b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("n9") == 1, "a redial at the same peer index is indexed again");
     check(g.evict_link_edges("n9", router_link(g, router, "can", bus.mint("n9"))) == 1,
           "and is evictable — the cache healed, not stranded");
@@ -565,7 +561,7 @@ void test_a_subscribe_for_a_session_the_bus_let_go_lands_nothing() {
     vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
     (void)s;
     bus.inject_unresolved("n5", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n5"}),
-                                      b_field_subscribers_append(), b_subscriber_at({"ui"})));
+                                      b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("n5") == 0, "nothing is indexed for it");
     std::size_t tried = 0;
     const tr::testing::remote_sink_guard_t sink(
@@ -664,7 +660,7 @@ void test_a_session_leaving_during_its_admission_leaves_no_edge() {
         ++runs;
     };
     bus.inject_unresolved("n7", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n7"}),
-                                      b_field_subscribers_append(), b_subscriber_at({"ui"})));
+                                      b_field_subscribers_append(), b_subscriber()));
     tr::detail::admit_count_raised_hook_t::hook = nullptr;
     leaving = nullptr;
     check(runs == 1, "the departure ran inside the admission");
@@ -681,10 +677,10 @@ void test_a_session_leaving_during_its_admission_leaves_no_edge() {
 /**
  * @brief A `:subscribers[N]` replace from a session the bus no longer resolves stores nothing.
  *
- * The session subscribed, so it holds slot 0. Its replace of that slot, naming a local target,
- * is read after the bus let the session go and before its departure arrives: the supplier
- * answers no pair, and the door refuses a write that names its link with no pair, as a
- * subscribe is refused. The slot keeps the edge it had, and the local target gets nothing.
+ * The session subscribed, so it holds slot 0. Its replace of that slot, naming itself at
+ * another route, is read after the bus let the session go and before its departure arrives: the
+ * supplier answers no pair, and the door refuses a target with none, as a subscribe is refused.
+ * The slot keeps the edge it had.
  *
  * @note Bus-gated with the census case (see `main`).
  */
@@ -696,24 +692,26 @@ void test_a_slot_write_for_a_session_the_bus_let_go_stores_nothing() {
     census_bus_t bus;
     check(router.attach_link("can", bus), "the census bus mounts");
     (void)g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
-    (void)g.register_vertex(path_t("/t"), role_t::STORED_VALUE);
     bus.inject_peer("n7", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n7"}),
-                                b_field_subscribers_append(), b_subscriber_at({"ui"})));
+                                b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("n7") == 1, "the session's subscribe holds slot 0");
     bus.peer_forget("n7");
-    bus.inject_unresolved("n7", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n7"}),
-                                      b_field_subscribers_at(0), b_subscriber_at({"t"})));
+    bus.inject_unresolved("n7", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n7", "new"}),
+                                      b_field_subscribers_at(0), b_subscriber()));
     std::size_t tried = 0;
+    const std::vector<std::byte> kept = b_path_of({"n7"});
     const tr::testing::remote_sink_guard_t sink(
-        g, [&](const tr::graph::remote_delivery_t&, const tr::graph::value_t&) { ++tried; });
+        g, [&](const tr::graph::remote_delivery_t& d, const tr::graph::value_t&) {
+            tried += std::ranges::equal(d.return_route.bytes(), kept) ? 1 : 100;
+        });
     check(g.write(path_t("/s"), tr::view::rope_t{make_value(b_value_u8(0x07))}).has_value(),
           "write the vertex");
     check(tried == 1, "slot 0 still holds the session's own edge: the replace was refused");
-    check(holds_nothing(g, "/t"), "and the local target it named got nothing");
 }
 
 /**
- * @brief A session that leaves WHILE its `:subscribers[N]` replace is admitted leaves no edge.
+ * @brief A session that leaves WHILE its `:subscribers[N]` replace, naming itself, is admitted
+ *        leaves no edge.
  *
  * The same race as the subscribe's. Two sessions share one identity, so one may replace the
  * slot the other holds. The departure runs inside the replace's admission, after the index
@@ -737,9 +735,8 @@ void test_a_session_leaving_during_its_slot_write_leaves_no_edge() {
     bus.shared_subject = "id";  // n7 and n8 are one identity, so n7 may replace n8's slot
     check(router.attach_link("can", bus), "the census bus mounts");
     (void)g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
-    (void)g.register_vertex(path_t("/t"), role_t::STORED_VALUE);
     bus.inject_peer("n8", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n8"}),
-                                b_field_subscribers_append(), b_subscriber_at({"ui"})));
+                                b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("n8") == 1, "the other session's subscribe holds slot 0");
     (void)bus.peer("n7");
     static census_bus_t* leaving = nullptr;
@@ -752,7 +749,7 @@ void test_a_session_leaving_during_its_slot_write_leaves_no_edge() {
         ++runs;
     };
     bus.inject_peer("n7", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n7"}),
-                                b_field_subscribers_at(0), b_subscriber_at({"t"})));
+                                b_field_subscribers_at(0), b_subscriber()));
     tr::detail::admit_count_raised_hook_t::hook = nullptr;
     leaving = nullptr;
     check(runs == 1, "the departure ran inside the replace's admission");
@@ -763,7 +760,6 @@ void test_a_session_leaving_during_its_slot_write_leaves_no_edge() {
     check(g.write(path_t("/s"), tr::view::rope_t{make_value(b_value_u8(0x07))}).has_value(),
           "write the vertex");
     check(tried == 0, "the replace took slot 0 from the other session");
-    check(holds_nothing(g, "/t"), "and its edge went with its session: the target got nothing");
     check(holds_nothing(g, "/s:subscribers[0]"),
           "slot 0 holds no edge: the landed one was evicted");
     ledger.check_balanced();
@@ -787,7 +783,7 @@ void test_a_delivery_with_no_session_left_is_counted() {
     vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
     (void)s;
     bus.inject_peer("n3", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n3"}),
-                                b_field_subscribers_append(), b_subscriber_at({"ui"})));
+                                b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("n3") == 1, "the live session subscribed");
     bus.peer_forget("n3");
     const std::size_t dropped = router.drop_stats().delivery_iov_dropped;
@@ -844,7 +840,7 @@ void test_a_field_writing_peer_releases_its_slot_at_departure() {
     // The router's token-cache entry went with it: a redial at the same peer index mints
     // afresh and is indexed and evictable, rather than asking with a stamp that is dead.
     bus.inject_peer("n5", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n5"}),
-                                b_field_subscribers_append(), b_subscriber_at({"ui"})));
+                                b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("n5") == 1, "the redial's subscribe is indexed");
     check(g.evict_link_edges("n5", router_link(g, router, "can", bus.mint("n5"))) == 1,
           "and evictable by its pair: the cache entry was dropped, not stranded");
@@ -927,7 +923,7 @@ void test_an_arrival_evicts_its_predecessor_by_pair() {
 
     const peer_handle_t first = bus.arrive(1);
     bus.inject(b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"p0~1"}),
-                     b_field_subscribers_append(), b_subscriber_at({"ui"})));
+                     b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("p0~1") == 1, "the first tenancy subscribes");
 
     // The first session's departure is lost; the successor claims the slot.
@@ -939,7 +935,7 @@ void test_an_arrival_evicts_its_predecessor_by_pair() {
           "nothing is left under the predecessor's pair");
 
     bus.inject(b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"p0~2"}),
-                     b_field_subscribers_append(), b_subscriber_at({"ui2"})));
+                     b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("p0~2") == 1, "the successor subscribes on its own");
     check(g.evict_link_edges("p0~2", router_link(g, router, "tcp", second)) == 1,
           "and its edge is evicted by its own pair");
@@ -962,7 +958,7 @@ void test_an_arrival_after_a_skipped_generation_evicts_its_predecessor() {
 
     const peer_handle_t first = bus.arrive(1);
     bus.inject(b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"p0~1"}),
-                     b_field_subscribers_append(), b_subscriber_at({"ui"})));
+                     b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("p0~1") == 1, "the first tenancy subscribes");
 
     // Tenancy 1's departure is lost and generation 2 is consumed without an arrival.
@@ -1003,10 +999,10 @@ void test_a_flat_child_carries_its_token() {
     (void)t;
 
     cli.inject(b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"cli"}),
-                     b_field_subscribers_append(), b_subscriber_at({"ui"})));
+                     b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("cli") == 1, "the first subscribe mints and indexes");
     cli.inject(b_fwd(fwd_op_t::WRITE, b_path_of({"t"}), b_path_of({"cli"}),
-                     b_field_subscribers_append(), b_subscriber_at({"ui2"})));
+                     b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("cli") == 2, "the second joins the same list through the cache");
     check(g.link_index_name_lookups() == 0,
           "and BOTH were carried — the flat tier's resolved-once word did its job");
@@ -1014,7 +1010,7 @@ void test_a_flat_child_carries_its_token() {
     cli.die();
     check(g.link_edge_candidates("cli") == 0, "the down notifier evicted both");
     cli.inject(b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"cli"}),
-                     b_field_subscribers_append(), b_subscriber_at({"ui3"})));
+                     b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("cli") == 1,
           "a reconnect over the same registration is indexed again");
     check(g.evict_link_edges("cli", router_link(g, router, "cli")) == 1,

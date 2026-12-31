@@ -205,7 +205,7 @@ bool link_index_t::index_named(std::string_view link, link_id_t token, vertex_t*
     // interning the name, which is byte-identical in outcome to what every pre-carry caller
     // got — so an absent token, a token released under it, and a token for a DIFFERENT link
     // than the one this admission is keyed by (a mount-routed target rebinds the key to the
-    // mount's name; a `field_write` admission keys on its `caller`, #943) all degrade to a
+    // mount's name) all degrade to a
     // lookup instead of mis-indexing. The name compare is what turns "the caller must never
     // carry the wrong token" into "carrying the wrong token cannot lose an edge", and it is a
     // handful of inline bytes against a `std::string_view` already in a register.
