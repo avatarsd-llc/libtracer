@@ -6,11 +6,11 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * ESP-IDF requires `freertos/FreeRTOS.h` before `freertos/task.h`, `queue.h` or
+ * ESP-IDF requires `freertos/FreeRTOS.h` before `freertos/task.h` or
  * `semphr.h`; the chip TUs under test follow that rule, so the fake surface must
  * offer the same header. What lives here is what the real header supplies through
  * `projdefs.h` / `portmacro.h`: the width types, the boolean returns, and
- * `pdMS_TO_TICKS`. The primitives themselves live in the fake `queue.h` /
+ * `pdMS_TO_TICKS`. The primitives themselves live in the fake
  * `semphr.h` / `task.h`.
  *
  * `configTICK_RATE_HZ` is IDF's own default of 100, and it is LOAD-BEARING, not
@@ -73,6 +73,7 @@ static inline BaseType_t xPortGetCoreID(void) { return 0; }
 typedef struct {
     int unused; /**< @brief Placeholder; never read. */
 } portMUX_TYPE;
-#define portMUX_INITIALIZER_UNLOCKED {0} /**< @brief An unlocked section's token. */
+#define portMUX_INITIALIZER_UNLOCKED \
+    { 0 }                                     /**< @brief An unlocked section's token. */
 #define portENTER_CRITICAL(mux) ((void)(mux)) /**< @brief Enter (a no-op on the host). */
 #define portEXIT_CRITICAL(mux) ((void)(mux))  /**< @brief Leave (a no-op on the host). */

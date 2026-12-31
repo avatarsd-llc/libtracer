@@ -1,7 +1,8 @@
 /**
  * @file
  * @brief #1029 — the TWAI link's INBOUND path on the host: the seam's ingress
- *        rule, the DLC decode and its classic clamp, and the ISR→dispatch handoff.
+ *        rule, the DLC decode and its classic clamp, and (#2261) the handoff from the ISR to the
+ *        task that drives the wait module.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -9,11 +10,11 @@
  * Same construction as `twai_backpressure_test.cpp` next door: the REAL chip
  * translation unit (`cpp/platform/esp-idf/twai/src/twai_link.cpp`) compiled
  * against the host fake of `esp_driver_twai`'s node API and the FreeRTOS
- * primitives under it (fake_twai.hpp). That suite scripts the TRANSMIT direction;
- * this one scripts the RECEIVE direction, which the fake could not express at all
- * until #1029 gave it `script_rx` / `deliver_one_rx` — the mirror of the tx side's
- * `complete_one_tx`. Before that, `twai_link_t::on_rx_done_isr` ran only on
- * silicon.
+ * semaphore under it, and the REAL lwIP wait adapter (`wait_lwip.cpp`) it delivers through
+ * (fake_twai.hpp). That suite scripts the TRANSMIT direction; this one scripts the RECEIVE
+ * direction, which the fake could not express at all until #1029 gave it `script_rx` /
+ * `deliver_one_rx` — the mirror of the tx side's `complete_one_tx`. Before that,
+ * `twai_link_t::on_rx_done_isr` ran only on silicon.
  *
  * The decisions pinned here are the ones that body makes. The first two are SHARED with
  * the SocketCAN sibling rather than local to this port; the third is local, and is listed
@@ -31,24 +32,26 @@
  *     4-bit field, and clamps only the separate DATA copy — so a bus frame coding
  *     9..15 hands the link a code that expands to 12..64 bytes, and the link's own
  *     cap is what keeps `len` inside the 8 bytes the ISR actually copied;
- *   - the ISR→dispatch handoff: a FULL `rx_queue_` DROPS rather than blocking in
- *     ISR context. LOCAL to this port, not shared: `socketcan_link_t` has neither an ISR
- *     nor a queue, so there is no sibling decision to diverge from here.
+ *   - the handoff from the ISR: a FULL ring DROPS the frame, counted, rather than blocking in
+ *     ISR context; a burst rings the driving task once, a quiet bus never. LOCAL to this port:
+ *     `socketcan_link_t` has neither an ISR nor a ring.
  *
  * What is NOT claimed here: nothing in this file exercises a real controller,
  * arbitration, bus-off/error state, or CAN-FD (this controller has none, and the
- * error leg of the admissibility rule is false by construction on this path). The
- * dispatch thread's copy of the registered callback under `m_` is also not pinned
- * by any case below — see the PR for why.
+ * error leg of the admissibility rule is false by construction on this path), and no
+ * task switch is timed: a doorbell given is counted, which is what a switch follows from.
  *
  * The negative cases use a BARRIER rather than a sleep: each scripts the frame
  * that must be refused, then an admissible sentinel behind it. Both traverse the
  * same ISR path in order, so if the refused frame had been admitted it would sit
- * AHEAD of the sentinel in `rx_queue_` and be delivered first. Seeing the sentinel
+ * AHEAD of the sentinel in the ring and be delivered first. Seeing the sentinel
  * arrive, alone and first, is therefore proof the other one was dropped — not
  * merely proof that it had not arrived yet.
  */
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -60,10 +63,11 @@
 #include <thread>
 #include <vector>
 
+#include "driven_wait.hpp"
 #include "fake_twai.hpp"
+#include "gated_source.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_poly_ptr.hpp"
-#include "libtracer/core/reclaim.hpp"
 #include "libtracer/twai/twai_link.hpp"
 
 namespace {
@@ -106,13 +110,13 @@ long long ms_since(std::chrono::steady_clock::time_point start) {
 /**
  * @brief Everything the link handed to the registered receive callback, in order.
  *
- * Written from the link's dispatch thread and read from the test thread, so it
+ * Written from the driving thread and read from the test thread, so it
  * carries its own lock; `snapshot` hands back a copy rather than a reference into
- * a container the dispatch thread may still be appending to.
+ * a container the driving thread may still be appending to.
  */
 class recorder_t {
    public:
-    /** @brief Record one delivered frame (runs on the link's dispatch thread). */
+    /** @brief Record one delivered frame (runs on the driving thread). */
     void record(const can_frame_data_t& frame) {
         const std::lock_guard lock(m_);
         frames_.push_back(frame);
@@ -146,12 +150,13 @@ bool wait_for_count(const recorder_t& rec, std::size_t want, long long budget_ms
 }
 
 /**
- * @brief A link config whose ISR→dispatch queue is @p rx_depth frames deep.
+ * @brief A link config on @p wait whose receive ring is @p rx_depth frames deep.
  *
  * The TX side is left at its defaults and never exercised: nothing here writes.
  */
-twai_link_config_t config_with_rx_depth(std::uint32_t rx_depth) {
+twai_link_config_t config_with_rx_depth(tr::net::wait_module_t& wait, std::uint32_t rx_depth) {
     twai_link_config_t config;
+    config.wait = &wait;
     config.tx_gpio = 4;
     config.rx_gpio = 5;
     config.tx_queue_depth = 1;
@@ -191,11 +196,13 @@ bool bytes_equal(const can_frame_data_t& frame, const std::vector<std::uint8_t>&
 void run_refusal_case(const fake_twai::scripted_rx_frame_t& refused, std::string_view label) {
     fake_twai::reset();
 
-    // Declared BEFORE the link: the callback captures it by reference and the
-    // link's destructor joins the dispatch thread, so the recorder has to outlive
-    // the link rather than the other way round.
+    // Declared BEFORE the link: the callback captures the recorder by reference and
+    // the link's destructor waits out a delivery on the module, so both have to
+    // outlive the link rather than the other way round.
     recorder_t rec;
-    auto link = tr::mem::make_poly<twai_link_t>(tr::mem::net_source(), config_with_rx_depth(8));
+    driven_wait_t wait;
+    auto link = tr::mem::make_poly<twai_link_t>(tr::mem::net_source(),
+                                                config_with_rx_depth(wait.module, 8));
     check(link->ok(), "the link came up on the fake controller");
     if (!link->ok()) return;
     link->on_receive([&rec](const can_frame_data_t& frame) { rec.record(frame); });
@@ -263,7 +270,9 @@ void test_an_extended_data_frame_is_delivered() {
     fake_twai::reset();
 
     recorder_t rec;
-    auto link = tr::mem::make_poly<twai_link_t>(tr::mem::net_source(), config_with_rx_depth(8));
+    driven_wait_t wait;
+    auto link = tr::mem::make_poly<twai_link_t>(tr::mem::net_source(),
+                                                config_with_rx_depth(wait.module, 8));
     check(link->ok(), "the link came up on the fake controller");
     if (!link->ok()) return;
     link->on_receive([&rec](const can_frame_data_t& frame) { rec.record(frame); });
@@ -303,7 +312,9 @@ void test_a_dlc_above_the_classic_width_is_truncated() {
     fake_twai::reset();
 
     recorder_t rec;
-    auto link = tr::mem::make_poly<twai_link_t>(tr::mem::net_source(), config_with_rx_depth(8));
+    driven_wait_t wait;
+    auto link = tr::mem::make_poly<twai_link_t>(tr::mem::net_source(),
+                                                config_with_rx_depth(wait.module, 8));
     check(link->ok(), "the link came up on the fake controller");
     if (!link->ok()) return;
     link->on_receive([&rec](const can_frame_data_t& frame) { rec.record(frame); });
@@ -335,35 +346,31 @@ void test_a_dlc_above_the_classic_width_is_truncated() {
 }
 
 /**
- * @brief A full ISR→dispatch queue DROPS the excess and never blocks the ISR.
+ * @brief A full receive ring DROPS the excess, counted, and never blocks the ISR.
  *
- * Staged deterministically rather than by racing the dispatch thread: the receive
- * callback parks on its FIRST invocation, so the dispatch thread is provably
+ * Staged deterministically rather than by racing the driving thread: the receive
+ * callback parks on its FIRST invocation, so the driving thread is provably
  * inside the callback — and provably not draining — while the burst behind it is
- * reported. The queue then accepts exactly `rx_queue_depth` frames and refuses the
+ * reported. The ring then accepts exactly `rx_queue_depth` frames and refuses the
  * rest.
- *
- * The assertion is on the number of frames that reach the callback, not on a
- * counter: `twai_link_t` has no receive-side drop counter and the ISR discards the
- * queue-send result (#1029 explicitly does not add one).
  */
 void test_a_full_rx_queue_drops_rather_than_blocking() {
-    std::printf("a full ISR->dispatch queue drops the excess without blocking:\n");
+    std::printf("a full receive ring drops the excess without blocking:\n");
     fake_twai::reset();
 
     constexpr std::uint32_t kRxDepth = 4;
     constexpr int kExcess = 3;
 
     // All four of these outlive the link below on purpose: the callback captures
-    // them, and the link's destructor joins the thread running it.
+    // them, and the link's destructor waits out the thread running it.
     recorder_t rec;
     std::mutex gate_m;
     std::condition_variable gate_cv;
     bool gate_open = false;
-    int seen_in_callback = 0;  // dispatch thread only
+    int seen_in_callback = 0;  // driving thread only
     // rx_fn_t holds two pointers inline (#1671), so the callback captures ONE
     // pointer to a bundle of the locals it needs rather than each by reference;
-    // it is declared before the link so it, too, outlives the dispatch thread.
+    // it is declared before the link so it, too, outlives the delivery.
     struct gate_refs_t {
         recorder_t* rec;
         std::mutex* m;
@@ -372,9 +379,10 @@ void test_a_full_rx_queue_drops_rather_than_blocking() {
         int* seen;
     };
     const gate_refs_t refs{&rec, &gate_m, &gate_cv, &gate_open, &seen_in_callback};
+    driven_wait_t wait;
 
-    auto link =
-        tr::mem::make_poly<twai_link_t>(tr::mem::net_source(), config_with_rx_depth(kRxDepth));
+    auto link = tr::mem::make_poly<twai_link_t>(tr::mem::net_source(),
+                                                config_with_rx_depth(wait.module, kRxDepth));
     check(link->ok(), "the link came up on the fake controller");
     if (!link->ok()) return;
     link->on_receive([g = &refs](const can_frame_data_t& frame) {
@@ -386,16 +394,16 @@ void test_a_full_rx_queue_drops_rather_than_blocking() {
     });
     link->start();  // the seam's second phase (#1186): delivery begins here
 
-    // Frame 0 parks the dispatch thread inside the callback. Waiting for it to be
-    // RECORDED is what makes the rest deterministic: the queue is provably empty
+    // Frame 0 parks the driving thread inside the callback. Waiting for it to be
+    // RECORDED is what makes the rest deterministic: the ring is provably empty
     // and provably undrained from here until the gate opens.
     fake_twai::scripted_rx_frame_t gate_frame = sentinel();
     gate_frame.id = 0x03000000u;
     fake_twai::script_rx(gate_frame);
     check(fake_twai::deliver_one_rx(), "the driver reported the parking frame");
-    check(wait_for_count(rec, 1, 2000), "the dispatch thread is parked inside the callback");
+    check(wait_for_count(rec, 1, 2000), "the driving thread is parked inside the callback");
 
-    // Now more frames than the queue can hold, with nothing draining it.
+    // Now more frames than the ring can hold, with nothing draining it.
     const int burst = static_cast<int>(kRxDepth) + kExcess;
     for (int i = 0; i < burst; ++i) {
         fake_twai::scripted_rx_frame_t f = sentinel();
@@ -410,10 +418,11 @@ void test_a_full_rx_queue_drops_rather_than_blocking() {
     const long long elapsed = ms_since(start);
     check_eq(static_cast<std::size_t>(reported), static_cast<std::size_t>(burst),
              "the driver reported every frame of the burst");
-    // Blocking in ISR context is the failure this rules out; the FreeRTOS queue's
+    // Blocking in ISR context is the failure this rules out; the ring's
     // refusal is immediate, so the whole burst costs no measurable wait.
-    check_under_ms(elapsed, 100, "and the ISR path never blocked on the full queue");
+    check_under_ms(elapsed, 100, "and the ISR path never blocked on the full ring");
     check_eq(rec.count(), 1, "none of the burst was delivered while the thread was parked");
+    check_eq(link->rx_dropped(), kExcess, "every frame past the ring's depth is a counted drop");
 
     {
         const std::lock_guard lock(gate_m);
@@ -423,50 +432,182 @@ void test_a_full_rx_queue_drops_rather_than_blocking() {
 
     const std::size_t want = 1 + kRxDepth;
     check(wait_for_count(rec, want, 2000), "the queued frames drained once the callback returned");
-    // A stragglers' window: if anything beyond the queue's depth had survived, it
-    // would land here rather than being missed by an early read.
-    std::this_thread::sleep_for(std::chrono::milliseconds(250));
-    check_eq(rec.count(), want, "and exactly queue-depth frames survived, the excess dropped");
+    // A frame behind the burst: anything beyond the ring's depth that had survived would be
+    // delivered ahead of it.
+    fake_twai::script_rx(sentinel());
+    check(fake_twai::deliver_one_rx(), "the driver reported the sentinel behind the burst");
+    check(wait_for_count(rec, want + 1, 2000), "the sentinel was delivered");
+    check_eq(rec.count(), want + 1, "and exactly ring-depth frames survived ahead of it");
 
     const auto got = rec.snapshot();
-    bool head_of_burst = got.size() == want;
-    for (std::size_t i = 1; i < got.size() && head_of_burst; ++i) {
+    bool head_of_burst = got.size() == want + 1 && got.back().id == kSentinelId;
+    for (std::size_t i = 1; i < want && head_of_burst; ++i) {
         head_of_burst = got[i].id == 0x03000000u + static_cast<std::uint32_t>(i);
     }
-    // Which end is discarded is FreeRTOS's (a full xQueueSendFromISR refuses the
-    // NEW item), not the link's; recorded because it is what "dropped" means here.
+    // A full ring refuses the NEW frame; recorded because it is what "dropped" means here.
     check(head_of_burst, "the survivors are the frames that arrived first");
+}
+
+/** @brief Report @p n frames, ids from @p first up, as back-to-back rx-done interrupts. */
+void report_burst(std::uint32_t first, std::uint32_t n) {
+    for (std::uint32_t i = 0; i < n; ++i) {
+        fake_twai::scripted_rx_frame_t f = sentinel();
+        f.id = first + i;
+        fake_twai::script_rx(f);
+        (void)fake_twai::deliver_one_rx();
+    }
+}
+
+/** @brief Whether @p got is ids 0, 1, 2, ... in order. */
+bool ids_count_up(const std::vector<can_frame_data_t>& got) {
+    for (std::size_t i = 0; i < got.size(); ++i)
+        if (got[i].id != i) return false;
+    return true;
+}
+
+/**
+ * @brief #2261's counted cost: one task switch per burst whatever its length, none on a quiet
+ *        bus, and no wait with a timeout.
+ *
+ * The receive callback holds the driving thread on each burst's first frame until the rest of
+ * the burst is in, which is what a chip does: the bus delivers faster than a task drains only
+ * while the task is kept from running, and an interrupt always runs first.
+ */
+void test_a_burst_costs_one_switch() {
+    std::printf("a burst wakes the driving task once, a quiet bus never:\n");
+    constexpr std::uint32_t kDepth = 16;
+    for (const std::uint32_t bytes : {64u, 1024u, 4096u, 16384u}) {
+        fake_twai::reset();
+        struct held_t {
+            recorder_t rec;
+            std::atomic<std::size_t> reported{0};
+        } held;
+        driven_wait_t wait;
+        auto link = tr::mem::make_poly<twai_link_t>(tr::mem::net_source(),
+                                                    config_with_rx_depth(wait.module, kDepth));
+        link->on_receive([h = &held](const can_frame_data_t& frame) {
+            h->rec.record(frame);
+            while (h->reported.load() <= frame.id) std::this_thread::yield();
+        });
+        link->start();
+        const std::uint32_t frames = bytes / 8;
+        std::uint32_t bursts = 0;
+        bool delivered = true;
+        for (std::uint32_t at = 0; at < frames && delivered; at += kDepth, ++bursts) {
+            const std::uint32_t n = std::min(kDepth, frames - at);
+            report_burst(at, n);
+            held.reported.store(at + n);
+            delivered = wait_for_count(held.rec, at + n, 2000);
+        }
+        std::printf("       %u B: %u frames, %u bursts, %zu wakes\n", bytes, frames, bursts,
+                    fake_twai::isr_bells());
+        check(delivered && ids_count_up(held.rec.snapshot()), "every frame arrived, in order");
+        check_eq(link->rx_dropped(), 0, "none was dropped");
+        check(fake_twai::isr_bells() <= bursts, "at most one wake per burst");
+    }
+
+    fake_twai::reset();
+    driven_wait_t wait;
+    recorder_t rec;
+    auto link = tr::mem::make_poly<twai_link_t>(tr::mem::net_source(),
+                                                config_with_rx_depth(wait.module, 4));
+    link->on_receive([&rec](const can_frame_data_t& frame) { rec.record(frame); });
+    link->start();
+    report_burst(0, 1);
+    check(wait_for_count(rec, 1, 2000), "a frame was delivered, so the driver is waiting again");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // the pass that delivered it ends
+    const std::size_t before = wait.passes.load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    check_eq(wait.passes.load(), before, "no pass on a quiet bus (it was 10 wakes a second)");
+    check_eq(fake_twai::last_bell_ticks(), portMAX_DELAY, "the one wait has no timeout");
+}
+
+/**
+ * @brief A frame whose interrupt lands on the driving task inside its own callback is not lost.
+ *
+ * The case @ref tr::net::wait_module_t::wake_from_isr exists for: `wake` rings nothing on the
+ * driving thread, and in an interrupt that thread is only the one interrupted.
+ */
+void test_a_frame_landing_inside_a_callback_is_delivered() {
+    std::printf("a frame that interrupts the driving task's own callback is delivered:\n");
+    fake_twai::reset();
+    recorder_t rec;
+    driven_wait_t wait;
+    auto link = tr::mem::make_poly<twai_link_t>(tr::mem::net_source(),
+                                                config_with_rx_depth(wait.module, 4));
+    link->on_receive([&rec](const can_frame_data_t& frame) {
+        rec.record(frame);
+        if (frame.id < 8) report_burst(frame.id + 1, 1);  // the "interrupt", on this thread
+    });
+    link->start();
+    report_burst(0, 1);
+    check(wait_for_count(rec, 9, 2000), "all eight that landed in a callback arrived");
+    check(ids_count_up(rec.snapshot()), "in order");
+}
+
+/** @brief What arrives between construction and @ref twai_link_t::start waits in the ring
+ *         (#1186), and the ring is 16 B a frame from `memory.state` (#2261). */
+void test_the_ring_holds_what_arrives_before_start() {
+    std::printf("the ring holds what arrives before start, 16 B a frame:\n");
+    fake_twai::reset();
+    gated_source_t state;
+    recorder_t rec;
+    {
+        driven_wait_t wait;
+        twai_link_config_t config = config_with_rx_depth(wait.module, 16);
+        config.memory.state = &state;
+        twai_link_t link(config);
+        check(link.ok(), "the link came up on the fake controller");
+        check_eq(state.largest.load(), 256, "sixteen frames take 256 B (1,152 B as seam frames)");
+        link.on_receive([&rec](const can_frame_data_t& frame) { rec.record(frame); });
+        report_burst(0, 5);
+        check_eq(rec.count(), 0, "nothing is delivered before start");
+        link.start();
+        link.start();  // a second start changes nothing
+        check(wait_for_count(rec, 5, 2000), "all five arrived after it");
+        check(ids_count_up(rec.snapshot()), "in order, once each");
+    }
+    check_eq(static_cast<std::size_t>(state.live.load()), 0, "the link gave every block back");
+}
+
+/** @brief A link given no wait module, or whose ring is refused, brings no controller up. */
+void test_a_link_that_cannot_deliver_is_refused() {
+    std::printf("a link that could never deliver is refused:\n");
+    fake_twai::reset();
+    {
+        twai_link_t link(twai_link_config_t{});
+        check(!link.ok(), "no wait module: ok() is false");
+        check(!fake_twai::node_alive(), "and no controller came up");
+        link.start();
+        link.write_raw(can_frame_data_t{});
+    }
+    // Room for the TX pool, which aborts when refused, and none for a ring this deep.
+    alignas(64) static std::array<std::byte, 4096> region;
+    tr::mem::null_source_t nothing_more;
+    tr::mem::bump_source_t small_store(region, nothing_more);
+    driven_wait_t wait;
+    twai_link_config_t config = config_with_rx_depth(wait.module, 4096);
+    config.memory.state = &small_store;
+    twai_link_t link(config);
+    check(!link.ok(), "a refused ring: ok() is false");
+    check(!fake_twai::node_alive(), "and no controller came up");
 }
 
 }  // namespace
 
-/**
- * @brief On a build bound to `reclaim_strict_t` the link is refused at construction (#3384):
- *        its dispatch thread would be a second thread inside a dispatch frame, which that
- *        policy rules out. No controller comes up, and `start` spawns nothing.
- */
-void test_a_strict_reclaim_build_refuses_the_link() {
-    fake_twai::reset();
-    twai_link_t link(config_with_rx_depth(4));
-    check(!link.ok(), "a strict-reclaim build refuses the link (ok() false)");
-    check(!fake_twai::node_alive(), "and brings no controller up");
-    link.start();
-    check(!link.receiving(), "and start() spawns no dispatch thread");
-}
-
 int main() {
     std::printf("twai_link RX ingress host suite (#1029):\n");
-    if constexpr (!tr::graph::reclaim_policy_t::kDefersToDispatchExit) {
-        // Every other case needs the link up, which this build refuses.
-        test_a_strict_reclaim_build_refuses_the_link();
-        std::printf(g_failures == 0 ? "\nALL PASS\n" : "\n%d FAILURE(S)\n", g_failures);
-        return g_failures == 0 ? 0 : 1;
-    }
     test_a_standard_identifier_frame_is_refused();
     test_a_remote_request_frame_is_refused();
     test_an_extended_data_frame_is_delivered();
     test_a_dlc_above_the_classic_width_is_truncated();
     test_a_full_rx_queue_drops_rather_than_blocking();
+    test_a_burst_costs_one_switch();
+    test_a_frame_landing_inside_a_callback_is_delivered();
+    test_the_ring_holds_what_arrives_before_start();
+    test_a_link_that_cannot_deliver_is_refused();
+    // Every module above came and went with a link on it, on a node that never started lwIP.
+    check_eq(fake_twai::lwip_calls(), 0, "a node with only a TWAI link calls nothing in lwIP");
     std::printf(g_failures == 0 ? "\nALL PASS\n" : "\n%d FAILURE(S)\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

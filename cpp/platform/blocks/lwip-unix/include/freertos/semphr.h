@@ -35,6 +35,9 @@ SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t* buf);
 BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t ticks);
 /** @brief Give the token. */
 BaseType_t xSemaphoreGive(SemaphoreHandle_t s);
+/** @brief Give the token as an interrupt does; @p woken gets pdFALSE, as a host has no switch to
+ *         ask for. */
+BaseType_t xSemaphoreGiveFromISR(SemaphoreHandle_t s, BaseType_t* woken);
 /** @brief Release what the semaphore holds (its storage stays the caller's). */
 void vSemaphoreDelete(SemaphoreHandle_t s);
 

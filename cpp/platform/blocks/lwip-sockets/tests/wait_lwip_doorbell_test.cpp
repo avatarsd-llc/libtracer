@@ -6,8 +6,9 @@
  * @file
  * @brief The lwIP adapter's doorbell (#2148, #2152), on lwIP's Unix port (#3258): an inbound
  *        burst wakes the driver once, a change made on the driving thread rings nothing, a
- *        sender on another thread that arms write interest once rings once, and send room
- *        nobody waits on rings nobody.
+ *        sender on another thread that arms write interest once rings once, send room
+ *        nobody waits on rings nobody, and a source with no socket is fired by an interrupt's
+ *        ring beside a socket on the same module (#2261).
  *
  * The doorbell is a semaphore give, counted here by a link-time wrap of `xSemaphoreGive`. A
  * burst is what lwIP's input delivers in one run: the peer writes three full segments in one
@@ -246,6 +247,46 @@ void test_unwanted_send_room_rings_nobody() {
     d.module.detach(c.src);
 }
 
+void test_no_socket_source_beside_a_socket() {
+    std::printf("-- a source with no socket is fired by an interrupt's ring, beside a socket\n");
+    driven_t d;
+    counted_t c;
+    // What an interrupt queued and what the driver took of it.
+    struct queued_t {
+        std::atomic<int> in{0};
+        std::atomic<int> out{0};
+    } q;
+    tr::net::wait_source_t src;
+    src.fd.store(tr::net::wait_source_t::kNoSocket);
+    src.ctx = &q;
+    src.fire = [](void* ctx, tr::net::wait_source_t&, std::uint8_t ready) {
+        auto& x = *static_cast<queued_t*>(ctx);
+        if (tr::net::readable(ready)) x.out.store(x.in.load());
+    };
+    check(d.module.attach(src), "the source with no socket attached");
+    check(!d.module.attach(src), "and is refused while it is attached");
+    check(d.module.attach(c.src), "the socket attached");
+    d.settle();
+    for (int i = 1; i <= 100; ++i) {
+        q.in.store(i);
+        (void)d.module.wake_from_isr();
+        if (i % 10 == 0) check(eventually([&] { return q.out.load() == i; }), "the ring is seen");
+    }
+    d.settle();
+    check(c.reads.load() == 0, "the quiet socket was never fired");
+    const int passes = d.passes.load();
+    check(::send(c.pair[1], "xy", 2, 0) == 2, "the socket's peer writes");
+    check(eventually([&] { return c.bytes.load() == 2; }), "the socket is read");
+    d.settle();
+    check(d.passes.load() > passes, "by a pass of its own");
+    d.module.detach(src);
+    q.in.store(-1);
+    (void)d.module.wake_from_isr();
+    d.settle();
+    check(q.out.load() == 100, "detached, it is not fired again");
+    d.module.detach(c.src);
+}
+
 }  // namespace
 
 int main() {
@@ -254,5 +295,6 @@ int main() {
     test_driver_changes_ring_nothing();
     test_other_thread_rings_once();
     test_unwanted_send_room_rings_nobody();
+    test_no_socket_source_beside_a_socket();
     return tr::testing::summary("wait_lwip_doorbell_test");
 }

@@ -772,8 +772,8 @@ extern "C" void app_main(void) {
                 static_cast<unsigned>(kLinkClasses),
                 static_cast<unsigned>(dev.link_src.overflowed()));
     // The thread-stack region's census (#2288): every library thread the node brought up drew
-    // its stack from `tr::mem::stack_source()`; on a chip no socket link has one (#2148), and this
-    // node makes no TWAI link, so it sets the region to 0 (#3309). On an image with a region
+    // its stack from `tr::mem::stack_source()`; on a chip no link has one (#2148, #2261), so the
+    // region is 0 B by default. On an image with a region
     // (CONFIG_LIBTRACER_THREAD_STACKS above 0) a refusal there is a thread that never ran, so it
     // fails the self-proof. Elsewhere the source is the default root, whose census also counts
     // value refusals, so it is only printed.

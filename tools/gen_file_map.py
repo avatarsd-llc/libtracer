@@ -95,7 +95,7 @@ PAGES = {
     ],
     "connection-config.md": ["conn_spec.hpp", "config_reader.hpp", "linux/quic/tls_profile.hpp"],
     "can.md": [
-        "can.hpp", "can_framing.hpp", "can_reassembly.hpp", "can_tx_pool.hpp",
+        "can.hpp", "can_framing.hpp", "can_reassembly.hpp", "can_record.hpp", "can_tx_pool.hpp",
         "transport_can.hpp", "inline_fn.hpp",
     ],
 }

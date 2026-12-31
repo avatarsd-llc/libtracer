@@ -167,14 +167,14 @@ set(LIBTRACER_PRIV_INCLUDE_DIRS ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
 # can_link_t on chip targets. Which link compiles is a TU choice, never an in-source #ifdef.
 # Off => the whole CAN plane (and the TWAI driver glue) is dropped from the archive.
 if(CONFIG_LIBTRACER_TRANSPORT_CAN)
-    libtracer_require_seams("CONFIG_LIBTRACER_TRANSPORT_CAN" bus)
+    libtracer_require_seams("CONFIG_LIBTRACER_TRANSPORT_CAN" bus wait)
     list(APPEND LIBTRACER_SRCS ${LIBTRACER_SOURCES_TRANSPORT_CAN} ${LIBTRACER_PLATFORM_BUS_SOURCES})
-    if(IDF_TARGET STREQUAL "linux")
-        # The SocketCAN link waits on the node's wait module (#3384), so it needs the epoll
-        # adapter even in a build with no socket link (which adds it above otherwise). A chip's
-        # TWAI link and SocketCAN stub call no wait module.
-        list(APPEND LIBTRACER_SRCS ${LIBTRACER_PLATFORM_WAIT_SOURCES})
-        list(REMOVE_DUPLICATES LIBTRACER_SRCS)
+    # The SocketCAN link (#3384) and the TWAI link (#2261) wait on the node's wait module, so
+    # they need its adapter even in a build with no socket link (which adds it above otherwise).
+    list(APPEND LIBTRACER_SRCS ${LIBTRACER_PLATFORM_WAIT_SOURCES})
+    list(REMOVE_DUPLICATES LIBTRACER_SRCS)
+    if(NOT IDF_TARGET STREQUAL "linux")
+        set(LIBTRACER_LISTED_WAIT_SOURCES true)
     endif()
 endif()
 
@@ -297,13 +297,10 @@ else()
 endif()
 # The thread-stack region (#2288): THREAD_STACKS default-sized stacks plus each one's task
 # block (640 B covers the record, StaticTask_t and the done semaphore on every chip), apart from
-# the arena above. Same two-pass fallback, to the Kconfig default (#3309): one stack when the
-# TWAI link compiles, else none; the heap-rooted opt-out and the linux target bind 0.
+# the arena above. Same two-pass fallback, to the Kconfig default (#3309): none, as no link
+# owns a task on a chip (#2148, #2261); the heap-rooted opt-out binds 0 too.
 if(DEFINED CONFIG_LIBTRACER_THREAD_STACKS)
     set(LIBTRACER_THREAD_STACKS ${CONFIG_LIBTRACER_THREAD_STACKS})
-elseif(CONFIG_LIBTRACER_TRANSPORT_CAN AND NOT CONFIG_LIBTRACER_DEFAULT_ROOT_HEAP
-       AND NOT IDF_TARGET STREQUAL "linux")
-    set(LIBTRACER_THREAD_STACKS 1)
 else()
     set(LIBTRACER_THREAD_STACKS 0)
 endif()

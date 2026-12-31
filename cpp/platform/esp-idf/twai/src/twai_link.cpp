@@ -11,15 +11,17 @@
 
 #include "libtracer/twai/twai_link.hpp"
 
+#include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstring>
+#include <mutex>
+#include <new>
 #include <type_traits>
 #include <utility>
 
 #include "driver/gpio.h"
-#include "freertos/task.h"
-#include "libtracer/core/reclaim.hpp"
-#include "libtracer/platform/wait.hpp"
+#include "libtracer/core/park.hpp"
 
 namespace tr::net {
 
@@ -68,31 +70,6 @@ constexpr std::uint32_t kTaskWdtSeconds = 5;
     return want < ceiling ? want : ceiling;
 }
 
-/**
- * @brief RAII half of the parked-writer tally `write_raw` raises (#962).
- *
- * Only the DECREMENT lives here. The raise cannot: it has to share the
- * destructor's `write_m_` critical section with the `node_ == nullptr` check,
- * because that pairing is what fixes the set of writers the destructor must
- * wait out before it deletes `tx_free_sem_`. A writer that raises the tally
- * under the lock is one the destructor will see; a writer that arrives after
- * the destructor nulled `node_` takes the same lock, sees the gone node, and
- * leaves without ever touching the semaphore.
- */
-class tx_writer_exit_t {
-   public:
-    /** @brief Adopt an ALREADY-raised @p tally; lower it on scope exit. */
-    explicit tx_writer_exit_t(std::atomic<std::uint32_t>& tally) noexcept : tally_(tally) {}
-    /** @brief Lower the tally, releasing anything the destructor's drain observes. */
-    ~tx_writer_exit_t() { tally_.fetch_sub(1, std::memory_order_release); }
-
-    tx_writer_exit_t(const tx_writer_exit_t&) = delete;
-    tx_writer_exit_t& operator=(const tx_writer_exit_t&) = delete;
-
-   private:
-    std::atomic<std::uint32_t>& tally_; /**< @brief twai_link_t::tx_writers_. */
-};
-
 }  // namespace
 
 twai_link_t::twai_link_t(const twai_link_config_t& config)
@@ -101,32 +78,23 @@ twai_link_t::twai_link_t(const twai_link_config_t& config)
     // so twai_node_transmit below never needs the driver's own (queue-full)
     // wait — the pool semaphore is the ONE backpressure point.
     : src_(&config.memory.state_or_default()),
-      stack_src_(&config.memory.stack_or_default()),
+      wait_(config.wait),
+      rx_depth_(config.rx_queue_depth),
       tx_pool_(config.tx_queue_depth + 1, *src_),
-      tx_timeout_ms_(clamp_tx_timeout_ms(config.tx_timeout_ms)),
-      stack_size_(config.stack_size) {
-    // This link delivers only on its dispatch thread, and a build bound to reclaim_strict_t runs
-    // no link thread (#3384): that policy rules out a second thread inside a dispatch frame, and
-    // a plane torn down while the thread delivers frees the receiver under it. Refused there,
-    // before the controller comes up: ok() false, no queue, no thread.
-    if constexpr (!graph::reclaim_policy_t::kDefersToDispatchExit) return;
-    // The ISR→dispatch handoff: fixed-size copies of the seam's frame record, in storage
-    // drawn from the link's source and a queue the RTOS creates over it statically (#2288).
-    rx_queue_bytes_ = std::size_t{config.rx_queue_depth} * sizeof(can_frame_data_t);
-    rx_queue_storage_ = src_->try_alloc(rx_queue_bytes_, alignof(can_frame_data_t));
-    if (rx_queue_storage_ == nullptr) return;
-    rx_queue_ = xQueueCreateStatic(config.rx_queue_depth, sizeof(can_frame_data_t),
-                                   static_cast<std::uint8_t*>(rx_queue_storage_), &rx_queue_buf_);
-    if (rx_queue_ == nullptr) return;
+      tx_timeout_ms_(clamp_tx_timeout_ms(config.tx_timeout_ms)) {
+    wait_src_.fire = &twai_link_t::on_ready;
+    wait_src_.ctx = this;
+    wait_src_.fd.store(wait_source_t::kNoSocket);
+    // Delivery is the node's wait module's, as every link's is on a chip (#2148, #2261).
+    if (wait_ == nullptr) return;
+    rx_ring_ = static_cast<rx_record_t*>(
+        src_->try_alloc(std::size_t{rx_depth_} * sizeof(rx_record_t), alignof(rx_record_t)));
+    if (rx_ring_ == nullptr) return;
 
     // Free-slot gate for the TX pool, given back from the tx-done ISR.
     const auto slots = static_cast<UBaseType_t>(tx_pool_.capacity());
     tx_free_sem_ = xSemaphoreCreateCountingStatic(slots, slots, &tx_free_sem_buf_);
-    if (tx_free_sem_ == nullptr) {
-        vQueueDelete(rx_queue_);
-        rx_queue_ = nullptr;
-        return;
-    }
+    if (tx_free_sem_ == nullptr) return;
 
     twai_onchip_node_config_t node_config = {};
     node_config.io_cfg.tx = static_cast<gpio_num_t>(config.tx_gpio);
@@ -135,13 +103,7 @@ twai_link_t::twai_link_t(const twai_link_config_t& config)
     node_config.tx_queue_depth = config.tx_queue_depth;
 
     twai_node_handle_t node = nullptr;
-    if (twai_new_node_onchip(&node_config, &node) != ESP_OK) {
-        vSemaphoreDelete(tx_free_sem_);
-        tx_free_sem_ = nullptr;
-        vQueueDelete(rx_queue_);
-        rx_queue_ = nullptr;
-        return;
-    }
+    if (twai_new_node_onchip(&node_config, &node) != ESP_OK) return;
 
     twai_event_callbacks_t cbs = {};
     cbs.on_rx_done = &twai_link_t::on_rx_done_isr;
@@ -149,37 +111,27 @@ twai_link_t::twai_link_t(const twai_link_config_t& config)
     if (twai_node_register_event_callbacks(node, &cbs, this) != ESP_OK ||
         twai_node_enable(node) != ESP_OK) {
         (void)twai_node_delete(node);
-        vSemaphoreDelete(tx_free_sem_);
-        tx_free_sem_ = nullptr;
-        vQueueDelete(rx_queue_);
-        rx_queue_ = nullptr;
         return;
     }
 
     node_ = node;
-    // The dispatch thread is NOT spawned here (#1186). The controller is enabled, so
-    // the rx-done ISR is already filling rx_queue_ — but nothing pops it, and hence
-    // nothing invokes rx_, until start(). The queue is the same holding buffer the
-    // kernel socket buffer is on the SocketCAN port: the split costs no frames.
+    // Nothing is delivered yet (#1186). The controller is enabled, so the rx-done ISR is
+    // already filling the ring, but nothing reads it, and hence nothing invokes rx_, until
+    // start(). The ring is the same holding buffer the kernel socket buffer is on the
+    // SocketCAN port: the split costs no frames.
 }
 
 void twai_link_t::start() {
-    // Idempotent, and silent on a controller that never came up: the seam has no
-    // error channel and ok() already answers that question.
-    if (node_ == nullptr || thread_.joinable()) return;
-
-    // A static task right-sized by stack_size_ (libtracer #486), its stack and task block
-    // drawn from the link's thread-stack store (#2288), not from `memory.io`, so a stack
-    // never competes with the frames. A refused draw leaves the link not receiving, which
-    // receiving() and the store's census report; the next start() tries again.
-    (void)thread_.start(&twai_link_t::entry, this, stack_size_, "twai_rx", *stack_src_);
+    // Silent on a controller that never came up: the seam has no error channel and ok()
+    // already answers that question. A source with no socket is refused only while it is
+    // already attached, so a second start changes nothing.
+    if (node_ != nullptr) (void)wait_->attach(wait_src_);
 }
 
-void twai_link_t::entry(void* self) { static_cast<twai_link_t*>(self)->run(); }
-
 twai_link_t::~twai_link_t() {
-    stop_.store(true, std::memory_order_relaxed);
-    thread_.join();
+    assert(!on_callback_thread() && "a link's destructor runs off every callback thread");
+    // Waits out a delivery in flight; a no-op for a link never started.
+    if (wait_ != nullptr) wait_->detach(wait_src_);
     // Reset the node under the write lock before teardown so an in-flight
     // write_raw never touches a disabled/deleted controller.
     twai_node_handle_t doomed = nullptr;
@@ -192,15 +144,14 @@ twai_link_t::~twai_link_t() {
     // tx_free_sem_ (#962): each of them raised tx_writers_ inside the same
     // critical section that just saw a live node_, and every later arrival
     // takes the lock, sees nullptr, and leaves without going near the
-    // semaphore. Wake the ones already parked — node_ is gone, so each returns
-    // immediately — and wait for the tally to empty before the handle they are
-    // waiting ON is deleted. vTaskDelay, not a yield: on a unicore chip a
-    // higher-priority destroying task that only spun would starve exactly the
-    // writers it is waiting for.
-    while (tx_writers_.load(std::memory_order_acquire) != 0) {
+    // semaphore. Wake the ones already parked, a token for each: node_ is gone,
+    // so each lowers the tally and wakes this. The last one does so under
+    // write_m_, so taking that once more sees it out.
+    for (std::uint32_t n = tx_writers_.load(); n != 0; n = tx_writers_.load()) {
         (void)xSemaphoreGive(tx_free_sem_);
-        vTaskDelay(1);
+        tr::park_wait(tx_writers_, n, std::memory_order_seq_cst);
     }
+    { const std::lock_guard last_writer_out(write_m_); }
     if (doomed != nullptr) {
         // Bounded drain: let queued frames reach the wire (and their tx-done
         // releases fire) before the controller — and the pool slots the
@@ -210,15 +161,11 @@ twai_link_t::~twai_link_t() {
         (void)twai_node_delete(doomed);
     }
     if (tx_free_sem_ != nullptr) vSemaphoreDelete(tx_free_sem_);
-    if (rx_queue_ != nullptr) vQueueDelete(rx_queue_);
-    if (rx_queue_storage_ != nullptr)
-        src_->release(rx_queue_storage_, rx_queue_bytes_, alignof(can_frame_data_t));
+    if (rx_ring_ != nullptr)
+        src_->release(rx_ring_, std::size_t{rx_depth_} * sizeof(rx_record_t), alignof(rx_record_t));
 }
 
-void twai_link_t::on_receive(rx_fn_t rx) {
-    const std::lock_guard lock(m_);
-    rx_ = std::move(rx);
-}
+void twai_link_t::on_receive(rx_fn_t rx) { rx_ = std::move(rx); }
 
 void twai_link_t::write_raw(const can_frame_data_t& frame) {
     // TWAI is classic CAN only, so an FD frame is dropped best-effort here; the
@@ -237,26 +184,27 @@ void twai_link_t::write_raw(const can_frame_data_t& frame) {
     {
         const std::lock_guard lock(write_m_);
         if (node_ == nullptr) return;
-        tx_writers_.fetch_add(1, std::memory_order_relaxed);
+        tx_writers_.fetch_add(1);
     }
-    const tx_writer_exit_t leaving(tx_writers_);
 
     // FULL policy (#383): bounded backpressure, then a COUNTED drop. A
     // continuation burst deeper than the driver queue parks here until the
     // tx-done ISR frees a slot — it no longer silently loses frames; only a
     // wait that outlives tx_timeout_ms_ drops, and that drop is observable
     // via tx_dropped().
-    if (xSemaphoreTake(tx_free_sem_, tx_wait_ticks(tx_timeout_ms_)) != pdTRUE) {
-        tx_dropped_.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
+    const bool token = xSemaphoreTake(tx_free_sem_, tx_wait_ticks(tx_timeout_ms_)) == pdTRUE;
 
     const std::lock_guard lock(write_m_);
+    tx_writers_.fetch_sub(1);
     // Re-checked, not re-read for tidiness: teardown may have run while this
-    // writer was parked, and the handle it nulled is about to be deleted. Hand
-    // the token back — the destructor's drain is still counting this writer.
+    // writer was parked, and the handle it nulled is about to be deleted. Tell the
+    // destructor this one is out; the token stays taken, as the semaphore goes too.
     if (node_ == nullptr) {
-        (void)xSemaphoreGive(tx_free_sem_);
+        tr::park_wake(tx_writers_);
+        return;
+    }
+    if (!token) {
+        tx_dropped_.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     tx_slot_t* slot = tx_pool_.try_acquire();
@@ -293,33 +241,35 @@ bool twai_link_t::on_rx_done_isr(twai_node_handle_t node, const twai_rx_done_eve
     (void)edata;
     auto* self = static_cast<twai_link_t*>(user_ctx);
 
-    // Copy the frame out of the driver inside the ISR window (required by the
-    // node API), then queue it for the dispatch thread — no user code here.
-    std::uint8_t buf[tr::net::can::kCanClassicMaxData] = {};
+    // A full ring drops the frame, counted (backpressure, never a block in ISR): the driver
+    // reuses its buffer for the next one, so a frame not fetched here is gone.
+    if (self->rx_count_.load(std::memory_order_acquire) == self->rx_depth_) {
+        self->rx_dropped_.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    // Fetch the frame inside the ISR window (required by the node API), its data straight into
+    // the free record, and queue it for the driving task: no user code here.
+    auto& record = *::new (&self->rx_ring_[self->rx_tail_]) rx_record_t{};
     twai_frame_t rx = {};
-    rx.buffer = buf;
-    rx.buffer_len = sizeof(buf);
+    rx.buffer = reinterpret_cast<std::uint8_t*>(record.data.data());
+    rx.buffer_len = record.data.size();
     if (twai_node_receive_from_isr(node, &rx) != ESP_OK) return false;
     // The seam's shared ingress rule (#931): 29-bit data frames only. The node
     // driver surfaces no error-frame flag on this path, so that leg is false by
     // construction — a bus-off/error condition arrives as a state callback, not
     // as a frame.
     if (!can_rx_admissible(rx.header.ide != 0, rx.header.rtr != 0, /*error=*/false)) return false;
+    record.id = rx.header.id & 0x1FFFFFFFu;
+    // The same cap the socketcan sibling applies: the width this frame's own mode carries
+    // (classic here, since TWAI has no other).
+    record.len = std::min(static_cast<std::uint8_t>(twaifd_dlc2len(rx.header.dlc)),
+                          can_max_len(/*fd=*/false));
 
-    can_frame_data_t out;
-    out.id = rx.header.id & 0x1FFFFFFFu;
-    out.fd = false;
-    out.len = static_cast<std::uint8_t>(twaifd_dlc2len(rx.header.dlc));
-    // The same cap the socketcan sibling applies, phrased identically: the width
-    // this frame's own mode carries (classic here, since TWAI has no other).
-    const std::uint8_t cap = can_max_len(out.fd);
-    if (out.len > cap) out.len = cap;
-    std::memcpy(out.data.data(), buf, out.len);
-
-    BaseType_t hp_task_woken = pdFALSE;
-    // A full queue drops the frame (backpressure, never a block in ISR).
-    (void)xQueueSendFromISR(self->rx_queue_, &out, &hp_task_woken);
-    return hp_task_woken == pdTRUE;
+    // The ring follows the count, so a pass that misses this frame is followed by one that
+    // has it.
+    self->rx_tail_ = (self->rx_tail_ + 1) % self->rx_depth_;
+    self->rx_count_.fetch_add(1, std::memory_order_release);
+    return self->wait_->wake_from_isr();
 }
 
 bool twai_link_t::on_tx_done_isr(twai_node_handle_t node, const twai_tx_done_event_data_t* edata,
@@ -349,18 +299,16 @@ bool twai_link_t::on_tx_done_isr(twai_node_handle_t node, const twai_tx_done_eve
     return hp_task_woken == pdTRUE;
 }
 
-void twai_link_t::run() {
-    const callback_thread_scope_t delivering;  // a removal delivered here waits for nothing
-    can_frame_data_t frame;
-    while (!stop_.load(std::memory_order_relaxed)) {
-        // A bounded wait keeps the stop_ poll responsive (the SO_RCVTIMEO idiom).
-        if (xQueueReceive(rx_queue_, &frame, pdMS_TO_TICKS(100)) != pdTRUE) continue;
-        rx_fn_t rx;
-        {
-            const std::lock_guard lock(m_);
-            rx = rx_;
-        }
-        if (rx) rx(frame);
+void twai_link_t::on_ready(void* ctx, wait_source_t& /*self*/, std::uint8_t /*ready*/) {
+    auto* self = static_cast<twai_link_t*>(ctx);
+    // What was queued when the pass came: a frame landing meanwhile rang for the next one, so
+    // a busy bus never keeps the other links waiting. Each record is freed before its
+    // delivery, which may take a while.
+    for (std::uint32_t n = self->rx_count_.load(std::memory_order_acquire); n != 0; --n) {
+        const can_frame_data_t frame = self->rx_ring_[self->rx_head_].unpack();
+        self->rx_head_ = (self->rx_head_ + 1) % self->rx_depth_;
+        self->rx_count_.fetch_sub(1, std::memory_order_release);
+        if (self->rx_) self->rx_(frame);
     }
 }
 

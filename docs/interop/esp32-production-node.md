@@ -297,7 +297,8 @@ replaces, not by shaving the core.
   application's control loop. Publish cadence belongs to the producer; no throttling
   exists in the library.
 - **ISR handlers enqueue, they do not dispatch.** The TWAI RX callback runs in ISR
-  context and only enqueues; dispatch happens in a task. An application apply seam
+  context and only enqueues; dispatch happens on the task that drives the wait module. An
+  application apply seam
   that does real work defers likewise rather than running inside a transport thread's
   delivery path.
 

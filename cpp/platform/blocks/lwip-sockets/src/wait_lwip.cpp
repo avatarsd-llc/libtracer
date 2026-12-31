@@ -35,6 +35,12 @@
  * `CONFIG_LWIP_MAX_SOCKETS`), as lwIP's own socket array is: 4 B and 1 bit per socket, never
  * grown, so an attach is never refused for memory. A socket index past it is refused, which
  * an lwIP socket never is. No socket, no loopback interface and no timer serve the wake.
+ *
+ * **A source with no socket** (`wait_source_t::kNoSocket`, #2261) belongs to a link whose frames
+ * reach it in an interrupt, TWAI's. It has no pending bit: every pass fires it, and its owner
+ * looks at what its interrupt queued. The ring (`wait_module_t::wake_from_isr`) follows that
+ * queueing, and one that finds no driver waiting is what the next pass answers, so no frame
+ * waits for another event.
  */
 
 #include <freertos/FreeRTOS.h>  // IWYU pragma: keep — ordering: FreeRTOS.h before semphr.h
@@ -232,9 +238,9 @@ wait_module_t::wait_module_t() noexcept {
 
 wait_module_t::~wait_module_t() {
     // Every source was detached, so no index names this module; an event callback that read
-    // its owner before that ran under lwIP's core, and this waits it out. A module that never
-    // had a source detached never had one attached, and needs no lwIP to end.
-    if (gen_.load() == 0) return;
+    // its owner before that ran under lwIP's core, and this waits it out. A node that never
+    // hooked a socket (its only link is a bus) may never have started lwIP, and needs none here.
+    if (g_lwip_event.load() == nullptr) return;
     tcpip_api_call_data call{};
     (void)tcpip_api_call(&core_barrier, &call);
 }
@@ -242,9 +248,11 @@ wait_module_t::~wait_module_t() {
 bool wait_module_t::attach(wait_source_t& s) noexcept {
     const int fd = s.fd.load(std::memory_order_relaxed);
     const int i = index_of(fd);
-    if (i < 0) return false;
-    hook_call_t call{.base = {}, .fd = fd};
-    if (tcpip_api_call(&hook_in_core, &call.base) != ERR_OK) return false;
+    const bool socket = fd != wait_source_t::kNoSocket;
+    if (socket) {
+        hook_call_t call{.base = {}, .fd = fd};
+        if (i < 0 || tcpip_api_call(&hook_in_core, &call.base) != ERR_OK) return false;
+    }
     {
         // In at the head: a pass in flight walks from the head it took, so it never meets the
         // newcomer and needs no generation bump to stay sound.
@@ -253,11 +261,12 @@ bool wait_module_t::attach(wait_source_t& s) noexcept {
         link_of(s).store(head_, std::memory_order_relaxed);
         head_ = &s;
         s.attached.store(true, std::memory_order_relaxed);
-        note_wants(s, i);
-        g_owner[static_cast<std::size_t>(i)].store(this);
+        if (socket) {
+            note_wants(s, i);
+            g_owner[static_cast<std::size_t>(i)].store(this);
+            set_pending(i);  // whatever lwIP queued before the hook is read on the first pass
+        }
     }
-    // Whatever lwIP queued before the hook is read on the first pass.
-    set_pending(i);
     ring();
     return true;
 }
@@ -361,9 +370,8 @@ bool wait_module_t::run_once(std::uint32_t timeout_ms) noexcept {
     // Take the doorbell back. A ringer that claimed it gives it once, so a pass that did not
     // take that give yet waits for it before the semaphore leaves this stack. A ring after the
     // claim left kRung, which this pass answers.
-    if (bell_.exchange(nullptr) != bell && !given)
-        while (xSemaphoreTake(bell, portMAX_DELAY) != pdTRUE) {
-        }
+    given |= bell_.exchange(nullptr) == bell;
+    while (!given) given = xSemaphoreTake(bell, portMAX_DELAY) == pdTRUE;
     vSemaphoreDelete(bell);
     // No lock across a callback; a detach since `seen` stops the batch, and the bits it did not
     // reach stay set for the next pass. Each source is read only under its firing mark, so a
@@ -375,7 +383,12 @@ bool wait_module_t::run_once(std::uint32_t timeout_ms) noexcept {
             next = link_of(*s).load(std::memory_order_relaxed);
             const int fd = s->fd.load(std::memory_order_relaxed);
             const int i = index_of(fd);
-            if (i < 0 || !take_pending(i)) return;
+            if (i < 0) {
+                if (fd == wait_source_t::kNoSocket)
+                    s->fire(s->ctx, *s, static_cast<std::uint8_t>(ready_t::READ));
+                return;
+            }
+            if (!take_pending(i)) return;
             const std::uint8_t ready =
                 ready_of(*s, fd, s->interest.load(std::memory_order_acquire));
             if (ready == 0) return;
@@ -397,16 +410,31 @@ void wait_module_t::stop() noexcept {
     ring();
 }
 
+namespace {
+/** @brief Ring @p bell : the semaphore to give, claimed by this ring alone, or null with
+ *         @ref kRung left for the next pass when no driver is waiting. */
+SemaphoreHandle_t claim(std::atomic<void*>& bell) noexcept {
+    // One give per wait: the first ring to find the doorbell claims it.
+    void* b = bell.load();
+    while (b != kRung && !bell.compare_exchange_weak(b, b == nullptr ? kRung : nullptr)) {
+    }
+    return b == kRung ? nullptr : static_cast<SemaphoreHandle_t>(b);
+}
+}  // namespace
+
 void wait_module_t::ring() noexcept {
     // The driver's own change, made inside a callback, is read by its next pass before that
     // pass waits, and a stop it makes is read there too: the doorbell is for other tasks.
     if (g_driving == this) return;
-    // One give per wait: the first ring to find the doorbell claims it. One that finds no
-    // driver waiting leaves kRung for the next pass.
-    void* b = bell_.load();
-    while (b != kRung && !bell_.compare_exchange_weak(b, b == nullptr ? kRung : nullptr)) {
-    }
-    if (b != nullptr && b != kRung) (void)xSemaphoreGive(static_cast<SemaphoreHandle_t>(b));
+    if (SemaphoreHandle_t const b = claim(bell_)) (void)xSemaphoreGive(b);
+}
+
+bool wait_module_t::wake_from_isr() noexcept {
+    // g_driving is not read: here it is the interrupted task's, and a frame queued while that
+    // task runs a callback still needs the mark that keeps its next pass from waiting.
+    BaseType_t woken = pdFALSE;
+    if (SemaphoreHandle_t const b = claim(bell_)) (void)xSemaphoreGiveFromISR(b, &woken);
+    return woken != pdFALSE;
 }
 
 }  // namespace tr::net

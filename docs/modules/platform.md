@@ -172,12 +172,12 @@ under it and runs the core suite's single-threaded tests (`ctest -L core -LE thr
 
 The CAN link's lap fence (`transport_can.cpp`, a wait with no predicate while frames are in
 flight) is reached on one executor only by a send re-entered during a send, which deadlocked
-before; the CAN and TWAI receive threads are contexts of their own and are not single-executor
-capable. The thread-identity checks need no change under one executor: the control-plane re-entry
-stamps of `transport_vertex_t` and the self-heal driver seat still tell the one context
-re-entering from the one that is not, and the per-thread records (the QSBR participant cell,
-the LKV participant, the value cache) are one record, whose grace-period rule holds with one
-participant.
+before; a SocketCAN link's own receive thread is a context of its own and is not
+single-executor capable, while a TWAI link delivers on the wait module's driver (#2261).
+The thread-identity checks need no change under one executor: the control-plane re-entry stamps of
+`transport_vertex_t` and the self-heal driver seat still tell the one context re-entering from the
+one that is not, and the per-thread records (the QSBR participant cell, the LKV participant, the
+value cache) are one record, whose grace-period rule holds with one participant.
 
 ## Pitfalls
 

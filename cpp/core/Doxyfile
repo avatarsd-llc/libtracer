@@ -100,6 +100,7 @@ INPUT                  = cpp/core/include/libtracer/core/config.hpp \
                          cpp/links/tcp/include/libtracer/tcp/transport_tcp.hpp \
                          cpp/links/udp/include/libtracer/udp/transport_udp.hpp \
                          cpp/links/can/include/libtracer/can/transport_can.hpp \
+                         cpp/links/can/include/libtracer/can/can_record.hpp \
                          cpp/links/can/include/libtracer/can/can_tx_pool.hpp \
                          cpp/platform/linux/quic/include/libtracer/quic/tls_profile.hpp \
                          cpp/platform/linux/quic/include/libtracer/quic/transport_quic.hpp \

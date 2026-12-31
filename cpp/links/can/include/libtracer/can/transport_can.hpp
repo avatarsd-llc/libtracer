@@ -236,8 +236,8 @@ class can_link_t {
     /**
      * @brief Begin reading from the bus — the second phase of the lifecycle (#1186).
      *
-     * Spawns whatever machinery delivers inbound frames (a receive thread, a
-     * dispatch task) and is the FIRST point at which @ref rx_fn_t can fire. Call
+     * Starts what delivers inbound frames (a place on the wait module, a receive
+     * thread) and is the FIRST point at which @ref rx_fn_t can fire. Call
      * it once, after @ref on_receive; a second call is a no-op, and a link that
      * failed to open stays silent rather than reporting an error — this seam has
      * no error channel, and the open-time predicate (`ok()` on the ports that have
