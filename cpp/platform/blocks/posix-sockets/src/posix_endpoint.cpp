@@ -395,12 +395,33 @@ egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, st
     // One gathered write from byte off: the head the frame copied, then a kept value's
     // links straight from the published block (RFC-0028 §6.9).
     std::array<::iovec, kMaxInlineIov> inline_vec;
-    iov_table_t<::iovec> table(inline_vec, *io_src_);
-    ::iovec* const vec = table.acquire(f.span_count());
+    const std::size_t from = off;
+    std::size_t room = f.span_count();
+    if constexpr (mem::kLinkIoBytes != 0) {
+        // A pool that is full of frames must not refuse one that is part-written, so nothing is
+        // drawn here (#3505): a frame of more spans than the table holds, or past its stage's
+        // window, takes several writes, each but the last held for the next (#3225).
+        room = std::min(room, inline_vec.size());
+        while (f.staged() || f.span_count() > room) {
+            const std::size_t n = f.spans_from(off, inline_vec.data(), room);
+            std::size_t bytes = 0;
+            for (std::size_t i = 0; i < n; ++i) bytes += inline_vec[i].iov_len;
+            if (off + bytes == f.size()) break;
+            const more_follows_t more;
+            write_result_t r = write_all_iov(fd, std::span<const ::iovec>(inline_vec.data(), n));
+            off += r.moved;
+            if (r.outcome != write_outcome_t::COMPLETE) {
+                r.moved = off - from;
+                return step_of(r);
+            }
+        }
+    }
+    iov_table_t<::iovec> table(inline_vec, egress_.source());
+    ::iovec* const vec = table.acquire(room);
     // Refused before a byte moved: a shed frame, never a desync (off == 0), or a condemned
     // peer when the frame was already part-written.
     if (vec == nullptr) return {0, false, true};
-    const std::span<const ::iovec> rec(vec, f.spans_from(off, vec));
+    const std::span<const ::iovec> rec(vec, f.spans_from(off, vec, room));
     if constexpr (detail::kSendByRefMin != SIZE_MAX) {
         // A whole wire frame at the threshold (frame_of) goes by reference, pinned by the frame
         // (#3353): the socket layer holds it until the peer acknowledges it.
@@ -415,7 +436,9 @@ egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, st
             return step_of(write_iov(fd, rec, pin));
         }
     }
-    return write_gather(fd, rec);
+    egress_step_t step = write_gather(fd, rec);
+    step.moved += off - from;
+    return step;
 }
 
 std::size_t stream_endpoint_t::retained_parts(std::span<std::span<const std::byte>> parts,
@@ -445,7 +468,7 @@ egress_frame_t* stream_endpoint_t::frame_of(std::span<const ::iovec> rec,
     std::size_t head = 0;
     for (const ::iovec& v : vec) head += v.iov_len;
     return egress_frame_t::make(
-        *io_src_, head,
+        egress_.source(), head,
         [&](std::span<std::byte> out) {
             std::size_t at = 0;
             for (const ::iovec& v : vec) {
@@ -525,15 +548,17 @@ void stream_endpoint_t::condemn_fd(int fd) noexcept {
     if (fd >= 0) ::shutdown(fd, SHUT_RDWR);
 }
 
-void stream_endpoint_t::flush_one(int fd) {
+void stream_endpoint_t::flush_one(int fd, function_ref_t<bool()> room) {
     // The driving thread owns the fd's lifecycle, so the turn names it directly; it never
     // waits.
-    note_egress(egress_.flush(
+    const egress_result_t r = egress_.flush(
         peer_,
         [&](const egress_frame_t& f, std::size_t off) {
             return note_moved(tx_moved_, write_frame(fd, f, off));
         },
-        [fd] { condemn_fd(fd); }));
+        [fd] { condemn_fd(fd); });
+    note_egress(r);
+    if (r.room && room()) egress_t::owe(peer_);
     disarm_flushed(src_, peer_);
 }
 
@@ -956,6 +981,12 @@ void slot_server_t::flush_peer(session_base_t& s) {
     note_egress(r);
     if (session_counters_t* c = counters_of(s))
         c->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
+    // Room again after a SAMPLE was shed for want of a block (#2252): the routing plane sends
+    // the current values, with no lock and no role held. Before the disarm, which asks for
+    // what they left waiting. A flat server's edges name the link, not a session.
+    if (r.room && notify_room(room_fn_.load(std::memory_order_acquire),
+                              bus_mode() ? handle_of(s) : peer_handle_t{}))
+        egress_t::owe(s.egress);
     disarm_flushed(s, s.egress);
     settle(s);
 }
@@ -1135,6 +1166,15 @@ bool slot_server_t::open_session(session_base_t& s, std::span<const std::byte> f
     return first_open;
 }
 
+peer_handle_t slot_server_t::handle_of(const session_base_t& s) const {
+    // The handle is peers_m_-guarded state (enumerate_peers / peer_link read it off this
+    // thread), so COPY it out under the lock and notify outside: the notifier re-enters
+    // the routing plane, and holding a transport lock across that inverts the documented
+    // order (`transport_vertex_t::ctl_m_` → router → `graph_t::map_mutex_`).
+    const std::lock_guard lock(peers_m_);
+    return s.handle;
+}
+
 void slot_server_t::publish_peer_up(const session_base_t& s, bool first_open) {
     // `bus_mode()`, not `peer_named_`: a build with no bus module has no per-session identity
     // to anchor, so the arrival seam folds away entirely there (#375 deliverable 3). A flat
@@ -1143,15 +1183,7 @@ void slot_server_t::publish_peer_up(const session_base_t& s, bool first_open) {
         if (first_open) notify_up();
         return;
     }
-    peer_handle_t handle;
-    {
-        // The handle is peers_m_-guarded state (enumerate_peers / peer_link read it off this
-        // thread), so COPY it out under the lock and notify outside: the notifier re-enters
-        // the routing plane, and holding a transport lock across that inverts the documented
-        // order (`transport_vertex_t::ctl_m_` → router → `graph_t::map_mutex_`).
-        const std::lock_guard lock(peers_m_);
-        handle = s.handle;
-    }
+    const peer_handle_t handle = handle_of(s);
     char name[kPeerNameChars];
     // Through the arrival HOOK, not `notify_peer_up` directly (#1438): the notifier is the
     // bus facet's, and this tier is no longer a `bus_link_t`. `bus_slot_server_t` overrides

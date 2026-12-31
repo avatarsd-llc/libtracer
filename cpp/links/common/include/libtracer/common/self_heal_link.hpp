@@ -302,6 +302,11 @@ class self_heal_link_t final : public transport_t {
      */
     void set_session_down_notifier(session_down_fn_t fn, void* ctx) noexcept override;
 
+    /** @brief The room of the live socket, reported as this link's (#2252). */
+    void set_room_notifier(room_fn_t fn) noexcept override {
+        room_fn_.store(fn, std::memory_order_release);
+    }
+
     /** @brief The kind's delivery capability, answered for the router at registration
      *         time (see the constructor's `inner_delivers_ropes`). */
     [[nodiscard]] bool delivers_ropes() const override { return inner_ropes_; }
@@ -542,7 +547,8 @@ class self_heal_link_t final : public transport_t {
     std::uint32_t departed_ = 0;
     /** @brief Where a departure is reported: nowhere until the router installs it. */
     session_down_fn_t down_fn_ = [](void*, peer_handle_t, std::string_view, std::uint32_t) {};
-    void* down_ctx_ = nullptr; /**< @brief Passed back to `down_fn_`. */
+    void* down_ctx_ = nullptr;                /**< @brief Passed back to `down_fn_`. */
+    std::atomic<room_fn_t> room_fn_{nullptr}; /**< @brief @ref set_room_notifier. */
 
     sock_ref_t inner_;          /**< @brief The live socket (UP only). */
     sock_t* corpses_ = nullptr; /**< @brief Dead sockets awaiting reap — an intrusive list

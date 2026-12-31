@@ -948,6 +948,10 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
                 cc->self->bus_peer_down(*cc, handle, peer);
             },
             &bctx);
+        // A bus link has no one connection to report, and shares its ctx with the room it does
+        // report (#2252).
+        (void)link.set_link_state_notifier([](void*, bool) {}, &bctx);
+        link.set_room_notifier(&send_owed);
         if (bus->delivers_ropes()) {
             bus->set_peer_rope_receiver(
                 [](void* c, peer_handle_t peer, view::rope_t frame) {
@@ -1001,6 +1005,7 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
     // once, #2306) is evicted below, once the control lock is let go: the eviction takes
     // graph locks, the notifier's own discipline.
     const bool gone_already = link.set_link_state_notifier(gone, &ctx);
+    link.set_room_notifier(&send_owed);
     // A flat link that carries several sessions reports each one's departure (#2910): the
     // deferred AWAITs filed under that session's handle are released at once. Its edges stay:
     // they are the link's, and leave with the link's down above. A link whose connections
@@ -1298,6 +1303,21 @@ void fwd_router_t::bus_peer_up(const child_rx_ctx_t& ctx, peer_handle_t handle,
     const std::lock_guard lock(tenancy_m_);
     if (set_session_tenant_locked(ctx, handle.index, handle.bits()))
         (void)graph_.register_session_anchor(id);
+}
+
+bool fwd_router_t::send_owed(void* ctx, peer_handle_t peer) {
+    const auto* const cc = static_cast<const child_rx_ctx_t*>(ctx);
+    const frame_scope_t scope;
+    const std::uint32_t conn = cc->entry->conn_slot;
+    // The index files an edge as the departures look for it: a session's under the session's
+    // name, the link's own and those through a lasting name under the link's.
+    bus_link_t* const bus = peer.valid() ? bus_of(*cc->entry->bound().link) : nullptr;
+    if (bus == nullptr) return cc->self->graph_.resend_owed(cc->name, {.conn = conn});
+    std::array<char, kPeerNameChars> scratch{};
+    bool again =
+        cc->self->graph_.resend_owed(bus->peer_name(peer, scratch), {.conn = conn, .peer = peer});
+    if constexpr (kNames) again |= cc->self->graph_.resend_owed(cc->name, {.conn = conn});
+    return again;
 }
 
 std::size_t fwd_router_t::bus_peer_down(const child_rx_ctx_t& ctx, peer_handle_t handle,

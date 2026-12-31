@@ -93,6 +93,20 @@ libtracer_test_warnings(ws_mask_seed_test)
 add_test(NAME ws_mask_seed COMMAND ws_mask_seed_test)
 libtracer_skips_own_thread_links(ws_mask_seed)
 
+# #3505 — a client's send draws one block, masks each byte once, never writes the bytes it
+# masks, and is refused whole. The wrap of the socket writes cuts frames short. Built again over
+# the link I/O pool preset in cpp/core/tests (ws_mask_chunk_pool). transport_ws.cpp is compiled in
+# with the mask-copy counter, and shadows the archive's.
+add_executable(ws_mask_chunk_test ws_mask_chunk_test.cpp
+               ${CMAKE_CURRENT_SOURCE_DIR}/../src/transport_ws.cpp)
+target_compile_definitions(ws_mask_chunk_test PRIVATE LIBTRACER_COUNT_MASK_COPY=note_mask_copy)
+target_include_directories(ws_mask_chunk_test PRIVATE ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
+target_link_libraries(ws_mask_chunk_test PRIVATE libtracer_ws)
+target_link_options(ws_mask_chunk_test PRIVATE "-Wl,--wrap=send" "-Wl,--wrap=sendmsg")
+libtracer_test_warnings(ws_mask_chunk_test)
+add_test(NAME ws_mask_chunk COMMAND ws_mask_chunk_test)
+libtracer_skips_own_thread_links(ws_mask_chunk)
+
 # #2296 — the dialer's opening request: the configured server name and path reach the server's
 # admission hook, the defaults are unchanged, and a value that would break the request is refused.
 add_executable(ws_dial_request_test ws_dial_request_test.cpp)

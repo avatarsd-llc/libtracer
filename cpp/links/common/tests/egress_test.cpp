@@ -49,6 +49,8 @@
 #include <vector>
 
 #include "fake_link.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/subscriber.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -969,6 +971,69 @@ void test_a_waiter_mark_rearms_the_holder() {
     check(src.live.load() == 0, "nothing leaked");
 }
 
+/** @brief #2252: a SAMPLE shed for want of a block marks its edge, and the peer's next writable
+ *         turn reports room, once. */
+void test_a_refused_sample_is_owed() {
+    std::printf("a SAMPLE the store refused is owed, and the next writable turn says so:\n");
+    counting_source_t src;
+    egress_t eg(src);
+    egress_peer_t p;
+    eg.open(p);
+    fake_sock_t sock;
+    // Real edge records: a SAMPLE lane's key is one, and its mark is in it.
+    tr::graph::subscriber_remote_t edge_a(tr::mem::heap_source(), 0);
+    tr::graph::subscriber_remote_t edge_b(tr::mem::heap_source(), 0);
+    std::atomic<bool>& owed_a = edge_a.owed;
+    std::atomic<bool>& owed_b = edge_b.owed;
+    const delivery_lane_t a{.key = &edge_a, .sample = true};
+    const delivery_lane_t b{.key = &edge_b, .sample = true};
+
+    // Behind a held frame: the store refuses first the frame, then the lane.
+    sock.room = 0;
+    check(send(eg, p, sock, src, 1, a).shed == 0 && !owed_a.load(), "a held frame owes nothing");
+    src.refuse.store(true);
+    check(send(eg, p, sock, src, 2, a).shed == 1 && owed_a.load() && !owed_b.load(),
+          "a refused frame is shed, counted, and marks its own edge");
+    const delivery_lane_t stream = lane_of(&vertex_b, 4);
+    check(send(eg, p, sock, src, 3, stream).shed == 1, "a STREAM record has no mark to set");
+    check(!flush(eg, p, sock).room, "a turn that leaves the socket full reports no room");
+    sock.room = SIZE_MAX;
+    check(flush(eg, p, sock).room, "the turn that empties the wire reports it");
+    check(!flush(eg, p, sock).room && !egress_t::waiter_arms(p), "once, and nothing is armed");
+    check(marks(sock.got) == std::vector<std::uint8_t>{1}, "the egress itself resends nothing");
+
+    // Behind a write in flight that ends with nothing held: its holder asks for the turn.
+    int arms = 0;
+    {
+        const bytes_t own(8, std::byte{4});
+        tr::net::egress_once_t once([&] { return frame(src, 4); });
+        (void)eg.send(
+            p, a, once,
+            [&](auto) {
+                check(send(eg, p, sock, src, 5, b).shed == 1 && owed_b.load(),
+                      "a second sender meets the writer and a dry store: shed, marked");
+                return sock.write(own);
+            },
+            [&](const egress_frame_t& f, std::size_t off) { return sock.write(f, off); },
+            [&] { ++sock.condemned; }, [&] { ++arms; });
+    }
+    check(arms != 0 && !p.wants_write() && egress_t::waiter_arms(p),
+          "the writer leaves with nothing held, and asked for writability");
+    check(flush(eg, p, sock).room, "whose turn reports room");
+
+    // A resend that a write overtook asks for one more turn.
+    egress_t::owe(p);
+    check(egress_t::waiter_arms(p) && flush(eg, p, sock).room, "an owed peer is asked again");
+
+    egress_t::owe(p);
+    eg.close(p);
+    eg.open(p);
+    check(!egress_t::waiter_arms(p) && !flush(eg, p, sock).room,
+          "the next session owes nothing of the last one's");
+    eg.close(p);
+    check(sock.condemned == 0 && src.live.load() == 0, "nothing condemned, nothing leaked");
+}
+
 int main() {
     std::printf("== #2144: the shared-frame egress module ==\n");
     test_slot_size();
@@ -988,5 +1053,6 @@ int main() {
     test_with_role_leaves_a_push_to_the_flush();
     test_a_held_role_rearms_after_release();
     test_a_waiter_mark_rearms_the_holder();
+    test_a_refused_sample_is_owed();
     return tr::testing::summary("egress_test");
 }

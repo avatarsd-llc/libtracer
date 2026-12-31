@@ -303,8 +303,14 @@ class socketcan_link_t final : public can_link_t {
     socketcan_link_t(const socketcan_link_t&) = delete;
     socketcan_link_t& operator=(const socketcan_link_t&) = delete;
 
-    /** @brief Write one frame to the bus (classic or FD per @ref can_frame_data_t::fd). */
+    /** @brief Write one frame to the bus (classic or FD per @ref can_frame_data_t::fd). Never
+     *         waits: a frame the socket has no room for is dropped, counted (@ref tx_refused). */
     void write_raw(const can_frame_data_t& frame) override;
+
+    /** @brief How many frames the socket refused, a full send buffer included (#2252). */
+    [[nodiscard]] std::uint32_t tx_refused() const noexcept {
+        return tx_refused_.load(std::memory_order_relaxed);
+    }
 
     /** @brief Register the inbound-frame sink (invoked on the module's driving thread or the
      *         receive thread). */
@@ -335,6 +341,11 @@ class socketcan_link_t final : public can_link_t {
     /** @brief Read one frame with recv(2) @p flags and hand it to the sink, if it is an
      *         admissible one. Returns at once when nothing is waiting or the read timed out. */
     void read_one(int flags);
+    /** @brief Count a write whose result @p n is not a whole frame. A raw CAN write takes all of
+     *         a frame or none of it. */
+    void count_refused(std::ptrdiff_t n) noexcept {
+        if (n <= 0) tx_refused_.fetch_add(1, std::memory_order_relaxed);
+    }
 
     int fd_ = -1;
     std::size_t recv_stack_ = 0;  // receive-thread stack hint, applied at start()
@@ -345,6 +356,7 @@ class socketcan_link_t final : public can_link_t {
     tr::mutex_t m_;               // guards rx_
     tr::mutex_t write_m_;         // serializes writes / fd teardown
     std::atomic<bool> stop_{false};
+    std::atomic<std::uint32_t> tx_refused_{0};  // writes the socket did not take
     // The sync seam's thread (not std::thread): its ctor throws on failure → std::abort
     // under -fno-exceptions; static_thread_t::start returns false instead (#3256).
     static_thread_t thread_;

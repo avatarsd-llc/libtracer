@@ -50,6 +50,14 @@ if(LIBTRACER_NET_PLANE)
     libtracer_skips_own_thread_links(tcp_dial_nonblocking)
     set_tests_properties(tcp_dial_nonblocking PROPERTIES TIMEOUT 60)
 
+    # #2252 — a SAMPLE shed for want of a block is owed: the vertex's current value is sent once
+    # the peer's socket takes bytes again, on every shape of link, and no write waits.
+    add_executable(latest_value_owed_test latest_value_owed_test.cpp)
+    target_link_libraries(latest_value_owed_test PRIVATE libtracer_tcp)
+    libtracer_test_warnings(latest_value_owed_test)
+    add_test(NAME latest_value_owed COMMAND latest_value_owed_test)
+    set_tests_properties(latest_value_owed PROPERTIES TIMEOUT 120)
+
     # #1294 — the peer-receiver seam carries an opaque per-peer HANDLE, not a name string:
     # the POD contract (8 B, reserved-zero generation, no null arm), `peer_name` as the one
     # bridge back to the routing plane's name, the minted-handle round trip through delivery,

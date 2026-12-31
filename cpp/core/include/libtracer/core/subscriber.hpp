@@ -325,6 +325,15 @@ struct subscriber_remote_t {
     /** @brief The edge was made on a listener whose peers have no names, so its target path
      *         does not tell them apart and @ref caller is part of its identity. */
     bool unnamed_peer : 1 = false;
+    /**
+     * @brief A SAMPLE delivery of this edge was shed for want of a block, and nothing was sent on
+     *        it since (#2252): the current value is owed once the link has room
+     *        (`graph_t::resend_owed`).
+     *
+     * The one field written after the record is published, so an atomic of its own: the last byte
+     * of tail padding on ILP32, one of four on LP64. It adds nothing to either width.
+     */
+    mutable std::atomic<bool> owed{false};
 
     /** @brief True iff this and @p o deliver to one target (RFC-0021 Amendment 3 rule 7): one
      *         link address and one route below it. On a listener whose peers have no names those
@@ -708,7 +717,7 @@ struct subscriber_t {
  * count fits the cold record's pre-existing padding. #2737 replaced the caller's
  * `mem::string_t` (32 B and a block of its own) with a source pointer and a length, the bytes
  * riding the record's own block: 104 -> 88 B plus the caller. A member that does not fit the
- * remaining 5 B of tail padding costs 8 — that is the growth this pin is here to price. #1932
+ * remaining 4 B of tail padding costs 8 — that is the growth this pin is here to price. #1932
  * (subscriber entry identity) put the entry's generation in the padding after `link`: +0 B on
  * LP64, 52 -> 56 B on ILP32. #3429 moved it to the hot record, so every edge has one: back to
  * 52 B on ILP32. The same change made @ref target_key_t one pointer, its length moved into the

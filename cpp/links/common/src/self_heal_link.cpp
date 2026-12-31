@@ -518,6 +518,10 @@ bool self_heal_link_t::wire_socket(sock_t& sock) {
             s->self->on_socket_down(*s);
         },
         &sock);
+    sock.link->set_room_notifier([](void* c, peer_handle_t) {
+        const self_heal_link_t& self = *static_cast<sock_t*>(c)->self;
+        return self.notify_room(self.room_fn_.load(std::memory_order_acquire), {});
+    });
     // A receive that could not start (#2288: its stack refused) is a socket dead on arrival:
     // the same failed attempt as a went-down, retried on the engine's backoff.
     return !sock.link->start_receiving() || went_down;

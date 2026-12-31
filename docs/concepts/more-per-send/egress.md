@@ -75,12 +75,15 @@ go; a sender that finds a writer in flight leaves its reference and returns. A w
 cuts short keeps its frame with an offset, so a partial write never desyncs the stream. There is
 no API: every stream link adapts this module.
 
-### Resending the current value after a drop (v0.25.0)
+### Resending the current value after a drop
 
-Planned under [#2252](https://github.com/avatarsd-llc/libtracer/issues/2252) (non-blocking
-writer), and not on main: a dropped newest-value frame becomes one dirty bit, and once the link
-can be written the vertex's current value is re-encoded and sent. On main, a dropped frame stays
-dropped and counted; the next write carries the next value.
+A newest-value frame that has to wait needs a block, and the link's source can refuse it. The
+frame is then dropped and counted, and its subscription is marked as owed, in one byte the record
+already had to spare ([#2252](https://github.com/avatarsd-llc/libtracer/issues/2252)). When the
+peer's socket has taken everything that waited, the link reports room, and the vertex's value of
+that moment is encoded and sent, once, however many frames were dropped. A write that comes first
+sends its own value and clears the mark. A STREAM frame is never owed: each one is its own sample.
+No clock is read: the event is the socket's writability.
 
 ## Cost
 
@@ -117,7 +120,9 @@ peers would.
 - It keeps no buffer per subscriber, and no ring for a peer that keeps up.
 - It never blocks a sender on a socket, and never closes a peer for being slow: that is the
   application's liveness check.
-- It does not re-send a dropped frame on main.
+- It does not re-send a dropped frame. A dropped newest-value frame is followed by the vertex's
+  current value; a dropped STREAM frame, or one of a subscription above the written vertex, is
+  not.
 
 ## Pitfalls
 

@@ -594,13 +594,14 @@ operation's shape](#a-retry-is-safe-because-of-the-operations-shape)). The recei
 with it the trade: a smaller K frees the sender's buffer sooner and costs more writes on the return
 path; a larger K costs the sender more buffer.
 
-*Forthcoming:* [#2252](https://github.com/avatarsd-llc/libtracer/issues/2252) (approved, v0.23.0)
-covers the latest-value case without any confirmation. When a latest-value (conflate) frame to a
-peer is dropped rather than parked, the egress slot for that peer and vertex marks it dirty in one
-bit, aiming for 0 B, and once the link can be written again the vertex's **current** value is
-re-encoded and sent. The drop is still counted, nothing new goes on the wire, and the subscriber
-still sends no reply. A latest-value field therefore reaches every subscriber once there is room,
-and the watermark is left for STREAM flows, where every frame matters.
+The latest-value case needs no confirmation on a TCP or WebSocket link
+([#2252](https://github.com/avatarsd-llc/libtracer/issues/2252)). When the link's store refuses a
+latest-value (conflate) frame the block to wait in, the subscription is marked as owed, and once
+the link can be written again the vertex's **current** value is re-encoded and sent. The drop is
+still counted, nothing new goes on the wire, and the subscriber still sends no reply. What is not
+owed: a frame of a subscription above the written vertex, which has no value of its own to send, a
+frame lost with its connection, and a frame a datagram, QUIC or CAN link drops. The watermark is
+for STREAM flows, where every frame matters.
 
 ## Pitfalls
 

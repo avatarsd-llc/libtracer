@@ -342,7 +342,10 @@ void tcp_transport_t::on_conn(void* ctx, wait_source_t& self, std::uint8_t ready
             [&](int fd) {
                 return link.ingress_.read(fd, *link.backend_, framing) >= read_end_t::DRAINED;
             },
-            [&link] { return link.ingress_.mid_frame(); }))
+            [&link] { return link.ingress_.mid_frame(); },
+            [&link] {
+                return link.notify_room(link.room_fn_.load(std::memory_order_acquire), {});
+            }))
         return;
     // Departure seam (RFC-0009 §D extended): the one connection died under us, so report the
     // link down, after the teardown and with no lock held. A listener waits for the next peer.

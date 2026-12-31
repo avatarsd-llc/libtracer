@@ -1211,6 +1211,26 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(link_io_pool_test PRIVATE libtracer_link_io_pool)
     libtracer_test_warnings(link_io_pool_test)
     add_test(NAME link_io_pool COMMAND link_io_pool_test)
+
+    if(LIBTRACER_TRANSPORT_WS)
+        # #3505: the WebSocket client's sends through one block of that pool's largest class, and
+        # from the pool itself. The same test runs over the library in links/ws/tests.
+        add_executable(ws_mask_chunk_pool_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../links/ws/tests/ws_mask_chunk_test.cpp
+            ${LIBTRACER_SOURCES_TRANSPORT_WS} ${LIBTRACER_SOURCES_TRANSPORT_HTTP}
+            ${LIBTRACER_PLATFORM_WAIT_SOURCES} ${LIBTRACER_PLATFORM_SOCKET_SOURCES})
+        target_compile_definitions(ws_mask_chunk_pool_test PRIVATE
+            LIBTRACER_COUNT_MASK_COPY=note_mask_copy)
+        target_include_directories(ws_mask_chunk_pool_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR} ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
+        target_link_libraries(ws_mask_chunk_pool_test PRIVATE libtracer_link_io_pool
+            ${LIBTRACER_PLATFORM_LINK_LIBRARIES})
+        target_link_options(ws_mask_chunk_pool_test PRIVATE
+            "-Wl,--wrap=send" "-Wl,--wrap=sendmsg")
+        libtracer_test_warnings(ws_mask_chunk_pool_test)
+        add_test(NAME ws_mask_chunk_pool COMMAND ws_mask_chunk_pool_test)
+        libtracer_skips_own_thread_links(ws_mask_chunk_pool)
+    endif()
 endif()
 
 if(LIBTRACER_NET_PLANE)
@@ -2366,6 +2386,8 @@ function(libtracer_test_dir_properties)
             server_broadcast_unlocked   # client reads under a 300 ms SO_RCVTIMEO
             tcp_reply_backpressure      # fills real socket buffers under a wall-clock limit
             ws_reply_backpressure       # the same, over the WebSocket framing
+            ws_mask_chunk               # up to 1 MiB in short writes, 20 s receive budgets
+            ws_mask_chunk_pool          # the same, over the link I/O pool preset
     )
         if(TEST ${_serial})
             set_tests_properties(${_serial} PROPERTIES RUN_SERIAL TRUE)

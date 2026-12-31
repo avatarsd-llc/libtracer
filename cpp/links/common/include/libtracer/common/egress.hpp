@@ -72,6 +72,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <span>
 #include <type_traits>
@@ -79,6 +80,7 @@
 
 #include "libtracer/core/config.hpp"
 #include "libtracer/core/function_ref.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/park.hpp"
 #include "libtracer/core/value.hpp"
@@ -278,6 +280,17 @@ class egress_frame_t {
     egress_frame_t& operator=(const egress_frame_t&) = delete;
 
     /**
+     * @brief Writes @p in into @p out as it goes on the wire: how a staged frame's value is
+     *        transformed (a WebSocket client's mask).
+     * @param out  `in.size()` bytes of the frame's own block.
+     * @param in   Bytes of the kept value, which others may share: only read.
+     * @param head The frame's copied part.
+     * @param at   Where the first byte of @p in lies in the frame.
+     */
+    using stage_t = void (*)(std::byte* out, std::span<const std::byte> in,
+                             std::span<const std::byte> head, std::size_t at) noexcept;
+
+    /**
      * @brief Draw a frame of @p head_bytes copied bytes and let @p fill write them.
      *
      * @param src        The link's egress source.
@@ -285,13 +298,22 @@ class egress_frame_t {
      * @param fill       Writes the copied part into the span it is given and returns the
      *                   byte count it wrote; `0` refuses (nothing could be encoded).
      * @param value      A payload to keep by reference after the copied part, or null.
+     * @param stage      With @p value : the value does not go out as it is but through this,
+     *                   a piece at a time, in the room @p fill left of @p head_bytes (#3505).
+     *                   The published block, which its vertex and the other subscribers share,
+     *                   is only read, and each of its bytes is staged once however many write
+     *                   turns it takes. The room is the peer's writer's, so such a frame is for
+     *                   one peer, never shared by a fan-out. Null: the value goes out as it is.
+     *                   Only a build with a link I/O pool stages (`%mem::kLinkIoBytes`). The
+     *                   block, header included, is then a multiple of 8 bytes, and @p fill leaves
+     *                   the room at least a window's record and one byte.
      * @return The frame with one reference (the caller's), or null when @p src refused the
      *         block, @p fill refused, or @p value could not be kept.
      */
     [[nodiscard]] static egress_frame_t* make(
         mem::block_source_t& src, std::size_t head_bytes,
         function_ref_t<std::size_t(std::span<std::byte>)> fill,
-        const graph::value_t* value = nullptr) noexcept {
+        const graph::value_t* value = nullptr, stage_t stage = nullptr) noexcept {
         const std::size_t bytes = sizeof(egress_frame_t) + head_bytes;
         void* const mem = src.try_alloc(bytes, alignof(egress_frame_t));
         if (mem == nullptr) return nullptr;
@@ -301,6 +323,10 @@ class egress_frame_t {
         if ((f->head_len_ == 0 && value == nullptr) || (value != nullptr && !f->value_)) {
             release(f);
             return nullptr;
+        }
+        if (kStages && stage != nullptr) {
+            new (f->window()) window_t{stage};
+            f->staged_ = 1;
         }
         return f;
     }
@@ -354,21 +380,28 @@ class egress_frame_t {
     [[nodiscard]] std::size_t size() const noexcept {
         return head_len_ + (value_ ? value_->total_length() : 0);
     }
-    /** @brief Spans the frame is written from: the head, then one per value link. */
+    /** @brief The most spans the frame is written from: the head, then one per value link. */
     [[nodiscard]] std::size_t span_count() const noexcept {
         return 1 + (value_ ? value_->link_count() : 0);
     }
+    /** @brief Whether the value goes out through a stage, a window at a time: never on a build
+     *         without a link I/O pool, whose egress draws have no ceiling. */
+    [[nodiscard]] bool staged() const noexcept { return kStages && staged_ != 0; }
 
     /**
      * @brief Write the frame's spans that lie past its first @p off bytes into @p out.
      *
-     * @p out must hold @ref span_count entries. Empty spans are skipped.
+     * @p out must hold @p max entries, or @ref span_count of them. Empty spans are skipped.
+     * With fewer entries than spans, or a value longer than its stage's window, the entries
+     * hold the frame's next bytes and not all of them: the caller writes them and asks again. A
+     * staged value's bytes are the frame's own and stand until the next call, which only the
+     * peer's writer makes.
      * @tparam Entry `std::span<const std::byte>`, or a `{pointer, length}` aggregate such as
      *               `iovec`, filled straight from each span so a writer needs no second table.
      * @return The number of spans written.
      */
     template <class Entry>
-    std::size_t spans_from(std::size_t off, Entry* out) const noexcept {
+    std::size_t spans_from(std::size_t off, Entry* out, std::size_t max = SIZE_MAX) const noexcept {
         std::size_t n = 0;
         const auto put = [&](std::span<const std::byte> s) {
             // An empty span takes no entry, as socket_send takes them (#3235).
@@ -384,8 +417,13 @@ class egress_frame_t {
             off = 0;
         };
         put(head());
-        if (value_)
-            for (const view::view_t& l : value_->links()) put(l.bytes());
+        if (staged())
+            put(stage_from(std::exchange(off, 0)));
+        else if (value_)
+            for (const view::view_t& l : value_->links()) {
+                if (n == max) break;
+                put(l.bytes());
+            }
         return n;
     }
 
@@ -393,6 +431,47 @@ class egress_frame_t {
     egress_frame_t(mem::block_source_t& src, std::size_t bytes) noexcept
         : src_(&src), block_bytes_(bytes) {}
     ~egress_frame_t() = default;
+
+    /** @brief Whether this build stages values: its egress draws have a ceiling. */
+    static constexpr bool kStages = mem::kLinkIoBytes != 0;
+
+    /** @brief A staged frame's window: which of the value's bytes its room holds, so a write the
+     *         socket cut short resumes from bytes already staged. */
+    struct window_t {
+        stage_t stage;        /**< @brief How the value goes out. */
+        std::size_t from = 0; /**< @brief The value's byte the room starts with. */
+        std::size_t len = 0;  /**< @brief The staged bytes in the room. */
+    };
+    /** @brief Where a staged frame keeps its window: the last bytes of its block. */
+    [[nodiscard]] window_t* window() const noexcept {
+        auto* const block = reinterpret_cast<std::byte*>(const_cast<egress_frame_t*>(this));
+        return reinterpret_cast<window_t*>(block + block_bytes_) - 1;
+    }
+
+    /** @brief The value's bytes from its byte @p off : the rest of the window, or, past it, the
+     *         next window put through the stage into the room. */
+    [[nodiscard]] std::span<const std::byte> stage_from(std::size_t off) const noexcept {
+        window_t& w = *window();
+        // The room is no part of what the frame says: it is its one writer's scratch.
+        std::byte* const out = const_cast<egress_frame_t*>(this)->head_data() + head_len_;
+        if (off - w.from >= w.len) {
+            const std::size_t room =
+                static_cast<std::size_t>(reinterpret_cast<std::byte*>(&w) - out);
+            w = {w.stage, off, 0};
+            std::size_t at = 0;  // where the link starts in the value
+            for (const view::view_t& l : value_->links()) {
+                if (w.len == room) break;
+                const std::span<const std::byte> all = l.bytes();
+                const std::size_t skip = std::min(off + w.len - at, all.size());
+                const std::span<const std::byte> in =
+                    all.subspan(skip, std::min(all.size() - skip, room - w.len));
+                w.stage(out + w.len, in, head(), head_len_ + at + skip);
+                w.len += in.size();
+                at += all.size();
+            }
+        }
+        return std::span<const std::byte>(out, w.len).subspan(off - w.from);
+    }
 
     [[nodiscard]] std::byte* head_data() noexcept { return reinterpret_cast<std::byte*>(this + 1); }
     [[nodiscard]] const std::byte* head_data() const noexcept {
@@ -402,8 +481,10 @@ class egress_frame_t {
     std::atomic<std::uint32_t> refs_{1}; /**< @brief Peers and senders holding the frame. */
     std::uint32_t head_len_ = 0;         /**< @brief Copied bytes after this header. */
     mem::block_source_t* src_;           /**< @brief Where the block goes back to. */
-    std::size_t block_bytes_;            /**< @brief The block's size, for the sized release. */
-    graph::value_ref_t value_;           /**< @brief The kept payload, or empty. */
+    std::size_t block_bytes_ : std::numeric_limits<std::size_t>::digits -
+                               1; /**< @brief The block's size, for the sized release. */
+    std::size_t staged_ : 1 = 0;  /**< @brief The value goes out through its window record. */
+    graph::value_ref_t value_;    /**< @brief The kept payload, or empty. */
     /** @brief What the first write completes; nothing in a build without a finisher. */
     [[no_unique_address]] detail::egress_owed_t<kWsSeal> owed_{};
 };
@@ -439,6 +520,10 @@ struct egress_result_t {
                                              a verdict (#2899). A SAMPLE lane never stalls. */
     bool condemn = false;        /**< @brief A failed write cut a frame mid-way: the link
                                              closes the peer. */
+    bool room = false;           /**< @brief From @ref egress_t::flush only: a SAMPLE was shed for
+                                             want of a block and the socket has taken all there
+                                             was. The link reports it
+                                             (`transport_t::room_fn_t`). */
 };
 
 /** @brief What a session's egress lost as it closed (@ref egress_t::close). */
@@ -539,6 +624,11 @@ class egress_peer_t {
      *         writability to the holder (@ref egress_t::waiter_arms , #3396): the holder's
      *         release finds it, clears it and asks again. */
     static constexpr std::uint8_t kWriteWanted = 64;
+    /** @brief A SAMPLE toward this peer was shed because its link's source refused the block to
+     *         wait in, and its edge is marked (`delivery_lane_t::owe`, #2252): the waiter is
+     *         asked for the peer's next writable turn, whose @ref egress_t::flush clears this
+     *         and reports it (@ref egress_result_t::room). Cleared by the next open. */
+    static constexpr std::uint8_t kOwed = 128;
     /** @brief What a holder clears as it lets the role go: the role, and the waiter's mark. */
     static constexpr auto kLetGo = static_cast<std::uint8_t>(~(kWriter | kWriteWanted));
 
@@ -567,7 +657,7 @@ class egress_peer_t {
     std::uint32_t off_ = 0;          /**< @brief Bytes of `wire_` on the wire (writer only). */
     std::atomic<std::uint8_t> role_{kClosed}; /**< @brief `kWriter` | `kClosed` | `kLanes` |
                                                            `kLaneWait` | `kCut` | `kGone` |
-                                                           `kWriteWanted`. */
+                                                           `kWriteWanted` | `kOwed`. */
     std::atomic<bool> held_{false};           /**< @brief @ref wants_write. */
 };
 
@@ -592,6 +682,9 @@ class egress_t {
    public:
     /** @brief An egress whose lanes are drawn from @p src. */
     explicit egress_t(mem::block_source_t& src) noexcept : src_(&src) {}
+
+    /** @brief That source: the link's one egress store, which its frames come from too. */
+    [[nodiscard]] mem::block_source_t& source() const noexcept { return *src_; }
 
     egress_t(const egress_t&) = delete;
     egress_t& operator=(const egress_t&) = delete;
@@ -679,6 +772,7 @@ class egress_t {
                 } else {
                     ++r.shed;
                     r.condemn = cut(p, s.moved != 0);  // half a record went out, the rest cannot
+                    owe(p, lane);
                 }
             }
             drain_owned(p, std::forward<Write>(write), condemn, std::forward<Arm>(arm), r, held, 0,
@@ -690,6 +784,7 @@ class egress_t {
         std::uint16_t lost = 0;  // the depth of the full lane this offer cost a frame of
         if (f == nullptr) {
             ++r.shed;
+            owe(p, lane);
         } else {
             f->retain();
             const lanes_guard_t lock(p);
@@ -722,11 +817,28 @@ class egress_t {
         // nothing, it would send a send that lands meanwhile down the waiting path, where a
         // frame its builder cannot keep is shed. A lane pushed after this read is drained by
         // its pusher's own claim, and a sender that holds a frame after it arms the waiter.
-        if (p.tail_.load(std::memory_order_seq_cst) == nullptr && !p.wants_write()) return r;
+        if (p.tail_.load(std::memory_order_seq_cst) == nullptr && !p.wants_write() && !owes(p))
+            return r;
         if (!claim(p)) return r;
         ::tr::detail::fire_fault_hook<::tr::detail::egress_flush_hook_t>();
         drain_owned(p, std::forward<Write>(write), condemn, no_arm_t{}, r);
+        // The socket took everything: what was shed meanwhile can go now. Cleared before the
+        // report, so a SAMPLE shed again by the resend asks for another turn.
+        if (owes(p) && !p.wants_write()) {
+            p.role_.fetch_and(static_cast<std::uint8_t>(~egress_peer_t::kOwed),
+                              std::memory_order_seq_cst);
+            r.room = true;
+        }
         return r;
+    }
+
+    /** @brief Ask for @p p 's next writable turn to be reported as room (@ref
+     *         egress_result_t::room). It leaves the waiter's mark too, so whoever holds the
+     *         writer role asks for that turn as it leaves; the waiter's own thread arms by
+     *         @ref waiter_arms instead. */
+    static void owe(egress_peer_t& p) noexcept {
+        p.role_.fetch_or(egress_peer_t::kOwed | egress_peer_t::kWriteWanted,
+                         std::memory_order_seq_cst);
     }
 
     /**
@@ -794,7 +906,8 @@ class egress_t {
                                               std::memory_order_seq_cst))
                 return false;
         return (r & egress_peer_t::kGone) == 0 &&
-               (p.tail_.load(std::memory_order_seq_cst) != nullptr ||
+               ((r & egress_peer_t::kOwed) != 0 ||
+                p.tail_.load(std::memory_order_seq_cst) != nullptr ||
                 p.held_.load(std::memory_order_seq_cst));
     }
 
@@ -896,6 +1009,18 @@ class egress_t {
         return cut;
     }
 
+    /** @brief The store refused @p lane 's record the block to wait in: mark its edge, then the
+     *         peer, so a flush that finds the peer's mark finds the edge's. A STREAM or control
+     *         record has no mark, and its loss is final. */
+    static void owe(egress_peer_t& p, const graph::delivery_lane_t& lane) noexcept {
+        if (lane.owe()) owe(p);
+    }
+
+    /** @brief Whether a marked edge waits for @p p to have room. */
+    [[nodiscard]] static bool owes(const egress_peer_t& p) noexcept {
+        return (p.role_.load(std::memory_order_seq_cst) & egress_peer_t::kOwed) != 0;
+    }
+
     /** @brief @p gone , marked on @p p when true: the caller holds the writer role and a write
      *         found the socket dead. Released with the role, seq_cst, for @ref
      *         egress_peer_t::busy . */
@@ -965,8 +1090,9 @@ class egress_t {
      *             the peer's, and sets nothing. Its frame is shed, counted: keeping it for the
      *             next drain would need the storage the source just refused (the peer's slot
      *             has no room to name a vertex, and parking it in another lane could let a
-     *             stale SAMPLE overtake a newer one), so the vertex's next publish is what
-     *             reaches the peer.
+     *             stale SAMPLE overtake a newer one). A SAMPLE's edge is marked instead
+     *             (@ref owe): the vertex's value of that moment is sent once the peer has
+     *             room, or its next publish, whichever comes first.
      * @return The reference the call must release: a displaced frame, @p f itself when the
      *         reliable arm or the source refused it, or null.
      */
@@ -981,6 +1107,7 @@ class egress_t {
             l = draw(p, lane);
             if (l == nullptr) {
                 ++r.shed;  // no block for the lane: refused, counted
+                owe(p, lane);
                 return f;
             }
         }
@@ -1093,7 +1220,7 @@ class egress_t {
             r.stalled += (moved == 0) & (std::exchange(lost, 0) > 1);
             if (r.condemn) condemn();  // still inside the role: the socket is the peer's own
             p.held_.store(held, std::memory_order_release);
-            if (held) arm();  // after the flag: see send's @p arm
+            if (held | owes(p)) arm();  // after the flag: see send's @p arm
             // The writer's half of the store-buffering pair: let the role go, then look for a
             // lane. A pusher draws its lane, then claims (both seq_cst, no mutex here): either
             // this read finds the lane, or that claim finds the role free. Either way it leaves.
@@ -1111,9 +1238,11 @@ class egress_t {
                 return;
             }
             if ((was & egress_peer_t::kGone) != 0) return;  // nothing more goes to it
-            if (held ? (was & egress_peer_t::kWriteWanted) == 0
-                     : p.tail_.load(std::memory_order_seq_cst) == nullptr)
-                return;  // a held frame's request stands; or nothing waits
+            // A sender whose SAMPLE was shed for want of a block leaves the same mark (@ref owe),
+            // so a role let go just before it is claimed again, and asks.
+            if (((was & egress_peer_t::kWriteWanted) == 0) &
+                (held | (p.tail_.load(std::memory_order_seq_cst) == nullptr)))
+                return;  // the request stands; or nothing waits
             if (!claim(p)) return;
             held = drained = false;  // a fresh turn: the wire frame is written again, or held
         }

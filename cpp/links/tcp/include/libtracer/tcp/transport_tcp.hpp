@@ -311,6 +311,10 @@ class tcp_transport_t final : public transport_t, private stream_endpoint_t {
      *         LISTEN: while an accepted peer is connected (false between peers). See
      *         `stream_endpoint_t::peer_up`. */
     [[nodiscard]] bool link_up() const noexcept override { return peer_up(); }
+    /** @brief The peer's room after a SAMPLE was shed for want of a block (#2252). */
+    void set_room_notifier(room_fn_t fn) noexcept override {
+        room_fn_.store(fn, std::memory_order_release);
+    }
 
     /** @brief LISTEN mode: the actual bound TCP port (resolves an ephemeral 0). */
     [[nodiscard]] std::uint16_t local_port() const noexcept { return bound_port_; }
