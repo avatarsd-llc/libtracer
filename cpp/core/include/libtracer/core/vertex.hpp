@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <compare>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -1416,7 +1417,7 @@ class vertex_t {
             !children_->sorted.reserve(n + std::max<std::size_t>(n / 4, 4)))
             return nullptr;
         const name_prefix_t prefix = name_prefix(child->name());
-        const child_entry_t* const pos = children_->lower_bound(child->name(), prefix);
+        const child_entry_t* const pos = children_->find(child->name(), prefix).at;
         const child_entry_t entry{.child = child, .prefix = prefix};
         if (children_->sorted.emplace_at(static_cast<std::size_t>(pos - children_->sorted.begin()),
                                          entry) == nullptr)
@@ -1433,10 +1434,7 @@ class vertex_t {
      */
     [[nodiscard]] vertex_t* child_by_record(std::span<const std::byte> record) const noexcept {
         if (children_ == nullptr) return nullptr;
-        const name_prefix_t prefix = name_prefix(record);
-        const child_entry_t* const it = children_->lower_bound(record, prefix);
-        if (it == children_->sorted.end() || it->prefix != prefix) return nullptr;
-        return tie_order(it->child->name(), record) == 0 ? it->child : nullptr;
+        return children_->find(record, name_prefix(record)).child;
     }
 
     /**
@@ -1466,7 +1464,7 @@ class vertex_t {
      * **Descends with no auxiliary storage at all** — no explicit stack, so nothing to allocate
      * and nothing to fail. It ascends via the parent link and re-finds its position among its
      * siblings by binary search on its own NAME record, which the `sorted` list already supports
-     * (the same `lower_bound` `child_by_record` uses). That costs O(log children) per ascent
+     * (the same search `child_by_record` uses). That costs O(log children) per ascent
      * instead of the O(1) an explicit stack would give, and buys back an error channel the two
      * `void` callers could not have carried without a signature change.
      *
@@ -2283,9 +2281,9 @@ class vertex_t {
      *
      * @return The occupied slot's index (the `:subscribers[N]` slot number), or @ref kNoSlot
      *         when the edge array could not be allocated, or when every slot up to
-     *         `pub_edge_t::kMaxSlot` is taken (an ILP32 cap, #1533) — nothing was admitted
-     *         and the previously published array is untouched, so the vertex is unchanged
-     *         (an append may leave one more cleared slot at the end of the table).
+     *         `pub_edge_t::kMaxSlot` is taken (65,536 on every target, #3509) — nothing was
+     * admitted and the previously published array is untouched, so the vertex is unchanged (an
+     * append may leave one more cleared slot at the end of the table).
      */
     std::size_t add_edge(subscriber_t s, edge_latch_t* latch = nullptr,
                          tr::mem::block_source_t& tables = tr::mem::table_source(),
@@ -2318,9 +2316,9 @@ class vertex_t {
                 match->remote = old.remote;
                 match->record = b->published_views()[at];
             }
-            // A published entry names its slot in the liveness padding (#1533): 16 bits on
-            // ILP32, so a narrow target refuses the slot it could not name. The table grows
-            // only once the edge is published, so a refused add leaves it as it was.
+            // A published entry names its slot in 16 bits (#3509), so the slot it could not name
+            // is refused. The table grows only once the edge is published, so a refused add
+            // leaves it as it was.
             if (idx > pub_edge_t::kMaxSlot || !try_publish_edges(*b, &s, idx)) return kNoSlot;
             b->slot_count = std::max(b->slot_count, static_cast<std::uint32_t>(idx + 1));
             if (latch != nullptr && s.policy.durability_request()) {
@@ -4474,22 +4472,35 @@ class vertex_t {
         children_t(const children_t&) = delete;            /**< @brief Owns its children. */
         children_t& operator=(const children_t&) = delete; /**< @brief Owns its children. */
 
+        /** @brief Where a record sits in the list, and the child that carries it. */
+        struct place_t {
+            const child_entry_t* at; /**< @brief Its entry, else where it would be inserted. */
+            vertex_t* child;         /**< @brief The child of exactly this record, or null. */
+        };
         /**
-         * @brief The first entry whose child's record is not less than @p record (end if none):
-         *        the one binary search insert, lookup and sibling ascent share.
+         * @brief Where @p record sits: the one binary search insert, lookup and sibling ascent
+         *        share. It stops on an equal record (#2676), which siblings never share, so a
+         *        lookup compares its hit once.
          *
          * A probe compares the in-array prefixes first, so a search over distinct prefixes
-         * touches no child at all (#2672). A tie reads the child's length, and its
+         * touches no child but the hit (#2672). A tie reads the child's length, and its
          * name bytes only past the prefix (`%tie_order`), so a hit on a short name never loads
          * the out-of-line record.
          */
-        [[nodiscard]] const child_entry_t* lower_bound(std::span<const std::byte> record,
-                                                       name_prefix_t p) const noexcept {
-            return std::lower_bound(sorted.begin(), sorted.end(), record,
-                                    [p](const child_entry_t& e, std::span<const std::byte> r) {
-                                        if (e.prefix != p) return e.prefix < p;
-                                        return tie_order(e.child->name(), r) < 0;
-                                    });
+        [[nodiscard]] place_t find(std::span<const std::byte> record,
+                                   name_prefix_t p) const noexcept {
+            const child_entry_t* lo = sorted.begin();
+            for (std::size_t n = sorted.size(); n != 0;) {
+                const std::size_t half = n / 2;
+                const child_entry_t* const mid = lo + half;
+                const std::strong_ordering head = mid->prefix <=> p;
+                const auto order = head != 0 ? head : tie_order(mid->child->name(), record) <=> 0;
+                if (order == 0) return {mid, mid->child};
+                // Two selects, not a branch: either half is as likely.
+                lo = order < 0 ? mid + 1 : lo;
+                n = order < 0 ? n - half - 1 : half;
+            }
+            return {lo, nullptr};
         }
 
         tr::mem::block_array_t<child_entry_t> sorted; /**< @brief Sorted owned children (#1778). */
@@ -4510,22 +4521,17 @@ class vertex_t {
      *
      * Finds @p c by binary search on its own NAME record rather than by a stored index, which is
      * what lets @ref for_each_descendant ascend with no auxiliary storage. The list is kept
-     * sorted by that record (`add_child`), so this is the same `lower_bound` @ref
+     * sorted by that record (`add_child`), so this is the same search @ref
      * child_by_record performs — O(log children).
      *
-     * Identity is by ADDRESS, not by name: `lower_bound` lands on the first record that is not
-     * less than @p c's, and a vertex's own entry is necessarily at or after that point. Comparing
-     * pointers rather than trusting the first hit keeps this correct even if two children ever
-     * shared a record, where a name compare would silently return the wrong sibling.
+     * Siblings never share a record (a child is added only after a lookup misses, under the same
+     * unique map lock), so the search lands on @p c itself.
      */
     [[nodiscard]] vertex_t* next_sibling_of(const vertex_t& c) const noexcept {
         if (children_ == nullptr) return nullptr;
-        const child_entry_t* it = children_->lower_bound(c.name(), name_prefix(c.name()));
-        const child_entry_t* const end = children_->sorted.end();
-        while (it != end && it->child != &c) ++it;
-        if (it == end) return nullptr;  // not our child — caller error, walk stops
-        ++it;
-        return it == end ? nullptr : it->child;
+        const children_t::place_t own = children_->find(c.name(), name_prefix(c.name()));
+        if (own.child != &c) return nullptr;  // not our child — caller error, walk stops
+        return own.at + 1 == children_->sorted.end() ? nullptr : own.at[1].child;
     }
 };
 

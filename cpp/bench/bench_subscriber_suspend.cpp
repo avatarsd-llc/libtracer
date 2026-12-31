@@ -21,7 +21,7 @@
  * Rows are `RESULT <arm> size=<S> fan=<N> ns_per_write=<best> mdeliv_per_s=<N/best>
  * ram_bytes=<held>`: the write's latency, the deliveries it sustains, and the bytes the graph's
  * source holds once the fixture is built (its pooled tables, at slab granularity; the published
- * array's own width is `vertex_t::published_edges()` entries of 56 B on LP64). Each point is the
+ * array's own width is `vertex_t::published_edges()` entries of 48 B on LP64). Each point is the
  * BEST of `kRounds` rounds, the arms interleaved within a round (contamination is one-sided, so the
  * best round is the instrument; see cpp/bench/README.md). An arm name as `argv[1]` runs that arm
  * alone. Deliveries are counted and a short count aborts the row: a cheap write that delivered less
