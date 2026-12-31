@@ -201,8 +201,9 @@ A SPEC that still carries one of the six deadline keys #3412 removed is refused 
 They are in the units of the `now` the application passes to the node's
 `transport_vertex_t::sweep`, whatever unit that clock counts in; the library never converts it.
 A node with self-heal links passes milliseconds, because their `backoff` key is in milliseconds and
-reads the same `now`; a node without them may pass nanoseconds, as the ESP-IDF example does, and
-then writes these deadlines in nanoseconds. The universal `max_frame` is the largest Tracer frame, and the carrier
+reads the same `now`. So does a node with a WebSocket link, whose own windows default to
+milliseconds. A node with neither may pass nanoseconds and then writes these deadlines in
+nanoseconds. The universal `max_frame` is the largest Tracer frame, and the carrier
 admits `max_frame + 25` bytes. A SPEC without `psk` is refused with `TYPE_MISMATCH`, and a name the
 key store does not hold, or a node key not installed, with `TRANSPORT_DOWN`. The node key, the
 peer key and the verifier are the host's, never SPEC keys. The link runs its own attempts on
@@ -223,6 +224,64 @@ net.register_transport_type(
 On ESP-IDF, `CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` turns the module on, and the
 [noise_link example](../examples/esp-idf-noise-link.md) carries a request and its reply over two
 links on an ESP32-C6, after a first contact and after a link-up.
+
+## Over a WebSocket
+
+`transport_noise_ws.hpp` is the same binding over a WebSocket (reference/23 §13): one datagram is
+one binary message. `noise_ws_link_t<B, Host, Ws>` takes the WebSocket link it runs over: with
+`ws_client_transport_t` it dials and initiates, with `ws_server_transport_t` it answers every
+connection. Both run over the `Host` of the UDP link, unchanged, so one key store, one policy and
+one `link_list()` serve both carriers. A build asks for them with `config_t::kWsSeal`, off by
+default; a plain WebSocket link then carries no sealing code and no byte of its state.
+
+```cpp
+noise_ws_link_t<B, host_t, ws_server_transport_t> server(host, "fleet", 9000, {.peer_named = true});
+noise_ws_link_t<B, host_t, ws_client_transport_t> client(
+    host, "fleet", "192.0.2.7", 9000, {.server_name = "node-7.example", .path = "/tracer"});
+client.set_rope_receiver(sink);
+if (!client.ok() || !client.start_receiving()) give_up();
+```
+
+**One link object is one connection.** A session never outlives its connection, and a connection
+never outlives its last session (§13.6). A dialer whose attempt runs out, whose peer is refused or
+revoked, or whose session ends closes its connection and is done; to dial again, build another.
+`held_refused()` says that the verifier refused the peer or that it was revoked: the application
+then does not dial again until it has decided to (RFC-0038 §6.6). `link_up()` holds as soon as a
+send is admitted, and the link-up notifier fires on the acknowledgement.
+
+**One clock.** `sweep(now)` drives the host's `timing()` and the WebSocket link's own windows
+(`config_t::kWsRequestWindow`, `config_t::kWsAuthWindow`) with the same `now`. Give both in one
+unit. The windows' defaults are for milliseconds: with a `now` in nanoseconds the server closes
+every connection at the next sweep, before its handshake ends.
+
+**The subprotocol.** Both sides require `tracer-noise-v1`. The server refuses an upgrade that does
+not offer it, and the dialer closes on an answer that does not select it or that carries any
+extension. The configuration's `auth` hook is not asked; its `admission` hook still is, on the
+request.
+
+**Copies.** A received message is unmasked, decrypted and handed up in the one segment it was read
+into, and a receiver that keeps the frame keeps that segment. A fragmented message is copied once,
+into a segment of the largest size allowed at that point. A sent frame is one block
+per receiver: with an idle socket a frame of one piece is encrypted into it straight from the
+caller's bytes, and any other is gathered into it once and encrypted in place.
+
+**Memory.** A connection that has proven nothing holds what a plain one does and a 16-byte slot
+(64-bit). The first message that passes the MAC and the counter draws one block for the session
+and one for the handshake from the server's `memory.state`; the second goes back when the session
+is confirmed. Until that proof a message above 378 bytes (`122 + C`, at the default `C` of 256) is
+refused off its header. No handshake message is kept.
+
+**Time.** `sweep` runs the deadlines, as on the other links: the host's `attempt` for the dialer,
+its `pending_expiry` for the server (0 is refused when the server is built), `rekey_after` and
+`reject_after`, and `config_t::kWsAuthWindow` for a connection that sends no valid first message.
+Nothing is retransmitted, so `retry` and `retry_cap` are not read.
+
+**Under congestion.** A frame is sealed when it is written, not when it is sent. So nonces and a
+rekey's switch follow the order on the wire whatever the lanes do, a rekey loses no frame, and a
+value that a newer one replaces while it waits is never encrypted.
+
+Not built: IK, the client family's pattern (§13.11), a responder that dials out (§13.4), and a
+connection SPEC kind.
 
 ## Choosing a backend
 
@@ -418,6 +477,11 @@ with libsodium. The `ws-*` cases carry the WebSocket carrier's framing over `ikp
 ```
 
 ```{doxygenclass} tr::net::noise_link_t
+:project: libtracer
+:members:
+```
+
+```{doxygenclass} tr::net::noise_ws_link_t
 :project: libtracer
 :members:
 ```
