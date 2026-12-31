@@ -17,6 +17,8 @@ indistinguishable from today.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import pathlib
 import sys
@@ -97,7 +99,9 @@ class WaitForQuiet(unittest.TestCase):
         """A busy host must leave the job GREEN — a red job trains the reader to ignore red."""
         import argparse
         args = argparse.Namespace(max_load_per_cpu=0.0001, timeout=0.0, poll=1.0, ncpu=31)
-        self.assertEqual(hg._cmd_wait(args), 0)
+        # Captured, or the flag's `::notice::` lands in the job log as an annotation (#3582).
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(hg._cmd_wait(args), 0)
 
     def test_busy_host_flags_the_sample_instead_of_skipping_it(self):
         """A host that never settles banks a FLAGGED sample: the page shows it marked."""
@@ -112,7 +116,8 @@ class WaitForQuiet(unittest.TestCase):
             try:
                 args = argparse.Namespace(max_load_per_cpu=0.0001, timeout=0.0, poll=1.0,
                                           ncpu=31)
-                hg._cmd_wait(args)
+                with contextlib.redirect_stdout(io.StringIO()) as log:
+                    hg._cmd_wait(args)
             finally:
                 if old is None:
                     del os.environ["GITHUB_OUTPUT"]
@@ -123,6 +128,7 @@ class WaitForQuiet(unittest.TestCase):
         if kv["quiet"] == "false":  # the bar is ~0, so only an idle-at-zero host is quiet
             self.assertTrue(hg.is_contaminated(kv["note"]))
             self.assertIn("host load", kv["note"])
+            self.assertTrue(log.getvalue().startswith("::notice::bench-local sample FLAGGED"))
 
     def test_busy_note_is_a_contamination_flag(self):
         self.assertTrue(hg.is_contaminated(hg.busy_note(57.1, 7.75)))

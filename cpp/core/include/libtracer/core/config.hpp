@@ -1258,6 +1258,24 @@ struct default_config_t {
     static constexpr std::uint64_t kWsRequestWindow = 5'000;
 
     /**
+     * @brief Whether a WebSocket server answers an upgrade refused past
+     *        `%ws_server_config_t::max_sockets` with the 101 and a CLOSE of 1013 (Try Again
+     *        Later), in place of the application's `busy_response` (#3414).
+     *
+     * A browser's `WebSocket` hides the HTTP answer to a failed upgrade and reports close code
+     * 1006 for it, as for a network fault, so its page cannot tell a full server from a broken
+     * one. With this bound it reads 1013 and can back off. The refusal is decided as before, by
+     * the same limit, touches no other connection and is counted in `busy_refused`; the 101 and
+     * the CLOSE are drawn from the link's `io` source, as the busy response is. A refused
+     * request that is not an upgrade still gets the busy response.
+     *
+     * **Default `false`**: a server whose clients are not browsers has no use for it, and a
+     * build without it carries none of its code. Override fragment:
+     * `static constexpr bool kWsBusyUpgrade = true;`
+     */
+    static constexpr bool kWsBusyUpgrade = false;
+
+    /**
      * @brief Whether @ref tr::graph::graph_t carries its two INSTRUMENTATION counters —
      *        `ancestor_walks()` and `target_canonical_resolves()` (#1664).
      *
@@ -1866,5 +1884,14 @@ inline constexpr std::uint64_t kWsAuthWindow = tr::graph::config_t::kWsAuthWindo
  * carries the rationale. Its one consumer is the stream servers' `sweep`.
  */
 inline constexpr std::uint64_t kWsRequestWindow = tr::graph::config_t::kWsRequestWindow;
+
+/**
+ * @brief Whether a WebSocket server refuses an upgrade past `max_sockets` with a 101 and a
+ *        CLOSE of 1013.
+ *
+ * The transport plane's spelling of @ref tr::graph::default_config_t::kWsBusyUpgrade, which
+ * carries the rationale. Its one consumer is `ws_server_transport_t`.
+ */
+inline constexpr bool kWsBusyUpgrade = tr::graph::config_t::kWsBusyUpgrade;
 
 }  // namespace tr::net

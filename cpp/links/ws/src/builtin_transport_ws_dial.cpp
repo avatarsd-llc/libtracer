@@ -90,7 +90,7 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
         "ws",
         [rx_backend, egress = builtin_egress(egress_src, vertex.link_memory()), v = &vertex,
          listen = ws.listen](const conn_settings_t& s, const wire::tlv_node_t* raw_config,
-                             mem::block_source_t& src) {
+                             mem::block_source_t& src) -> transport_result_t {
             // Four pointers, the factory's inline capacity: the vertex stands in for its
             // node link memory and wait module, both fixed at its construction, which leaves
             // room for the listen half (#2816). The vertex is pinned (non-copyable, so not
@@ -104,9 +104,7 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
             // "this node cannot serve that configuration", not the TRANSIENT TRANSPORT_DOWN a
             // failed bind gets, because no retry will make this build grow a bus facet.
             if constexpr (!kBusLinks)
-                if (peer_named)
-                    return graph::result_t<transport_ptr_t>(
-                        std::unexpected(graph::status_t::TYPE_MISMATCH));
+                if (peer_named) return refuse_key(graph::status_t::TYPE_MISMATCH, "peer_named");
             const auto max_peers = static_cast<std::size_t>(cfg.u32("max_peers").value_or(0));
             const auto max_handshake =
                 static_cast<std::size_t>(cfg.u32("max_handshake").value_or(0));
@@ -127,7 +125,7 @@ void register_ws_dial_transport(transport_vertex_t& vertex, mem::mem_backend_t* 
                                            .wait = wait,
                                            .max_handshake = max_handshake});
                 },
-                [&]() -> graph::result_t<transport_ptr_t> {
+                [&]() -> transport_result_t {
                     if (listen == nullptr)
                         return std::unexpected(graph::status_t::SCHEMA_NOT_FOUND);
                     return listen(

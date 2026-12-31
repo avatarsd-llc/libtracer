@@ -8,10 +8,10 @@
  *        the WebSocket server's shape (#3154, #3197).
  *
  * A raw client pipelines small requests and reads no reply for a while. Each request is
- * answered on the server's driving thread, through the session's control lane, with a reply
- * far larger than the request, so the replies fill the socket long before the requests do.
- * The server reads a session only while its egress is idle, and one read completes at most
- * two records, so the replies waiting at once always fit the lane: while they wait, the
+ * answered on the server's driving thread (the test's own, #3489), through the session's control
+ * lane, with a reply far larger than the request, so the replies fill the socket long before the
+ * requests do. The server reads a session only while its egress is idle, and one read completes at
+ * most two records, so the replies waiting at once always fit the lane: while they wait, the
  * client's writes stall on a closed TCP window instead of the server shedding replies. Once
  * the client reads, every request has exactly one reply and no frame was dropped.
  *
@@ -22,7 +22,6 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -39,13 +38,15 @@
 #include <vector>
 
 #include "libtracer/tcp/transport_tcp.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 namespace {
 
 using namespace std::chrono_literals;
 using tr::testing::check;
+using tr::testing::pump_for;
+using tr::testing::pump_readable;
 
 /** @brief Each request's payload, and each reply's: small requests, large replies. */
 constexpr std::size_t kRequestBytes = 4;
@@ -81,14 +82,17 @@ bool write_all(int fd, const void* b, std::size_t n) {
     return true;
 }
 
-/** @brief Read exactly @p n bytes within @p budget ; the bytes read. */
-std::size_t read_n(int fd, std::size_t n, std::chrono::milliseconds budget) {
+/** @brief Read exactly @p n bytes within @p budget , driving @p io while none is there; the
+ *         bytes read. */
+std::size_t read_n(tr::net::wait_module_t& io, int fd, std::size_t n,
+                   std::chrono::milliseconds budget) {
     std::array<char, 16384> chunk{};
     std::size_t got = 0;
     const auto deadline = std::chrono::steady_clock::now() + budget;
-    while (got < n && std::chrono::steady_clock::now() < deadline) {
-        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
-        if (::poll(&pfd, 1, 25) <= 0) continue;
+    while (got < n) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (!pump_readable(io, fd, left)) break;
         const ssize_t r = ::recv(fd, chunk.data(), std::min(chunk.size(), n - got), 0);
         if (r <= 0) break;
         got += static_cast<std::size_t>(r);
@@ -96,10 +100,9 @@ std::size_t read_n(int fd, std::size_t n, std::chrono::milliseconds budget) {
     return got;
 }
 
-/** @brief No byte arrives on @p fd within @p quiet: nothing was sent twice. */
-bool stays_quiet(int fd, std::chrono::milliseconds quiet) {
-    pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
-    return ::poll(&pfd, 1, static_cast<int>(quiet.count())) == 0;
+/** @brief No byte arrives on @p fd within @p quiet of driving @p io: nothing was sent twice. */
+bool stays_quiet(tr::net::wait_module_t& io, int fd, std::chrono::milliseconds quiet) {
+    return !pump_readable(io, fd, quiet);
 }
 
 /** @brief One request record: its length prefix, then @ref kRequestBytes of body. */
@@ -111,7 +114,7 @@ std::array<std::byte, 4 + kRequestBytes> request_record() {
 }
 
 /**
- * @brief A server whose receiver answers every request with one reply on its own thread,
+ * @brief A server whose receiver answers every request with one reply on the driving thread,
  *        as the router answers a request: to the session that sent it (`inbound_reply_to`),
  *        on that session's control lane.
  *
@@ -121,7 +124,8 @@ std::array<std::byte, 4 + kRequestBytes> request_record() {
  * once it left was a counted shed, while the client still read every reply.
  */
 struct echo_server_t {
-    tr::net::tcp_server_transport_t server{0};
+    tr::net::wait_module_t io;  // driven by the test, and outlives the server on it
+    tr::net::tcp_server_transport_t server{0, {.wait = &io}};
     std::atomic<std::size_t> requests{0};
     std::array<std::byte, kReplyBytes> reply{};
     /** @brief The receiver, bound by address. */
@@ -167,7 +171,7 @@ void stalled_reader_case(std::size_t total, std::size_t burst) {
     bool paused = false;
     for (int i = 0; i < 25 && !paused; ++i) {
         const std::size_t at = e.requests.load();
-        std::this_thread::sleep_for(200ms);
+        pump_for(e.io, 200ms);
         paused = e.requests.load() == at && at < total;
     }
     check(paused, "the server paused reading the session while requests waited");
@@ -177,15 +181,15 @@ void stalled_reader_case(std::size_t total, std::size_t burst) {
     // most two replies waiting, so the lane still holds them all.
     std::size_t got = 0;
     for (int i = 0; i < 5; ++i) {
-        got += read_n(fd, 2 * kReplyWire, 5s);
-        std::this_thread::sleep_for(100ms);
+        got += read_n(e.io, fd, 2 * kReplyWire, 5s);
+        pump_for(e.io, 100ms);
     }
     check(e.server.drop_stats().dropped_tx == 0,
           "no reply was shed each time the socket freed a little room");
-    got += read_n(fd, total * kReplyWire - got, 20s);
+    got += read_n(e.io, fd, total * kReplyWire - got, 20s);
     writer.join();
     check(got == total * kReplyWire, "every request got exactly one reply");
-    check(stays_quiet(fd, 100ms), "and no reply came twice");
+    check(stays_quiet(e.io, fd, 100ms), "and no reply came twice");
     check(e.requests.load() == total, "every request was read");
     check(e.server.drop_stats().dropped_tx == 0, "and no reply was shed");
     ::close(fd);
@@ -194,7 +198,6 @@ void stalled_reader_case(std::size_t total, std::size_t burst) {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #3210: a stalled TCP reader's own replies are never shed ==\n");
     stalled_reader_case(2000, 0);
     stalled_reader_case(2000, 64);

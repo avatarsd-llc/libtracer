@@ -77,7 +77,9 @@ struct ws_assembler_t {
     explicit ws_assembler_t(mem::block_source_t& rx) noexcept : chain(rx) {}
 
     mem::block_array_t<view::view_t> chain; /**< @brief The message's fragments. */
-    std::size_t charged = 0;                /**< @brief What they cost against the cap. */
+    /** @brief What they cost against the cap. After an `OVERSIZE`, what the refused message
+     *         would have cost, which the link classifies it by, until the next message opens. */
+    std::size_t charged = 0;
 
     /** @brief True while a message is open: its first fragment is in the chain. */
     [[nodiscard]] bool assembling() const noexcept { return !chain.empty(); }
@@ -118,7 +120,9 @@ struct ws_assembler_t {
         // wrap either.
         const std::size_t cost = piece.length + kFragmentCost;
         if (cost > cap - charged) {
+            const std::size_t over = charged + cost;
             reset();
+            charged = over;
             return {status_t::OVERSIZE, {}};
         }
         if (!chain.push_back(std::move(piece))) {

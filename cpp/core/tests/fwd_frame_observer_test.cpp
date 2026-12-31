@@ -201,8 +201,8 @@ void run() {
             tr::view::rope_t dev(tr::view::view_t::over(tr::view::borrow_device(dev_bytes)));
             r.deliver_device(std::move(dev));
         });
-        // Refused without being read (#2342): nothing goes down any link, and no routing
-        // counter moves, so it was neither answered nor counted as a drop or a refusal.
+        // Refused without being read (#2342): nothing goes down any link, and the drop is
+        // counted once in `malformed_rx` and nowhere else (#3587).
         const tr::net::router_stats_t s1 = router.drop_stats();
         check(a.calls_at_send.size() + b.calls_at_send.size() + r.calls_at_send.size() == sends,
               "  nothing was sent on any link");
@@ -212,8 +212,8 @@ void run() {
                   s1.assemble_dropped == s0.assemble_dropped &&
                   s1.reply_iov_dropped == s0.reply_iov_dropped &&
                   s1.delivery_iov_dropped == s0.delivery_iov_dropped &&
-                  s1.malformed_rx == s0.malformed_rx && s1.retired_rx == s0.retired_rx,
-              "  no routing counter moved");
+                  s1.malformed_rx == s0.malformed_rx + 1 && s1.retired_rx == s0.retired_rx,
+              "  counted once, as malformed_rx, and no other routing counter moved");
     }
     {
         std::printf("originate() of a local READ (the node's own frame, on no link):\n");
