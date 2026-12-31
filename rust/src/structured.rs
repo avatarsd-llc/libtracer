@@ -228,9 +228,9 @@ pub fn subscriber_target(tlv: &Tlv) -> Result<Option<&Tlv>, BuildError> {
 
 /**
  * @brief The target path of a SUBSCRIBER in string form (`"/sensor/temp"`), or `None`
- * when the subscriber has no target PATH. Such a record is not an unsubscribe: written to
- * `:subscribers[N]` it is refused `tr::schema::type_mismatch` (`subscriber/no-target-refused`);
- * the slot-clear sentinel is the empty STATUS.
+ * when the subscriber has no target PATH. Such a record names the writer: a producer composes
+ * the target from the request's return address (RFC-0021 Amendment 2, rule 2). It is never an
+ * unsubscribe; the slot-clear sentinel is the empty STATUS.
  *
  * # Errors
  * [`BuildError::TypeMismatch`] if the TLV is not a SUBSCRIBER, or a PATH-decode
@@ -261,7 +261,10 @@ pub const DELIVERY_POLICY_KEY: &str = "delivery_policy";
  * | 2–4 | `priority` (0–7, 0 = default) |
  * | 5 | `durability_request` — deliver the producer's latched last value on join |
  * | 6–7 | `delivery_class` — 0 conflate (default), 1 immediate, 2 batch, 3 stream |
- * | 8–15 | reserved |
+ * | 8 | `one_shot` (RFC-0030 §10.4); no accessor here yet |
+ * | 9 | `suspended` (RFC-0035 §3); no accessor here yet |
+ * | 10 | `permanent` — keep the entry when its connection closes (RFC-0021 Amendment 3) |
+ * | 11–15 | reserved |
  *
  * Bits 6–7 were reserved until RFC-0025 §4.1 assigned them the delivery class, and the
  * assignment costs no wire byte: `0` is conflate, which is what a sender that predates the
@@ -283,6 +286,16 @@ pub struct DeliveryPolicy {
 impl DeliveryPolicy {
     /** @brief Bit 5: ask the producer to deliver its latched last value once, on join. */
     pub const DURABILITY_REQUEST: u16 = 0x0020;
+
+    /**
+     * @brief Bit 10: keep the entry when the connection its target routes through closes
+     * (RFC-0021 Amendment 3). Clear means temporary: the producer removes it then.
+     *
+     * A producer refuses the bit with `tr::path::invalid` when the target routes through a
+     * peer that has no name lasting beyond its connection
+     * (`subscriber/permanent-unnamed-peer`).
+     */
+    pub const PERMANENT: u16 = 0x0400;
 
     /** @brief Wrap a packed word as it arrived, keeping every reserved bit. */
     #[must_use]
@@ -321,13 +334,18 @@ impl DeliveryPolicy {
         ((self.bits >> 6) & 0x0003) as u8
     }
 
-    /** @brief Bits 8–15 — the reserved field, as it arrived. Never interpreted; exposed
-     * so a caller can assert it survived a round trip. Narrowed from 6–15 by RFC-0025
-     * §4.1.2 clause 7, which moved bits 6–7 to [`delivery_class`](Self::delivery_class)
-     * without moving a byte. */
+    /** @brief Bit 10 — `permanent`: the entry outlives its connection. */
+    #[must_use]
+    pub const fn permanent(self) -> bool {
+        (self.bits & Self::PERMANENT) != 0
+    }
+
+    /** @brief Bits 11–15 — the reserved field, as it arrived. Never interpreted; exposed
+     * so a caller can assert it survived a round trip. Each RFC that assigns a bit narrows
+     * it without moving a byte: it was bits 6–15 at first. */
     #[must_use]
     pub const fn reserved(self) -> u16 {
-        self.bits >> 8
+        self.bits >> 11
     }
 
     /** @brief True when no honoured bit is set AND nothing is reserved — the "absent"
@@ -383,6 +401,9 @@ pub fn subscriber_policy(tlv: &Tlv) -> Result<DeliveryPolicy, BuildError> {
  * @brief Build a SUBSCRIBER TLV carrying a target PATH and this subscription's packed
  * delivery policy (RFC-0022 §3.A) — the payload of a subscribe-write.
  *
+ * The target is a place on the producer (see [`subscriber`]); a consumer that subscribes
+ * for itself uses [`subscriber_to_writer`].
+ *
  * An all-zero policy emits **no** `SETTINGS` child, so the bytes are byte-identical to
  * [`crate::subscriber`]'s and to what a pre-RFC-0022 sender emits (the
  * `subscriber/policy-absent` vector). Reserved bits in `policy` are emitted verbatim.
@@ -395,16 +416,41 @@ pub fn subscriber_with_policy(
     policy: DeliveryPolicy,
 ) -> Result<Tlv, BuildError> {
     let mut tlv = subscriber(target_path)?;
-    if !policy.is_default() {
-        tlv.children.push(Tlv {
-            type_code: type_code::SETTINGS,
-            opt: Opt::structured(),
-            payload: Vec::new(),
-            children: alloc::vec![name(DELIVERY_POLICY_KEY)?, value_u16(policy.bits)],
-            trailer: None,
-        });
-    }
+    push_policy(&mut tlv.children, policy);
     Ok(tlv)
+}
+
+/**
+ * @brief Build a SUBSCRIBER TLV with no target PATH: the writer subscribes itself.
+ *
+ * The producer composes the target from the return address of the `FWD{WRITE}` that carries
+ * the record: its own name for the arrival link, then the request's `src` (RFC-0021
+ * Amendment 2, rule 2). Deliveries therefore arrive with `dst` = that `src`. The producer
+ * keeps one entry per target (Amendment 3, rule 7), so a consumer that holds several
+ * subscriptions to one source sends each from a `src` of its own.
+ *
+ * An all-zero policy gives the empty record of the `subscriber/no-target` vector.
+ */
+pub fn subscriber_to_writer(policy: DeliveryPolicy) -> Tlv {
+    let mut children = Vec::new();
+    push_policy(&mut children, policy);
+    Tlv {
+        type_code: type_code::SUBSCRIBER,
+        opt: Opt::structured(),
+        payload: Vec::new(),
+        children,
+        trailer: None,
+    }
+}
+
+/** @brief Append the `delivery_policy` SETTINGS child; an all-zero policy appends none. */
+fn push_policy(children: &mut Vec<Tlv>, policy: DeliveryPolicy) {
+    if policy.is_default() {
+        return;
+    }
+    let mut pair = Vec::new();
+    push_named(&mut pair, DELIVERY_POLICY_KEY, value_u16(policy.bits));
+    children.push(settings_of(pair));
 }
 
 /* -------------------------------------------------------------------- POINT --- */
@@ -528,7 +574,7 @@ impl Ace {
 fn push_named(children: &mut Vec<Tlv>, key: &str, val: Tlv) {
     // Keys here are fixed ASCII literals (never reserved chars), so name() cannot
     // fail; expect() documents the invariant.
-    children.push(name(key).expect("ACE field key is a valid segment"));
+    children.push(name(key).expect("a fixed field key is a valid segment"));
     children.push(val);
 }
 

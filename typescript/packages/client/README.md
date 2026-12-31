@@ -35,6 +35,7 @@ const next = await client.await_('/sensor/temp', 1_000_000_000n); // block for t
 const subs = await client.readField('/sensor/temp', ':subscribers[]'); // -> POINT of SUBSCRIBER slots
 
 // subscribe = a field-write of a SUBSCRIBER into :subscribers[]; deliveries fire the handler.
+// The record names no target, which means "the writer": the producer delivers back to this client.
 // It resolves with the producer's entry for it: { slot, generation } (RFC-0030 §9.7).
 const { entry, unsubscribe } = await client.subscribe('/sensor/temp', (value) => render(value));
 // unsubscribe() clears the producer's entry: the empty STATUS to :subscribers[N] carrying its
@@ -57,6 +58,17 @@ op, so with both outstanding to one vertex over one connection the two RESULTs c
 apart, and the `read`'s answer can be handed to the `await_`. Await and read different
 vertices, or let one settle before sending the other.
 
+**A `SUBSCRIBER`'s target is a place on the producer.** `encodeSubscriber(target)` names a vertex
+of the producer or a path through one of its links, so `writeField(producer, ':subscribers[]',
+encodeSubscriber(target))` wires two places together without this client in between.
+`encodeSubscriber(null)` names no target, which means the writer; that is what `subscribe` sends,
+each time from a return path of its own, so two subscriptions to one producer stay two entries.
+
+**`DELIVERY_PERMANENT` is for links between devices.** The bit asks the producer to keep the entry
+when the connection closes. A client that dialled a listener, as a browser does, has no name that
+outlasts its connection, so the producer refuses the bit and `subscribe` rejects with a `FwdError`
+whose `codeName` is `"INVALID_PATH"`. Subscribe again after a reconnect instead.
+
 The pure builders (the exact bytes, transport-free) are also exported — the FWD /
 FIELD envelope builders and the payload builders, each pinned to a conformance
 vector:
@@ -65,6 +77,7 @@ vector:
 import { encodeFwd, encodeField, FWD_OP, encodeSubscriber } from '@avatarsd-llc/libtracer-client';
 
 encodeSubscriber(['sensor', 'temp']);                          // === subscriber-path vector
+encodeSubscriber(null);                                        // === subscriber/no-target vector
 encodeFwd({ op: FWD_OP.READ, dst: ['sensor', 'temp'], src: ['client'] }); // === fwd-read vector
 encodeField(':subscribers[]');                                 // === field-append vector
 ```
@@ -75,7 +88,7 @@ encodeField(':subscribers[]');                                 // === field-appe
 | --- | --- | --- |
 | `read` / `write` / `await_` / `readField` / `subscribe` over `FWD` | **implemented** (RFC-0004) | `fwd-read`, `fwd-write-value`, `fwd-await-timeout`, `fwd-write-subscriber-field` |
 | `encodeFwd` / `encodeField` builders + `decodeFwd` | **implemented** | `fwd-*`, `field-*`, `fwd-reply-*` |
-| `encodeValue` / `encodeSubscriber` / `encodePath` payload builders | **implemented** | `value-bool-true`, `value-ll-u32`, `value-ts-abs`, `subscriber-path`, `path-sensor-temp` |
+| `encodeValue` / `encodeSubscriber` / `encodePath` payload builders | **implemented** | `value-bool-true`, `value-ll-u32`, `value-ts-abs`, `subscriber-path`, `subscriber/*`, `path-sensor-temp` |
 | inbound VALUE delivery, a `FWD{WRITE}` routed to its subscription by `dst` | **implemented** | `test/roundtrip.test.mjs` |
 | typed `FwdError` on `kind=ERROR` reply | **implemented** (codes provisional) | `fwd-reply-error`; ERROR registry (#8) pins the code set. The ERROR is the first `ERROR` child of the STATUS **at whatever position** — `fwd-reply-error-after-description` pins that rule here and in the Rust binding |
 

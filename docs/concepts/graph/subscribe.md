@@ -3,13 +3,14 @@
 ## In one paragraph
 
 A subscription is a record, not a call. Subscribing writes a `SUBSCRIBER` into the producer
-vertex's `:subscribers[]` field; the record names one target, where every later write to the
-producer, or to anything below it, is delivered. The edge lives on the producer and the target
-knows nothing about it: a delivery looks exactly like a direct write. Over a link the same
-subscribe is an ordinary `FWD{WRITE}`, and the producer keeps the request's accumulated return
-route as the target, so later deliveries stream back with no hop holding state for the flow. One
-gate holds for every party: creating or clearing an edge from A to B needs read on A and
-write on B. A subscriber may ask, per subscription, for the current value at once when it joins.
+vertex's `:subscribers[]` field; the record names one target, a path from the producer's own root,
+where every later write to the producer, or to anything below it, is delivered. The edge lives on
+the producer and the target knows nothing about it: a delivery looks exactly like a direct write.
+Over a link the same subscribe is an ordinary `FWD{WRITE}`. A consumer that subscribes for itself
+leaves the target out, and the producer takes it from the request's return route, so later
+deliveries stream back with no hop holding state for the flow. One gate holds for every party:
+creating or clearing an edge from A to B needs read on A, and write on B when B is local to the
+producer. A subscriber may ask, per subscription, for the current value at once when it joins.
 
 ## The picture
 
@@ -35,18 +36,23 @@ current state before the next write.
 
 **The record.** A `SUBSCRIBER` is a structured record whose children are, in order, the target
 `PATH`, an optional `SETTINGS` of per-subscription policy, an optional `ACL` capability and an
-optional `NAME` identifier. A local subscribe names its target; a routed one may leave it out, and
-the return route the request accumulated becomes the target.
+optional `NAME` identifier. The target is a place on the producer, whoever writes the record: a path
+through one of its mounts reaches another node, and any other path is one of its own vertices. A
+routed subscribe may leave the target out, which means the writer; the producer composes the path
+from the link the request arrived on and its return route. A peer's target that names nothing on
+the producer is refused `tr::path::not_found`.
 
 **The host API.** `graph_t::subscribe(src, target)` writes the edge for a target vertex;
 `subscribe(src, fn, ctx)` binds a callback instead and returns a `subscription_t` that
 `unsubscribe` deactivates. On the wire both are field writes. An append that installs an edge
-answers the entry's slot and generation, 8 bytes, and the same party appending the same record
-again gets that entry back instead of a second edge, so a retry after a lost reply is safe.
+answers the entry's slot and generation, 8 bytes. One target has one entry: the same record again,
+from anyone, gets that entry back, so a retry after a lost reply is safe, and the same target with
+another policy replaces the entry in its slot.
 
 **Delivery policy.** One packed `u16` under the key `delivery_policy` in the record's `SETTINGS`.
-Absent means all zero, the default. Bit 5, `durability_request`, is the one honoured today: the
-subscribe itself delivers the producer's last value once, before any new write. Reliability,
+Absent means all zero, the default. Two bits are honoured today. Bit 5, `durability_request`: the
+subscribe itself delivers the producer's last value once, before any new write. Bit 10,
+`permanent`: the entry outlives the connection its target routes through. Reliability,
 priority and delivery class are carried and read back; the bit layout is in
 [reference 02 §Subscriber delivery policy](../../reference/02-graph-model.md#subscriber-delivery-policy).
 
@@ -59,13 +65,18 @@ append for a STREAM.
 **Remote edges.** For a subscribe that crossed hops, every forwarding hop adds its element to the
 request's reverse-route child, and the producer stores that chain with the edge. Each delivery is
 then a `FWD{WRITE}` with an empty `src`, addressed by the chain, shrinking one element per hop.
-When the link the edge was admitted over goes down, the edges bound to it are evicted, and the
-vertices stay.
+
+**Lifetime.** The record decides it, not who wrote it. A temporary edge, the default, is evicted
+when the connection its target routes through closes. A permanent one stays in its slot, delivers
+nothing while the connection is down, and delivers the next write once it is up; nothing is queued
+for it. An edge whose target is on the producer has no connection in its path, so it stands until
+it is cleared, also when the peer that wrote it leaves. No edge survives a restart of the producer.
 
 ## Worked example
 
 A remote subscribe: a `FWD{WRITE}` to `/sensor/temp`'s `:subscribers[]`, appending a `SUBSCRIBER`
-whose target is the requester's `/reply-ep`.
+whose target is `/reply-ep`. The target is read from the producer's root, so it names a vertex
+there; a requester that wants the deliveries itself leaves the `PATH` out.
 
 ```{hex-walk} fwd/fwd-write-subscriber-field
 :caption: Subscribing is a field write.
@@ -74,7 +85,7 @@ path: dst, the producer vertex
 str: the field, subscribers
 u8: index mode, 1 = ELEMENT, an append
 path: src, the route back
-path: the subscription's target
+path: the subscription's target, from the producer's root
 ```
 
 The same record with a `SETTINGS` child asking for the latched value on join, `delivery_policy`
@@ -130,10 +141,16 @@ over a PAIR chain at 1 and 3 hops.
 
 - **Symptom:** a subscribe answers `tr::schema::type_mismatch`. **Cause:** a local subscribe gave
   no target `PATH`. **Fix:** name the target; only a routed subscribe may leave it out.
+- **Symptom:** a remote subscribe answers `tr::path::not_found`. **Cause:** the record names the
+  consumer's own endpoint, and the producer has no such vertex. **Fix:** leave the `PATH` out.
 - **Symptom:** a late joiner shows nothing until the next write. **Cause:** it did not set
   `durability_request`. **Fix:** set bit 5 of `delivery_policy` in its record.
-- **Symptom:** subscriptions vanish when a peer reconnects. **Cause:** edges bound to a link are
-  evicted when it goes down. **Fix:** resubscribe on link up.
+- **Symptom:** a subscription is gone after a reconnect. **Cause:** it was temporary, and the link
+  its target routes through went down. **Fix:** set `permanent`, bit 10 of `delivery_policy`, or
+  resubscribe on link up.
+- **Symptom:** `permanent` is refused `tr::path::invalid`. **Cause:** the target routes through a
+  peer with a name the listener made up for one connection, or with none, so it has no lasting
+  name. **Fix:** subscribe as temporary, and again on each connection.
 
 ## Where the rules live
 

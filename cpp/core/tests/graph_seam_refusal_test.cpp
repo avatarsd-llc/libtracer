@@ -712,14 +712,15 @@ void test_sweep() {
     }
 }
 
-/** @brief A SUBSCRIBER{PATH <target>, SETTINGS{delivery_compact 1}} record's bytes. */
-std::vector<std::byte> subscriber_record(std::string_view target) {
-    const std::vector<std::byte> key = key_of(target);
+/** @brief A SUBSCRIBER{SETTINGS{delivery_compact 1}} record's bytes, its PATH @p target first when
+ * one is named. */
+std::vector<std::byte> subscriber_record(std::string_view target = {}) {
     std::vector<std::byte> settings;
     tr::wire::emit_name(settings, "delivery_compact");
     tr::wire::emit_value_le(settings, std::uint8_t{1}, 1);
     std::vector<std::byte> body;
-    tr::wire::emit_tlv(body, tr::wire::type_t::PATH, tr::wire::opt_t{}, key);
+    if (!target.empty())
+        tr::wire::emit_tlv(body, tr::wire::type_t::PATH, tr::wire::opt_t{}, key_of(target));
     tr::wire::emit_tlv(body, tr::wire::type_t::SETTINGS, tr::wire::opt_t{.pl = true}, settings);
     std::vector<std::byte> rec;
     tr::wire::emit_tlv(rec, tr::wire::type_t::SUBSCRIBER, tr::wire::opt_t{.pl = true}, body);
@@ -740,14 +741,14 @@ void test_subscribe_target() {
     report(drive<vertex_handle_t>(setup, op, untouched), "subscribe target");
 }
 
-/** @brief A wire subscriber (#1885): its target key, cold half and both names. */
+/** @brief A wire subscriber (#1885): its cold half and both names. */
 void test_subscribe_wire() {
-    std::printf("subscribe_wire — target key, cold half, link and caller names:\n");
+    std::printf("subscribe_wire — cold half, link and caller names:\n");
     const auto setup = [](graph_t& g) {
         return g.register_vertex(*path_t::parse("/w"), role_t::STORED_VALUE);
     };
     const auto op = [](graph_t& g, vertex_handle_t& v) {
-        const std::vector<std::byte> rec = subscriber_record("/consumer/in");
+        const std::vector<std::byte> rec = subscriber_record();
         const std::string link(64, 'l');  // names longer than any inline buffer
         const std::string caller(64, 'c');
         return verdict(g.subscribe_wire(v, make_value(rec), make_value({0x06, 0x00, 0x00, 0x00}),
