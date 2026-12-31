@@ -28,19 +28,19 @@ endif()
 get_filename_component(_libtracer_platforms "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(_libtracer_blocks "${_libtracer_platforms}/blocks")
 
-set(LIBTRACER_PLATFORM_SEAMS sync thread_id socket wait bus crypto)
+set(LIBTRACER_PLATFORM_SEAMS sync thread_id random socket wait bus crypto)
 # The socket write the links share (socket_send.hpp), private to the targets that compile them.
 set(LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS "${_libtracer_blocks}/posix-sockets/src")
 set(LIBTRACER_PLATFORM_ENDPOINT_SOURCES ${LIBTRACER_SOURCES_POSIX_ENDPOINT})
 set(LIBTRACER_PLATFORM_CRYPTO_DIR_psa "${_libtracer_blocks}/psa-crypto/include")
 if(IDF_TARGET STREQUAL "linux")
     # A Linux host: the std block's sync and POSIX thread, the linux platform's thread_id
-    # (std::thread::id; a FreeRTOS task there is a host thread), the C library's sockets waited
+    # (std::thread::id; a FreeRTOS task there is a host thread) and random (getrandom), the C library's sockets waited
     # on with epoll, and SocketCAN.
     set(LIBTRACER_PLATFORM_INCLUDE_DIRS
         "${_libtracer_blocks}/std/include"            # sync
         "${_libtracer_blocks}/inline/include"         # tr::inline_sync_t, for a fragment to bind
-        "${_libtracer_platforms}/linux/include"       # thread_id
+        "${_libtracer_platforms}/linux/include"       # thread_id, random
         "${_libtracer_blocks}/posix-sockets/include"  # socket, wait
     )
     set(LIBTRACER_PLATFORM_THREAD_SOURCES ${LIBTRACER_SOURCES_STATIC_THREAD})
@@ -52,12 +52,12 @@ else()
     # A chip: the FreeRTOS block's sync and thread_id with this folder's static task, lwIP's
     # sockets (the BSD calls, as the posix-sockets block names them) waited on through lwIP's
     # socket callbacks (#2148) and written without the flag lwIP refuses (#3127), TWAI for the
-    # bus, and the interrupt-masked guard and pool the generated fragment binds.
+    # bus, the hardware generator for random, and the interrupt-masked guard and pool the generated fragment binds.
     set(LIBTRACER_PLATFORM_INCLUDE_DIRS
         "${_libtracer_blocks}/freertos/include"       # sync, thread_id
         "${_libtracer_blocks}/inline/include"         # tr::inline_sync_t (#2596)
         "${_libtracer_blocks}/posix-sockets/include"  # socket, wait
-        "${CMAKE_CURRENT_LIST_DIR}/include"           # the critical guard and pool
+        "${CMAKE_CURRENT_LIST_DIR}/include"           # random, the critical guard and pool
         "${CMAKE_CURRENT_LIST_DIR}/twai/include"      # bus: twai_link_t
     )
     set(LIBTRACER_PLATFORM_THREAD_SOURCES ${LIBTRACER_SOURCES_STATIC_THREAD_FREERTOS})

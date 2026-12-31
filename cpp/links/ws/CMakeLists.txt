@@ -3,9 +3,10 @@
 #
 # The ws link module (#3254): the WebSocket client and server, over the http module (the upgrade
 # handshake's head and the seam for a request that is not one) and so links/common and the
-# platform's `socket` and `wait` seams. cpp/core/CMakeLists.txt adds this folder when
+# platform's `socket`, `wait` and `random` seams. cpp/core/CMakeLists.txt adds this folder when
 # LIBTRACER_TRANSPORT_WS is on. With the net plane it also compiles the `ws` kind's two factory
 # glue halves (#2816), its dial and its listen.
+libtracer_require_seams(LIBTRACER_TRANSPORT_WS random)  # the client's masking keys (#3442)
 set(_sources ${LIBTRACER_SOURCES_TRANSPORT_WS})
 set(_kinds "")
 if(LIBTRACER_NET_PLANE)
