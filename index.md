@@ -176,6 +176,7 @@ Concurrency <docs/concepts/concurrency>
 
 Two nodes, one value <docs/examples/two-nodes-one-value>
 A secure board-to-board link <docs/examples/secure-board-to-board-link>
+A laptop enrols two boards <docs/examples/enrol-two-boards>
 Examples <docs/examples/index>
 Build a custom device <docs/interop/custom-device>
 A production ESP32 node <docs/interop/esp32-production-node>

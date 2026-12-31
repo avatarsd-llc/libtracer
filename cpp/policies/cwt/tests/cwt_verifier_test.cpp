@@ -35,6 +35,7 @@
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/path.hpp"
 #include "libtracer/core/rope.hpp"
+#include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/noise/security_noise.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
@@ -426,6 +427,30 @@ void test_revocation() {
           "a revocation list that is not whole records refuses every credential");
 }
 
+/** @brief A list a peer wrote over a link is stored as the VALUE TLV it was sent in. */
+void test_lists_over_a_link() {
+    std::printf("Lists written over a link:\n");
+    fixture_t f;
+    const cwt::verifier_t<crypto_t> v{f.config};
+    const bytes_t token = make_token(f.valid());
+    const key32_t dev = f.device.x25519();
+    const auto tlv = [](std::span<const std::byte> records) {
+        bytes_t out;
+        tr::wire::emit_tlv(out, tr::wire::type_t::VALUE, tr::wire::opt_t{}, records);
+        return out;
+    };
+    f.write(f.issuers, tlv(issuer_record("owner", f.owner.key())));
+    f.write(f.revoked, tlv({}));
+    check(v.judge(dev, token).has_value(), "an issuer set and an empty revocation list");
+    f.write(f.revoked, tlv(dev));
+    check(refused(v.judge(dev, token), cwt::refusal_t::REVOKED), "a revoked key");
+    bytes_t bad = tlv(dev);
+    bad[2] = std::byte{31};  // a length that is not the value's
+    f.write(f.revoked, bad);
+    check(refused(v.judge(dev, token), cwt::refusal_t::BAD_POLICY_DATA),
+          "four bytes that are not the header refuse every credential");
+}
+
 /** @brief A Noise link stand-in on a link list: it records the keys `revoke` ends for it. */
 struct fake_link_t : tr::net::noise::revocable_link_t {
     /** @brief Join @p list as a link that holds a session for @p key. */
@@ -605,6 +630,7 @@ int main() {
     test_issuer_set();
     test_expiry();
     test_revocation();
+    test_lists_over_a_link();
     test_revoke_live_sessions();
     test_signature();
     test_malformed();
