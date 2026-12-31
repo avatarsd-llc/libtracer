@@ -114,8 +114,8 @@ std::vector<std::byte> b_value_u32(std::uint32_t v) {
     return out;
 }
 
-/** @brief `FWD{WRITE /sink:subscribers[], SUBSCRIBER{PATH /display}}`: subscribe to `/sink`,
- *         delivered over the arrival session (the target names no mount here). */
+/** @brief `FWD{WRITE /sink:subscribers[], SUBSCRIBER{}}`: the writer subscribes to `/sink`,
+ *         delivered over the arrival session. */
 std::vector<std::byte> b_subscribe() {
     std::vector<std::byte> field_body;
     tr::wire::emit_name(field_body, "subscribers");
@@ -124,7 +124,7 @@ std::vector<std::byte> b_subscribe() {
     std::vector<std::byte> field;
     tr::wire::emit_tlv(field, type_t::FIELD, opt_t{.pl = true}, field_body);
     std::vector<std::byte> sub;
-    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"display"}));
+    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, {});
     return b_fwd(fwd_op_t::WRITE, b_path({"sink"}), b_path({"cli"}), field, sub);
 }
 
@@ -133,17 +133,10 @@ std::vector<std::byte> b_read_other() {
     return b_fwd(fwd_op_t::READ, b_path({"other"}), b_path({"cli"}));
 }
 
-/** @brief `FWD{WRITE /sink:subscribers[<slot>], SUBSCRIBER{PATH <target>}}`: the append for no
- *         @p slot, else the `[N]` replace of that slot. */
-std::vector<std::byte> b_subscribe_to(std::initializer_list<std::string_view> target,
-                                      std::optional<std::uint32_t> slot) {
+/** @brief `FWD{WRITE /sink:subscribers[], SUBSCRIBER{PATH <target>}}`: a third-party append. */
+std::vector<std::byte> b_subscribe_to(std::initializer_list<std::string_view> target) {
     std::vector<std::byte> field_body;
     tr::wire::emit_name(field_body, "subscribers");
-    if (slot) {
-        std::byte index[4];
-        tr::detail::store_le<std::uint32_t>(index, *slot);
-        tr::wire::emit_tlv(field_body, type_t::VALUE, opt_t{}, index);
-    }
     const std::byte element[1] = {std::byte{1}};  // index_mode = ELEMENT
     tr::wire::emit_tlv(field_body, type_t::VALUE, opt_t{}, element);
     std::vector<std::byte> field;
@@ -352,8 +345,8 @@ void subscribe_toward_an_inbound_peer(const char* kind) {
         check(!bare && bare.error() == status_t::INVALID_PATH,
               "  the listener's own name with a residual names no peer: INVALID_PATH (RFC-0020)");
 
-        // A bus-peer first hop binds only for the producer's owner: a peer's subscribe naming a
-        // sibling session's vertex is refused, by the append and by a `[N]` replace alike.
+        // The producer's name for a sibling session means the same to a peer as to the owner
+        // (RFC-0021 Amendment 2 rule 1): A wires `/sink` to B's vertex.
         frame_sink_t rx_b;
         auto b = std::make_unique<Client>("127.0.0.1", server.local_port());
         b->set_receiver(rx_b);
@@ -361,23 +354,19 @@ void subscribe_toward_an_inbound_peer(const char* kind) {
         check(answered(*b, rx_b), "  session B is open and answered");
         const std::string b_name = session_in_slot(server, 1);
         check(!b_name.empty(), "  B holds slot 1");
-        a->send(b_subscribe_to({"cli", b_name, "clock", "offset"}, std::nullopt));
-        check(synced(*a, rx_a, g, other, 101) && g.own_subs(sink) == 1,
-              "  A's subscribe toward B's vertex is refused: no edge is added");
+        a->send(b_subscribe_to({"cli", b_name, "clock", "offset"}));
+        check(synced(*a, rx_a, g, other, 101) && g.own_subs(sink) == 2,
+              "  A's subscribe toward B's vertex lands as slot 1");
         a->send(b_subscribe());  // an edge of A's own, delivered over A's session
-        check(synced(*a, rx_a, g, other, 102) && g.own_subs(sink) == 2,
-              "  A's subscribe of its own lands as slot 1");
-        a->send(b_subscribe_to({"cli", b_name, "clock", "offset"}, 1u));
-        check(synced(*a, rx_a, g, other, 103) && g.own_subs(sink) == 2,
-              "  A's [1] replace toward B's vertex is refused: slot 1 keeps A's own edge");
+        check(synced(*a, rx_a, g, other, 102) && g.own_subs(sink) == 3,
+              "  A's subscribe of its own lands as slot 2");
         (void)g.write(sink, make_value(b_value_u32(11)));
         check(rx_a.wait_holds(b_value_u32(11), 1s), "  a write still reaches A");
-        std::this_thread::sleep_for(300ms);
-        check(!rx_b.holds(b_value_u32(11)), "  and never reaches B");
+        check(rx_b.wait_holds(b_value_u32(11), 1s), "  and reaches B");
 
         a.reset();  // A's session ends; its departure evicts both edges that deliver to it
-        check(eventually([&] { return g.own_subs(sink) == 0; }, 3s),
-              "  A's departure evicts the edges toward A");
+        check(eventually([&] { return g.own_subs(sink) == 1; }, 3s),
+              "  A's departure evicts the edges toward A and leaves the one toward B");
         frame_sink_t rx_c;
         auto c = std::make_unique<Client>("127.0.0.1", server.local_port());
         c->set_receiver(rx_c);

@@ -577,7 +577,7 @@ std::vector<std::byte> path_tlv(std::initializer_list<std::string_view> segs) {
 
 /**
  * @brief The frame a remote peer subscribes with: `FWD{WRITE}` to `/<vertex>:subscribers[]`
- *        carrying a SUBSCRIBER whose target is the peer's own `/sink/<vertex>`.
+ *        carrying a SUBSCRIBER that names its writer, the peer's own `/sink/<vertex>`.
  */
 std::vector<std::byte> subscribe_frame(std::string_view vertex) {
     std::vector<std::byte> body;
@@ -592,9 +592,9 @@ std::vector<std::byte> subscribe_frame(std::string_view vertex) {
     emit(body, tr::wire::type_t::FIELD, field, true);
     // A non-empty src: an empty one asks for no reply, and a subscribe without a route home
     // is refused (RFC-0004 Amendment 2).
-    const std::vector<std::byte> src = path_tlv({"c"});
+    const std::vector<std::byte> src = path_tlv({"sink", vertex});
     body.insert(body.end(), src.begin(), src.end());
-    emit(body, tr::wire::type_t::SUBSCRIBER, path_tlv({"sink", vertex}), true);
+    emit(body, tr::wire::type_t::SUBSCRIBER, {}, true);
     std::vector<std::byte> frame;
     emit(frame, tr::wire::type_t::FWD, body, true);
     return frame;

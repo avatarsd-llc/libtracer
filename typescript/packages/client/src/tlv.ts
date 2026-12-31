@@ -428,8 +428,10 @@ export interface SubscriberOptions {
    *
    * Bit 0–1 reliability (0 = best-effort, 1 = reliable), bits 2–4 priority (0–7, 0 =
    * default), bit 5 `durability_request` (deliver the producer's latched last value on
-   * join), bits 6–7 `delivery_class` (RFC-0025 §4.1 — see {@link DELIVERY_CLASS}), bits
-   * 8–15 reserved — a sender MUST write them 0 and a receiver MUST ignore them.
+   * join), bits 6–7 `delivery_class` (RFC-0025 §4.1 — see {@link DELIVERY_CLASS}), bit 8
+   * `one_shot` (RFC-0030 §10.4) and bit 9 `suspended` (RFC-0035 §3), which this client names
+   * no constant for yet, bit 10 `permanent` ({@link DELIVERY_PERMANENT}), bits 11–15
+   * reserved — a sender MUST write them 0 and a receiver MUST ignore them.
    *
    * Omitted or `0` emits **no** SETTINGS child at all: absent ⇒ all-zero ⇒ today's
    * behaviour, byte-identically (the `subscriber/policy-absent` vector).
@@ -441,6 +443,16 @@ export interface SubscriberOptions {
  * latched last value once, on join. Before RFC-0022 this was the producer's
  * `:settings.durability`, which applied to every subscriber at once. */
 export const DELIVERY_DURABILITY_REQUEST = 0x0020;
+
+/**
+ * @brief `permanent` (RFC-0021 Amendment 3, bit 10): keep the entry when the connection its
+ * target routes through closes. Clear means temporary: the producer removes it then.
+ *
+ * It fits a link between two devices, whose target comes back under the same name. A producer
+ * refuses it `tr::path::invalid` ({@link FWD_ERROR}.INVALID_PATH) when the target is a peer with
+ * no name lasting beyond its connection, which is every client that dialled a listener today.
+ */
+export const DELIVERY_PERMANENT = 0x0400;
 
 /**
  * @brief `delivery_class` (RFC-0025 §4.1, bits 6–7 of the packed word): how the producer's
@@ -474,21 +486,24 @@ export function deliveryClassOf(policy: number): number {
 }
 
 /**
- * @brief Build a SUBSCRIBER TLV (`type=0x04`, PL=1) wrapping a target PATH —
- * the payload of a subscribe-write (reference/04 §Subscribe).
+ * @brief Build a SUBSCRIBER TLV (`type=0x04`, PL=1) — the payload of a subscribe-write
+ * (reference/04 §Subscribe).
  *
  * Vector-pinned:
- * `subscriber-path` = `SUBSCRIBER{ PATH{ NAME "sensor", NAME "temp" } }`.
+ * `subscriber-path` = `SUBSCRIBER{ PATH{ NAME "sensor", NAME "temp" } }`;
+ * `subscriber/no-target` = `SUBSCRIBER{}`, a `null` target.
  *
  * The `targetPath` is the SUBSCRIBER's `target_path` child: where the producer
- * dispatches matched writes (reference/05 §SUBSCRIBER).
+ * dispatches matched writes (reference/05 §SUBSCRIBER), resolved from the **producer's** root
+ * whoever writes the record (RFC-0021 Amendment 2). It is never the sender's own endpoint:
+ * `null` omits the child, which means the writer.
  *
- * @param targetPath the delivery target path segments
+ * @param targetPath the delivery target, a path on the producer, or `null` for the writer
  * @param opts       optional children — currently the RFC-0022 §3.A delivery policy
  * @returns the encoded SUBSCRIBER TLV bytes
  */
-export function encodeSubscriber(targetPath: string[], opts: SubscriberOptions = {}): Uint8Array {
-  const children: Tlv[] = [pathTlv(targetPath)];
+export function encodeSubscriber(targetPath: string[] | null, opts: SubscriberOptions = {}): Uint8Array {
+  const children: Tlv[] = targetPath === null ? [] : [pathTlv(targetPath)];
   const policy = opts.deliveryPolicy ?? 0;
   if (policy !== 0) {
     if (!Number.isInteger(policy) || policy < 0 || policy > 0xffff)

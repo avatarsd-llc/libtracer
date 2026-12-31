@@ -1742,9 +1742,8 @@ fn subscriber_target_as_value_names_no_target() {
  * @brief `subscriber/no-target` — a routed `:subscribers[]` append needs no target (#2016).
  *
  * The record has no children, so the target reader finds none. That is a complete subscribe
- * on the routed append, whose delivery rides the return route (RFC-0021 §4.D, erratum
- * 2026-10-08). The admission is a graph behaviour this crate has no graph to show; the C++
- * core binds it.
+ * on the routed append: it names the writer (RFC-0021 Amendment 2, rule 2). The admission is
+ * a graph behaviour this crate has no graph to show; the C++ core binds it.
  */
 #[test]
 fn subscriber_no_target_is_a_complete_routed_subscribe() {
@@ -1758,6 +1757,85 @@ fn subscriber_no_target_is_a_complete_routed_subscribe() {
         0,
         "no SETTINGS: no policy"
     );
+    let built = structured::subscriber_to_writer(DeliveryPolicy::default());
+    assert_eq!(
+        encode(&built),
+        bin,
+        "a writer's own subscribe is these bytes"
+    );
+}
+
+/** @brief The `:subscribers[]` append from `/x` to `/sensor/temp` that carries `record`. */
+fn append_from_x(record: Tlv) -> Vec<u8> {
+    let mut req = FwdRequest::new(fwd_op::WRITE, &["sensor", "temp"], &["x"]);
+    req.field = Some(FieldSel::Str(":subscribers[]"));
+    req.payload = Some(record);
+    encode(&encode_fwd(&req).unwrap())
+}
+
+/**
+ * @brief The appends of RFC-0021 Amendments 2 and 3 that spell a target: both directions
+ * against the same bytes. What a producer does with each is bound by the C++ core.
+ */
+#[test]
+fn subscriber_target_append_vectors() {
+    let cases: [(&str, &[&str], u16); 4] = [
+        ("subscriber/target-local", &["control", "input"], 0),
+        ("subscriber/target-unresolved", &["control", "missing"], 0),
+        (
+            "subscriber/duplicate-other-party",
+            &["net", "ws-client", "client1", "control", "input"],
+            0,
+        ),
+        (
+            "subscriber/same-target-replaces",
+            &["control", "input"],
+            0x0001,
+        ),
+    ];
+    for (vector, target, bits) in cases {
+        let bin = assert_vector_consistent(vector);
+        let policy = DeliveryPolicy::from_bits(bits);
+        let record = structured::subscriber_with_policy(target, policy).unwrap();
+        assert_eq!(append_from_x(record), bin, "{vector}");
+        let payload = decode_fwd(&bin).unwrap().payload.unwrap();
+        assert_eq!(
+            structured::subscriber_target_path(&payload).unwrap(),
+            Some(format!("/{}", target.join("/"))),
+            "{vector}"
+        );
+        assert_eq!(structured::subscriber_policy(&payload).unwrap(), policy);
+    }
+}
+
+/** @brief `subscriber/policy-permanent` — bit 10 set, and nothing else. */
+#[test]
+fn subscriber_policy_permanent() {
+    let bin = assert_vector_consistent("subscriber/policy-permanent");
+    let policy = DeliveryPolicy::from_bits(DeliveryPolicy::PERMANENT);
+    let target = ["net", "ws-client", "b", "control", "input"];
+    let built = structured::subscriber_with_policy(&target, policy).unwrap();
+    assert_eq!(encode(&built), bin);
+    let got = structured::subscriber_policy(&decode(&bin).unwrap()).unwrap();
+    assert_eq!(got.bits, 0x0400);
+    assert!(got.permanent());
+    assert_eq!(got.reserved(), 0, "bit 10 is not reserved");
+}
+
+/** @brief `subscriber/permanent-unnamed-peer` and `subscriber/permanent-named-peer` — the
+ * writer's own subscribe, permanent. The arrival link decides, so the C++ core binds it. */
+#[test]
+fn subscriber_permanent_unnamed_peer() {
+    let bin = assert_vector_consistent("subscriber/permanent-unnamed-peer");
+    assert_eq!(
+        assert_vector_consistent("subscriber/permanent-named-peer"),
+        bin
+    );
+    let policy = DeliveryPolicy::from_bits(DeliveryPolicy::PERMANENT);
+    assert_eq!(append_from_x(structured::subscriber_to_writer(policy)), bin);
+    let payload = decode_fwd(&bin).unwrap().payload.unwrap();
+    assert!(structured::subscriber_target(&payload).unwrap().is_none());
+    assert!(structured::subscriber_policy(&payload).unwrap().permanent());
 }
 
 /**
@@ -1805,8 +1883,8 @@ fn subscriber_policy_reserved_bits() {
     let got = structured::subscriber_policy(&t).unwrap();
     assert_eq!(got.bits, 0xFFC1);
     // No leak: only bits 0-1 are reliability, only 2-4 priority, only 5 durability, only
-    // 6-7 the delivery class. The reserved range is 8-15 since RFC-0025 §4.1 — the same
-    // bytes, read one field wider (§4.1.2 clause 7 repairs this vector in place).
+    // 6-7 the delivery class, only 10 permanent. The reserved range is 11-15 since RFC-0021
+    // Amendment 3: the same bytes, with one more field read out of them.
     assert_eq!(got.reliability(), 1);
     assert_eq!(got.priority(), 0);
     assert!(!got.durability_request());
@@ -1815,8 +1893,9 @@ fn subscriber_policy_reserved_bits() {
         3,
         "0xFFC1 carries delivery_class = 3 (stream)"
     );
-    assert_eq!(got.reserved(), 0x00FF);
-    // Verbatim: re-emitting keeps 6-15, so a future sender's bits survive the hop.
+    assert!(got.permanent());
+    assert_eq!(got.reserved(), 0x001F);
+    // Verbatim: re-emitting keeps the whole word, so a future sender's bits survive the hop.
     let built = structured::subscriber_with_policy(&["client"], got).unwrap();
     assert_eq!(encode(&built), bin);
 }
@@ -1854,8 +1933,13 @@ fn delivery_policy_bit_layout() {
     assert_eq!(DeliveryPolicy::from_bits(0x0080).delivery_class(), 2);
     assert_eq!(DeliveryPolicy::from_bits(0x00C0).delivery_class(), 3);
     assert_eq!(DeliveryPolicy::from_bits(0xFF3F).delivery_class(), 0);
-    // Reserved bits (8-15) decode into NO honoured field, the class included.
-    let all_reserved = DeliveryPolicy::from_bits(0xFF00);
+    // Bit 10 is RFC-0021 Amendment 3's `permanent`, and nothing else reaches it.
+    assert!(DeliveryPolicy::from_bits(0x0400).permanent());
+    assert!(!DeliveryPolicy::from_bits(0xFBFF).permanent());
+    assert_eq!(DeliveryPolicy::from_bits(0x07FF).reserved(), 0);
+    // Reserved bits (11-15) decode into NO honoured field, the class included.
+    let all_reserved = DeliveryPolicy::from_bits(0xF800);
+    assert!(!all_reserved.permanent());
     assert_eq!(all_reserved.reliability(), 0);
     assert_eq!(all_reserved.priority(), 0);
     assert!(!all_reserved.durability_request());

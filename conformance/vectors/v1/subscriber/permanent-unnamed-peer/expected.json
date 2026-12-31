@@ -1,0 +1,12 @@
+{
+  "name": "permanent-unnamed-peer",
+  "category": "subscriber",
+  "hex": "0F405400010001000106000C000673656E736F720474656D701040140002000B007375627363726962657273010001000106000200017804401D000B40190002000F0064656C69766572795F706F6C696379010002000004",
+  "total_bytes": 88,
+  "decoded": {
+    "type": "0x0F FWD",
+    "structured": true,
+    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/x, SUBSCRIBER{ SETTINGS{ NAME \"delivery_policy\" VALUE u16=0x0400 } } } — sent by a peer with no name lasting beyond its connection: refused tr::path::invalid (0x0021), and no entry is added",
+    "note": "RFC-0021 Amendment 3 rule 6; the refusal depends on the arrival link, so the C++ suite binds it (HARNESS.md)"
+  }
+}

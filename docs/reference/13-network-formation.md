@@ -301,25 +301,38 @@ can reach installs one.
 The orchestrator disconnects. The created controllers and transport connections
 remain in the devices — RAM, or NVS where the device persists them.
 
-:::{note}
-**A subscriber edge survives the orchestrator's departure when — and only when — its
-target routes through a mount.** A `SUBSCRIBER` whose `PATH` names a path *through* a
-transport mount, spelled in the **producer's** frame
-(`/net/<module>/<link>/<consumer-path>`), binds the edge to that mount's link and the
-residual below it (`cpp/core/src/graph.cpp:graph_t::admit_record`, the tail every subscriber door shares),
-so `fwd_router_t::link_down` → `graph_t::evict_link_edges` on the orchestrator's session no
-longer matches it and the producer keeps delivering. That is RFC-0021 §4.B.1/§4.C, and
-it is what makes the departure above real for a third-party wire.
+**A subscriber edge lives as long as its own record says, whoever wrote it.** The `PATH` of a
+`SUBSCRIBER` is a place on the producer, so the orchestrator spells the consumer in the
+**producer's** frame (`/net/<module>/<link>/<consumer-path>`). The edge then delivers over that
+mount's link, and the orchestrator's own connection is no part of it:
 
-A `SUBSCRIBER` with **no** `PATH`, or one whose `PATH` matches no mount, still binds to
-the **arrival session** and delivers back along the accumulated `src` — the
-consumer-subscribes-for-itself shape, unchanged. A target that names a mount it cannot
-deliver through (the mount exactly, or a bus link's own NAME — RFC-0020) is refused with
-`tr::path::invalid`, never silently degraded. See §Boundaries.
-:::
+| Edge | When the orchestrator leaves | When the producer's link to the consumer closes |
+| --- | --- | --- |
+| through a mount, temporary (the default) | stays | removed |
+| through a mount, `permanent` set | stays | stays, pauses, and delivers again when the link is up |
+| to a vertex on the producer | stays | not affected: no link is in its path |
+
+A consumer that dials the producer has no lasting place in a path by itself: the listener names each
+connection `p<slot>~<gen>`, and a permanent edge through such a name is refused. Where the
+producer's application gives the device a **lasting name** (`/net/<module>/<listener>/<name>`), the
+edge waits for that name: it pauses when the device leaves, delivers nothing to whoever takes the
+connection's place, and resumes when the device is named again, on any connection
+([RFC-0031](../spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md)
+Amendment 1).
+
+So an orchestrator that wires two devices sets the `permanent` bit of `delivery_policy`, and it
+clears what it no longer wants. A `SUBSCRIBER` with **no** `PATH` means its writer: the producer
+takes the target from the request's return address, so that edge delivers to the orchestrator
+itself and, being temporary, goes with its connection. A target that names nothing on the producer
+is refused with `tr::path::not_found`, and one that names a mount it cannot deliver through with
+`tr::path::invalid`. The rules are in
+[05 §Entry lifetime](05-protocol-tlvs.md#entry-lifetime) and
+[05 §`0x04` SUBSCRIBER](05-protocol-tlvs.md#0x04--subscriber).
+
 **Two devices keep talking with no third party present**; the patch cable stays. A
 rebooted leaf re-establishes its links and subscriptions by re-issuing the same
-client-writes from firmware or NVS config.
+client-writes from firmware or NVS config: a permanent edge is state in memory, and it does not
+survive a restart of the producer that holds it.
 
 The orchestrator never carries the data. It issues create and bind writes and leaves, and the devices deliver to each other directly; proxying the data through the orchestrator is the browser relay this model exists to retire.
 
@@ -452,9 +465,11 @@ framing modes. The bounds to design within:
 Because nothing privileged holds the graph together, recovery is **local and
 automatic**:
 
-- **Subscriptions re-form themselves.** On reconnect a consumer re-issues its
+- **Permanent subscriptions stay.** The producer keeps an edge whose record sets `permanent` while
+  its link is down, and delivers the next write once the link is up. Nobody writes it again.
+- **Temporary subscriptions re-form themselves.** On reconnect a consumer re-issues its
   subscribe-write from firmware or NVS config (ADR-0026) — the binding repairs without
-  anyone re-provisioning it.
+  anyone re-provisioning it. After a restart of the producer every subscription takes this path.
 - **Transport-native bindings re-learn in-band.** Elided or lean bindings — a CAN
   `id↔path` map held *inside* the transport — re-establish from **advertise frames**
   (advertise + id-match), so a rejoining node re-announces its own mappings; see
@@ -464,9 +479,9 @@ automatic**:
   binding retries toward `up` with `backoff` and no give-up bound. The engine is the
   registered link, so a lost inner socket never reaches the router as a departure and the
   subscriber edges survive it. **The default build has no engine** (`kSelfHealLinks =
-  false`): there a lost socket reports the link down, the router evicts every
-  mount-routed edge filed under it, and the application re-applies them on the next `UP`
-  ([18](18-composition-over-the-network.md) §Partition: eviction is not parking).
+  false`): there a lost socket reports the link down, and the router evicts every
+  temporary edge that delivers over it. The application re-applies those on the next `UP`; the
+  permanent ones are still there ([18](18-composition-over-the-network.md) §Partition).
 - **There is no central authority to lose.** Any peer can wear any hat; a departed
   orchestrating peer or a downed forwarding hop costs only the paths through it, and the
   rest of the mesh is unaffected.
@@ -483,22 +498,21 @@ automatic**:
   peer obtains, rotates or revokes one is not specified by the formation model. The
   `:identity` facet publishes a node's public key for pinning; it is not a key-management
   protocol.
-- **Origination of a *remote-owned subscription* is specified only for a mount-routed
-  target.** A cross-device wire is a subscription, not a link. A departing orchestrator
-  leaves board A subscribed to a producer on board B by writing a `SUBSCRIBER` whose
-  `PATH` is spelled in **B's** frame — composable offline from the link name the
-  orchestrator itself minted, no read-back and no route walk
-  ([RFC-0021](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md)
-  §4.B.1, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)). What is **not**
-  specified is a wire `SUBSCRIBER` naming a purely **local** target on the producer
-  (RFC-0021 §4.B.2, unruled): that spelling keeps the arrival-session binding. The
-  bus-crossing variant is refused outright, not deferred — a bus link's own NAME is not a
-  routable next hop (RFC-0020).
+- **A third party writes a subscription in the producer's frame.** A cross-device wire is a
+  subscription, not a link. A departing orchestrator leaves board A subscribed to a producer on
+  board B by writing a `SUBSCRIBER` whose `PATH` is spelled in **B's** frame — composable offline
+  from the link name the orchestrator itself minted, no read-back and no route walk. The same
+  write with a `PATH` that names one of B's own vertices wires two vertices of B. A bus link's own
+  NAME is refused: it is not a routable next hop
+  ([RFC-0020](../spec/rfcs/0020-bus-name-not-a-routable-next-hop.md)). A peer whose name the
+  listener made up for one connection has no lasting name, so an edge through it can only be
+  temporary.
 - **Teardown is soft or hard.** *Soft* — drop the last binding; the `DIAL` link goes
   dormant, the vertex persists, and it self-heals on next use. *Hard* — a `NAME` write
   retires the vertex; subscriptions routed through the link are cascade-evicted
-  (RFC-0009 §D) rather than left dangling, and a far-side producer's edge back through
-  the retired link fails fast with `link-down` and is reaped.
+  (RFC-0009 §D) rather than left dangling. A far-side producer's edge back through the
+  retired link delivers nothing from then on: a temporary one is removed when that producer sees
+  the connection close, and a permanent one stays until someone clears it.
 
 ## Pitfalls
 
@@ -568,4 +582,8 @@ automatic**:
 - [RFC-0036](../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) retired RFC-0014
   Amendment 2's `CREATE`/`WRITE` split (the S2c split).
 - RFC-0022 §3.B deleted `settings_t`.
+- [RFC-0021](../spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md) Amendments 2 and 3
+  (2026-12-30): a `SUBSCRIBER`'s `PATH` is always a place on the producer, and the record says
+  whether its edge outlives the connection. Until then a `PATH` that matched no mount bound the
+  writer's own session, and every edge ended with a link.
 :::
