@@ -12,7 +12,7 @@
  *
  *   - an append's RESULT is one 8-byte VALUE, the u32 slot then the u32 generation;
  *   - a retry after a lost reply answers the same identity and adds no second edge, while a
- *     different delivery policy is a different subscription;
+ *     different delivery policy replaces the entry in its slot (RFC-0021 Amendment 3 rule 7);
  *   - two appends racing from two receive contexts each get their own identity, and each one's
  *     retry gets it again;
  *   - a clear, a replace and a read that carry a generation reach the entry only while it
@@ -113,7 +113,7 @@ bytes_t f_entry(std::uint32_t n, std::uint32_t g) {
     return b_field("subscribers", {{n, 4}, {g, 4}, {kElement, 1}});
 }
 
-/** @brief SUBSCRIBER{ PATH target [, SETTINGS{ NAME "delivery_policy" VALUE u16 }] }. */
+/** @brief SUBSCRIBER{ [PATH target] [, SETTINGS{ NAME "delivery_policy" VALUE u16 }] }. */
 bytes_t b_subscriber(const bytes_t& target, std::uint16_t policy = 0) {
     bytes_t body = target;
     if (policy != 0) {
@@ -228,10 +228,11 @@ struct node_t {
         (void)router.attach_link("a", a);
         (void)router.attach_link("b", b);
     }
-    /** @brief Append over @p link from the return route `/<from>` and decode the answer. */
+    /** @brief "Subscribe me" over @p link from the return route `/<from>`: a record with no
+     *         PATH, whose target is that address (RFC-0021 Amendment 2 rule 2). */
     answer_t subscribe(fake_link_t& link, std::string_view from, std::uint16_t policy = 0) {
         link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({from}), f_append(),
-                          b_subscriber(b_path({from}), policy)));
+                          b_subscriber({}, policy)));
         return answer_of(link);
     }
     /** @brief One op on `/sensor/temp` with @p field over @p link from `/<from>`. */
@@ -274,14 +275,15 @@ void test_retry_is_idempotent() {
               retry.identity->generation == first.identity->generation,
           "  the retry answers the same slot and generation");
     check(n.publish(1).first == 1, "  one delivery per write, not two");
-    // The same target with another delivery policy is another subscription.
+    // One target has one entry: another delivery policy takes the slot over.
     const answer_t other = n.subscribe(n.a, "x", /*policy=*/0x0001);
-    check(other.identity && first.identity && other.identity->index != first.identity->index,
-          "  a different delivery policy is a new entry");
-    check(n.publish(2).first == 2, "  and delivers beside the first");
+    check(other.identity && first.identity && other.identity->index == first.identity->index &&
+              other.identity->generation != first.identity->generation,
+          "  a different delivery policy replaces the entry in its slot");
+    check(n.publish(2).first == 1, "  and one delivery per write remains");
     // The same route over another link is another subscription.
     const answer_t elsewhere = n.subscribe(n.b, "x");
-    check(elsewhere.identity && elsewhere.identity->index == 2, "  another link is a new entry");
+    check(elsewhere.identity && elsewhere.identity->index == 1, "  another link is a new entry");
 }
 
 void test_concurrent_appenders_each_get_their_own() {
@@ -328,7 +330,7 @@ void test_identical_appends_racing_land_once() {
     std::printf("the same append racing from two contexts on one link lands as one entry\n");
     constexpr int kRounds = 64;
     static const std::vector<std::string> kLinks{"a"};
-    const bytes_t sub = b_subscriber(b_path({"x"}));
+    const bytes_t sub = b_subscriber({});
     const bytes_t route = b_path({"x"});
     int once = 0;
     for (int round = 0; round < kRounds; ++round) {
@@ -390,7 +392,7 @@ void test_generation_names_the_entry_for_every_verb() {
     const answer_t read_on = n.op(n.a, fwd_op_t::READ, f_entry(id.index, id.generation));
     check(read_on.ok && read_on.payload_type == type_t::SUBSCRIBER, "  read, match: the record");
 
-    const bytes_t replacement = b_subscriber(b_path({"z"}));
+    const bytes_t replacement = b_subscriber({});
     const answer_t rep_off =
         n.op(n.a, fwd_op_t::WRITE, f_entry(off.index, off.generation), replacement);
     check(!rep_off.ok && rep_off.error == code(err_t::PATH_NOT_FOUND), "  replace, mismatch");
@@ -510,6 +512,8 @@ void test_malformed_generation_is_refused() {
 void test_conformance_vectors() {
     std::printf("the RFC-0030 §9.7 vectors, against the reference implementation\n");
     node_t n;
+    // Its target is a vertex of the producer: the PATH is read in the producer's frame.
+    const auto x = n.graph.register_vertex(*path_t::parse("/x"), role_t::STORED_VALUE);
     const bytes_t request = tr::testing::vector_bytes("subscriber/append-idempotent");
     const bytes_t built = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"x"}),
                                 f_append(), b_subscriber(b_path({"x"})));
@@ -523,7 +527,9 @@ void test_conformance_vectors() {
     if (reply != want) print_hex("reply", reply);
     n.a.inject(request);
     check(reply_frame(n.a) == reply, "  the same append again answers the same bytes");
-    check(n.publish(1).first == 1, "  and installs no second edge");
+    check(n.graph.own_subs(n.temp) == 1, "  and installs no second edge");
+    check(n.publish(1).first == 0 && n.graph.read(x).has_value(),
+          "  a write lands in /x, and nothing goes over the link");
 
     const auto d = tr::wire::decode(reply);
     const bool has_id = d && d->children.size() >= 5 && d->children[4].type == type_t::VALUE &&

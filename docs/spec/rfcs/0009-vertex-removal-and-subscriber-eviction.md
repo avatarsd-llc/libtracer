@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0009 |
 | **Title** | Vertex removal and subscriber eviction |
-| **Status** | **accepted** (2026-07-19 — maintainer ruling; the comment window is waived on this solo-maintained spec) |
+| **Status** | **accepted** (2026-07-19 — maintainer ruling; the comment window is waived on this solo-maintained spec). **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3** (2026-12-30): §D.5 evicts temporary entries by their target's link |
 | **Author(s)** | AvatarSD (maintainer) |
 | **Created** | 2026-07-17 |
 | **Comment window closes** | 2026-07-31 |
@@ -478,6 +478,13 @@ and a write to a retired path is not an error the producer observes — §E.1). 
 is a real dangling-edge cost, called out honestly in §Discussion 2 rather than
 papered over.
 
+> **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3
+> (2026-12-30, [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)).** "Every subscriber
+> edge that named that link", below, now reads: every **temporary** entry whose **target** routes
+> through that link. An entry whose record sets `permanent` (`delivery_policy` bit 10) stays, and
+> delivers nothing until the connection is up again. An entry whose target is on the producer has no
+> link in its path, so no departure removes it, whoever wrote it. The text is kept as the record.
+
 **D.5 — link teardown evicts a departed peer's edges (host-side, no wire bytes).**
 The same eviction §D settles is extended to **peer departure**: when a link's
 session dies (remote hangup, protocol `CLOSE`, or a device-initiated teardown), the
@@ -796,6 +803,12 @@ that survives and the state that resets are exactly §B.6.1/§B.6.2's lists. The
 width-agnostic, so it holds before and after [#1682](https://github.com/avatarsd-llc/libtracer/pull/1682).
 
 ## Erratum (2026-10-08) — a SUBSCRIBER without `target_path` is not an unsubscribe ([#1979](https://github.com/avatarsd-llc/libtracer/issues/1979))
+
+> **Note (2026-12-30), [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 2
+> ([#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)):** such a record is still not an
+> unsubscribe. The refusal below now covers only a write with no return address. A peer's routed
+> `:subscribers[N]` write of a `SUBSCRIBER` with no `PATH` replaces the entry with one that delivers
+> to the writer.
 
 **What the text said.** [`reference/05`](../../reference/05-protocol-tlvs.md) §`0x04`
 Validation, which §D.1 left in place beside the sentinel it confirmed: *"A SUBSCRIBER with no

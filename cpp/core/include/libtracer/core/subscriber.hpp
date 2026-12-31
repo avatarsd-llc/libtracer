@@ -91,18 +91,21 @@ enum class delivery_class_t : std::uint8_t {
  * | 2–4 | priority | 0–7, 0 = default |
  * | 5 | durability_request | 1 = deliver the latched last value on join |
  * | 6–7 | delivery_class | 0 = conflate (default), 1 = immediate, 2 = batch, 3 = stream |
- * | 8–15 | reserved | MUST be written 0, MUST be ignored on read |
+ * | 8 | one_shot | assigned by RFC-0030, not honoured yet |
+ * | 9 | suspended | assigned by RFC-0035, not honoured yet |
+ * | 10 | permanent | 1 = the entry outlives the connection in its target path (RFC-0021 Amd. 3) |
+ * | 11–15 | reserved | MUST be written 0, MUST be ignored on read |
  *
  * Absent from the wire ⇒ all-zero ⇒ today's default behaviour, byte-identically — and the
  * class field costs no wire byte for the same reason: `0` is conflate, which is what every
  * pre-RFC-0025 subscriber wrote into those bits when they were reserved. Old subscribers are
  * conflate-class BY CONSTRUCTION.
  *
- * Only @ref durability_request is consumed today (the transient-local latch at
- * `graph_t::admit_subscriber`). @ref priority and @ref delivery_class are stored and read
- * back, awaiting the work that honours them — the honest shape RFC-0022 §3.E chose over
- * moving dead per-vertex fields. @ref reliability is **not** awaiting anything: RFC-0025's
- * 2026-08-24 §4.4 selector erratum (#1204) rules the pressure arm to be the RECEIVING
+ * @ref durability_request (the transient-local latch at `graph_t::admit_subscriber`) and
+ * @ref permanent (the entry's lifetime) are consumed today. @ref priority and @ref delivery_class
+ * are stored and read back, awaiting the work that honours them — the honest shape RFC-0022 §3.E
+ * chose over moving dead per-vertex fields. @ref reliability is **not** awaiting anything:
+ * RFC-0025's 2026-08-24 §4.4 selector erratum (#1204) rules the pressure arm to be the RECEIVING
  * vertex's own declaration (`vertex_policy_t::ring_source`), so these two bits are **carried
  * verbatim and read by nothing** — decoded, stored, read back from `:subscribers[]` and
  * re-emitted unchanged, with no behaviour behind them and none promised.
@@ -119,6 +122,8 @@ struct delivery_policy_t {
     static constexpr std::uint16_t kDurabilityRequest = 0x0020; /**< @brief Bit 5. */
     static constexpr std::uint16_t kDeliveryClassMask = 0x00C0; /**< @brief Bits 6–7. */
     static constexpr int kDeliveryClassShift = 6;               /**< @brief Bits 6–7 offset. */
+    static constexpr std::uint16_t kSuspended = 0x0200;         /**< @brief Bit 9. */
+    static constexpr std::uint16_t kPermanent = 0x0400;         /**< @brief Bit 10. */
 
     /** @brief 0 = best-effort, 1 = reliable (2–3 reserved; stored, never interpreted). */
     [[nodiscard]] constexpr std::uint8_t reliability() const noexcept {
@@ -131,6 +136,14 @@ struct delivery_policy_t {
     /** @brief True iff THIS subscriber asked for the latched last value on join. */
     [[nodiscard]] constexpr bool durability_request() const noexcept {
         return (bits & kDurabilityRequest) != 0;
+    }
+    /** @brief True iff the entry stays when the connection its target routes through closes,
+     *         and delivers again once it is back (RFC-0021 Amendment 3). */
+    [[nodiscard]] constexpr bool permanent() const noexcept { return (bits & kPermanent) != 0; }
+    /** @brief Whether an append of @p o over an entry with this policy changes nothing: every
+     *         bit but `suspended` (RFC-0021 Amendment 3 rule 7). */
+    [[nodiscard]] constexpr bool same_subscription(delivery_policy_t o) const noexcept {
+        return ((bits ^ o.bits) & ~std::uint32_t{kSuspended}) == 0;
     }
     /**
      * @brief Bits 6–7 — how the fan-out edge treats this subscriber's deliveries
@@ -196,7 +209,7 @@ struct subscriber_remote_t {
     /**
      * @brief The caller context this edge was created under (#81, ADR-0026 fan-in gate).
      *
-     * The inbound link NAME for a remote subscribe, empty for a locally-wired edge. A
+     * The subject of the write that made it, empty for the owner's own edge. A
      * fan-out re-dispatch into a LOCAL target vertex is gated by the TARGET's `:acl` WRITE
      * right under this context — the subscription's creator is the "writer" the target
      * authorizes. It is not who may clear the edge: any party with READ on the producer and
@@ -212,14 +225,14 @@ struct subscriber_remote_t {
     }
 
     /**
-     * @brief The link the subscribe arrived on, as a pair (`%link_pair_t`: its connection
-     *        vertex's slot, and the bus peer under it) — the edge's SESSION, the key its
-     *        departure evicts it by (#1941, #1622 L6).
+     * @brief The link the edge DELIVERS over, as a pair (`%link_pair_t`: its connection
+     *        vertex's slot, and the bus peer under it) — the connection in its target's path,
+     *        and the key that connection's departure evicts it by (#1941, #1622 L6).
      *
-     * Every edge a link carried in stores it: a `subscribe_wire` edge delivers over it (or
-     * over the mount its target routes through), and a `:subscribers[N]` replace a link
-     * carried stores it with NO route, because it delivers to a local target (#2135). A pair
-     * here therefore does not by itself make an edge remote — @ref return_route does.
+     * Exactly the routed edges store it, whichever door made them. An edge into a vertex of
+     * this node has no connection in its path, so it stores none and no departure ends it,
+     * whoever wrote it (RFC-0021 Amendment 3 rule 5). A @ref permanent edge stores the link
+     * itself and no epoch, so each connection of that link carries its deliveries in turn.
      *
      * It used to be this node's NAME for the link, a `mem::string_t` the delivery sink then
      * resolved by scanning the registry's names and, for a bus peer, every bus's peers. It is
@@ -242,11 +255,7 @@ struct subscriber_remote_t {
      *
      * THIS field is the remote-leg discriminator (#2135): `graph_t::dispatch_edge` takes its
      * remote leg on a non-empty route, and only then reads @ref link to deliver over.
-     * `graph_t::subscribe_wire` refuses an empty route as `INVALID_PATH` (#1055), so every
-     * routed edge has both; the `:subscribers[]` field-write arm binds no route, so its edge
-     * has no remote leg even when it stores its arrival link as its session. Before #2135
-     * the link was the discriminator, which is why that arm could not store one: a name with
-     * no route would have bought one `FWD{WRITE}` per publish with an empty `dst`. Held as a view
+     * A route and a link are stored together or not at all. Held as a view
      * over a REFCOUNTED segment (ADR-0041 §2): copied once at subscribe, then every delivery
      * snapshot is a refcount clone — O(1) copies over the subscription's life, and an in-flight
      * delivery keeps the route alive across a concurrent unsubscribe. An opaque view, so L4 never
@@ -307,8 +316,23 @@ struct subscriber_remote_t {
      * other field here.
      */
     std::uint16_t lane_depth = 1;
-    /** @brief The local vertex's §4.4 arm when this edge was admitted (see @ref lane_depth). */
-    bool lane_reliable = false;
+    /** @brief The local vertex's §4.4 arm when this edge was admitted (see @ref lane_depth). One
+     *         bit, like the two below: together they fill the tail padding and add no word. */
+    bool lane_reliable : 1 = false;
+    /** @brief The record's `permanent` bit (RFC-0021 Amendment 3): no departure of @ref link
+     *         ends the edge, only the removal of the link itself. */
+    bool permanent : 1 = false;
+    /** @brief The edge was made on a listener whose peers have no names, so its target path
+     *         does not tell them apart and @ref caller is part of its identity. */
+    bool unnamed_peer : 1 = false;
+
+    /** @brief True iff this and @p o deliver to one target (RFC-0021 Amendment 3 rule 7): one
+     *         link address and one route below it. On a listener whose peers have no names those
+     *         do not tell the peers apart, so there the callers are compared as well. */
+    [[nodiscard]] bool same_target(const subscriber_remote_t& o) const noexcept {
+        return link.same_address(o.link) && (!unnamed_peer || caller() == o.caller()) &&
+               std::ranges::equal(return_route.bytes(), o.return_route.bytes());
+    }
 };
 
 /**
@@ -755,9 +779,8 @@ struct edge_view_t {
     remote_ptr_t remote;
 
     /**
-     * @brief The link this edge was admitted over (its session, @ref subscriber_remote_t::link);
-     *        not valid for an in-process edge. It is the delivery link only when
-     *        @ref has_remote_leg holds.
+     * @brief The link this edge delivers over (@ref subscriber_remote_t::link); not valid for
+     *        an edge that stays on this node.
      */
     [[nodiscard]] link_pair_t link() const noexcept {
         const subscriber_remote_t* r = remote.get();
@@ -775,9 +798,7 @@ struct edge_view_t {
      * The gate `graph_t::dispatch_edge` takes per edge, kept as one named test because it is
      * on the always-inlined per-edge body of the wide fan-out loop. The null check
      * short-circuits, so the in-process edge — the bulk of any fan-out — pays one load and
-     * one branch, exactly what `link.empty()` cost when the link was an inline string. The
-     * route, not the link, since #2135: a `:subscribers[N]` replace a link carried stores that link
-     * as its session and delivers locally (`subscriber_remote_t::return_route`).
+     * one branch, exactly what `link.empty()` cost when the link was an inline string.
      */
     [[nodiscard]] bool has_remote_leg() const noexcept {
         const subscriber_remote_t* r = remote.get();
