@@ -771,18 +771,23 @@ class counting_rx_t final : public tr::mem::mem_backend_t {
     counting_rx_t() noexcept : mem_backend_t("udp_counting_rx") {}
     /** @brief Grants since construction. */
     [[nodiscard]] std::size_t draws() const noexcept { return draws_.load(); }
+    /** @brief Grants not returned yet. */
+    [[nodiscard]] std::size_t live() const noexcept { return live_.load(); }
     /** @brief Draw from the heap and count it. */
     [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
         draws_.fetch_add(1);
+        live_.fetch_add(1);
         return ::operator new(bytes, std::align_val_t{align}, std::nothrow);
     }
     /** @brief Return a block. */
     void release(void* p, std::size_t /*bytes*/, std::size_t align) noexcept override {
+        live_.fetch_sub(1);
         ::operator delete(p, std::align_val_t{align}, std::nothrow);
     }
 
    private:
     std::atomic<std::size_t> draws_{0}; /**< @brief Grants counted. */
+    std::atomic<std::size_t> live_{0};  /**< @brief Grants outstanding. */
 };
 
 /**
@@ -830,6 +835,34 @@ void test_span_link_draws_nothing() {
 }
 
 /**
+ * @brief #2209 — an owning link holds no receive segment at rest: none before the first datagram,
+ *        none after a delivered one and none after a refused one, at one draw per datagram.
+ */
+void test_owning_link_holds_nothing_at_rest() {
+    std::printf("UDP transport — an owning link holds no segment at rest (#2209):\n");
+    counting_rx_t rx;
+    std::atomic<int> ropes{0};
+    auto rope_rx = [&](tr::view::rope_t) { ropes.fetch_add(1); };
+    tr::net::udp_transport_t b(0, "", 0, {.memory = {.rx = &rx}});
+    tr::net::udp_transport_t a(0, "127.0.0.1", b.local_port());
+    check(a.ok() && b.ok(), "both UDP sockets bound");
+    b.set_rope_receiver(rope_rx);
+    std::this_thread::sleep_for(150ms);  // the link is attached and idle
+    check(rx.draws() == 0, "an idle owning link has drawn nothing");
+
+    constexpr std::size_t kDef = tr::net::udp_transport_t::kDefaultMaxFrame;
+    const std::vector<std::byte> exactly(kDef, std::byte{0x66});
+    a.send(std::span<const std::byte>(exactly));
+    check(wait_until([&] { return ropes.load() == 1 && rx.live() == 0; }, 3s),
+          "a delivered datagram's segment is the sink's: the link holds none after it");
+    const std::vector<std::byte> over(kDef + 1, std::byte{0x77});
+    a.send(std::span<const std::byte>(over));
+    check(wait_until([&] { return b.drop_stats().malformed_rx == 1 && rx.live() == 0; }, 3s),
+          "a refused datagram's segment goes back: the link holds none after it");
+    check(ropes.load() == 1 && rx.draws() == 2, "one draw per datagram, and the refusal held");
+}
+
+/**
  * @brief #2142 — a `recv_stack` too small for the receive loop's stack scratch is refused at
  *        construction, never clamped: no socket, `ok()` false, `recv_stack_refused()` true.
  */
@@ -861,6 +894,7 @@ int main() {
     test_settings_max_frame();
     test_span_scratch_bounded_by_backend();
     test_span_link_draws_nothing();
+    test_owning_link_holds_nothing_at_rest();
     test_recv_stack_too_small_refused();
     test_ephemeral_bind_owns_its_port();
     test_shut_down_frees_the_port();

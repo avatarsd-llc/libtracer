@@ -8,7 +8,7 @@
 # an override fragment to bind. It alone carries four modules, each a folder here (#3257): quic
 # and webtransport (on msquic), and the ROS 2 package and the GPU backend, which are their own
 # CMake projects over core. Composed from cpp/platform/blocks/ plus this folder's own `thread_id`
-# header (std::thread::id); see cpp/platform/platform.cmake for the seam contract. Its source
+# (std::thread::id) and `random` (getrandom) headers; see cpp/platform/platform.cmake for the seam contract. Its source
 # groups live in the one source list, cpp/core/cmake/libtracer_sources.cmake, which the caller
 # has included.
 
@@ -18,11 +18,11 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "libtracer: platform 'linux' builds for a Linux system, and this build "
                         "targets '${CMAKE_SYSTEM_NAME}'; no other platform is provided yet.")
 endif()
-set(LIBTRACER_PLATFORM_SEAMS sync thread_id socket wait bus crypto)
+set(LIBTRACER_PLATFORM_SEAMS sync thread_id random socket wait bus crypto)
 set(LIBTRACER_PLATFORM_INCLUDE_DIRS
     "${LIBTRACER_BLOCKS_DIR}/std/include"            # sync
     "${LIBTRACER_BLOCKS_DIR}/inline/include"         # tr::inline_sync_t, for a fragment to bind
-    "${CMAKE_CURRENT_LIST_DIR}/include"              # thread_id
+    "${CMAKE_CURRENT_LIST_DIR}/include"              # thread_id, random
     "${LIBTRACER_BLOCKS_DIR}/posix-sockets/include"  # socket, wait
 )
 # The socket write the links share (socket_send.hpp), private to the targets that compile them.

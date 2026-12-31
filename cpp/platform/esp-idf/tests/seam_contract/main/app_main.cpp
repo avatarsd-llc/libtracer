@@ -4,9 +4,9 @@
  */
 /**
  * @file
- * @brief The seam contract suite on the esp-idf platform (#3256): runs the `sync`, `socket` and
- *        `wait` suite and the `thread_id` suite, and on the `linux` target exits with their
- *        verdict (0 when both pass), which is the CI gate.
+ * @brief The seam contract suite on the esp-idf platform (#3256): runs the `sync`, `random`,
+ *        `socket` and `wait` suite and the `thread_id` suite, and on the `linux` target exits
+ *        with their verdict (0 when both pass), which is the CI gate.
  */
 
 #include <cstdio>

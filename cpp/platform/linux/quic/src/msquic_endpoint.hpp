@@ -63,6 +63,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <expected>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -72,6 +73,7 @@
 #include <utility>
 
 #include "libtracer/common/length_prefix_framer.hpp"
+#include "libtracer/common/transport_factory.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/config_reader.hpp"
 #include "libtracer/core/mem_heap.hpp"
@@ -932,15 +934,18 @@ class msquic_endpoint_t {
  * @return The selected profile; nullptr when the SPEC names none and the table holds no
  *         default (empty-name) profile. SCHEMA_NOT_FOUND for a retired key (the key is
  *         not in the kind's schema, as for `noise`), TYPE_MISMATCH for an unknown name
- *         (the key is known, its value names nothing).
+ *         (the key is known, its value names nothing). Either refusal names its key (#3551).
  */
-[[nodiscard]] inline graph::result_t<const tls_profile_t*> select_tls_profile(
+[[nodiscard]] inline std::expected<const tls_profile_t*, factory_refusal_t> select_tls_profile(
     std::span<const tls_profile_t> profiles, const wire::config_reader_t& cfg) noexcept {
     const std::string_view name = cfg.name("tls").value_or(std::string_view{});
     const tls_profile_t* const prof = find_tls_profile(profiles, name);
-    if (cfg.has("ca") || cfg.has("cert") || cfg.has("key"))
-        return std::unexpected(graph::status_t::SCHEMA_NOT_FOUND);
-    if (prof == nullptr && !name.empty()) return std::unexpected(graph::status_t::TYPE_MISMATCH);
+    const std::string_view retired = cfg.has("ca")     ? "ca"
+                                     : cfg.has("cert") ? "cert"
+                                     : cfg.has("key")  ? "key"
+                                                       : "";
+    if (!retired.empty()) return refuse_key(graph::status_t::SCHEMA_NOT_FOUND, retired);
+    if (prof == nullptr && !name.empty()) return refuse_key(graph::status_t::TYPE_MISMATCH, "tls");
     return prof;
 }
 
