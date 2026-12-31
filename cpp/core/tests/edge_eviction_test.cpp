@@ -1522,6 +1522,47 @@ void test_reverse_mint_closes_the_disclosure() {
 }
 
 /**
+ * @brief A delivery whose stored element 0 went stale leaves on the canonical route (#3629).
+ *
+ * The producer checks its own element once, before it asks for the egress. The connection vertex
+ * is retired and registered again, so the element's slot names a live door under a newer
+ * generation: only the generation test can refuse it.
+ */
+void test_stale_first_element_takes_the_canonical_route() {
+    std::printf("a stale stored element 0 delivers by the canonical route:\n");
+    graph_t ga, gb;
+    fwd_router_t ra(ga), rb(gb);
+    pipe_link_t a_to_b, b_to_a, client;
+    a_to_b.set_peer(b_to_a);
+    b_to_a.set_peer(a_to_b);
+    (void)ga.register_vertex(path_t("/cli"), role_t::STORED_VALUE);
+    (void)ra.attach_link("cli", client);
+    (void)ra.attach_link("b", a_to_b);
+    const vertex_handle_t conn = gb.register_vertex(path_t("/a"), role_t::STORED_VALUE);
+    (void)rb.attach_link("a", b_to_a);
+    const vertex_handle_t sensor = gb.register_vertex(path_t("/sensor"), role_t::STORED_VALUE);
+    ra.on_frame("cli", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({}),
+                             b_field_subscribers_append(), b_subscriber("s1")));
+    const auto subs = tr::testing::read_subscribers(gb, sensor);
+    check(subs.has_value() && subs->size() == 1, "B holds the remote edge");
+    // Is the last delivery B sent spelled with a PAIR at its head?
+    const auto by_pair = [&] {
+        const auto dec = tr::wire::decode(b_to_a.log().back());
+        return dec.has_value() && dec->children.size() >= 2 &&
+               tr::wire::path_pair_at(dec->children[1].payload, 0).has_value();
+    };
+    std::size_t sent = b_to_a.log().size();
+    check(gb.write(sensor, make_value(b_value_u8(0x11))).has_value(), "publish 1");
+    check(b_to_a.log().size() == sent + 1 && by_pair(), "a live element 0 takes the PAIR chain");
+    check(gb.retire(conn).has_value(), "B's connection vertex retires");
+    (void)gb.register_vertex(path_t("/a"), role_t::STORED_VALUE);
+    sent = b_to_a.log().size();
+    check(gb.write(sensor, make_value(b_value_u8(0x22))).has_value(), "publish 2");
+    check(b_to_a.log().size() == sent + 1, "the delivery still leaves");
+    check(b_to_a.log().size() == sent + 1 && !by_pair(), "and by the canonical route");
+}
+
+/**
  * @brief A chain delivery on the edge's own link is for the connection the edge was made in: it
  *        carries that connection's token, as the canonical route does, also once the producer's
  *        link has another connection.
@@ -1836,6 +1877,7 @@ int main() {
     test_default_route_bus_peer_hop_is_refused();
     test_refused_route_reclaims_the_edge();
     test_reverse_mint_closes_the_disclosure();
+    test_stale_first_element_takes_the_canonical_route();
     test_chain_delivery_carries_the_edges_token();
     test_two_hop_subscribe_learns_its_chain();
     test_arrival_retenants_a_recycled_name();

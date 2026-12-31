@@ -66,9 +66,9 @@ hold and recurses under it. A doc comment states the same contract for the
 **Half of the RFC-0024 bound-path slot API is on this list, and it is not control plane.** Minting
 an element takes the lock (`op_resolve_walk.hpp:returns the index and the generation TOGETHER` →
 `vertex_slot`), and so does `vertex_slot_at`. Honouring one does not: since #1939
-`graph.cpp:graph_t::deref_vertex_slot` (reached from
+`graph.cpp:graph_t::slot_vertex` (behind `deref_vertex_slot`, reached from
 `op_resolve_walk.hpp:graph.deref_vertex_slot(dst_target->index` and
-`fwd_router.cpp:fwd_router_t::bound_egress`) and `graph.cpp:graph_t::vertex_slot_count` take no
+`fwd_router.cpp:fwd_router_t::route_pair_forward`) and `graph.cpp:graph_t::vertex_slot_count` take no
 graph lock. The slot index is append-only and publishes its size, so a deref is a bounds check,
 a slot load and a generation compare. A bound-path hop therefore pays `map_mutex_` once, at the
 mint, and not again on the hot end of the round trip. The two locked calls are not the same
