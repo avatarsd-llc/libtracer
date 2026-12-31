@@ -452,6 +452,10 @@ no standing hold.
 - **Reading `listening` as "a peer is attached".** A `LISTEN` vertex's liveness reports
   listen-socket reachability only. Accepted peers are the connection vertex's synthesized
   `:children[]`, and a server with zero peers is healthy.
+- **Storing `p<slot>~<gen>` as a device's address.** It names one connection, and the device's
+  next one has another. An address that must outlive a reconnect needs a lasting name, which the
+  application gives (`cpp/core/src/fwd_router.cpp:fwd_router_t::name_peer`,
+  [18](18-composition-over-the-network.md) §3).
 - **Treating the connection vertex as a config record.** Its value is liveness; its config is
   creation-time and const thereafter. There is no `:settings` edit that moves a peer's
   address, and a re-`SPEC` answers `PATH_IN_USE`.

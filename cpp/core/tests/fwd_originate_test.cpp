@@ -226,7 +226,7 @@ void remote_append() {
     got_t got;
     fwd_router_t::origin_t slot{&on_got, &got};
     const path_t reply_to("/probe");
-    const auto sub = b_subscriber(b_path({"probe"}));
+    const auto sub = b_subscriber({});
     check(n.a.originate(slot, fwd_op_t::WRITE, path_t("/net/mem/b/sensor/temp:subscribers[]"), sub,
                         &reply_to)
               .has_value(),
@@ -254,7 +254,7 @@ void remote_unsubscribe_by_identity() {
     std::printf("append answers its identity; a retry finds it; a clear by identity removes it\n");
     pair_t n;
     const path_t reply_to("/probe");
-    const auto sub = b_subscriber(b_path({"probe"}));
+    const auto sub = b_subscriber({});
     const path_t append("/net/mem/b/sensor/temp:subscribers[]");
     got_t got;
     fwd_router_t::origin_t slot{&on_got, &got};

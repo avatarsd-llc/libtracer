@@ -6,7 +6,7 @@
   "decoded": {
     "type": "0x0F FWD",
     "structured": true,
-    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/x, SUBSCRIBER{ target=/x } } — an append that, sent twice by the same party, installs one edge and answers the same entry both times",
-    "note": "RFC-0030 §9.7 item 2; behaviour bound by the C++ suite (HARNESS.md)"
+    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/x, SUBSCRIBER{ target=/x } } — an append that, sent twice, installs one edge into the producer's vertex /x and answers the same entry both times",
+    "note": "RFC-0030 §9.7 item 2, as amended by RFC-0021 Amendment 3 rule 7; behaviour bound by the C++ suite (HARNESS.md)"
   }
 }

@@ -51,8 +51,8 @@ allowed when some non-expired entry for its subject grants its bit. A host may b
 
 **One gate for a subscription.** Creating, replacing, toggling or clearing a subscription from A
 to B, through `:subscribers[]` or `:subscribers[N]`, needs `READ` on A and `WRITE` on B, whoever
-asks. `WRITE` on B is judged on this node: a remote target by the connection vertex the entry
-delivers through. Each delivery then passes `WRITE` on its target again
+asks. The right on B is judged on this node: a remote target takes `READ` on the connection vertex
+the entry delivers through. Each delivery then passes `WRITE` on its target again
 ([RFC-0036 §3.4](../../spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md)).
 
 **Whom a delivery is judged as.** A delivery passes that `WRITE` gate under the subject the

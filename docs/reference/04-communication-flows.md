@@ -107,7 +107,7 @@ Consequences:
 - **Chains do not relay.** With `A→B` and `B:subscribers→C`, a write to A does **not** reach C. Subscribe C to A directly — one subtree subscription covers a whole subtree with one edge — or make B a controller or handler whose logic re-emits.
 - **The target-perspective claim holds.** A delivery is indistinguishable from a direct write *at the target*: same store, same ACL gate, same readiness. What is not part of delivery is the *continuation* of propagation.
 
-**How a remote delivery learns its chain** ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §7). A delivery is `FWD{WRITE, src = empty}` and has no reply leg, so a subscription edge learns its chain elsewhere. A subscribe request that crosses hops accumulates the reverse chain unconditionally: each forwarding hop prepends its element for the link the request arrived on, as a PAIR or as NAMEs, to the request's `PATH_REF_REVERSE` child, and the responder stores it beside the canonical return route. An edge that holds no chain — a mount-routed subscription, whichever door made it — learns on its **first fire**: that one delivery carries a non-empty `src` naming its node's single learn endpoint with the edge in the tail, the terminus answers a `REPLY` whose `src` carries the forward chain, and every later delivery is `src`-empty again. A refused chain is a drop; the edge falls back to its canonical route on the next delivery and re-learns. *Implementation status:* the reverse chain is accumulated with no flag (#2245, learn the PAIR chain with no flag); the first-fire learn is not implemented.
+**How a remote delivery learns its chain** ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §7). A delivery is `FWD{WRITE, src = empty}` and has no reply leg, so a subscription edge learns its chain elsewhere. A subscribe request that crosses hops accumulates the reverse chain unconditionally: each forwarding hop prepends its element for the link the request arrived on, as a PAIR or as NAMEs, to the request's `PATH_REF_REVERSE` child, and the responder stores it beside the canonical return route. An edge that holds no chain — a mount-routed subscription whose record spelled its target, whichever door made it, or a permanent edge after its link went down — learns on its **first fire**: that one delivery carries a non-empty `src` naming its node's single learn endpoint with the edge in the tail, the terminus answers a `REPLY` whose `src` carries the forward chain, and every later delivery is `src`-empty again. A refused chain is a drop; the edge falls back to its canonical route on the next delivery and re-learns. *Implementation status:* the reverse chain is accumulated with no flag (#2245, learn the PAIR chain with no flag); the first-fire learn is not implemented.
 
 `dst`-monotonicity of `FWD` routes is a separate property of a separate plane: it bounds how far a **remote operation** travels between nodes ([07-host-embedding.md](07-host-embedding.md) §loop safety), whereas terminal delivery bounds how far a **subscription** propagates within a graph. Neither implies the other, and an implementation needs both.
 
@@ -190,11 +190,11 @@ Subscriber              Local router        Publisher's vertex
 Effects once the subscribe write returns:
 
 - A SUBSCRIBER TLV exists at `/sensor/temp:subscribers[N]`.
-- Every future write to `/sensor/temp` produces a delivery to `/local/handler` carrying the publisher's payload — and, per the previous section, stops there.
+- Every future write to `/sensor/temp` produces a delivery to `/local/handler`, a path resolved from the publisher's root, carrying the publisher's payload — and, per the previous section, stops there.
 
 The SUBSCRIBER TLV layout is defined in [05-protocol-tlvs.md](05-protocol-tlvs.md) §`SUBSCRIBER`.
 
-There is no `subscribe()` verb — a subscription **is** a control-plane field-write of a `SUBSCRIBER` into `:subscribers[]`. A remote append answers the entry's identity, its slot and a generation (a replace answers the identity it installed), and a retry of the same append answers the same entry instead of adding a second one, so subscribing, retrying and unsubscribing by identity each take one round trip ([05-protocol-tlvs.md](05-protocol-tlvs.md) §entry identity). Over a transport the same write arrives as an `FWD{WRITE}` and binds a *remote* subscriber, after which the producer fan-out streams deliveries back (see [05 §Producer fan-out](05-protocol-tlvs.md#producer-fan-out-to-remote-subscribers)):
+There is no `subscribe()` verb — a subscription **is** a control-plane field-write of a `SUBSCRIBER` into `:subscribers[]`. A remote append answers the entry's identity, its slot and a generation (a replace answers the identity it installed), and a retry of the same append answers the same entry instead of adding a second one, so subscribing, retrying and unsubscribing by identity each take one round trip ([05-protocol-tlvs.md](05-protocol-tlvs.md) §entry identity). Over a transport the same write arrives as an `FWD{WRITE}`. Its record may omit the target, which means the writer: the producer composes the path back from the request's `src`. That binds a *remote* subscriber, after which the producer fan-out streams deliveries back (see [05 §Producer fan-out](05-protocol-tlvs.md#producer-fan-out-to-remote-subscribers)):
 
 ```{mermaid}
 sequenceDiagram
@@ -235,7 +235,7 @@ After a clear:
 - An address that names the entry by its generation, `:subscribers[N]` plus the generation the append answered, no longer reaches slot N: a read, a replace or a clear through it answers `tr::path::not_found` ([05-protocol-tlvs.md](05-protocol-tlvs.md) §entry identity).
 - In-flight TLVs dispatched before the clear but not yet consumed from the subscriber's queue are NOT recalled. A subscriber may receive a few more TLVs after the unsubscribe call returns.
 
-The subscribe write needs `READ` on the publisher's vertex and `WRITE` on the target, tested once, when the edge is admitted; the same two rights let any party clear it ([RFC-0036](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4, as amended). The edge then delivers until it is cleared or its link departs, and each delivery into a local target is gated by `WRITE` under the subject the edge was admitted under. When that subject's `READ` ends afterwards (an ACE's `expires_ns` passes, or an `:acl` write withdraws it), the application clears the edges admitted under it with `graph_t::expire_subscriptions()`, which judges each edge as a read under that subject would be judged and needs no slot numbers ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0A`, What an expiry bounds).
+The subscribe write needs `READ` on the publisher's vertex and `WRITE` on the target, tested once, when the edge is admitted; the same two rights let any party clear it ([RFC-0036](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4, as amended). The edge then delivers until it is cleared or its lifetime ends ([05 §Entry lifetime](05-protocol-tlvs.md#entry-lifetime)), and each delivery into a local target is gated by `WRITE` under the subject the edge was admitted under. When that subject's `READ` ends afterwards (an ACE's `expires_ns` passes, or an `:acl` write withdraws it), the application clears the edges admitted under it with `graph_t::expire_subscriptions()`, which judges each edge as a read under that subject would be judged and needs no slot numbers ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0A`, What an expiry bounds).
 
 ---
 
@@ -353,9 +353,9 @@ Subscriber assembly follows `:settings.address_shift.*` — see [03-addressing.m
 
 ## Link departure evicts edges
 
-There is no per-subscriber liveness: no heartbeat, no deadline engine, no liveness checker and no `:liveness.*` field, and the library reads no clock that such a checker would need. A subscriber that stops consuming is noticed only through its link: a link that departs evicts its edges (below), and a frozen peer is closed by a check each transport runs on the application's `now` ([#2198](https://github.com/avatarsd-llc/libtracer/issues/2198)).
+There is no per-subscriber liveness: no heartbeat, no deadline engine, no liveness checker and no `:liveness.*` field, and the library reads no clock that such a checker would need. A subscriber that stops consuming is noticed only through its link: a link that departs evicts its temporary edges (below), and a frozen peer is closed by a check each transport runs on the application's `now` ([#2198](https://github.com/avatarsd-llc/libtracer/issues/2198)).
 
-A **link** dropping — a TCP or WS peer disconnecting, a QUIC or WebTransport connection closing. Every subscriber edge that fanned out over that link is dead at once. The runtime evicts them in one sweep: each edge bound to the departed link is cleared and its slot freed for reuse, **without** retiring the target vertices themselves ([RFC-0009 — vertex removal and subscriber eviction](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md) §D; see [02-graph-model.md](02-graph-model.md) §Vertex lifecycle). This keeps a crashed or departed peer from pinning delivery slots. Connectionless kinds (UDP) and buses (CAN) fire no departure; there the application judges a silent peer itself, from the `now` it passes in ([18](18-composition-over-the-network.md) §Partition).
+A **link** dropping — a TCP or WS peer disconnecting, a QUIC or WebTransport connection closing. Every subscriber edge that delivers over that link stops at once. The runtime evicts the **temporary** ones, the default, in one sweep: each is cleared and its slot freed for reuse, **without** retiring the target vertices themselves ([RFC-0009 — vertex removal and subscriber eviction](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md) §D; see [02-graph-model.md](02-graph-model.md) §Vertex lifecycle). This keeps a crashed or departed peer from pinning delivery slots. An edge whose record sets `permanent` stays in its slot and pauses: nothing is queued for it, and it delivers the next write once the link is up again. An edge whose target is a vertex on the producer has no link in its path, so no departure touches it, also when the peer that wrote it leaves ([05 §Entry lifetime](05-protocol-tlvs.md#entry-lifetime)). Connectionless kinds (UDP) and buses (CAN) fire no departure; there the application judges a silent peer itself, from the `now` it passes in ([18](18-composition-over-the-network.md) §Partition).
 
 ---
 
@@ -411,8 +411,9 @@ Forwarder             Transport module      External peer
    |                       |                      |
    |                       | (session dies: TCP RST, WS close, QUIC close)
    |                       |── link down          |
-   |── evict every subscriber edge filed          |
-   |   under this link (evict_link_edges)         |
+   |── evict every temporary edge that            |
+   |   delivers over it (evict_link_edges);       |
+   |   permanent ones pause                       |
    |── owner publishes the connection's           |
    |   link state (DORMANT)                       |
    |                                              |
@@ -423,11 +424,12 @@ Forwarder             Transport module      External peer
    |                       |── link up            |
    |── owner publishes link state (UP);           |
    |   nothing is re-emitted                      |
-   |── the application re-applies its             |
-   |   subscriptions on UP                        |
+   |── permanent edges deliver the next write;    |
+   |   the application re-applies the             |
+   |   temporary ones on UP                       |
 ```
 
-A reconnect restores the link, not the edges: nothing is re-emitted, and a subscriber receives nothing until its subscription is applied again. Re-binding is the application's job, on the next `UP` ([18](18-composition-over-the-network.md) §Partition). With the self-heal engine (`kSelfHealLinks`) a lost socket under an engine-managed `DIAL` link is repaired beneath the registered link and the edges survive; that is not the default build ([13](13-network-formation.md) §link liveness).
+A reconnect restores the link, and the permanent edges over it deliver from the next write on; nothing is re-emitted. A temporary edge is gone, and its subscriber receives nothing until the subscription is applied again. That is the application's job, on the next `UP` ([18](18-composition-over-the-network.md) §Partition). With the self-heal engine (`kSelfHealLinks`) a lost socket under an engine-managed `DIAL` link is repaired beneath the registered link and every edge survives; that is not the default build ([13](13-network-formation.md) §link liveness).
 
 There is no automatic graph-state merge and no timestamp comparison. A vertex holds the last write that reached it: if both sides wrote during the partition, the later arrival wins, whatever its timestamp ([ordering](../concepts/concurrency/ordering.md)). A timestamp is per producer and is not comparable across nodes.
 

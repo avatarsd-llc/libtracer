@@ -513,8 +513,8 @@ An indexed write is resolved by **what it carries** ([RFC-0009 §D.1](https://gi
 | Payload written to `:subscribers[N]` | Effect |
 | --- | --- |
 | empty `STATUS` (`09 00 00 00`) — the sentinel ([05 §`0x09`](05-protocol-tlvs.md)) | **clears** slot `N` (unsubscribe) |
-| a `SUBSCRIBER` with a `target_path` | **replaces** slot `N`'s edge, admitted through the same door as an append — so it passes the `READ` gate, once |
-| anything else, a `SUBSCRIBER` without a `target_path` included | `TYPE_MISMATCH`; the slot is untouched |
+| a `SUBSCRIBER` with a `target_path`, or a routed write of one without | **replaces** slot `N`'s edge, admitted through the same door as an append — so it passes the same gate, once. Without a `target_path` the new edge delivers to the writer |
+| anything else, an owner's local `SUBSCRIBER` without a `target_path` included | `TYPE_MISMATCH`; the slot is untouched |
 | an `N` no slot answers to | `INVALID_PATH` — the slot vector is never grown to reach a wire-supplied index |
 
 **Who may write slot `N`** ([RFC-0036](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4, as amended by its Amendment 1). The owner (the empty caller context of a local call) may clear, toggle or replace any slot. Anyone else needs `READ` on the vertex **and** the target's right on the slot's target, whoever made the edge: the subscriber, the publisher and a third party take the same path, and an append needs the same two rights. The target's right is judged on this node: `WRITE` on the target vertex when it is local, `READ` on the connection vertex the edge delivers through when the target is remote ([RFC-0014](../spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) Amendment 6; `WRITE` there is the right to forward writes through it), and an in-process callback edge is the owner's alone. A replace needs the right of the target it displaces and of the one it installs. A refused write answers `PermissionDenied` and the slot is untouched. With no resolver installed every caller has both rights, so a node that untrusted peers can reach installs one.
@@ -530,7 +530,10 @@ A `[*]` selector is **not a write selector**: `:subscribers[*]` on a write answe
 | retarget | `write :subscribers[N]` with the replacement `SUBSCRIBER` |
 | list | `read :subscribers[]` |
 
-Unsubscribe-then-subscribe remains available and is the only spelling that does not require knowing `N`; the new record may land in a **different** slot.
+Unsubscribe-then-subscribe remains available; the new record may land in a **different** slot. To
+change only the policy of a subscription, append the same target with the new `delivery_policy`: one
+target has one entry, so the append replaces the live entry in its slot and answers a new
+generation, with no need to know `N` ([05 §Entry identity](05-protocol-tlvs.md#entry-identity)).
 
 ### Subscriber delivery policy
 
@@ -545,11 +548,14 @@ new wire structure — as one packed 16-bit value under the key `delivery_policy
 | 2–4 | `priority` | `0`–`7`, `0` = default |
 | 5 | `durability_request` | `1` = deliver the producer's latched last value on join |
 | 6–7 | `delivery_class` | `0` = conflate (default), `1` = immediate, `2` = batch, `3` = stream ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1) — assigned, not yet honoured |
-| 8–15 | reserved | written `0` and **ignored** on read, never rejected ([05 §`0x04` SUBSCRIBER](05-protocol-tlvs.md)) |
+| 8 | `one_shot` | `1` = the entry ends with its first delivery — assigned, not yet honoured |
+| 9 | `suspended` | `1` = the entry is held in its slot and receives nothing — assigned, not yet honoured |
+| 10 | `permanent` | `1` = the entry outlives the connection its target routes through; `0` = temporary ([05 §Entry lifetime](05-protocol-tlvs.md#entry-lifetime)) |
+| 11–15 | reserved | written `0` and **ignored** on read, never rejected ([05 §`0x04` SUBSCRIBER](05-protocol-tlvs.md)) |
 
 **Absent ⇒ all-zero ⇒ the default behaviour**, byte-identically: a sender that predates the
-policy is a conforming sender. Only `durability_request` is honoured today (§the transient-local
-latch, [05 §`0x04`](05-protocol-tlvs.md)); `priority` is carried and read back, awaiting the
+policy is a conforming sender. Two fields are honoured today, `permanent` and `durability_request`
+(§the transient-local latch, [05 §`0x04`](05-protocol-tlvs.md)); `priority` is carried and read back, awaiting the
 transport work that honours it — the honest shape RFC-0022 chose over moving dead per-vertex
 fields into a new home. `reliability` is carried and read back **awaiting nothing**: the §4.4
 pressure arm is declared owner-side at the *receiving* vertex (`vertex_policy_t::ring_source`), so bits 0–1 are
@@ -716,7 +722,7 @@ Leaving is **retirement, not erasure** ([RFC-0009](https://github.com/avatarsd-l
 
 A retired path may be **revived** by a later registration, the owner's own or a creation hook's. The revived vertex inherits **nothing** of the retired owner — in particular it takes its *live ancestor's* ACL policy, never the retired one's, so a stale grant cannot outlive the retirement.
 
-**Subscriber-edge eviction** is a *distinct*, lighter operation. When a **link** drops — a transport peer departs, a QUIC / WebTransport connection closes — the edges that fanned out over it are torn down *without* retiring their target vertices: `evict_link_edges(link_name)` clears every subscriber edge bound to that link (each vertex under its own stripe lock) and returns the count evicted, freeing the slots for reuse ([RFC-0009](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md) §D, extended to peer departure). "Bound to that link" means the link the edge was **admitted over**, not only the one it delivers over: a `SUBSCRIBE` op stores both (the edge's return route rides that link), while an edge admitted by a remote `:subscribers[N]` write re-dispatches to a *local* target and stores the link it arrived over as its session, with no return route, keeping the writer's subject as its ACL gate context ([#2135](https://github.com/avatarsd-llc/libtracer/issues/2135)). The subject is not the session: two sessions can bind one subject, and each departure evicts only its own edges. A `:subscribers[]` field-write that no link carried has only its caller context, and is evicted by that ([#943](https://github.com/avatarsd-llc/libtracer/issues/943)). Both are evicted by their session's departure. The vertices live on; only the dead delivery edges go. See [04-communication-flows.md](04-communication-flows.md) §Liveness loss for the flow.
+**Subscriber-edge eviction** is a *distinct*, lighter operation. When a **link** drops — a transport peer departs, a QUIC / WebTransport connection closes — the **temporary** edges that deliver over it are torn down *without* retiring their target vertices: `evict_link_edges(link_name)` clears every temporary subscriber edge bound to that link (each vertex under its own stripe lock) and returns the count evicted, freeing the slots for reuse ([RFC-0009](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0009-vertex-removal-and-subscriber-eviction.md) §D, extended to peer departure). "Bound to that link" means the link its **target** routes through, never the link its record arrived on. A permanent edge (`delivery_policy` bit 10) keeps its slot and pauses until the link is up again, and an edge whose target is a vertex on this node has no link in its path, so no departure removes it, whoever wrote it ([05 §Entry lifetime](05-protocol-tlvs.md#entry-lifetime)). The subject an edge was admitted under is its ACL gate context, not its lifetime. The vertices live on; only the dead delivery edges go. See [04-communication-flows.md](04-communication-flows.md) §Link departure evicts edges for the flow.
 
 #### Retirement notification
 
@@ -899,6 +905,11 @@ This shedding rule is what keeps the global topology safe for any shape — see 
 - [RFC-0022](../spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)
   Amendment 3 replaced [RFC-0028](../spec/rfcs/0028-lean-value-path.md) §5.3's byte threshold with
   the copy-or-share hint.
+- [RFC-0021](../spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md) Amendments 2 and 3
+  (2026-12-30): a `SUBSCRIBER`'s `PATH` is always resolved from the producer's root, bit 10 of the
+  delivery policy is `permanent`, and an edge ends with the link its target routes through. Until
+  then an edge also ended with the link its record arrived on
+  ([#2135](https://github.com/avatarsd-llc/libtracer/issues/2135)).
 - A fourth row of the field table, `:description`, is **retired**
   ([RFC-0010](../spec/rfcs/0010-owner-app-fields-and-schema.md#amendment-5-2026-10-12--schema-carries-a-makers-intent-document-2105)
   Amendment 5).

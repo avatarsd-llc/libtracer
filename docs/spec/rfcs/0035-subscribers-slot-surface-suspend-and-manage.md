@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0035 |
 | **Title** | `:subscribers[N]` as one surface: list, create, suspend, resume and clear any subscription |
-| **Status** | **accepted** (2026-10-10; proposed the same day), maintainer-approved with every §12 recommendation ("all rec"), except that §12 Q2 is answered by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4. Comment window waived by default and not invoked. §12 records each ruling. **Revised by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) Amendment 1 (2026-12-10)**: §7's holder is gone, and every `:subscribers` write, the toggle included, needs READ on `v` and WRITE on the entry's target, for every party ([#2253](https://github.com/avatarsd-llc/libtracer/issues/2253)). **Erratum (2026-12-07)**: §7.2's "delivers what a read of `v` would return" holds while the edge stands, and §7.3's second step. |
+| **Status** | **accepted** (2026-10-10; proposed the same day), maintainer-approved with every §12 recommendation ("all rec"), except that §12 Q2 is answered by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4. Comment window waived by default and not invoked. §12 records each ruling. **Revised by [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) Amendment 1 (2026-12-10)**: §7's holder is gone, and every `:subscribers` write, the toggle included, needs READ on `v` and WRITE on the entry's target, for every party ([#2253](https://github.com/avatarsd-llc/libtracer/issues/2253)). **Erratum (2026-12-07)**: §7.2's "delivers what a read of `v` would return" holds while the edge stands, and §7.3's second step. **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendments 2 and 3** (2026-12-30): §3 (reserved bits 11–15), §5.1, §6.2 and §9.3. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-10-10 |
 | **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). Invoke it explicitly if outside input is wanted. `docs/implementations.md` lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -83,6 +83,10 @@ sender MUST write them as 0, and a receiver MUST ignore them and carry them verb
 | 8 | `one_shot` | RFC-0030 §10.4 |
 | **9** | **`suspended`** | `1` = the edge is held in its slot and receives nothing |
 | 10–15 | reserved | MUST be written `0`, MUST be ignored on read |
+
+> **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3
+> (2026-12-30, [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)).** Bit 10 (`0x0400`)
+> is `permanent`, so the reserved bits are **11–15**.
 
 The bit costs no wire byte. A sender that predates it wrote `0` there, so it is a
 delivering-edge sender by construction, which is how RFC-0025 §4.1 assigned bits 6–7. The core
@@ -190,6 +194,11 @@ Every other bit and byte is as last written, so the RFC-0025 verbatim-carry rule
 The live state is the slot's, whoever set it: a wire toggle, a host `set_suspended`, a selector
 switch (RFC-0034) or the append that created it.
 
+> **Note (2026-12-30), [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 2,
+> rule 6.** A read shows the entry's full target `PATH` in the producer's frame, also when the record
+> *S* omitted it. For such an entry the rendering above starts from *S* with that `PATH` in place, and
+> the byte comparison of §4.4 is against that rendering.
+
 **The stored record is not rewritten on a toggle.** The bit lives in the slot, and only a read
 renders it. So a toggle allocates nothing, and the read pays, on its own reply source, for the
 one copy of a record whose stored bit differs from the live state. §12 Q4 records the ruling
@@ -244,6 +253,13 @@ edge if §7 lets it.
 
 The mask is bit 9 alone. `one_shot` (bit 8) and every other bit still take part in the
 comparison, so a one-shot append beside a standing edge to the same target is not a duplicate.
+
+> **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3,
+> rule 7 (2026-12-30).** The mask stands, and the comparison with it decides between two outcomes. An
+> append to a target that already has an entry never installs a second one: with an equal word,
+> bit 9 aside, it answers the live entry, whoever wrote it; with a different word, `one_shot` or
+> `permanent` included, it **replaces** that entry in its slot and answers a new generation. So a
+> one-shot append beside a standing edge to the same target now replaces the standing edge.
 
 ## 7. Access control
 
@@ -361,6 +377,13 @@ nothing**, however long it has been quiet. That holds at the producer, at any ho
 subscriber's node. libtracer has no timers and no idle reaping to begin with. The rule binds
 other implementations, and any application-side liveness policy built on the protocol, so that
 none of them may treat a suspended edge's silence as a dead edge.
+
+> **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3
+> (2026-12-30).** Trigger 4 now reads: closure of the connection the entry's **target** routes
+> through, for an entry that is not `permanent`. The link the edge was admitted over plays no part.
+> A suspended entry that is `permanent`, or whose target is on the producer, therefore stays
+> suspended across every departure, and §7.3's "a suspension never outlives the session that made
+> the edge" and §9.2's "a departure evicts the edge" hold only for a temporary entry over that link.
 
 ## 10. Conformance vectors
 

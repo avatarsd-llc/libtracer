@@ -12,6 +12,8 @@ the example run with no C++ build. Against a real node the client code is unchan
 
 - **Two clients, one node.** The consumer subscribes and a second client writes. The
   deliveries arrive in write order.
+- **The record names no target.** A `SUBSCRIBER` with no `PATH` means its writer, so the producer
+  delivers to the client's own return route.
 - **The subscribe resolves with the producer's entry.** `entry` is its slot and generation
   (RFC-0030 §9.7).
 - **`unsubscribe()` clears that entry.** It writes the empty `STATUS` to `:subscribers[N]`
