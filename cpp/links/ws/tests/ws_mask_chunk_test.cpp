@@ -12,7 +12,8 @@
  * a raw socket that checks each frame byte for byte. A link-time wrap of the socket writes makes
  * the peer take a set number of bytes per wake, so a long frame leaves over many write turns.
  * Where the build carries the seal seam (`config_t::kWsSeal`, #2296), the same is asked of a
- * sealed client: a frame is sealed once, before it is masked, whichever turn writes it.
+ * sealed client: a frame is sealed once, before it is masked, whichever turn writes it. And a
+ * server's widest kept frame, 17 spans, draws nothing but itself however many turns it takes.
  */
 
 #include <arpa/inet.h>
@@ -37,6 +38,7 @@
 #include <vector>
 
 #include "libtracer/common/egress.hpp"
+#include "libtracer/core/iov_table.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/core/value.hpp"
@@ -137,6 +139,39 @@ class gate_source_t final : public tr::mem::block_source_t {
     std::atomic<std::size_t> live{0};
 };
 
+/** @brief Read @p into from its byte @p from off @p fd; false when the stream ended or stalled. */
+bool read_into(int fd, std::vector<std::byte>& into, std::size_t from) {
+    while (from < into.size()) {
+        const ssize_t n = ::recv(fd, into.data() + from, into.size() - from, 0);
+        if (n <= 0) return false;
+        from += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+/** @brief The next frame's payload off @p fd, unmasked; empty when the stream ended, stalled or
+ *         is not a whole BINARY message, masked when @p masked (a client's) and not when not. */
+std::vector<std::byte> next_frame(int fd, bool masked) {
+    std::vector<std::byte> buf(2);
+    if (!read_into(fd, buf, 0)) return {};
+    tr::net::ws::header_t h;
+    for (;;) {
+        h = tr::net::ws::decode_header(buf, tr::net::ws::kNoPayloadCap);
+        if (h.status != tr::net::ws::decode_status_t::NEED_MORE) break;
+        const std::size_t have = buf.size();
+        buf.resize(h.size);
+        if (!read_into(fd, buf, have)) return {};
+    }
+    if (h.status != tr::net::ws::decode_status_t::OK || h.masked != masked || !h.fin ||
+        h.op != tr::net::ws::opcode_t::BINARY)
+        return {};
+    std::vector<std::byte> body(h.len);
+    if (!read_into(fd, body, 0)) return {};
+    if (masked)
+        for (std::size_t i = 0; i < body.size(); ++i) body[i] ^= std::byte{h.mask_key[i % 4]};
+    return body;
+}
+
 /** @brief The raw peer: one connection, upgraded, whose frames the test reads one at a time. */
 class raw_peer_t {
    public:
@@ -182,37 +217,11 @@ class raw_peer_t {
 
     /** @brief The next frame's payload, unmasked; empty when the stream ended, stalled or is
      *         not a whole masked BINARY message. */
-    std::vector<std::byte> next() {
-        std::vector<std::byte> buf(2);
-        if (!read(buf, 0)) return {};
-        tr::net::ws::header_t h;
-        for (;;) {
-            h = tr::net::ws::decode_header(buf, tr::net::ws::kNoPayloadCap);
-            if (h.status != tr::net::ws::decode_status_t::NEED_MORE) break;
-            const std::size_t have = buf.size();
-            buf.resize(h.size);
-            if (!read(buf, have)) return {};
-        }
-        if (h.status != tr::net::ws::decode_status_t::OK || !h.masked || !h.fin ||
-            h.op != tr::net::ws::opcode_t::BINARY)
-            return {};
-        std::vector<std::byte> body(h.len);
-        if (!read(body, 0)) return {};
-        for (std::size_t i = 0; i < body.size(); ++i) body[i] ^= std::byte{h.mask_key[i % 4]};
-        return body;
-    }
+    std::vector<std::byte> next() const { return next_frame(fd_, true); }
 
     std::uint16_t port = 0;
 
    private:
-    bool read(std::vector<std::byte>& into, std::size_t from) const {
-        while (from < into.size()) {
-            const ssize_t n = ::recv(fd_, into.data() + from, into.size() - from, 0);
-            if (n <= 0) return false;
-            from += static_cast<std::size_t>(n);
-        }
-        return true;
-    }
     int lfd_ = -1;
     int fd_ = -1;
 };
@@ -237,6 +246,21 @@ tr::graph::value_ref_t publish(const std::vector<std::byte>& bytes) {
         tr::view::segment_ptr_t seg = tr::view::segment_alloc(heap, n);
         std::memcpy(seg->bytes.data(), bytes.data() + cut[i], n);
         links[i] = tr::view::view_t{std::move(seg), 0, n};
+    }
+    return tr::graph::value_ref_t::adopt(
+        tr::graph::value_t::make(std::span<const tr::view::view_t>(links), tr::mem::heap_source()));
+}
+
+/** @brief A published value over @p bytes in @p n links of about one length, on the heap. */
+tr::graph::value_ref_t publish_in(const std::vector<std::byte>& bytes, std::size_t n) {
+    static tr::mem::source_backend_t heap{tr::mem::heap_source()};
+    std::vector<tr::view::view_t> links(n);
+    for (std::size_t i = 0, at = 0; i < n; ++i) {
+        const std::size_t len = (bytes.size() * (i + 1)) / n - at;
+        tr::view::segment_ptr_t seg = tr::view::segment_alloc(heap, len);
+        std::memcpy(seg->bytes.data(), bytes.data() + at, len);
+        links[i] = tr::view::view_t{std::move(seg), 0, len};
+        at += len;
     }
     return tr::graph::value_ref_t::adopt(
         tr::graph::value_t::make(std::span<const tr::view::view_t>(links), tr::mem::heap_source()));
@@ -436,6 +460,56 @@ void a_slow_peer_costs_one_mask() {
     check(link.dropped() == 0, "nothing was dropped");
 }
 
+/**
+ * @brief The widest frame a sender keeps: a server's, of a value in as many links as a record
+ *        lays out on the stack and no head of its own, so 17 spans. Cut short over many write
+ *        turns, it draws its frame and nothing else, so no full source refuses it part-written.
+ */
+void the_widest_kept_frame_draws_no_table() {
+    std::printf("a server frame of %zu spans, the socket cut short:\n", tr::net::kMaxInlineIov + 1);
+    gate_source_t src;
+    tr::net::ws_server_config_t cfg{};
+    cfg.memory.io = &src;
+    tr::net::ws_server_transport_t server(0, cfg);
+    check(server.ok(), "ws server bound");
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(server.local_port());
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const timeval limit{.tv_sec = 20, .tv_usec = 0};
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+    constexpr std::string_view kUpgrade =
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    std::string resp;
+    const bool sent = ::connect(fd, reinterpret_cast<sockaddr*>(&to), sizeof(to)) == 0 &&
+                      ::send(fd, kUpgrade.data(), kUpgrade.size(), MSG_NOSIGNAL) ==
+                          static_cast<ssize_t>(kUpgrade.size());
+    for (char c = 0; sent && !resp.ends_with("\r\n\r\n") && ::recv(fd, &c, 1, 0) == 1;) resp += c;
+    check(resp.starts_with("HTTP/1.1 101"), "raw client upgraded");
+    std::size_t open = 0;
+    for (int i = 0; i < 5000 && open == 0; ++i) {
+        server.enumerate_peers([&](std::string_view) { ++open; });
+        if (open == 0) std::this_thread::sleep_for(1ms);
+    }
+    check(open == 1 && returned(src), "the server holds the peer open, and nothing else");
+
+    const std::vector<std::byte> bytes = pattern(tr::net::kMaxInlineIov * 700 + 5, 7);
+    const tr::graph::value_ref_t value = publish_in(bytes, tr::net::kMaxInlineIov);
+    src.arm(2);  // the frame is the first draw; a gather table would be the second
+    g_left = 0;
+    g_wake = kShortWake;
+    server.send({}, *value, tr::graph::delivery_lane_t{});
+    const bool arrived = next_frame(fd, false) == bytes;
+    g_wake = 0;
+    check(arrived, "the peer reads the message whole");
+    check(src.draws == 1, "the frame is the one draw: its write turns drew no table");
+    check(server.drop_stats().dropped_tx == 0 && returned(src),
+          "nothing was dropped, and the frame went back");
+    ::close(fd);
+}
+
 /** @brief On the pool itself: long retained sends take one block of its largest class. */
 void the_pool_serves_long_sends() {
     if constexpr (tr::mem::kLinkIoBytes != 0) {
@@ -621,6 +695,7 @@ int main() {
     }
     a_slow_peer_costs_one_mask();
     a_refused_block_drops_the_frame_whole();
+    the_widest_kept_frame_draws_no_table();
     if constexpr (tr::net::kWsSeal) {
         a_sealed_frame_is_sealed_once_then_masked();
         the_pool_serves_sealed_sends();

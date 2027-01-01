@@ -391,17 +391,16 @@ class egress_frame_t {
     /**
      * @brief Write the frame's spans that lie past its first @p off bytes into @p out.
      *
-     * @p out must hold @p max entries, or @ref span_count of them. Empty spans are skipped.
-     * With fewer entries than spans, or a value longer than its stage's window, the entries
-     * hold the frame's next bytes and not all of them: the caller writes them and asks again. A
-     * staged value's bytes are the frame's own and stand until the next call, which only the
-     * peer's writer makes.
+     * @p out must hold @ref span_count entries. Empty spans are skipped. With a value longer
+     * than its stage's window, the entries hold the frame's next bytes and not all of them: the
+     * caller writes them and asks again. A staged value's bytes are the frame's own and stand until
+     * the next call, which only the peer's writer makes.
      * @tparam Entry `std::span<const std::byte>`, or a `{pointer, length}` aggregate such as
      *               `iovec`, filled straight from each span so a writer needs no second table.
      * @return The number of spans written.
      */
     template <class Entry>
-    std::size_t spans_from(std::size_t off, Entry* out, std::size_t max = SIZE_MAX) const noexcept {
+    std::size_t spans_from(std::size_t off, Entry* out) const noexcept {
         std::size_t n = 0;
         const auto put = [&](std::span<const std::byte> s) {
             // An empty span takes no entry, as socket_send takes them (#3235).
@@ -420,10 +419,7 @@ class egress_frame_t {
         if (staged())
             put(stage_from(std::exchange(off, 0)));
         else if (value_)
-            for (const view::view_t& l : value_->links()) {
-                if (n == max) break;
-                put(l.bytes());
-            }
+            for (const view::view_t& l : value_->links()) put(l.bytes());
         return n;
     }
 

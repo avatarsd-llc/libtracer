@@ -393,35 +393,28 @@ egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, st
     // What the frame still owes is paid at its first write, in the order of the wire.
     if (kWsSeal && !const_cast<egress_frame_t&>(f).finish()) return {0, false, true};
     // One gathered write from byte off: the head the frame copied, then a kept value's
-    // links straight from the published block (RFC-0028 §6.9).
-    std::array<::iovec, kMaxInlineIov> inline_vec;
+    // links straight from the published block (RFC-0028 §6.9). The stack table holds every
+    // frame, so nothing is drawn: a sender lays a kept value's record out on kMaxInlineIov
+    // spans (retained_parts) or copies it whole, and the frame is its copied head and at most
+    // that many links.
+    std::array<::iovec, kMaxInlineIov + 1> vec;
     const std::size_t from = off;
-    std::size_t room = f.span_count();
-    if constexpr (mem::kLinkIoBytes != 0) {
-        // A pool that is full of frames must not refuse one that is part-written, so nothing is
-        // drawn here (#3505): a frame of more spans than the table holds, or past its stage's
-        // window, takes several writes, each but the last held for the next (#3225).
-        room = std::min(room, inline_vec.size());
-        while (f.staged() || f.span_count() > room) {
-            const std::size_t n = f.spans_from(off, inline_vec.data(), room);
-            std::size_t bytes = 0;
-            for (std::size_t i = 0; i < n; ++i) bytes += inline_vec[i].iov_len;
-            if (off + bytes == f.size()) break;
-            const more_follows_t more;
-            write_result_t r = write_all_iov(fd, std::span<const ::iovec>(inline_vec.data(), n));
-            off += r.moved;
-            if (r.outcome != write_outcome_t::COMPLETE) {
-                r.moved = off - from;
-                return step_of(r);
-            }
+    // A staged value goes out a window at a time (#3505), each write but the last held for the
+    // next (#3225).
+    while (f.staged()) {
+        const std::size_t n = f.spans_from(off, vec.data());
+        std::size_t bytes = 0;
+        for (std::size_t i = 0; i < n; ++i) bytes += vec[i].iov_len;
+        if (off + bytes == f.size()) break;
+        const more_follows_t more;
+        write_result_t r = write_all_iov(fd, std::span<const ::iovec>(vec.data(), n));
+        off += r.moved;
+        if (r.outcome != write_outcome_t::COMPLETE) {
+            r.moved = off - from;
+            return step_of(r);
         }
     }
-    iov_table_t<::iovec> table(inline_vec, *io_src_);
-    ::iovec* const vec = table.acquire(room);
-    // Refused before a byte moved: a shed frame, never a desync (off == 0), or a condemned
-    // peer when the frame was already part-written.
-    if (vec == nullptr) return {0, false, true};
-    const std::span<const ::iovec> rec(vec, f.spans_from(off, vec, room));
+    const std::span<const ::iovec> rec(vec.data(), f.spans_from(off, vec.data()));
     if constexpr (detail::kSendByRefMin != SIZE_MAX) {
         // A whole wire frame at the threshold (frame_of) goes by reference, pinned by the frame
         // (#3353): the socket layer holds it until the peer acknowledges it.
