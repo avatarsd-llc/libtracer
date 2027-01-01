@@ -1616,7 +1616,7 @@ are the Noise arm of `cpp/platform/esp-idf/examples/delivery_bench`, built and r
 
 ### `tr_bench_arms/` — one arm source for every target (#3560)
 
-The per-operation arm sets (delivery, write spelling, field write, plain value) are written once,
+The per-operation arm sets (delivery, write spelling, field write, plain value, control) are written once,
 in `tr_bench_arms/`, and run unchanged on the host (`bench_arms`) and on an MCU (the
 `tr_bench_arms` ESP-IDF component, which the `delivery_bench` example prints). Two layers:
 
@@ -1641,6 +1641,7 @@ an arm set knows about the machine:
 | `placement()` | `n/a` | `iram` or `flash`: where libtracer's core code runs, read from a function's address |
 | `yield()` | `sched_yield()` | `vTaskDelay(1)` |
 | `heap_free()`, `heap_min_free()` | 0 | `heap_caps_get_free_size` / `_minimum_free_size` |
+| `heap_counted()`, `heap_draws()` | yes: `bench_arms` replaces the global `operator new` with one that counts | with `CONFIG_HEAP_USE_HOOKS=y`: `esp_heap_trace_alloc_hook` counts; without it, not counted |
 
 A Cortex-M target supplies the same functions over DWT `CYCCNT`. The instruction count is not in
 the shim: the C6 counts one performance event at a time, and the host's per-batch
@@ -1650,7 +1651,8 @@ the shim: the C6 counts one performance event at a time, and the host's per-batc
 compare line by line and a parser reads nothing else:
 
 ```text
-TRB1 target=ESP32-C6 rev=<commit> placement=flash mhz=160 set=plain-value row=over-1024 unit=cyc p50=<n> p99=<n> max=<n> allocs=0.00 frees=0.00 copies=0.00 limit=zero-alloc-copy verdict=pass
+TRB1 target=ESP32-C6 rev=<commit> placement=flash mhz=160 set=plain-value row=over-1024 unit=cyc p50=<n> p99=<n> max=<n> allocs=0.00 frees=0.00 copies=0.00 heap=- limit=zero-alloc-copy verdict=pass
+TRB1 target=ESP32-C6 rev=<commit> placement=flash mhz=160 set=control row=chain-4-64-arena unit=cyc p50=<n> p99=<n> max=<n> allocs=0.00 frees=0.00 copies=0.00 heap=0.00 limit=zero-alloc-copy+no-heap+budget-20000cyc verdict=pass
 ...
 TRB1-END target=ESP32-C6 rev=<commit> mhz=160 rows=<n> fail=<n>
 ```
@@ -1661,24 +1663,64 @@ checkout another user owns inside a container), else `git -C` on its directory: 
 submodule that is the pinned libtracer commit; with a copy vendored into the consumer's own
 repository it is the consumer's commit, and `unknown` without git. It goes stale if HEAD moves
 without a reconfigure. `max` is the slowest operation of every round. `allocs`, `frees` and `copies` are per
-operation, `-` where a set does not measure them. **The limits ship with the rows**, and the run
-judges them itself:
+operation, `-` where a set does not measure them; `heap` is platform-heap draws per operation
+(`heap_draws()`), `-` where the set or the target does not count them. **The limits ship with the
+rows**, joined by `+` in `limit=`, and the run judges them itself:
 
 - `zero-alloc` (the two call arms of the delivery set) and `zero-alloc-copy` (every plain-value
-  row) are hard: any allocation, free or copy, or a figure not measured, is `verdict=fail`.
+  row; the control set's relay rows, `hdl-cb-1` and `chain-4`) are hard: any allocation, free or
+  copy, or a figure not measured, is `verdict=fail`.
+- `no-heap` (every control row over the pool and the arena) is hard: one platform-heap draw in
+  the timed writes fails the row. Where the target does not count draws, it reads
+  `verdict=inconclusive`.
 - A refused row fails always. A delivery row whose proof columns (`tick_resolve`,
   `ancestor_walks`, `dropped`) are not 0 counts as refused.
 - `budget-<N>cyc` is a design budget on `max`, in CPU cycles: the row's budget in µs times the
   CPU clock, which the run reads (`mhz=` on every line). Perf is reported in cycles, not time.
-  `chain-4`, one write relayed through four callback edges, carries one 125 µs pass at 8 kHz,
+  The control set's `chain-4`, one write relayed through four edges, carries one 125 µs pass at 8 kHz,
   so it prints `budget-20000cyc` on a 160 MHz ESP32-C6, and the right figure on any other clock.
   Where the counter is not core cycles at a known clock (TSC ticks, or a host's PMU cycles,
   whose clock boosts), the row prints `budget-125us verdict=inconclusive` instead of inventing a
   cycle figure.
 - `-` is reported only (`verdict=report`), until the row has a history.
 
-`bench_arms` exits 1 when any row fails, and the core-ci `census-gate` job runs it. Its cycle
-figures are printed, never gated.
+`bench_arms` exits 1 when any row fails. The core-ci `census-gate` job runs it, and so does
+perf.yml's `gate-pr` on the bench host, where `cycles:u` is readable. Its cycle figures are
+printed, never gated.
+
+**The control set** (`control_arms.cpp`, #3562) prices a control loop in which every hop is a
+libtracer edge: gyro, filter, controller, mixer, motor, four edges plus the maths in 125 µs at
+8 kHz on the ESP32-C6. Each arm times one owner write by handle, at 16 B and 64 B, over three
+block sources injected as the graph's one source: `heap` (the platform heap), `pool` (a
+`pool_source_t` over its own slab) and `arena` (an `arena_root_t` on the build's class table,
+the MCU default's shape). The value is lent: one segment built before the row, and each write
+hands the graph a share of it, so a copy shows as a delivery whose bytes lie outside that
+segment, and the callbacks and `on_write` seams check every one.
+
+| Arm | The write | Limit |
+| --- | --- | --- |
+| `relay-0` | a `retention_t::NONE` vertex (a pure relay), no subscriber | `zero-alloc-copy` |
+| `relay-cb-1` | the relay with one callback edge | `zero-alloc-copy` |
+| `hdl-cb-1` | a HANDLER vertex (`on_write`, `deliver_written` on) with one callback edge | `zero-alloc-copy` |
+| `write-hdl-1` | a storing vertex (`LAST`) with one edge into a HANDLER target | reported |
+| `relay-hdl-1` | the relay with one edge into a HANDLER target | `zero-alloc-copy` |
+| `chain-4` | four relays in a row: three callbacks re-emit (`value_t::rope()`) to the next relay, the fourth edge is the terminal callback | `zero-alloc-copy`, `budget-125us` in cycles |
+| `chain-4-obs` | `chain-4` plus an edge from the first and the third relay into a STREAM target each | reported |
+
+Every pool and arena row also ships `no-heap`. The rows are named `<arm>-<B>-<source>`
+(`chain-4-64-arena`). The per-step table subtracts means, per size and source:
+
+| Step | Subtraction |
+| --- | --- |
+| fan-out entry (what the first edge adds) | `relay-cb-1` - `relay-0` |
+| one more edge | (`chain-4` - `relay-cb-1`) / 3 |
+| one pass of the loop | `chain-4` |
+| per edge of the loop | `chain-4` / 4 |
+| two observers | `chain-4-obs` - `chain-4` |
+
+The pool's slab and the arena are 32 KiB each on a 32-bit target and 64 KiB on a 64-bit one,
+drawn from the platform heap once before the first row and given back after the last; a census
+line after the tables says how much of each was carved and whether any draw was refused.
 
 **Running the arms on your own board.** A consuming ESP-IDF project builds the bench from a pinned
 libtracer checkout, with its own `sdkconfig` and memory placement, and copies no bench source.
@@ -1721,15 +1763,19 @@ of the example. Flash an artifact with `python3 tools/hil/hil_flash.py flash --i
 --port <port>`, or with esptool and `flasher_args.json`. The `placement=` field of every
 `TRB1` line says which variant ran.
 
-**The text buffer.** 48 KiB (49,152 B), in `main/app_main.cpp` and `host/bench_arms.cpp`. It is
+**The text buffer.** 80 KiB (81,920 B), in `main/app_main.cpp` and `host/bench_arms.cpp`. It is
 an upper bound, computed rather than guessed: every `out.put` format with each number at its
-widest (10 digits) and each name at 24 characters (the Noise set's refusal reason at its own
-length), times the rows that print it, is 46,693 B for the five sets (delivery 15,740, field
-write 8,978, plain value 9,269, spelling 6,732, Noise 5,840, end line 134). The 48 `TRB1` lines
-are 27,310 B of it at their widest; a real line is about 230 B. 48 KiB leaves 2,459 B (5.3 %)
-over the bound, so no figure can truncate the text. Against the 12 KiB buffer before #3560 the
-example's `.bss` grows by 36,864 B; the buffer is the bench image's, not the library's. A set that adds rows restates this paragraph; a smaller
-buffer still works, and its text ends with a `[TRUNCATED: ...]` line saying the size it needed.
+widest (10 digits; 20 for a 64-bit mean or difference) and each name at 24 characters (the Noise
+set's refusal reason at its own length), times the rows that print it. Before #3562 that was
+46,693 B for five sets (delivery 15,740, field write 8,978, plain value 9,269, spelling 6,732,
+Noise 5,840, end line 134). #3562 adds the control set, 23,947 B (its 42 `TRB1` lines 14,334 B,
+its table 7,722 B, the per-step table 1,042 B, headers and census 849 B), and a ` heap=-` of
+7 B on each of the 48 other lines (336 B); the delivery set's `chain-4` row, which moved, is
+left in the figure, so the bound is at most 70,976 B. 80 KiB leaves 10,944 B (13.4 %) over it,
+so no figure can truncate the text. A real `TRB1` line is about 240 B. Against the 48 KiB buffer
+of #3560 the example's `.bss` grows by 32,768 B; the buffer is the bench image's, not the
+library's. A set that adds rows restates this paragraph; a smaller buffer still works, and its
+text ends with a `[TRUNCATED: ...]` line saying the size it needed.
 
 ## What is measured
 

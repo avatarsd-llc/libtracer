@@ -379,7 +379,7 @@ endif()
 add_executable(bench_arms
     tr_bench_arms/host/bench_arms.cpp tr_bench_arms/sets.cpp tr_bench_arms/delivery_arms.cpp
     tr_bench_arms/spelling_arms.cpp tr_bench_arms/field_write_arms.cpp
-    tr_bench_arms/plain_value_arms.cpp)
+    tr_bench_arms/plain_value_arms.cpp tr_bench_arms/control_arms.cpp)
 target_include_directories(bench_arms PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tr_bench_arms
     ${CMAKE_CURRENT_SOURCE_DIR}/tr_bench_arms/host)

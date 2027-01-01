@@ -33,13 +33,6 @@
  *   - `write-tgt-stream` — the same edge into a STREAM target (keep-last ring, depth 1), so the
  *     delivery also admits a ring entry and sheds the one it replaces.
  *   - `fan-cb-4`, `fan-cb-16` — the write fanned out to 4 and 16 callback edges.
- *   - `chain-4` — one write relayed through a chain of four edges: `/bench/publish` to
- *     `/bench/c1` to ... `/bench/c4`, each edge a callback that re-emits the value it was handed
- *     (`value_t::rope()`, no copy) to the next vertex, as a controller re-emits on its own
- *     execution (a delivery terminates at its target, ADR-0051). The whole chain runs inside
- *     the one timed write. It ships the design budget of one 125 µs pass of an 8 kHz loop on
- *     `max, all rounds`, as a cycle budget the run computes from the CPU clock: 125 x MHz
- *     cycles, `budget-20000cyc` at 160 MHz (sampler.hpp).
  *   - `fan-tgt-4`, `fan-tgt-16` — the write fanned out to 4 and 16 target vertices.
  *
  * Fan-out to 1 is `write-cb-1` and `write-tgt-1`; the two call arms sit beside them in the
@@ -58,7 +51,8 @@
  * Each row prints p50, p99 and mean as the best of the rounds, and the slowest single timed
  * write twice: `max, best round` (the lowest of the rounds' maxima, the best-of-rounds rule,
  * since contamination is one-sided) and `max, all rounds` (the worst write of every round: the
- * tail a deadline has to hold). Only a design budget judges `max, all rounds` (`chain-4`).
+ * tail a deadline has to hold). The control set's `chain-4` (control_arms.cpp) is the relay
+ * chain with a design budget on it.
  *
  * @section db_attr How the cycles are attributed
  *
@@ -116,7 +110,6 @@
 #include <cstring>
 #include <expected>
 #include <new>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -238,13 +231,7 @@ struct arm_t {
     std::uint8_t targets;   /**< @brief Local target-vertex edges. */
     bool acl;               /**< @brief Enforcement on (the subject lookup installed). */
     role_t target_role;
-    std::uint8_t chain = 0;      /**< @brief Relay edges after the source; 0 for none. */
-    std::uint32_t budget_us = 0; /**< @brief The design budget on `max, all rounds`, in µs of CPU
-                                  *         clock; 0 for none. */
 };
-
-/** @brief The chain arm's design budget: one 125 µs pass of an 8 kHz control loop. */
-constexpr std::uint32_t kChainBudgetUs = 125;
 
 constexpr arm_t kArms[] = {
     {"assign-0", "assign, no subscriber", verb_t::ASSIGN, 0, 0, false, role_t::STORED_VALUE},
@@ -266,8 +253,6 @@ constexpr arm_t kArms[] = {
      role_t::STORED_VALUE},
     {"fan-tgt-16", "write -> 16 target vertices, ACL off", verb_t::WRITE, 0, 16, false,
      role_t::STORED_VALUE},
-    {"chain-4", "write relayed through a 4-edge callback chain", verb_t::WRITE, 0, 0, false,
-     role_t::STORED_VALUE, 4, kChainBudgetUs},
 };
 constexpr std::size_t kArmCount = sizeof(kArms) / sizeof(kArms[0]);
 
@@ -296,23 +281,6 @@ struct cell_t {
 /** @brief Count each callback delivery. Never inlined, so `direct-call-1` times a real call. */
 [[gnu::noinline]] void on_delivery(void* ctx, const tr::graph::value_t&) {
     ++*static_cast<std::uint64_t*>(ctx);
-}
-
-/** @brief One relay edge of `chain-4`: the vertex it re-emits to, and how its writes went. */
-struct relay_t {
-    graph_t* g = nullptr;
-    std::optional<vertex_handle_t> next; /**< @brief Set before the edge is made. */
-    std::uint64_t ok = 0;                /**< @brief Re-emits the next vertex accepted. */
-    std::uint64_t failed = 0;            /**< @brief Re-emits it refused. */
-};
-
-/** @brief Re-emit the delivered value to the next vertex of the chain, sharing its bytes. */
-void relay(void* ctx, const tr::graph::value_t& value) {
-    relay_t& r = *static_cast<relay_t*>(ctx);
-    if (r.g->write(*r.next, value.rope()).has_value())
-        ++r.ok;
-    else
-        ++r.failed;
 }
 
 /** @brief @ref on_delivery behind a pointer the compiler must load: `fnptr-call-1`'s call. */
@@ -363,17 +331,6 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat, bool tally) {
     }
     if (arm.acl)
         g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {&caller_is_subject, nullptr});
-    // The chain: hop h re-emits what /bench/<from> was handed to /bench/c<h+1>.
-    static relay_t relays[8];
-    vertex_handle_t chain_end = v;
-    for (unsigned h = 0; h < arm.chain; ++h) {
-        const std::string from =
-            h == 0 ? std::string("/bench/publish") : "/bench/c" + std::to_string(h);
-        relays[h] = relay_t{&g, g.register_vertex(path_t("/bench/c" + std::to_string(h + 1)),
-                                                  role_t::STORED_VALUE)};
-        chain_end = *relays[h].next;
-        if (!g.subscribe(path_t(from), &relay, &relays[h])) return c;
-    }
 
     bytes_t tlv(tr::mem::heap_source());
     if (!tr::bench::delivery::value_tlv(tlv)) return c;
@@ -419,7 +376,6 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat, bool tally) {
     const auto drops0 = g.delivery_drops();
     const std::uint64_t res0 = g.target_canonical_resolves(), walk0 = g.ancestor_walks();
     called = 0;
-    for (unsigned h = 0; h < arm.chain; ++h) relays[h].ok = 0;
     g_heap.reset();
     g_lookup_cycles = 0, g_lookups = 0;
     lat.clear();
@@ -444,22 +400,8 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat, bool tally) {
     } else if (!tr::bench::delivery::sinks_hold_last(g, v, sinks)) {
         return c;
     }
-    // A chain row: every hop re-emitted every timed write, and the last vertex holds the bytes
-    // the source published last, by address (the relay shares them; nothing copied).
-    std::uint64_t relayed = 0;
-    for (unsigned h = 0; h < arm.chain; ++h) {
-        if (relays[h].ok != kIters || relays[h].failed != 0) return c;
-        relayed += relays[h].ok;
-    }
-    if (arm.chain != 0) {
-        const auto first = g.read(v);
-        const auto last = g.read(chain_end);
-        if (!first || !last ||
-            first->get()->only().bytes().data() != last->get()->only().bytes().data())
-            return c;
-    }
     // Callbacks count themselves; a verified sink took every write its drops did not refuse.
-    c.delivered = called + relayed + static_cast<std::uint64_t>(kIters) * sinks.size() - c.dropped;
+    c.delivered = called + static_cast<std::uint64_t>(kIters) * sinks.size() - c.dropped;
     const tr::bench::spread_t sp = tr::bench::spread_of(lat);
     c.p50 = sp.p50, c.p99 = sp.p99, c.max_best = sp.max, c.max_all = sp.max;
     c.mean = static_cast<std::uint32_t>(sum / kIters);
@@ -702,7 +644,6 @@ void tr::bench::delivery_arms(table_t& out) {
         const bool call =
             kArms[a].verb == verb_t::DIRECT_CALL || kArms[a].verb == verb_t::FNPTR_CALL;
         r.limit = call ? limit_t::ZERO_ALLOC : limit_t::REPORT;
-        r.budget_us = kArms[a].budget_us;
         put_result(out, r);
     }
     out.put("DELIVERY_BENCH_DONE heap free %u B, minimum free %u B\n",

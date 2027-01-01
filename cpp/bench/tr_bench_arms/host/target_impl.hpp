@@ -17,6 +17,7 @@
 #include <linux/perf_event.h>
 #include <sched.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -68,6 +69,14 @@ inline void yield() noexcept { (void)sched_yield(); }
 
 /** @brief Code placement does not apply on the host. */
 inline const char* placement() noexcept { return "n/a"; }
+
+/** @brief Platform-heap draws so far: every global `operator new`, counted by the replacement
+ *         `host/bench_arms.cpp` defines (the library's heap root draws through it on a host). */
+inline std::atomic<std::uint64_t> g_heap_draws{0};
+/** @brief The host counts them. */
+inline bool heap_counted() noexcept { return true; }
+/** @brief Platform-heap draws since the process started. */
+inline std::uint64_t heap_draws() noexcept { return g_heap_draws.load(std::memory_order_relaxed); }
 
 /** @brief Not tracked on the host. */
 inline std::size_t heap_free() noexcept { return 0; }

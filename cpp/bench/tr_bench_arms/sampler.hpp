@@ -18,19 +18,22 @@
  *
  *     TRB1 target=<chip> rev=<libtracer revision> placement=<iram|flash|n/a> mhz=<n|->
  *          set=<set> row=<row> unit=<cyc|tsc> p50=<n> p99=<n> max=<n> allocs=<x.xx|->
- *          frees=<x.xx|-> copies=<x.xx|-> limit=<limit> verdict=<pass|fail|report|inconclusive>
+ *          frees=<x.xx|-> copies=<x.xx|-> heap=<x.xx|-> limit=<limit>
+ *          verdict=<pass|fail|report|inconclusive>
  *
  * (one line; wrapped here). `max` is `max, all rounds`. `allocs`, `frees` and `copies` are per
- * operation, `-` where the set does not measure them. `limit` is the limit the row ships with:
- * `zero-alloc` or `zero-alloc-copy` (hard: anything but 0, or not measured, fails),
- * `budget-<N>cyc` (a design budget on `max` in CPU cycles: the row's budget in µs times the CPU
- * clock, computed by the run, since perf is reported in cycles, not time) or `-` (reported only,
- * until it has a history). `mhz` is the CPU clock (`target::cpu_mhz()`), `-` where the target
- * has no trustworthy one. A budget is judged only where `unit=cyc` and `mhz` is known; otherwise
- * it prints as `budget-<N>us` with `verdict=inconclusive` rather than a fabricated cycle figure
- * (TSC ticks are not cycles, and a host's PMU cycles have no fixed clock). A refused row always
- * fails. The run ends with `TRB1-END target=<chip> rev=<rev> mhz=<n, 0 when unknown> rows=<n>
- * fail=<n>` (@ref put_end).
+ * operation, `-` where the set does not measure them; `heap` is platform-heap draws per
+ * operation (`target::heap_draws()`), `-` where the set or the target does not count them.
+ * `limit` is the limits the row ships with, joined by `+`, or `-` for none (reported only, until
+ * the row has a history): `zero-alloc` or `zero-alloc-copy` (hard: anything but 0, or not
+ * measured, fails), `no-heap` (hard: a platform-heap draw fails; not counted reads
+ * inconclusive), `budget-<N>cyc` (a design budget on `max` in CPU cycles: the row's budget in µs
+ * times the CPU clock, computed by the run, since perf is reported in cycles, not time). `mhz` is
+ * the CPU clock (`target::cpu_mhz()`), `-` where the target has no trustworthy one. A budget is
+ * judged only where `unit=cyc` and `mhz` is known; otherwise it prints as `budget-<N>us` with
+ * `verdict=inconclusive` rather than a fabricated cycle figure (TSC ticks are not cycles, and a
+ * host's PMU cycles have no fixed clock). A refused row always fails. The run ends with `TRB1-END
+ * target=<chip> rev=<rev> mhz=<n, 0 when unknown> rows=<n> fail=<n>` (@ref put_end).
  */
 #pragma once
 
@@ -133,7 +136,9 @@ struct result_t {
     std::int32_t allocs_x100 = -1;
     std::int32_t frees_x100 = -1;
     std::int32_t copies_x100 = -1;
+    std::int32_t heap_x100 = -1; /**< @brief Platform-heap draws per operation, x100. */
     limit_t limit = limit_t::REPORT;
+    bool no_heap = false; /**< @brief Ships `no-heap`: 0 platform-heap draws per operation. */
     std::uint32_t budget_us = 0; /**< @brief A design budget on `max`, in µs; 0 for none. */
 };
 
@@ -153,14 +158,26 @@ inline void put_result(table_t& out, const result_t& r) {
         return o;
     };
     bool fail = r.refused || !r.best.ran;
-    char limit[40] = "-";  // `budget-` + 20 digits + `cyc`, with room
+    // `zero-alloc-copy+no-heap+budget-` + 20 digits + `cyc`, with room.
+    char limit[64] = "";
+    std::size_t at = 0;
+    const auto add = [&](const char* part) {
+        const int n =
+            std::snprintf(limit + at, sizeof limit - at, "%s%s", at != 0 ? "+" : "", part);
+        at = std::min(sizeof limit - 1, at + static_cast<std::size_t>(n));
+    };
     if (r.limit != limit_t::REPORT) {
         const bool copy = r.limit == limit_t::ZERO_ALLOC_COPY;
-        std::snprintf(limit, sizeof limit, "%s", copy ? "zero-alloc-copy" : "zero-alloc");
+        add(copy ? "zero-alloc-copy" : "zero-alloc");
         fail = fail || r.allocs_x100 != 0 || r.frees_x100 != 0 || (copy && r.copies_x100 != 0);
     }
-    bool judged = r.limit != limit_t::REPORT;
+    bool judged = r.limit != limit_t::REPORT || r.no_heap;
     bool inconclusive = false;
+    if (r.no_heap) {
+        add("no-heap");
+        inconclusive = r.heap_x100 < 0;
+        fail = fail || r.heap_x100 > 0;
+    }
     const std::uint32_t mhz = target::cpu_mhz();
     char mhz_s[16] = "-";
     if (mhz != 0) std::snprintf(mhz_s, sizeof mhz_s, "%lu", static_cast<unsigned long>(mhz));
@@ -169,31 +186,35 @@ inline void put_result(table_t& out, const result_t& r) {
         // are not cycles, and host PMU cycles have no fixed clock: those read inconclusive.
         if (mhz != 0 && target::unit()[0] == 'c') {
             const std::uint64_t budget = static_cast<std::uint64_t>(r.budget_us) * mhz;
-            std::snprintf(limit, sizeof limit, "budget-%llucyc",
-                          static_cast<unsigned long long>(budget));
+            char b[32];
+            std::snprintf(b, sizeof b, "budget-%llucyc", static_cast<unsigned long long>(budget));
+            add(b);
             judged = true;
             fail = fail || r.best.max_all > budget;
         } else {
-            std::snprintf(limit, sizeof limit, "budget-%luus",
-                          static_cast<unsigned long>(r.budget_us));
+            char b[32];
+            std::snprintf(b, sizeof b, "budget-%luus", static_cast<unsigned long>(r.budget_us));
+            add(b);
             inconclusive = true;
         }
     }
-    char a[16], f[16], c[16];
+    if (at == 0) add("-");
+    char a[16], f[16], c[16], h[16];
     if (r.refused || !r.best.ran)
         out.put(
             "TRB1 target=%s rev=%s placement=%s mhz=%s set=%s row=%s unit=%s p50=- p99=- "
-            "max=- allocs=- frees=- copies=- limit=%s verdict=fail\n",
+            "max=- allocs=- frees=- copies=- heap=- limit=%s verdict=fail\n",
             target::chip(), LIBTRACER_BENCH_REV, target::placement(), mhz_s, r.set, r.row,
             target::unit(), limit);
     else
         out.put(
             "TRB1 target=%s rev=%s placement=%s mhz=%s set=%s row=%s unit=%s p50=%lu "
-            "p99=%lu max=%lu allocs=%s frees=%s copies=%s limit=%s verdict=%s\n",
+            "p99=%lu max=%lu allocs=%s frees=%s copies=%s heap=%s limit=%s verdict=%s\n",
             target::chip(), LIBTRACER_BENCH_REV, target::placement(), mhz_s, r.set, r.row,
             target::unit(), static_cast<unsigned long>(r.best.p50),
             static_cast<unsigned long>(r.best.p99), static_cast<unsigned long>(r.best.max_all),
-            x100(a, r.allocs_x100), x100(f, r.frees_x100), x100(c, r.copies_x100), limit,
+            x100(a, r.allocs_x100), x100(f, r.frees_x100), x100(c, r.copies_x100),
+            x100(h, r.heap_x100), limit,
             fail ? "fail" : (inconclusive ? "inconclusive" : (judged ? "pass" : "report")));
     out.count_row(fail);
 }

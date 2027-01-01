@@ -190,7 +190,13 @@ jobs:
           cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
           cmake --build cpp/bench/build --target bench_libtracer bench_forward_heap \
-            bench_chain_delivery bench_forward_demux bench_store_sweep --parallel "$BUILD_JOBS"
+            bench_chain_delivery bench_forward_demux bench_store_sweep bench_arms \
+            --parallel "$BUILD_JOBS"
+      # #3562: the shared arm sets, the control set included, on the bench host, where PMU
+      # cycles:u is readable. It judges only the limits the rows ship with (zero-alloc,
+      # zero-copy, no-heap, no refused row); the cycle figures are printed, never gated here.
+      - name: "Shared arm limits and the control set (bench_arms) — #3562"
+        run: ./cpp/bench/build/bench_arms
       # A hard, absolute gate (no baseline needed): the FWD forward hop MUST allocate
       # zero heap (ADR-0038 §16KB-RAM), measured by a global operator-new counter.
       - name: Zero-heap forward gate (ADR-0038 §16KB-RAM)
