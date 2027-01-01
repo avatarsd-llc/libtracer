@@ -87,8 +87,9 @@ test(
       assert.equal((await call('connect', { name: 'b', url: nb.url })).isError, false);
 
       // list, read of the value and each field, describe, stats.
-      const listed = await call('list', { connection: 'a', path: '/sensor' });
+      const listed = await call('list', { connection: 'a', path: '/bench' });
       assert.equal(listed.isError, false, JSON.stringify(listed.body));
+      assert.ok(JSON.stringify(listed.body.children).includes('"text":"sink"'), JSON.stringify(listed.body));
       const schema = await call('read', { connection: 'a', path: '/sensor/temp', field: ':schema' });
       assert.equal(schema.isError, false, JSON.stringify(schema.body));
       for (const field of [':acl', ':settings', ':subscribers[]', ':identity', ':children[]']) {

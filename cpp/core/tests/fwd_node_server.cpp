@@ -33,6 +33,8 @@
  * `--acl-fixture` (#3687, the libtracer-mcp integration test) adds an ACL on top: every remote
  * caller is the subject `mcp`, and `/locked` holds a VALUE whose ACL grants `mcp` READ only, so a
  * remote write there is refused `PERMISSION_DENIED` while every vertex without an ACL stays open.
+ * It also registers `/bench` with one child, `/bench/sink`, so a `:children[]` read has a
+ * registered parent to list.
  * Without the flag the node is exactly the one described above.
  */
 
@@ -128,6 +130,9 @@ int main(int argc, char** argv) {
     (void)graph.write(vertex, make_value(value_u32(kSeededTemp)));
     if (g_acl_fixture) {
         graph.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_mcp, nullptr});
+        (void)graph.register_vertex(tr::graph::path_t("/bench"), tr::graph::role_t::STORED_VALUE);
+        (void)graph.register_vertex(tr::graph::path_t("/bench/sink"),
+                                    tr::graph::role_t::STORED_VALUE);
         const auto locked =
             graph.register_vertex(tr::graph::path_t("/locked"), tr::graph::role_t::STORED_VALUE);
         (void)graph.write(locked, make_value(value_u32(kSeededTemp)));
