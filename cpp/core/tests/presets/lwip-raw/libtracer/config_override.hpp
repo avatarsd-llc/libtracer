@@ -30,7 +30,6 @@ struct ci_lwip_raw_config_t : default_config_t {
     // inline preset's does.
     static constexpr bool kBusLinks = true;
     static constexpr bool kSelfHealLinks = true;
-    /** @brief A host receives a borrowed UDP datagram on the stack (#2142). */
 };
 
 using config_t = ci_lwip_raw_config_t;
