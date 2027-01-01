@@ -117,6 +117,25 @@ CI-published registries, not unnecessary. CMake `FetchContent` is already covere
    sanitizers + the `install-consume` packaging guard), `conformance` (3-core
    cross-match + diff-fuzz), `esp-idf`, `quic`, and `docs`.
 
+## Release train
+
+Releases follow a train, not a fixed list of features.
+
+- **When:** a release is cut after about 25 pull requests have landed on `main` since the
+  last tag, or 7 days after it, whichever comes first.
+- **Which number:** a minor bump (`0.26.0`, `0.27.0`, …) when anything in the release is
+  breaking; a patch (`0.26.1`) only when nothing is. The changelog's `(breaking)` headings
+  decide it.
+- **Milestones are a priority, not a promise.** The next version's milestone is "the next
+  release": its issues are worked in priority order, and whatever is still open at the cut
+  moves to the following version's milestone. A release never waits for a milestone to
+  empty.
+- **Early cuts:** a security fix may trigger a cut before the usual count or date.
+- **Linked pairs:** never cut between two changes that must ship together. When one
+  half of such a pair has landed, the cut waits for the other; the issues name the pair.
+
+The cut itself is the steps below.
+
 ## Steps
 
 **Every release is a tag on `main`; there are no release branches.** A patch
