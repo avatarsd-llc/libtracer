@@ -299,9 +299,12 @@ export const REFUSED_PROPS: ReadonlySet<string> = new Set(['option-string', 'bon
 /** @brief String properties known to name nothing outside the process. */
 export const SAFE_STRING_PROPS: ReadonlySet<string> = new Set([
   'writing-app', 'sprop-parameter-sets', 'doctype', 'application-name', 'muxer-name', 'colorimetry',
-  // Values that name nothing outside: caps, fractions, number arrays and matrices.
+  // Values that name nothing outside: caps, fractions, number arrays, matrices, flag lists,
+  // converter options, a date and a program map.
   'caps', 'pixel-aspect-ratio', 'framerate', 'channel-positions', 'mix-matrix', 'plane-strides', 'plane-offsets',
   'temporal-scalability-target-bitrate', 'temporal-scalability-layer-id', 'temporal-scalability-rate-decimator',
+  'timebase', 'temporal-scalability-layer-flags', 'temporal-scalability-layer-sync-flags', 'converter-config',
+  'creation-time', 'prog-map',
 ]);
 /** @brief A property name that reaches outside: on an element not recognised above, set to other than its default, it is refused. */
 export const OUTWARD = /(^|-)(location|uri|host|address|addresses|clients|path|file|filename|socket|device|dir|directory|proxy|server|template|url)($|-)/;
@@ -328,25 +331,22 @@ export function propertyClass(factory: string, name: string): 'file' | 'generate
  *
  * Shape: every end is a bridge end (`fdsrc fd=0` with stdin on a bridge, `fdsink fd=1` with
  * stdout on a bridge) or an allowed source or sink, and at least one end is a bridge. A network
- * element is refused by name. Every other element is on its allowlist. File properties resolve
- * inside the workdir whatever their value; a property {@link propertyClass} calls `refused` or
- * `outward`, or an unclassified string, set to other than its default is refused; an unclassified
- * structure, caps, string list or other boxed value is refused when @p args assign it (it has no
- * comparable default), and an unclassified object (a nested element) whenever it is set. A write-only property, whose value cannot be read, and an
- * element's own `generated` property are refused when @p args assign them; any `child::`
- * assignment is refused.
- * Left at its default it is accepted, so an encoder with an unused `stats-file` still runs;
- * the audit test keeps that rule sound for the default elements.
+ * element is refused by name. Every other element is on its allowlist.
+ *
+ * Properties are judged by value: `d` says whether a property holds what a fresh instance of
+ * the same factory holds, however the pipeline spelt its name. File properties resolve inside
+ * the workdir whatever their value. A property {@link propertyClass} calls `refused` or
+ * `outward`, or an unclassified one of any kind but scalar or enum, that differs from the fresh
+ * instance is refused; so is an element's own `generated` property unless it has the form the
+ * element gives it (`<tmpdir>/qtmux<digits>`). Only a write-only property, whose value cannot be
+ * read, is judged by @p args, the pipeline's text; a child property or a preset is refused there.
+ * @param args   the gst-launch-1.0 arguments the elements were parsed from
+ * @param tmpdir the checker's temporary folder, where an element names its own files
  * @throws {CapError} naming the element and the rule
  */
-export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], wired: Wiring, args: readonly string[] = []): void {
+export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], wired: Wiring, args: readonly string[], tmpdir: string): void {
   const line = args.join(' ');
-  if (line.includes('::')) throw new CapError('a child property (`child::name=`) is refused: it sets what the checker cannot see');
-  /** Whether the pipeline's own text assigns property @p name. */
-  const assigns = (name: string) => {
-    const escaped = name.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/[{}]/g, '\\$&');
-    return new RegExp('(^|[\\s!"\'])' + escaped + '\\s*=').test(line);
-  };
+  refuseText(line);
   let bridgeEnds = 0;
   for (const el of elements) {
     if (CONTAINERS.has(el.factory)) continue;
@@ -365,25 +365,49 @@ export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], 
       const cls = propertyClass(el.factory, name);
       const kind = k ?? (isString ? 'string' : 'scalar');
       const refuse = (why: string) => new CapError(`element ${el.factory}: property ${name} ${why}`);
+      // Every readable value is judged by what it holds, compared with a fresh instance of the
+      // same factory, however the pipeline spelt its name; only a write-only property, whose
+      // value cannot be read, is judged by the pipeline's text.
       if (wo) {
-        if (cls !== 'safe' && assigns(name)) throw refuse('is write-only, so the server cannot check it, and the pipeline sets it');
+        if (cls !== 'safe' && assigns(line, name)) throw refuse('is write-only, so the server cannot check it, and the pipeline sets it');
       } else if (cls === 'file') {
         if (typeof v === 'string') insideWorkdir(p, v, `${el.factory} ${name}`);
       } else if (cls === 'generated') {
-        if (assigns(name)) throw refuse('is the element\'s own and refused when set');
-      } else if (!d && cls === 'refused') {
+        if (!d && !(typeof v === 'string' && isGenerated(v, tmpdir))) throw refuse('is the element\'s own and refused when set');
+      } else if (d || cls === 'safe' || (cls === null && (kind === 'scalar' || kind === 'enum'))) {
+        continue;
+      } else if (cls === 'refused') {
         throw refuse('is refused when set');
-      } else if (!d && cls === 'outward') {
+      } else if (cls === 'outward') {
         throw refuse('is outward and not one the server checks');
-      } else if (cls === null && kind === 'string' && !d) {
-        throw refuse('is an unclassified string value');
-      } else if (cls === null && kind !== 'scalar' && kind !== 'enum' && kind !== 'string' && ((kind === 'object' && v !== null) || assigns(name))) {
-        // A structure, caps, string list or array has no default to compare with (the element
-        // fills it in), so it is judged by the pipeline's own text; an object, such as a nested
-        // element built from a description, whenever it is there.
+      } else {
         throw refuse(`is an unclassified ${kind} value`);
       }
     }
   }
   if (bridgeEnds === 0) throw new CapError('a launched pipeline starts or ends at a bridge: fdsrc fd=0 with stdin on a bridge, or fdsink fd=1 with stdout on a bridge');
+}
+
+/**
+ * @brief Refuse what a pipeline's text can set that no element reports: a child property
+ * (`child::name=`) and a preset (`@preset=`).
+ * @throws {CapError} naming the rule
+ */
+export function refuseText(line: string): void {
+  if (line.includes('::')) throw new CapError('a child property (`child::name=`) is refused: it sets what the checker cannot see');
+  if (/(^|[^A-Za-z0-9_-])@/.test(line)) throw new CapError('a preset (`@preset=`) is refused: it sets what the checker cannot see');
+}
+
+/**
+ * @brief Whether @p line assigns property @p name: GObject reads `-` and `_` alike, and the name
+ * may follow any character that cannot be part of a name, or nothing.
+ */
+function assigns(line: string, name: string): boolean {
+  const pattern = name.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&').replace(/[-_]/g, '[-_]');
+  return new RegExp(`(^|[^A-Za-z0-9_-])${pattern}\\s*=`).test(line);
+}
+
+/** @brief Whether @p v is the temporary file an element names for itself: `<tmpdir>/qtmux<digits>`. */
+function isGenerated(v: string, tmpdir: string): boolean {
+  return v.startsWith(`${tmpdir}/qtmux`) && /^[0-9]+$/.test(v.slice(tmpdir.length + 6));
 }

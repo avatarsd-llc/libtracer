@@ -75,6 +75,10 @@ test('pipeline refusals through GStreamer\'s own parser: each by name, before an
     [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', 'muxer-properties=props,location=/tmp/lt-x'], /property muxer-properties is an unclassified boxed value/, 'splitmuxsink muxer-properties as a structure'],
     [['-q', 'fdsrc', '!', 'identity', '!', 'fdsink'], /^element identity is not on the allowlist$/, 'identity, a sibling of fdsrc in coreelements'],
     [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', 'sink::location=/tmp/x'], /child property/, 'a child:: assignment'],
+    [['-q', 'videotestsrc', '!', 'fdsink', 'mp4mux', 'faststart=true', 'faststart_file=/tmp/lt-victim'], /property faststart-file is the element's own and refused when set/, 'faststart_file= on a default mp4mux'],
+    [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', 'muxer_properties=props,location=/tmp/lt-x'], /property muxer-properties is an unclassified boxed value/, 'muxer_properties='],
+    [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink.(', 'muxer-properties=props,location=/tmp/lt-x', ')'], /property muxer-properties is an unclassified boxed value/, 'splitmuxsink.(muxer-properties=…)'],
+    [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', '@preset=evil'], /a preset/, '@preset='],
   ];
   for (const [args, re, what] of more) {
     const r = await call('run_open', { program: 'gst-launch-1.0', args, ...both });
@@ -141,7 +145,7 @@ test('audit: every default element, untouched between bridge ends, passes the ch
       continue;
     }
     try {
-      checkPipeline(p, elements, wired, args);
+      checkPipeline(p, elements.elements, wired, args, elements.tmpdir);
       passed++;
     } catch (err) {
       refused.push(`${args.join(' ')}: ${err.message}`);

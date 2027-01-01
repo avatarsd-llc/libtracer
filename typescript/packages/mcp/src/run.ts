@@ -19,7 +19,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Caps } from './config.js';
 import { CapError } from './errors.js';
-import { ALWAYS_BUILT, BRIDGE_DIR, NETWORK_ELEMENT, networkRefusal } from './stream-policy.js';
+import { ALWAYS_BUILT, BRIDGE_DIR, NETWORK_ELEMENT, networkRefusal, refuseText } from './stream-policy.js';
 import type { GstElement, StreamPolicy, Wiring } from './stream-policy.js';
 
 /** @brief Log entries {@link Runs} keeps; the oldest goes first. */
@@ -243,15 +243,15 @@ export class Runs {
 
   /**
    * @brief Parse a `gst-launch-1.0` argument list with GStreamer's own parser.
-   * @returns every element, with its pads' directions and its readable properties
+   * @returns every element, with its pads' directions and its writable properties, and the checker's temporary folder
    * @throws {CapError} on an option other than {@link GST_LAUNCH_OPTIONS}, a bridged stdout
    *   without `-q`, a pipeline that does not parse, or a check that cannot run
    */
-  async parseGst(args: readonly string[], wired: Wiring, signal?: AbortSignal): Promise<GstElement[]> {
+  async parseGst(args: readonly string[], wired: Wiring, signal?: AbortSignal): Promise<{ elements: GstElement[]; tmpdir: string }> {
     const options = args.filter((a) => a.startsWith('-'));
     for (const o of options) if (!GST_LAUNCH_OPTIONS.includes(o)) throw new CapError(`gst-launch-1.0 option ${o} is refused; the options allowed are ${GST_LAUNCH_OPTIONS.join(' ')}`);
     if (wired.stdout && !options.includes('-q')) throw new CapError('gst-launch-1.0 prints progress on stdout; pass -q when stdout is on a bridge');
-    if (args.some((a) => a.includes('::'))) throw new CapError('a child property (`child::name=`) is refused: it sets what the checker cannot see');
+    refuseText(args.join(' '));
     const script = fileURLToPath(new URL('../gst-check.py', import.meta.url));
     // GStreamer builds only allowed factories while it parses: the checker drops every other
     // element factory from its registry first, so nothing else is instantiated or configured.
@@ -271,7 +271,7 @@ export class Runs {
         else reject(new CapError(parsed.error ? `the pipeline does not parse: ${parsed.error}` : `the pipeline check could not run: ${(err?.message ?? '') + stderr.slice(-500)}`));
       }),
     );
-    return (JSON.parse(out) as { elements: GstElement[] }).elements;
+    return JSON.parse(out) as { elements: GstElement[]; tmpdir: string };
   }
 
   /**

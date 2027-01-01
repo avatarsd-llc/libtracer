@@ -8,13 +8,16 @@ libtracer-mcp runs this before it launches a pipeline:
 gst-launch-1.0 parses the same arguments with the same gst_parse_launchv. Every element factory
 not on --allow is dropped from the registry FIRST, after every allowed factory's plugin is
 loaded (a plugin load would register dropped siblings again), so the parser builds only allowed
-factories. An element-valued property is never walked here: the server refuses it when set; the pipeline is never set to a running state, so no element opens a file, a
-socket or a device here. The policy checks run in the server, on this output.
+factories. An element-valued property is never walked here: the server refuses it when set.
+The pipeline is never set to a running state, so no element opens a file, a socket or a device
+here. The policy checks run in the server, on this output.
 
 Output: {"elements": [{"factory", "source", "sink", "props": {name: {"v", "d", "k", "s"?, "wo"?}}}]}
-on success, one entry per writable property: its value, whether that is the default, its kind
-(scalar, enum, string, strv, object, boxed or other), and "wo" when it is write-only; {"refused": "<factory>"} when the pipeline names a factory not allowed; {"error": "..."}
-when it does not parse. Both refusals exit with status 2.
+on success, one entry per writable property: its value, whether it equals the value a fresh
+instance of the same factory holds ("d"), its kind (scalar, enum, string, strv, object, boxed or
+other), and "wo" when it is write-only; plus "tmpdir", GLib's temporary folder here.
+{"refused": "<factory>"} when the pipeline names a factory not allowed; {"error": "..."} when it
+does not parse. Both refusals exit with status 2.
 """
 
 import json
@@ -63,8 +66,22 @@ def kind_of(t):
     return "other"
 
 
+FRESH = {}
+
+
+def fresh_value(factory, name, spec):
+    """The value a fresh, untouched instance of @factory holds for property @name, as plain()."""
+    key = factory.get_name()
+    if key not in FRESH:
+        FRESH[key] = factory.create(None)
+    el = FRESH[key]
+    if el is None:
+        return plain(spec.default_value)
+    return plain(el.get_property(name))
+
+
 def describe(el):
-    """The factory, whether it is a source or a sink by its pad templates, and its readable properties."""
+    """The factory, whether it is a source or a sink by its pad templates, and its writable properties."""
     factory = el.get_factory()
     templates = factory.get_static_pad_templates() if factory else []
     has_sink = any(t.direction == Gst.PadDirection.SINK for t in templates)
@@ -83,13 +100,13 @@ def describe(el):
         except Exception:  # noqa: BLE001 - unreadable: reported as set, so it is judged strictly
             props[spec.name] = {"v": None, "d": False, "k": kind}
             continue
+        # Judged against a fresh instance of the same factory, whatever the pipeline spelt: a
+        # value the pipeline changed differs from it, however the name was written.
         try:
-            d = bool(v == spec.default_value)
-        except Exception:  # noqa: BLE001 - no comparable default: treated as set
+            d = factory is not None and plain(v) == fresh_value(factory, spec.name, spec)
+        except Exception:  # noqa: BLE001 - nothing to compare with: treated as set
             d = False
-        if kind in ("object", "boxed", "strv", "other"):
-            d = v is None
-        props[spec.name] = {"v": plain(v), "d": d, "k": kind, "s": kind == "string"}
+        props[spec.name] = {"v": plain(v), "d": bool(d), "k": kind, "s": kind == "string"}
     return {
         "factory": factory.get_name() if factory else type(el).__name__.lower(),
         "source": not has_sink and has_src,
@@ -136,7 +153,7 @@ def main(argv):
                 print(json.dumps({"error": "the pipeline changed while it was walked"}))
                 return 2
             elements.append(el)
-    print(json.dumps({"elements": [describe(e) for e in elements]}))
+    print(json.dumps({"elements": [describe(e) for e in elements], "tmpdir": GLib.get_tmp_dir()}))
     return 0
 
 

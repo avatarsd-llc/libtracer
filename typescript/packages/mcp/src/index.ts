@@ -44,6 +44,7 @@ export {
   REFUSED_PROPS,
   SAFE_STRING_PROPS,
   propertyClass,
+  refuseText,
   networkRefusal,
 } from './stream-policy.js';
 export type { StreamPolicy, ProgramRule, SandboxMode, GstElement, Wiring } from './stream-policy.js';
