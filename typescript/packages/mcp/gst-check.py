@@ -97,8 +97,8 @@ def describe(el):
             continue
         try:
             v = el.get_property(spec.name)
-        except Exception:  # noqa: BLE001 - unreadable: reported as set, so it is judged strictly
-            props[spec.name] = {"v": None, "d": False, "k": kind}
+        except Exception:  # noqa: BLE001 - unreadable: reported, so it is refused unless safe
+            props[spec.name] = {"v": None, "d": False, "k": kind, "ur": True}
             continue
         # Judged against a fresh instance of the same factory, whatever the pipeline spelt: a
         # value the pipeline changed differs from it, however the name was written.

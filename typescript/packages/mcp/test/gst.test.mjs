@@ -79,6 +79,9 @@ test('pipeline refusals through GStreamer\'s own parser: each by name, before an
     [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', 'muxer_properties=props,location=/tmp/lt-x'], /property muxer-properties is an unclassified boxed value/, 'muxer_properties='],
     [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink.(', 'muxer-properties=props,location=/tmp/lt-x', 'queue', ')'], /property muxer-properties is an unclassified boxed value/, 'splitmuxsink.(muxer-properties=…)'],
     [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', '@preset=evil'], /a preset/, '@preset='],
+    [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink@preset=evil'], /a preset/, 'a glued @preset='],
+    [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', 'location', '-q', '=/tmp/lt-x'], /reads as an option; options go in front/, '-q inside an assignment'],
+    [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', 'location', '-e', '=/tmp/lt-x'], /reads as an option/, '-e inside an assignment'],
   ];
   for (const [args, re, what] of more) {
     const r = await call('run_open', { program: 'gst-launch-1.0', args, ...both });
@@ -145,7 +148,7 @@ test('audit: every default element, untouched between bridge ends, passes the ch
       continue;
     }
     try {
-      checkPipeline(p, elements.elements, wired, args, elements.tmpdir);
+      checkPipeline(p, elements.elements, wired, elements.pipeline, elements.tmpdir);
       passed++;
     } catch (err) {
       refused.push(`${args.join(' ')}: ${err.message}`);

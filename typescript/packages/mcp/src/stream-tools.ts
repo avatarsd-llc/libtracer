@@ -266,7 +266,7 @@ export function streamTools(hub: StreamHub): ToolDef[] {
           stdoutB = outEnd && hub.open(outEnd.conn, outEnd.path, 'in', outEnd.framing, outEnd.frameBytes, `stdout of ${program}`);
           if (basename(rule.path) === 'gst-launch-1.0') {
             const parsed = await hub.runs.parseGst(list as string[], wired, signal);
-            checkPipeline(hub.policy, parsed.elements, wired, list as string[], parsed.tmpdir);
+            checkPipeline(hub.policy, parsed.elements, wired, parsed.pipeline, parsed.tmpdir);
           }
           await stdinB?.subscribe();
           const run = await hub.runs.start(rule.path, list as string[], timeoutS as number, stdinB !== null, stdoutB !== null);

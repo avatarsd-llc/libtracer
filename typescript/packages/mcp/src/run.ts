@@ -19,7 +19,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Caps } from './config.js';
 import { CapError } from './errors.js';
-import { ALWAYS_BUILT, BRIDGE_DIR, NETWORK_ELEMENT, networkRefusal, refuseText } from './stream-policy.js';
+import { ALWAYS_BUILT, BRIDGE_DIR, GST_LAUNCH_OPTIONS, NETWORK_ELEMENT, networkRefusal, refuseText, splitGstArgs } from './stream-policy.js';
 import type { GstElement, StreamPolicy, Wiring } from './stream-policy.js';
 
 /** @brief Log entries {@link Runs} keeps; the oldest goes first. */
@@ -30,8 +30,7 @@ export const FINISHED_RUNS = 16;
 export const CHECK_DEADLINE_MS = 15000;
 /** @brief How long a run's pipes stay open after it exits, in ms, for what it wrote last. */
 export const STDIO_LINGER_MS = 2000;
-/** @brief The `gst-launch-1.0` options allowed: end on EOS and quiet. Every other option is refused. */
-export const GST_LAUNCH_OPTIONS: readonly string[] = Object.freeze(['-e', '-q']);
+
 
 /** @brief The last bytes of a stream, with a count of the bytes dropped before them. */
 export class Tail {
@@ -243,20 +242,20 @@ export class Runs {
 
   /**
    * @brief Parse a `gst-launch-1.0` argument list with GStreamer's own parser.
-   * @returns every element, with its pads' directions and its writable properties, and the checker's temporary folder
-   * @throws {CapError} on an option other than {@link GST_LAUNCH_OPTIONS}, a bridged stdout
-   *   without `-q`, a pipeline that does not parse, or a check that cannot run
+   * @returns every element, with its pads' directions and its writable properties; the checker's
+   *   temporary folder; and `pipeline`, the arguments the parser was given, which every text rule reads
+   * @throws {CapError} on an option other than {@link GST_LAUNCH_OPTIONS} or one that does not
+   *   lead, a bridged stdout without `-q`, a pipeline that does not parse, or a check that cannot run
    */
-  async parseGst(args: readonly string[], wired: Wiring, signal?: AbortSignal): Promise<{ elements: GstElement[]; tmpdir: string }> {
-    const options = args.filter((a) => a.startsWith('-'));
-    for (const o of options) if (!GST_LAUNCH_OPTIONS.includes(o)) throw new CapError(`gst-launch-1.0 option ${o} is refused; the options allowed are ${GST_LAUNCH_OPTIONS.join(' ')}`);
+  async parseGst(args: readonly string[], wired: Wiring, signal?: AbortSignal): Promise<{ elements: GstElement[]; tmpdir: string; pipeline: readonly string[] }> {
+    const { options, pipeline } = splitGstArgs(args);
     if (wired.stdout && !options.includes('-q')) throw new CapError('gst-launch-1.0 prints progress on stdout; pass -q when stdout is on a bridge');
-    refuseText(args.join(' '));
+    refuseText(pipeline.join(' '));
     const script = fileURLToPath(new URL('../gst-check.py', import.meta.url));
     // GStreamer builds only allowed factories while it parses: the checker drops every other
     // element factory from its registry first, so nothing else is instantiated or configured.
     const allow = [...new Set([...this.policy.gstElements, ...this.policy.gstSources, ...this.policy.gstSinks, ...ALWAYS_BUILT])].join(',');
-    const [cmd, argv] = this.wrap(this.policy.python, ['-I', script, '--allow', allow, '--', ...args.filter((a) => !a.startsWith('-'))], [script]);
+    const [cmd, argv] = this.wrap(this.policy.python, ['-I', script, '--allow', allow, '--', ...pipeline], [script]);
     const out = await new Promise<string>((resolve, reject) =>
       execFile(cmd, argv, { cwd: this.policy.workdir ?? undefined, env: { ...this.policy.env }, timeout: CHECK_DEADLINE_MS, killSignal: 'SIGKILL', maxBuffer: 1 << 20, signal }, (err, stdout, stderr) => {
         let parsed: { elements?: GstElement[]; error?: string; refused?: string } = {};
@@ -271,7 +270,7 @@ export class Runs {
         else reject(new CapError(parsed.error ? `the pipeline does not parse: ${parsed.error}` : `the pipeline check could not run: ${(err?.message ?? '') + stderr.slice(-500)}`));
       }),
     );
-    return JSON.parse(out) as { elements: GstElement[]; tmpdir: string };
+    return { ...(JSON.parse(out) as { elements: GstElement[]; tmpdir: string }), pipeline };
   }
 
   /**

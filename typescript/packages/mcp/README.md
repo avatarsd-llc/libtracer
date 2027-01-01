@@ -210,14 +210,18 @@ guard rails:
   - no property classed refused (`option-string`, whose keys can name files) or outward
     (`location`, `uri`, `host`, `address`, `path`, `file`, `device`, `server`, …), and no
     unclassified property of any kind but a number, a boolean or an enum (a string, a string
-    list, a structure, an object such as a nested element description), is set to other than
-    its default. Left at its default it is accepted, so an encoder with an unused `stats-file`
-    still runs. A write-only property, and an element's own generated one (`mp4mux`'s
-    `faststart-file`), are refused when the pipeline assigns them; `child::name=` is refused.
+    list, a structure, an object such as a nested element description) holds other than what a
+    fresh instance of the same element holds, however the pipeline spelt its name. Untouched,
+    it is accepted, so an encoder with an unused `stats-file` still runs. The qtmux family's own
+    `faststart-file` is accepted only in the form the element gives it; a property that cannot
+    be read is refused unless classified safe; a write-only property is refused when the
+    pipeline text assigns it. `child::name=` and `@preset=` are refused.
     Two audit tests fail CI if a default element has an unclassified string property, or if
     any default element, untouched between bridge ends, is refused.
 
-  Only `-e` and `-q` are accepted as options. The checker loads the plugins of the allowed
+  Only `-e` and `-q` are accepted as options, and only in front of the pipeline (a value
+  starting with `-` is written glued, `num-buffers=-1`); every text rule reads exactly the
+  arguments the parser gets. The checker loads the plugins of the allowed
   factories, then drops every other factory from GStreamer's registry before it parses, so the
   parser builds only allowed factories; a refusal names the element and the rule, never what
   a path resolved to. Adding an element to the `gst` lists vouches for it: the checks cover

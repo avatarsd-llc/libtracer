@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { FwdError, FWD_ERROR, encodeValue } from '@avatarsd-llc/libtracer-client';
-import { Bridge, BRIDGE_DIR, NETWORK_ELEMENT, propertyClass, retained, checkEndpoint, checkPipeline, configFrom, SETPRIV, TIMESTAMPED_HEADER_BYTES } from '../dist/index.js';
+import { Bridge, BRIDGE_DIR, CLOSED_POLICY, NETWORK_ELEMENT, propertyClass, refuseText, splitGstArgs, retained, checkEndpoint, checkPipeline, configFrom, SETPRIV, TIMESTAMPED_HEADER_BYTES } from '../dist/index.js';
 import { frame, gone, harness, lengthFrames, policy, tempDir, until, finished } from './stream-harness.mjs';
 
 const EMIT = fileURLToPath(new URL('./fixtures/emit.mjs', import.meta.url));
@@ -605,7 +605,7 @@ test('pipeline refusals: each named, on the elements GStreamer parsed', () => {
   symlinkSync(join(outside, 'nothing'), join(wd, 'dangling'));
   const p = policy({
     workdir: wd,
-    gst: { sources: ['videotestsrc', 'filesrc', 'udpsrc', 'souphttpsrc'], sinks: ['fakesink', 'filesink', 'udpsink'], elements: ['queue', 'queue2', 'myenc', 'x264enc', 'mp4mux'] },
+    gst: { sources: ['videotestsrc', 'filesrc', 'udpsrc', 'souphttpsrc'], sinks: ['fakesink', 'filesink', 'udpsink'], elements: ['queue', 'queue2', 'myenc', 'x264enc', 'mp4mux', '3gppmux'] },
 
   });
   const net = /is a network element: a launched pipeline gets no network; put a bridge end there .* open a udp: or tcp: bridge/;
@@ -632,6 +632,8 @@ test('pipeline refusals: each named, on the elements GStreamer parsed', () => {
     [[src, el('myenc', { key: [null, true, 'string', true] }), fdsink], /property key is write-only/, 'a write-only property the pipeline sets', both, ['videotestsrc', '!', 'myenc', 'key=/etc/x', '!', 'fdsink']],
     [[src, el('mp4mux', { 'faststart-file': ['/home/victim/.bashrc', false] }), fdsink], /property faststart-file is the element's own and refused when set/, 'mp4mux faststart_file= set by the pipeline', both, ['videotestsrc', '!', 'mp4mux', 'faststart=true', 'faststart_file=/home/victim/.bashrc', '!', 'fdsink']],
     [[src, el('mp4mux', { 'faststart-file': ['/tmp/qtmux12x', false] }), fdsink], /faststart-file is the element's own/, 'a faststart-file not of the generated form'],
+    [[src, el('3gppmux', { 'faststart-file': ['/home/victim/x', false] }), fdsink], /faststart-file is the element's own/, 'the same rule for the rest of the qtmux family'],
+    [[src, el('myenc', { secret: [null, false, 'string', false] }), fdsink].map((e) => (e.factory === 'myenc' ? { ...e, props: { secret: { v: null, d: false, k: 'string', ur: true } } } : e)), /property secret could not be read back/, 'an unreadable property'],
     [[src, el('myenc', { 'secret-key': [null, true, 'string', true] }), fdsink], /property secret-key is write-only/, 'a write-only property spelt with _', both, ['videotestsrc', '!', 'myenc', 'secret_key=x', '!', 'fdsink']],
     [[src, el('myenc', { 'secret-key': [null, true, 'string', true] }), fdsink], /property secret-key is write-only/, 'a write-only property after (', both, ['videotestsrc', '!', 'fdsink', 'myenc.(secret-key=x', ')']],
     [[src, fdsink], /a preset \(`@preset=`\) is refused/, 'a preset', both, ['videotestsrc', '!', 'fdsink', 'myenc', '@preset=evil']],
@@ -647,7 +649,21 @@ test('pipeline refusals: each named, on the elements GStreamer parsed', () => {
   checkPipeline(p, [fdsrc, el('filesink', { location: ['sub/out.bin', false] }, 'sink')], both, [], '/tmp');
   checkPipeline(p, [el('pipeline'), fdsrc, el('queue2', { 'temp-template': ['sub/spill-XXXXXX', false] }), fdsink], both, [], '/tmp');
   // An untouched mp4mux names its own faststart file, an unset write-only property and an unset object pass.
-  checkPipeline(p, [src, el('mp4mux', { 'faststart-file': ['/tmp/qtmux-123', false] }), el('myenc', { key: [null, true, 'string', true], sink: [null, true, 'object'], matrix: ['<1,0>', true, 'boxed'], timebase: ['1/90000', false, 'other'] }), fdsink], both, ['videotestsrc', '!', 'mp4mux', '!', 'myenc', '!', 'fdsink'], '/tmp');
+  checkPipeline(p, [src, el('mp4mux', { 'faststart-file': ['/tmp/qtmux-123', false] }), el('3gppmux', { 'faststart-file': ['/tmp/qtmux42', false] }), el('myenc', { key: [null, true, 'string', true], sink: [null, true, 'object'], matrix: ['<1,0>', true, 'boxed'], timebase: ['1/90000', false, 'other'] }), fdsink], both, ['videotestsrc', '!', 'mp4mux', '!', 'myenc', '!', 'fdsink'], '/tmp/');
+});
+
+test('the pipeline text: options only in front, the parser\'s arguments the one text, presets glued or not', () => {
+  assert.deepEqual(splitGstArgs(['-q', '-e', 'fdsrc', '!', 'fdsink', 'x=-1']), { options: ['-q', '-e'], pipeline: ['fdsrc', '!', 'fdsink', 'x=-1'] });
+  for (const args of [
+    ['-q', 'fdsrc', '!', 'rsvgoverlay', 'location', '-q', '=/tmp/x.svg', '!', 'fdsink'],
+    ['fdsrc', '!', 'rsvgoverlay', 'location', '-e', '=/tmp/x.svg', '!', 'fdsink'],
+    ['-q', 'fdsrc', '!', 'fdsink', '--gst-debug=5'],
+  ]) assert.throws(() => splitGstArgs(args), /reads as an option; options go in front/, args.join(' '));
+  assert.throws(() => splitGstArgs(['-v', 'fdsrc']), /option -v is refused/);
+  for (const line of ['x264enc@preset=fast', 'x264enc @preset = fast', 'a @PRESET=x']) assert.throws(() => refuseText(line), /a preset/, line);
+  refuseText('filesink location=@x');
+  refuseText('fdsrc ! fdsink');
+  assert.throws(() => checkPipeline(CLOSED_POLICY, [], { stdin: true, stdout: true }, ['-q', 'fdsrc'], '/tmp'), /carries an option/);
 });
 
 test('the property table: file, refused, outward and safe, and nothing else for a string', () => {

@@ -252,11 +252,12 @@ export interface GstElement {
   /** @brief It has no source pad template: a sink. */
   readonly sink: boolean;
   /**
-   * @brief Every writable property: its value, whether that is the default, its kind (`scalar`,
-   * `enum`, `string`, `strv`, `object`, `boxed` or `other`), and `wo` when it is write-only (its
-   * value cannot be read back, so it is judged by the arguments).
+   * @brief Every writable property: its value, whether it equals what a fresh instance of the
+   * same factory holds (`d`), its kind (`scalar`, `enum`, `string`, `strv`, `object`, `boxed` or
+   * `other`), `wo` when it is write-only (judged by the pipeline text), and `ur` when reading it
+   * failed (refused unless classified safe).
    */
-  readonly props: Readonly<Record<string, { readonly v: unknown; readonly d: boolean; readonly k?: string; readonly s?: boolean; readonly wo?: boolean }>>;
+  readonly props: Readonly<Record<string, { readonly v: unknown; readonly d: boolean; readonly k?: string; readonly s?: boolean; readonly wo?: boolean; readonly ur?: boolean }>>;
 }
 
 /** @brief Which of a launched process's stdio ends are on a bridge. */
@@ -311,10 +312,12 @@ export const OUTWARD = /(^|-)(location|uri|host|address|addresses|clients|path|f
 
 /**
  * @brief Properties an element fills in itself at construction, so they never read as their
- * default: accepted as the element made them, refused when the pipeline sets them. mp4mux and
- * qtmux name a temporary `faststart-file` of their own.
+ * default: accepted in the form the element gives them, refused otherwise. The qtmux family
+ * (mp4mux, qtmux, 3gppmux, mj2mux, ismlmux) names a temporary `faststart-file` of its own.
  */
-const GENERATED_PROPS: Readonly<Record<string, readonly string[]>> = { mp4mux: ['faststart-file'], qtmux: ['faststart-file'] };
+const GENERATED_PROPS: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
+  ['mp4mux', 'qtmux', '3gppmux', 'mj2mux', 'ismlmux'].map((f) => [f, ['faststart-file']]),
+);
 
 /** @brief How the server treats property @p name of element @p factory: `file`, `generated`, `refused`, `outward`, `safe`, or `null` when unclassified. */
 export function propertyClass(factory: string, name: string): 'file' | 'generated' | 'refused' | 'outward' | 'safe' | null {
@@ -338,14 +341,16 @@ export function propertyClass(factory: string, name: string): 'file' | 'generate
  * the workdir whatever their value. A property {@link propertyClass} calls `refused` or
  * `outward`, or an unclassified one of any kind but scalar or enum, that differs from the fresh
  * instance is refused; so is an element's own `generated` property unless it has the form the
- * element gives it (`<tmpdir>/qtmux<digits>`). Only a write-only property, whose value cannot be
- * read, is judged by @p args, the pipeline's text; a child property or a preset is refused there.
- * @param args   the gst-launch-1.0 arguments the elements were parsed from
+ * element gives it (`<tmpdir>/qtmux<n>`). A property that could not be read is refused unless
+ * classified safe. Only a write-only property, whose value cannot be read, is judged by
+ * @p pipeline, the text the parser got; a child property or a preset is refused there.
+ * @param pipeline the exact arguments the elements were parsed from, options excluded ({@link splitGstArgs})
  * @param tmpdir the checker's temporary folder, where an element names its own files
  * @throws {CapError} naming the element and the rule
  */
-export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], wired: Wiring, args: readonly string[], tmpdir: string): void {
-  const line = args.join(' ');
+export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], wired: Wiring, pipeline: readonly string[], tmpdir: string): void {
+  const line = pipeline.join(' ');
+  if (pipeline.some((a) => a.startsWith('-'))) throw new CapError('the pipeline text carries an option; check splitGstArgs(args).pipeline');
   refuseText(line);
   let bridgeEnds = 0;
   for (const el of elements) {
@@ -361,14 +366,16 @@ export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], 
     }
     const [list, kind] = el.source ? ([p.gstSources, 'source'] as const) : el.sink ? ([p.gstSinks, 'sink'] as const) : ([p.gstElements, 'element'] as const);
     if (!list.includes(el.factory)) throw new CapError(`element ${el.factory} is not on the ${kind} allowlist`);
-    for (const [name, { v, d, k, s: isString, wo }] of Object.entries(el.props)) {
+    for (const [name, { v, d, k, s: isString, wo, ur }] of Object.entries(el.props)) {
       const cls = propertyClass(el.factory, name);
       const kind = k ?? (isString ? 'string' : 'scalar');
       const refuse = (why: string) => new CapError(`element ${el.factory}: property ${name} ${why}`);
       // Every readable value is judged by what it holds, compared with a fresh instance of the
       // same factory, however the pipeline spelt its name; only a write-only property, whose
       // value cannot be read, is judged by the pipeline's text.
-      if (wo) {
+      if (ur) {
+        if (cls !== 'safe') throw refuse('could not be read back, so the server cannot check it');
+      } else if (wo) {
         if (cls !== 'safe' && assigns(line, name)) throw refuse('is write-only, so the server cannot check it, and the pipeline sets it');
       } else if (cls === 'file') {
         if (typeof v === 'string') insideWorkdir(p, v, `${el.factory} ${name}`);
@@ -388,14 +395,36 @@ export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], 
   if (bridgeEnds === 0) throw new CapError('a launched pipeline starts or ends at a bridge: fdsrc fd=0 with stdin on a bridge, or fdsink fd=1 with stdout on a bridge');
 }
 
+/** @brief The `gst-launch-1.0` options allowed: end on EOS and quiet. Every other option is refused. */
+export const GST_LAUNCH_OPTIONS: readonly string[] = Object.freeze(['-e', '-q']);
+
+/**
+ * @brief Split gst-launch-1.0 arguments into the leading options and the pipeline: the exact
+ * arguments the parser is given, the one text every rule reads. gst-launch-1.0 takes an option
+ * wherever it stands, so an option anywhere but in front is refused, as is any option but
+ * {@link GST_LAUNCH_OPTIONS}.
+ * @throws {CapError} naming the option
+ */
+export function splitGstArgs(args: readonly string[]): { options: readonly string[]; pipeline: readonly string[] } {
+  let lead = 0;
+  while (lead < args.length && args[lead].startsWith('-')) lead++;
+  const options = args.slice(0, lead);
+  for (const o of options) if (!GST_LAUNCH_OPTIONS.includes(o)) throw new CapError(`gst-launch-1.0 option ${o} is refused; the options allowed are ${GST_LAUNCH_OPTIONS.join(' ')}`);
+  const pipeline = args.slice(lead);
+  const late = pipeline.find((a) => a.startsWith('-'));
+  if (late !== undefined) throw new CapError(`gst-launch-1.0 argument ${JSON.stringify(late)} reads as an option; options go in front of the pipeline, and a value starting with - is written glued (name=-1)`);
+  return { options, pipeline };
+}
+
 /**
  * @brief Refuse what a pipeline's text can set that no element reports: a child property
- * (`child::name=`) and a preset (`@preset=`).
+ * (`child::name=`) and a preset (`@preset=`, glued to its element or not).
+ * @param line the pipeline, exactly the arguments the parser gets, joined by spaces
  * @throws {CapError} naming the rule
  */
 export function refuseText(line: string): void {
   if (line.includes('::')) throw new CapError('a child property (`child::name=`) is refused: it sets what the checker cannot see');
-  if (/(^|[^A-Za-z0-9_-])@/.test(line)) throw new CapError('a preset (`@preset=`) is refused: it sets what the checker cannot see');
+  if (/@\s*preset\s*=/i.test(line)) throw new CapError('a preset (`@preset=`) is refused: it sets what the checker cannot see');
 }
 
 /**
@@ -412,5 +441,6 @@ function assigns(line: string, name: string): boolean {
  * where n is a random `%d` (so it may carry a minus sign).
  */
 function isGenerated(v: string, tmpdir: string): boolean {
-  return v.startsWith(`${tmpdir}/qtmux`) && /^-?[0-9]+$/.test(v.slice(tmpdir.length + 6));
+  const dir = tmpdir.length > 1 ? tmpdir.replace(/\/+$/, '') : tmpdir;
+  return v.startsWith(`${dir}/qtmux`) && /^-?[0-9]+$/.test(v.slice(dir.length + 6));
 }

@@ -45,10 +45,12 @@ export {
   SAFE_STRING_PROPS,
   propertyClass,
   refuseText,
+  splitGstArgs,
+  GST_LAUNCH_OPTIONS,
   networkRefusal,
 } from './stream-policy.js';
 export type { StreamPolicy, ProgramRule, SandboxMode, GstElement, Wiring } from './stream-policy.js';
-export { Runs, Run, Tail, bwrapArgs, SETPRIV, STDIO_LINGER_MS, RUN_LOG_ENTRIES, FINISHED_RUNS, CHECK_DEADLINE_MS, GST_LAUNCH_OPTIONS } from './run.js';
+export { Runs, Run, Tail, bwrapArgs, SETPRIV, STDIO_LINGER_MS, RUN_LOG_ENTRIES, FINISHED_RUNS, CHECK_DEADLINE_MS } from './run.js';
 export type { RunLogEntry } from './run.js';
 export { StreamHub, streamTools, registerStreamTools } from './stream-tools.js';
 export { renderTlv, renderError, encodeLeaf, schemaWriteType, hex, LEAF_TYPES, DEFAULT_RENDER_NODES, DEFAULT_RENDER_DEPTH } from './render.js';
