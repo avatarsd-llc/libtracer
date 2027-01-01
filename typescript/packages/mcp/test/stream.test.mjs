@@ -516,7 +516,7 @@ test('pipeline refusals: each named, on the elements GStreamer parsed', () => {
     [[el('videotestsrc', {}, 'source'), el('filesink', { location: ['dangling', false] }, 'sink'), fdsink], /dangling symbolic link/, 'filesink on a dangling symlink'],
     [[el('videotestsrc', {}, 'source'), el('udpsink', { host: ['198.51.100.9', false] }, 'sink'), fdsink], /udpsink host: host "198\.51\.100\.9" is not in allowedEndpoints/, 'udpsink to a host not on the list'],
     [[el('videotestsrc', {}, 'source'), el('udpsink', { host: ['localhost', true] }, 'sink'), fdsink], /udpsink host: host "localhost" is not in allowedEndpoints/, 'udpsink to its default host'],
-    [[el('videotestsrc', {}, 'source'), el('multiudpsink', { clients: ['192.0.2.1:5000,198.51.100.9:5000', false] }, 'sink'), fdsink], /multiudpsink clients: 198\.51\.100\.9/, 'multiudpsink with one client not on the list'],
+    [[el('videotestsrc', {}, 'source'), el('multiudpsink', { clients: ['192.0.2.1:5000,198.51.100.9:5000', false] }, 'sink'), fdsink], /multiudpsink clients: host "198\.51\.100\.9"/, 'multiudpsink with one client not on the list'],
     [[el('udpsrc', { address: ['0.0.0.0', true], uri: ['udp://0.0.0.0:5004', true] }, 'source'), fdsink], /udpsrc address: host "0\.0\.0\.0" is not in allowedEndpoints/, 'udpsrc on its default wildcard'],
     [[el('souphttpsrc', { location: ['http://198.51.100.9/feed', false] }, 'source'), fdsink], /souphttpsrc location: host "198\.51\.100\.9" is not in allowedEndpoints/, 'souphttpsrc to a host not on the list'],
     [[el('souphttpsrc', { location: ['http://192.0.2.5/feed', false], proxy: ['http://198.51.100.9:3128', false] }, 'source'), fdsink], /souphttpsrc proxy/, 'souphttpsrc through a proxy not on the list'],
