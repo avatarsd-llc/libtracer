@@ -1410,6 +1410,26 @@ jobs:
             >ab-raw/commands.txt
           cat ab-raw/commands.txt
 
+      # Before any table: every phase the plan gave commands to must have run to its end in this
+      # attempt (success, or a round that exited non-zero) and delivered its raw rounds, which it
+      # marks with commands-<phase>.txt. A failed download, a cancelled or timed-out job, or a
+      # phase that never ran then fails here by name instead of rendering its rows as absent.
+      - name: Check every planned phase delivered its rounds
+        env:
+          ST: ${{ needs.ab-bench-st.result }}
+          MT: ${{ needs.ab-bench-mt.result }}
+          N_ST: ${{ needs.ab-bench-plan.outputs.single }}
+          N_MT: ${{ needs.ab-bench-plan.outputs.multi }}
+        run: |
+          bad=0
+          for ph in single multi; do
+            if [ "$ph" = single ]; then n=$N_ST; r=$ST; j=ab-bench-st; else n=$N_MT; r=$MT; j=ab-bench-mt; fi
+            [ "$n" != 0 ] || continue
+            case "$r" in success|failure) ;; *) echo "::error::$j ended '$r' with $n command(s) planned; no verdict"; bad=1; continue;; esac
+            [ -s "ab-raw/commands-$ph.txt" ] || { echo "::error::$j's raw rounds did not arrive (no ab-raw/commands-$ph.txt); no verdict"; bad=1; }
+          done
+          exit "$bad"
+
       - name: Instructions per op decide, head against base beside the A/A; cycles and ns reported
         run: |
           python3 - <<'PY'
@@ -1514,11 +1534,11 @@ jobs:
           path: ab-raw
           if-no-files-found: warn
           retention-days: 14
-      - name: Carry a bench job's failure into the verdict
-        if: always() && (needs.ab-bench-st.result == 'failure' || needs.ab-bench-mt.result == 'failure')
+      - name: Carry a bench job's failure or cancellation into the verdict
+        if: always() && (needs.ab-bench-st.result == 'failure' || needs.ab-bench-mt.result == 'failure' || needs.ab-bench-st.result == 'cancelled' || needs.ab-bench-mt.result == 'cancelled')
         env:
           ST: ${{ needs.ab-bench-st.result }}
           MT: ${{ needs.ab-bench-mt.result }}
         run: |
-          echo "::error::ab-bench-st $ST, ab-bench-mt $MT: a round exited non-zero or a bench job failed; see that job"
+          echo "::error::ab-bench-st $ST, ab-bench-mt $MT: a round exited non-zero, or a bench job failed or was cancelled; see that job"
           exit 1

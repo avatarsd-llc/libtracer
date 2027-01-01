@@ -959,6 +959,25 @@ class TwoPhasesMergeToOneRun(unittest.TestCase):
                         contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(pg.merge(args[1:]), 2)
 
+    def test_the_verdict_takes_parts_from_this_attempt_only(self):
+        """A run keeps an earlier attempt's artifacts, so a bench job that died before writing
+        its part would leave the old one to be merged. The verdict therefore also needs both
+        jobs' `part` output, which comes from each job's latest execution."""
+        wf = (pathlib.Path(__file__).resolve().parents[2] / ".github/workflows/perf.yml").read_text()
+        jobs = {}
+        for name in ("gate-pr-st", "gate-pr-mt", "gate-pr"):
+            body = wf.split(f"\n  {name}:\n", 1)[1]
+            jobs[name] = body.split("\n  # ---", 1)[0].split("\n\n  gate-pr", 1)[0]
+        for name in ("gate-pr-st", "gate-pr-mt"):
+            with self.subTest(job=name):
+                self.assertIn("      part: ${{ steps.part.outputs.part }}", jobs[name])
+                self.assertIn('echo "part=written" >>"$GITHUB_OUTPUT"', jobs[name])
+        check = jobs["gate-pr"].split("- name: Check both phases measured", 1)[1]
+        check = check.split("\n      - ", 1)[0]
+        self.assertIn("ST_PART: ${{ needs.gate-pr-st.outputs.part }}", check)
+        self.assertIn("MT_PART: ${{ needs.gate-pr-mt.outputs.part }}", check)
+        self.assertIn('[ "$wrote" = written ]', check)
+
     def test_a_phase_times_only_its_own_steps(self):
         with tempfile.TemporaryDirectory() as d:
             self.run_gate(pathlib.Path(d), ["--tier", "blocking", "--phase", "multi",
