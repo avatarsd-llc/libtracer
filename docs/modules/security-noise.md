@@ -135,11 +135,16 @@ verified identity, and the messages this side resends. A responder draws it only
 message's MAC and counter passed, and every slot is returned when its session is promoted or its
 handshake ends, so a NARROW link holds only its rest block between handshakes (RFC-0038 §10.2).
 On an ESP32-C6 with the PSA backend that block is 104 B, and the link object's own Noise fields
-are 140 B with its revoke hook of 8 B: 252 B in all on a single-executor build
-(`CONFIG_LIBTRACER_INLINE_SYNC=y`, `tr::inline_sync_t`), whose lock is an empty type. A build
-with blocking locks (`tr::static_sync_t`, every other chip build) holds 332 B, down from 428 B:
-what is left over the budget is the link's 84 B mutex, which that build needs because an
-application thread may send on the link while its receive executor decrypts.
+are 140 B with its revoke hook of 8 B: 252 B in all, on a build with blocking locks
+(`tr::static_sync_t`) and on a single-executor build (`CONFIG_LIBTRACER_INLINE_SYNC=y`,
+`tr::inline_sync_t`) alike. An application thread may send on the link while its receive
+executor decrypts, so a blocking build locks the link. Its lock is one 4-byte word,
+`tr::park_lock_t`: a contended locker sleeps on the park table the library already reserves,
+and the link holds no RTOS semaphore of its own. On a single-executor build the lock is an
+empty type, and the 4 bytes are padding. Unlike the FreeRTOS mutex it replaces, the lock has no
+priority inheritance. For now it is also held across a handshake step's crypto, up to about
+three X25519 operations and the credential's Ed25519 verify, not only one frame's AEAD; that
+hold is temporary, and #3600 moves the Diffie-Hellman and the verify out of the lock.
 A transport message, and a handshake payload with its credential, is decrypted in place in the
 carrier's receive buffer, and a send seals into one block of `frame + 25` bytes from
 `memory.io`, returned after the send. A credential above the compile-time receive cap
