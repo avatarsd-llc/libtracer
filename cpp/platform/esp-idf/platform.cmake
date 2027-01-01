@@ -4,9 +4,8 @@
 # The esp-idf platform (#3256): lwIP sockets waited on through lwIP's own socket callbacks,
 # FreeRTOS for execution, TWAI for the bus and PSA Crypto for Noise on a chip; on the IDF `linux`
 # target, which is a Linux host, the linux platform's execution, epoll and SocketCAN. Composed
-# from cpp/platform/blocks/ plus this folder's own chip sources (the static FreeRTOS task, the
-# interrupt-masked guard and pool, and the twai module); see cpp/platform/platform.cmake for the
-# seam contract.
+# from cpp/platform/blocks/ plus this folder's own random header and chip sources (the pin of
+# the chip facts, and the twai module); see cpp/platform/platform.cmake for the seam contract.
 #
 # ESP-IDF builds it, through the component cpp/platform/esp-idf/libtracer/, whose CMakeLists.txt
 # selects this platform and compiles what it composes; Kconfig selects the links. Its source
@@ -49,15 +48,16 @@ if(IDF_TARGET STREQUAL "linux")
     set(LIBTRACER_PLATFORM_BUS_SOURCES ${LIBTRACER_SOURCES_SOCKETCAN_LINUX})
     set(LIBTRACER_PLATFORM_POLICY_SOURCES "")
 else()
-    # A chip: the FreeRTOS block's sync and thread_id with this folder's static task, lwIP's
+    # A chip: the FreeRTOS block's sync, thread_id and static task, lwIP's
     # sockets (the BSD calls, as the posix-sockets block names them) waited on through lwIP's
     # socket callbacks (#2148) and written without the flag lwIP refuses (#3127), TWAI for the
-    # bus, the hardware generator for random, and the interrupt-masked guard and pool the generated fragment binds.
+    # bus, the hardware generator for random, and the interrupt-masked guard and pool the
+    # generated fragment binds.
     set(LIBTRACER_PLATFORM_INCLUDE_DIRS
-        "${_libtracer_blocks}/freertos/include"       # sync, thread_id
+        "${_libtracer_blocks}/freertos/include"       # sync, thread_id, the critical guard and pool
         "${_libtracer_blocks}/inline/include"         # tr::inline_sync_t (#2596)
         "${_libtracer_blocks}/posix-sockets/include"  # socket, wait
-        "${CMAKE_CURRENT_LIST_DIR}/include"           # random, the critical guard and pool
+        "${CMAKE_CURRENT_LIST_DIR}/include"           # random
         "${CMAKE_CURRENT_LIST_DIR}/twai/include"      # bus: twai_link_t
     )
     set(LIBTRACER_PLATFORM_THREAD_SOURCES ${LIBTRACER_SOURCES_STATIC_THREAD_FREERTOS})
