@@ -254,6 +254,11 @@ is:
   oldest first. A synchronous write through a door asks for no reply: its `src` is empty, and
   success means it was sent.
 
+A first hop below a bus link that names the bus's own NAME, or a lasting name that no session
+holds now, is refused with `INVALID_PATH`: nothing is sent and the pending handle is not armed. A
+forward hop that refuses a request answers the handle with its error and disarms it. Both count
+in `router_stats_t::door_refused`.
+
 ```cpp
 got_t got;                                            // the caller's own reply state
 tr::graph::pending_t slot{&on_got, &got};             // on_got(void*, const rope_t&)
