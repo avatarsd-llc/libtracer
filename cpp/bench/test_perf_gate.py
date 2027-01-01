@@ -570,7 +570,8 @@ class GateTimesFamilyByFamily(unittest.TestCase):
     MAX_DROPPED_PAIRS makes the verdict INCONCLUSIVE.
     """
 
-    MULTI_POINTS = {"inproc-mt4/64/1/4", "acl-inherit-d4-mt4/64/1/4", "poolalloc-mt4/64/1/1"}
+    MULTI_POINTS = {"inproc-mt4/64/1/4", "acl-inherit-d4-mt4/64/1/4", "poolalloc-mt4/64/1/1",
+                    "poolalloc-mt1/64/1/1", "poolalloc-mt2/64/1/1"}
     FAMILIES = {"inproc-fan": "single", "inproc-mt": "multi", "fold": "single"}
 
     def bins(self, root: pathlib.Path, tag: str) -> dict:
@@ -995,6 +996,13 @@ class InstructionGate(unittest.TestCase):
         self.assertEqual((fails, inc), ([], []))
         self.assertIn("reported only", out)
 
+    def test_a_report_only_row_the_bank_lacks_is_named_not_judged(self):
+        key = "poolalloc-mt2/64/1/1"
+        self.assertIn(key, pg.INSTR_REPORT_ONLY)
+        fails, inc, out = self.gate({key: self.arm(instr=360.0)}, null={})
+        self.assertEqual((fails, inc), ([], []))
+        self.assertIn("reported only", out)
+
     def test_a_re_pin_accepts_its_cost_and_only_its_cost(self):
         """An accepted cost (instr_pins.json) widens that row's threshold by its ratio: +6%
         passes under a x1.06 pin, +9% still fails, and the pinned run says so."""
@@ -1168,6 +1176,63 @@ class InstructionGate(unittest.TestCase):
         for name in ("bench_common.hpp", "perf_gate.py", "host_guard.py"):
             text = (pg.HERE / name).read_text().lower()
             self.assertNotRegex(text, r"tsc (cycles|clock cycles)|cycles of the tsc", name)
+
+
+class EveryCountedRowIsAccountedFor(unittest.TestCase):
+    """@brief #3674: a row the gate's binaries count is gated, a ladder sibling of a gated row,
+    or listed report-only with why; anything else fails the gate by name.
+
+    `poolalloc-mt1` and `poolalloc-mt2` were counted and banked for weeks and judged by
+    nothing, so `poolalloc-mt1` moved x6.3 without a gate, ratchet or issue saying so."""
+
+    @staticmethod
+    def row(mode, size=64, fan=1, ep=1):
+        return ("pmu", mode, size, fan, ep, 100.0, 50.0, "sample")
+
+    def test_the_pool_rows_at_one_and_two_workers_are_gated(self):
+        keys = {f"{m}/{s}/{f}/{e}" for (_b, m, s, f, e) in pg.POINTS}
+        self.assertLessEqual({"poolalloc-mt1/64/1/1", "poolalloc-mt2/64/1/1"}, keys)
+        # two workers need two CPUs; one worker runs on any host, so its row must be there
+        self.assertIn("poolalloc-mt2/64/1/1", pg.MAY_BE_ABSENT)
+        self.assertNotIn("poolalloc-mt1/64/1/1", pg.MAY_BE_ABSENT)
+
+    def test_gated_ladder_and_listed_rows_are_accounted_for(self):
+        rows = [self.row("inproc"), self.row("inproc", 4096),  # gated, ladder sibling
+                self.row("poolalloc-mt1"), self.row("poolalloc-mt8"),  # gated, listed
+                self.row("heapalloc-mt1"), self.row("inproc-batch", 1024),  # listed
+                self.row("cliff-alloc-pool", 985),  # allocator-cliff row
+                ("inproc-new", 64, 1, 1, 1.0, 2.0, 3.0)]  # a timed row, no count: not ours
+        self.assertEqual(pg.unaccounted(rows), set())
+
+    def test_a_new_counted_row_fails_the_gate_by_name(self):
+        self.assertEqual(pg.unaccounted([self.row("inproc-new")]), {"inproc-new/64/1/1"})
+        fake = {"cand": {}, "base": {}, "unaccounted": {"inproc-new/64/1/1"}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            fails, _ = pg.gate_paired({}, {}, 8, {}, fake)
+        self.assertEqual([f for f in fails if "inproc-new" in f and "REPORT_ONLY_MODES" in f],
+                         [f for f in fails if "inproc-new" in f])
+        self.assertTrue(any("inproc-new/64/1/1" in f for f in fails), fails)
+
+    def test_a_step_collects_the_candidate_rows_only(self):
+        """pair_step records what the candidate counted: a row only the baseline prints is a
+        row the PR deleted, which is not this check's business."""
+        step = pg.Step("fam", "main", {0: (), 1: ()}, None, True)
+        out = {"cand": "RESULT_PMU\tlibtracer\tinproc-new\t64\t1\t1\t1\t1\tsample\n",
+               "base": "RESULT_PMU\tlibtracer\tinproc-old\t64\t1\t1\t1\t1\tsample\n"}
+        bins = {"cand": {"main": pathlib.Path("/c")}, "base": {"main": pathlib.Path("/b")}}
+
+        def run(exe, _step, idx):
+            return pg.parse_rows(out["cand" if idx == 0 else "base"]), True
+
+        with unittest.mock.patch.object(pg, "run_step", run), \
+                unittest.mock.patch.object(pg, "fresh_copy", lambda src, _n: src):
+            got = pg.pair_step(step, {"cand": (0, bins["cand"]), "base": (1, bins["base"])}, 2, 0)
+        self.assertEqual(got["unaccounted"], {"inproc-new/64/1/1"})
+
+    def test_every_listed_pattern_is_a_valid_regex_with_a_reason(self):
+        for pat, why in pg.REPORT_ONLY_MODES.items():
+            re.compile(pat)
+            self.assertTrue(why.strip(), pat)
 
 
 class GatedRowsTimeWhatTheyClaim(unittest.TestCase):
