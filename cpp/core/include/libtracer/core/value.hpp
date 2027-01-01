@@ -413,19 +413,25 @@ class value_t {
      */
     [[nodiscard]] static bool copies(std::span<const view::view_t> links,
                                      share_hint_t hint) noexcept {
-        if (lends(links)) return true;
-        // Owned DEVICE bytes are shared whatever the hint: the CPU does not copy them.
+        // One pass over the chain, one load of each link's owner: a retaining store runs this
+        // on every write and on every adopting target, so its cost is paid per store.
         bool host = true;
-        for (const view::view_t& l : links) host &= l.is_host();
-        if (!host || hint == share_hint_t::SHARE) return false;
-        if (hint == share_hint_t::COPY) return true;
         bool fit = true;
         for (const view::view_t& l : links) {
-            const std::size_t held =
-                l.owner ? mem::segment_block_bytes(l.owner->bytes.size(), alignof(std::max_align_t))
-                        : SIZE_MAX;
-            fit &= mem::share_fits(held, inline_bytes_for(l.length));
+            const view::segment_t* const o = l.owner.get();
+            if (o == nullptr) {  // no owned block: not lent, host, and it cannot be shared
+                fit = false;
+                continue;
+            }
+            if (l.lent()) return true;  // a lent link copies whatever the hint, the test unread
+            host &= l.is_host();
+            fit &= mem::share_fits(
+                mem::segment_block_bytes(o->bytes.size(), alignof(std::max_align_t)),
+                inline_bytes_for(l.length));
         }
+        // Owned DEVICE bytes are shared whatever the hint: the CPU does not copy them.
+        if (!host || hint == share_hint_t::SHARE) return false;
+        if (hint == share_hint_t::COPY) return true;
         return !fit;
     }
 
