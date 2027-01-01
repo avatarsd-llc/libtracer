@@ -43,6 +43,7 @@
 #include "graph_sinks.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
@@ -524,6 +525,45 @@ void bus_peer_leaves() {
     check(r.drop_stats().door_refused == 1, "  the hop's refusal is counted");
 }
 
+/** @brief A backend that serves @ref left allocations from the heap, then refuses. */
+class budget_backend_t final : public tr::mem::mem_backend_t {
+   public:
+    budget_backend_t() noexcept : mem_backend_t("test_budget") {}
+    [[nodiscard]] tr::view::segment_t* alloc(
+        std::size_t size, tr::mem::alloc_hint_t hint = tr::mem::alloc_hint_t::NONE) override {
+        if (left == 0) return nullptr;
+        --left;
+        return tr::mem::heap_backend().alloc(size, hint);
+    }
+    void destroy(tr::view::segment_t* seg) noexcept override {
+        tr::mem::heap_backend().destroy(seg);
+    }
+    std::size_t left = static_cast<std::size_t>(-1); /**< @brief Allocations still served. */
+};
+
+/**
+ * @brief The forward hop refuses a door request, and the egress cannot build the answer: the
+ *        refusal is counted all the same (the no-silent-drop rule, #3587).
+ */
+void bus_peer_leaves_unanswered() {
+    std::printf("bus door: a hop refusal that cannot be answered is still counted\n");
+    graph_t g;
+    budget_backend_t egress;
+    fwd_router_t r{g, {.egress = &egress}};
+    bus_double_t bus;
+    (void)r.attach_link("net/ws/srv", bus);
+    bus.alice_leaves = true;
+    got_t got;
+    pending_t slot{&on_got, &got};
+    const path_object_t p = path_of(g, "/net/ws/srv/alice/sensor/temp");
+    egress.left = 1;  // the request's segment, and nothing for the refusal's answer
+    check(g.read(p, slot).has_value(), "  the door saw the peer and sent the read");
+    check(bus.alice.q_.empty() && bus.broadcasts == 0, "  ... which the forward hop refused");
+    check(got.calls == 0, "  no answer could be built");
+    check(r.drop_stats().door_refused == 1, "  the refusal is counted");
+    (void)slot.cancel();  // the caller's deadline
+}
+
 void refusals() {
     std::printf("refusals\n");
     pair_t n;
@@ -566,6 +606,7 @@ int main() {
     if constexpr (tr::net::kBusLinks) {
         bus_own_name();
         bus_peer_leaves();
+        bus_peer_leaves_unanswered();
     }
     return tr::testing::summary("graph_door");
 }

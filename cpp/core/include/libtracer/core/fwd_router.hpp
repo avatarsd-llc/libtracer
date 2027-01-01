@@ -169,10 +169,10 @@ struct router_stats_t {
      *         on some link. */
     std::size_t retired_rx = 0;
     /** @brief Requests through this node's own door (`graph_hooks_t::door`, #1944) that this
-     *         node refused, each answered by value: at the door, before anything was armed or
-     *         sent, when the first hop below a bus link is the bus's own NAME or a lasting name
-     *         no session holds; or at the forward hop, whose refusal answers the pending handle
-     *         when it can build an answer, and is counted here either way.
+     *         node refused: at the door, answered by value before anything was armed or sent,
+     *         when the first hop below a bus link is the bus's own NAME or a lasting name no
+     *         session holds; or at the forward hop, whose refusal answers the pending handle
+     *         when the egress can build that answer, and is counted here either way.
      *         A `refused`, not a `dropped`, so it is not a `:stats.router.drops` noun. */
     std::size_t door_refused = 0;
 };
