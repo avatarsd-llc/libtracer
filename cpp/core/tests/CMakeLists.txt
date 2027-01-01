@@ -2084,6 +2084,12 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(fwd_originate_test PRIVATE libtracer)
     libtracer_test_warnings(fwd_originate_test)
     add_test(NAME fwd_originate COMMAND fwd_originate_test)
+    # #3698 — the same over a real self-healing link: a request from the application's thread
+    # pairs, and a reconnect ends it. Skips (77) on a `kSelfHealLinks = false` build.
+    add_executable(fwd_originate_self_heal_test fwd_originate_self_heal_test.cpp)
+    target_link_libraries(fwd_originate_self_heal_test PRIVATE libtracer)
+    libtracer_test_warnings(fwd_originate_self_heal_test)
+    add_test(NAME fwd_originate_self_heal COMMAND fwd_originate_self_heal_test)
 endif()
 
 # The SUBSCRIPTION-RETAINED seam (#1610): a remote SUBSCRIBE's two life-of-the-subscription
@@ -2363,7 +2369,7 @@ function(libtracer_test_dir_properties)
     # (`ctest -LE selfheal`) and the property is what makes CTest read the exit as `Skipped` for
     # anyone who runs them anyway. Same two-part shape as the `bus` block above, and 77 must stay
     # in step with `tr::testing::kSkipExitCode`.
-    set(LIBTRACER_SELF_HEAL_TESTS link_liveness net_lock_order)
+    set(LIBTRACER_SELF_HEAL_TESTS link_liveness net_lock_order fwd_originate_self_heal)
     foreach(_libtracer_sh_test IN LISTS LIBTRACER_SELF_HEAL_TESTS)
         if(TEST ${_libtracer_sh_test})
             set_property(TEST ${_libtracer_sh_test} APPEND PROPERTY LABELS selfheal)

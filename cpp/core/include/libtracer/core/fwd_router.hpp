@@ -1010,9 +1010,10 @@ class fwd_router_t {
      * only borrows; it allocates nothing per request and keeps nothing once a record leaves.
      *
      * A record is armed by @ref originate and disarmed exactly once, by whichever comes
-     * first: the matching `FWD{REPLY}` (the sink runs, then the record is free again), or
-     * @ref cancel — which is how the caller's own deadline ends a request. There is no timer
-     * and no clock anywhere in the router; "how long to wait" is the caller's decision.
+     * first: the matching `FWD{REPLY}` (the sink runs, then the record is free again), the
+     * link the request left by going down (the sink runs with a `TRANSPORT_DOWN` error reply,
+     * RFC-0030 §9.4), or @ref cancel — which is how the caller's own deadline ends a request. There
+     * is no timer and no clock anywhere in the router; "how long to wait" is the caller's decision.
      * Destroying an armed record cancels it.
      *
      * Not copyable and not movable: the router holds its address while it is armed.
@@ -1056,9 +1057,13 @@ class fwd_router_t {
         /** @brief The link and session the request left by, null for one resolved in process:
          *         the only arrival its reply is accepted on. Written under the lock. */
         peer_route_t egress_{};
-        /** @brief The connection of `egress_`'s link the request was sent in
-         *         (`transport_t::link_epoch`), not valid for a link with no epoch. */
-        peer_handle_t epoch_{};
+        /** @brief The session or connection the request was sent to: the `to` the forward hop
+         *         passed the link (`transport_t::send_on`), one read. Not valid when it named
+         *         neither, as on a link with no epoch on the sending thread. */
+        peer_handle_t to_{};
+        /** @brief The router's sequence number at arming: a link-down pass ends only records
+         *         armed before it began. */
+        std::uint32_t seq_ = 0;
         /** @brief The connection-vertex slot of the mount the request's `dst` names, the key
          *         a link-down event carries; `graph::link_pair_t::kNoConn` for none. */
         std::uint32_t door_ = graph::link_pair_t::kNoConn;
@@ -2357,10 +2362,12 @@ class fwd_router_t {
      * `Cursor` instantiation compiles to no code and the rope hop is unchanged.
      */
     template <class Cursor>
-    void note_origin_egress(std::string_view inbound_name, const peer_route_t& egress) noexcept;
+    void note_origin_egress(std::string_view inbound_name, const peer_route_t& egress,
+                            std::uint64_t to) noexcept;
     /** @brief `note_origin_egress`'s body, out of line and cold: the span tier's call. */
     [[gnu::cold, gnu::noinline]] void arm_origin_egress(std::string_view inbound_name,
-                                                        const peer_route_t& egress) noexcept;
+                                                        const peer_route_t& egress,
+                                                        std::uint64_t to) noexcept;
 
     /** @brief The record whose request this thread is sending through @ref originate, or null.
      *         Per thread, so concurrent originates and a re-originate from a reply sink each

@@ -1157,9 +1157,11 @@ sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(
             for (origin_t *prev = nullptr, *o = origins_.load(std::memory_order_relaxed);
                  o != nullptr; prev = o, o = o->next_) {
                 if (!same_route(o->route_)) continue;
-                const peer_handle_t session = o->egress_.session;
+                // The session or connection the request was sent to, where the send named one:
+                // a connection is an epoch (`link_epoch_t::kIndex`), a session a peer.
+                const peer_handle_t to = o->to_;
                 refused = o->egress_.link != via || (via == nullptr) != in_process ||
-                          o->epoch_ != epoch || (session.valid() && session != peer);
+                          (to.valid() && to != (to.index == link_epoch_t::kIndex ? epoch : peer));
                 if (!refused) {
                     match_prev = prev;
                     match = o;
@@ -2337,9 +2339,10 @@ void fwd_router_t::refuse_unrouted(std::byte type, std::string_view inbound_name
 
 template <class Cursor>
 inline void fwd_router_t::note_origin_egress(std::string_view inbound_name,
-                                             const peer_route_t& egress) noexcept {
+                                             const peer_route_t& egress,
+                                             std::uint64_t to) noexcept {
     if constexpr (std::is_same_v<Cursor, wire::grammar::span_cursor_t>)
-        arm_origin_egress(inbound_name, egress);
+        arm_origin_egress(inbound_name, egress, to);
 }
 
 template <class Cursor>
@@ -2398,7 +2401,7 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
         peer_seg = name_in_effect(inbound_ctx, peer, inbound_name, scratch);
         // With no inbound link this node originated the frame, and its record keeps this
         // egress as the one its reply is accepted by (#3698).
-        note_origin_egress<Cursor>(inbound_name, child);
+        note_origin_egress<Cursor>(inbound_name, child, to);
     }
     // This hop's PAIR on a relayed REPLY (RFC-0029 §6.2): this node's own reference to the
     // connection vertex for the link the reply came back over. Handed to the rebuild as a

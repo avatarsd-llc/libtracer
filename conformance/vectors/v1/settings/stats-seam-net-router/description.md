@@ -32,7 +32,7 @@ SETTINGS (PL=1) {
 020015007265706C795F6172726976616C5F64726F70706564010008000000000000000000
 ```
 
-`4 (header) + 250 (payload) = 254 bytes`; a trailer rides per the serving link's egress
+`4 (header) + 287 (payload) = 291 bytes`; a trailer rides per the serving link's egress
 policy, as for any reply.
 
 `retired_rx` counts outer frames of a retired core type code

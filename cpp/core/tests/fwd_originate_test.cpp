@@ -578,6 +578,34 @@ void link_down_ends_the_record() {
           "  it is an unmatched reply, for on_reply, not a refused one");
 }
 
+/** @brief A record whose sink originates again through the same mount whenever it ends. */
+struct again_t {
+    fwd_router_t* router = nullptr;
+    fwd_router_t::origin_t* slot = nullptr;
+    int calls = 0;
+};
+
+void on_again(void* ctx, const tr::view::rope_t&) {
+    auto* const a = static_cast<again_t*>(ctx);
+    // Bounded, so a pass that kept ending what its sinks re-arm fails rather than hangs.
+    if (++a->calls < 50)
+        (void)a->router->originate(*a->slot, fwd_op_t::READ, path_t("/net/mem/b/sensor/temp"));
+}
+
+void link_down_pass_ends_only_what_it_found() {
+    std::printf("a link-down pass ends only the records armed before it began\n");
+    pair_t n;
+    again_t again{.router = &n.a};
+    fwd_router_t::origin_t slot{&on_again, &again};
+    again.slot = &slot;
+    check(n.a.originate(slot, fwd_op_t::READ, path_t("/net/mem/b/sensor/temp")).has_value(),
+          "  originate accepted");
+    n.a_to_b.down();
+    check(again.calls == 1, "  the record ended once, and the pass returned");
+    check(slot.armed(), "  the request its sink sent again is armed, untouched by that pass");
+    check(n.a.origin_link_downs() == 1, "  one end counted");
+}
+
 void reply_only_in_its_request_connection() {
     std::printf("a reply is accepted only in the connection its request was sent in\n");
     pair_t n;
@@ -671,6 +699,7 @@ int main() {
         reply_only_from_its_request_session();
     }
     link_down_ends_the_record();
+    link_down_pass_ends_only_what_it_found();
     reply_only_in_its_request_connection();
     remove_child_ends_the_record();
     refusals();

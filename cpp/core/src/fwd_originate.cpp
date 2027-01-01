@@ -153,6 +153,8 @@ graph::result_t<void> fwd_router_t::originate(origin_t& slot, fwd_op_t op, const
         const std::lock_guard lock(origin_m_);
         if (slot.owner_.load(std::memory_order_relaxed) != nullptr)
             return std::unexpected(graph::status_t::BACKPRESSURE);
+        const std::uint32_t seq = origin_seq_.fetch_add(1, std::memory_order_relaxed);
+        slot.seq_ = seq;
         if (reply_to != nullptr) {
             slot.route_ = reply_to->key();
         } else {
@@ -160,7 +162,6 @@ graph::result_t<void> fwd_router_t::originate(origin_t& slot, fwd_op_t op, const
             // (`path::valid_segment` reserves none of its characters) that no mount begins
             // with, distinct for 2^32 requests, and nothing that names this node's memory.
             constexpr std::string_view kHex = "0123456789abcdef";
-            const std::uint32_t seq = origin_seq_.fetch_add(1, std::memory_order_relaxed);
             std::array<std::byte, 16>& t = slot.token_;
             t[0] = std::byte{10};
             t[1] = std::byte{'~'};
@@ -170,7 +171,7 @@ graph::result_t<void> fwd_router_t::originate(origin_t& slot, fwd_op_t op, const
             slot.route_ = std::span<const std::byte>(t.data(), 11);
         }
         slot.egress_ = {};  // in process, until the forward hop names the link it leaves by
-        slot.epoch_ = {};
+        slot.to_ = {};
         slot.door_ = door != nullptr ? door->conn_slot : graph::link_pair_t::kNoConn;
         slot.next_ = origins_.load(std::memory_order_relaxed);
         slot.owner_.store(this, std::memory_order_release);
@@ -211,8 +212,8 @@ graph::result_t<void> fwd_router_t::originate(origin_t& slot, fwd_op_t op, const
     return {};
 }
 
-void fwd_router_t::arm_origin_egress(std::string_view inbound_name,
-                                     const peer_route_t& egress) noexcept {
+void fwd_router_t::arm_origin_egress(std::string_view inbound_name, const peer_route_t& egress,
+                                     std::uint64_t to) noexcept {
     // A frame with an inbound link is a hop, not this node's request: a link the request's own
     // terminus write wakes may forward one on this thread before any originated hop runs.
     if (!inbound_name.empty()) return;
@@ -221,7 +222,7 @@ void fwd_router_t::arm_origin_egress(std::string_view inbound_name,
     const std::lock_guard lock(origin_m_);
     if (slot->owner_.load(std::memory_order_relaxed) != this) return;
     slot->egress_ = egress;
-    slot->epoch_ = egress.link->link_epoch();
+    slot->to_ = peer_handle_t::from_bits(to);  // the send's own `to`, not a second read
 }
 
 std::size_t fwd_router_t::end_origins(graph::link_pair_t link) noexcept {
@@ -230,6 +231,12 @@ std::size_t fwd_router_t::end_origins(graph::link_pair_t link) noexcept {
     // the record, or cancel another, from inside it. An empty PATH is the answer's `src`.
     std::array<std::byte, 4> no_src{};
     (void)put_head(no_src.data(), wire::type_t::PATH, false, 0);
+    // Only the records armed before the pass began: a sink that originates again through the
+    // same mount arms a record this pass leaves alone.
+    const std::uint32_t begun = origin_seq_.load(std::memory_order_relaxed);
+    // A connection's departure (an epoch) also ends the records sent with no connection named,
+    // to whichever connection the link had then.
+    const bool connection = link.peer.index == link_epoch_t::kIndex;
     while (link.valid() && origins_.load(std::memory_order_acquire) != nullptr) {
         reply_fn_t fn = nullptr;
         void* ctx = nullptr;
@@ -239,9 +246,8 @@ std::size_t fwd_router_t::end_origins(graph::link_pair_t link) noexcept {
             origin_t* prev = nullptr;
             origin_t* o = origins_.load(std::memory_order_relaxed);
             for (; o != nullptr; prev = o, o = o->next_)
-                if (o->door_ == link.conn &&
-                    (!link.peer.valid() || o->egress_.session == link.peer ||
-                     o->epoch_ == link.peer))
+                if (o->door_ == link.conn && static_cast<std::int32_t>(o->seq_ - begun) < 0 &&
+                    (!link.peer.valid() || o->to_ == link.peer || (connection && !o->to_.valid())))
                     break;
             if (o == nullptr) break;
             // The answer is built while the record still owns its route: its `dst` is that
