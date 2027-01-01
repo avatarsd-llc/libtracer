@@ -18,6 +18,10 @@ export const DIAL_DEADLINE_MS = 5000;
  * outgrow that bound), follows no redirects, and opens within {@link DIAL_DEADLINE_MS}.
  */
 export async function dialWs(url: string, caps: Caps): Promise<DialedLink> {
+  // ws reads a maxPayload of 0, or one at or over 2^31, as no limit at all.
+  if (!Number.isInteger(caps.maxInboundFrameBytes) || caps.maxInboundFrameBytes < 1 || caps.maxInboundFrameBytes >= 2 ** 31) {
+    throw new RangeError(`maxInboundFrameBytes ${caps.maxInboundFrameBytes} is outside 1..2^31-1`);
+  }
   const options: WebSocket.ClientOptions = {
     maxPayload: caps.maxInboundFrameBytes,
     perMessageDeflate: false,

@@ -25,7 +25,11 @@ def registry(url):
 
 def lock(**entries):
     """A lockfile with a workspace link plus @p entries."""
-    packages = {"": {"name": "root"}, "node_modules/@x/y": {"resolved": "packages/y", "link": True}}
+    packages = {
+        "": {"name": "root"},
+        "packages/y": {"name": "@x/y", "version": "1.0.0"},
+        "node_modules/@x/y": {"resolved": "packages/y", "link": True},
+    }
     packages.update(entries)
     return {"packages": packages}
 
@@ -70,6 +74,20 @@ class CheckTest(unittest.TestCase):
         """An own `name` would let node_modules/ws install another package's true tarball."""
         problems = cli.check(lock(**{"node_modules/ws": dict(GOOD, name="evil")}), registry)
         self.assertIn("aliased install", problems[0])
+
+    def test_an_entry_without_resolved_is_refused(self):
+        """An alias with no `resolved` used to be skipped before the alias check ran."""
+        entry = {"name": "inherits", "version": "2.0.4", "integrity": cli.sha512_sri(TARBALL)}
+        problems = cli.check(lock(**{"node_modules/isarray": entry}), registry)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("no resolved tarball", problems[0])
+
+    def test_a_link_outside_the_workspaces_is_refused(self):
+        for target in ("tools/evil", "packages/missing", "node_modules/ws", None):
+            entry = {"resolved": target, "link": True} if target else {"link": True}
+            problems = cli.check(lock(**{"node_modules/ws": GOOD, "node_modules/isarray": entry}), registry)
+            self.assertEqual(len(problems), 1, target)
+            self.assertIn("not a workspace directory", problems[0], target)
 
     def test_nested_names(self):
         self.assertEqual(cli.package_name("node_modules/a/node_modules/@s/b"), "@s/b")

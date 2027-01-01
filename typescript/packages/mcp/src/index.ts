@@ -11,9 +11,9 @@
 
 export { LibtracerMcpServer, serveStdio, PROTOCOL_VERSIONS, MAX_LINE_BYTES } from './server.js';
 export type { JsonRpcMessage } from './server.js';
-export { configFrom, DEFAULT_CAPS, CAP_ENV } from './config.js';
+export { configFrom, checkCaps, DEFAULT_CAPS, CAP_ENV, BYTE_CAPS, MAX_RENDER_DEPTH_LIMIT } from './config.js';
 export type { Caps, ServerConfig, DialFn, DialedLink } from './config.js';
-export { Connection, ConnectionRegistry, DropOldest, CapError } from './connections.js';
+export { Connection, ConnectionRegistry, DropOldest, CapError, retain } from './connections.js';
 export type { Received, OpenSubscription, CloseListener, Release } from './connections.js';
 export { checkHost, parsePolicy, loadPolicy, EMPTY_POLICY, CONFIG_KEYS } from './policy.js';
 export type { Policy } from './policy.js';
@@ -22,5 +22,5 @@ export type { ToolDef, ToolContext } from './tools.js';
 export { dialWs, DIAL_DEADLINE_MS } from './dial.js';
 export { CLOCK, SPAN, percentiles, probe, burst, MeasureBudget } from './measure.js';
 export type { Percentiles, SplitLatency, ProbeArgs, BurstArgs } from './measure.js';
-export { renderTlv, renderError, encodeLeaf, schemaWriteType, hex, LEAF_TYPES } from './render.js';
+export { renderTlv, renderError, encodeLeaf, schemaWriteType, hex, LEAF_TYPES, DEFAULT_RENDER_NODES, DEFAULT_RENDER_DEPTH } from './render.js';
 export type { RenderedTlv, RenderedError, LeafType } from './render.js';

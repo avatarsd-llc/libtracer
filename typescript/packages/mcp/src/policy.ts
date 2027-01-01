@@ -66,9 +66,11 @@ function entryMatcher(entry: string, from: string): (host: string) => boolean {
   const slash = entry.indexOf('/');
   if (slash !== -1) {
     const net = entry.slice(0, slash);
-    const bits = Number(entry.slice(slash + 1));
+    const prefix = entry.slice(slash + 1);
+    const bits = Number(prefix);
     const family = isIP(net);
-    if (family === 0 || !Number.isInteger(bits) || bits < 0 || bits > (family === 4 ? 32 : 128)) {
+    // Digits only: Number('') is 0, so an empty prefix would otherwise read as /0, every address.
+    if (family === 0 || !/^[0-9]{1,3}$/.test(prefix) || bits > (family === 4 ? 32 : 128)) {
       throw new RangeError(`${from}: ${JSON.stringify(entry)} is not a CIDR block`);
     }
     const block = new BlockList();

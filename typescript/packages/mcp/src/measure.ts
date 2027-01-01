@@ -113,6 +113,7 @@ export class MeasureBudget {
   private readonly caps: Caps;
   private rate = 0;
   private bytes = 0;
+  private runs = 0;
 
   /**
    * @brief A budget with nothing reserved.
@@ -128,22 +129,27 @@ export class MeasureBudget {
   }
 
   /**
-   * @brief Reserve @p rate messages per second and @p bytes in flight.
-   * @throws {CapError} when either sum would pass its cap
+   * @brief Reserve one run, @p rate messages per second and @p bytes in flight.
+   * @throws {CapError} when the run count or either sum would pass its cap
    */
   reserve(rate: number, bytes: number): Release {
+    if (this.runs + 1 > this.caps.maxConcurrentRuns) {
+      throw new CapError(`${this.runs} probe/burst runs are in progress; the server cap is ${this.caps.maxConcurrentRuns} (LIBTRACER_MCP_MAX_CONCURRENT_RUNS)`);
+    }
     if (this.rate + rate > this.caps.maxRate) {
       throw new CapError(`rate ${rate} on top of ${this.rate} already running is over the server cap ${this.caps.maxRate} (LIBTRACER_MCP_MAX_RATE)`);
     }
     if (this.bytes + bytes > this.caps.maxInFlightBytes) {
       throw new CapError(`${bytes} bytes in flight on top of ${this.bytes} already reserved is over the server cap ${this.caps.maxInFlightBytes} (LIBTRACER_MCP_MAX_IN_FLIGHT_BYTES)`);
     }
+    this.runs++;
     this.rate += rate;
     this.bytes += bytes;
     let held = true;
     return () => {
       if (!held) return;
       held = false;
+      this.runs--;
       this.rate -= rate;
       this.bytes -= bytes;
     };
@@ -164,6 +170,8 @@ export interface ProbeArgs {
   count: number;
   /** @brief Payload bytes per write; for reads, the bytes reserved against the in-flight cap. */
   size: number;
+  /** @brief Most operations per second, reserved from the server-wide rate cap. Required. */
+  rate: number;
   /** @brief Acknowledged writes (default) or reads. */
   mode?: 'write' | 'read';
 }
@@ -179,7 +187,9 @@ export async function probe(conn: Connection, budget: MeasureBudget, caps: Caps,
   if (mode !== 'write' && mode !== 'read') throw new CapError('mode must be "write" or "read"');
   capped('count', args.count, caps.maxCount, 'LIBTRACER_MCP_MAX_COUNT');
   capped('size', args.size, caps.maxSize, 'LIBTRACER_MCP_MAX_SIZE');
-  const release = budget.reserve(0, args.size);
+  if (args.rate === undefined) throw new CapError(`rate is required: a whole number of operations per second, at most ${caps.maxRate} (LIBTRACER_MCP_MAX_RATE)`);
+  capped('rate', args.rate, caps.maxRate, 'LIBTRACER_MCP_MAX_RATE');
+  const release = budget.reserve(args.rate, args.size);
   try {
     const value = encodeValue(new Uint8Array(mode === 'write' ? args.size : 0));
     const windowNs = BigInt(caps.maxDurationS) * 1_000_000_000n;
@@ -195,6 +205,13 @@ export async function probe(conn: Connection, budget: MeasureBudget, caps: Caps,
       }
       if (now() - start >= windowNs) {
         stopped = `window of ${caps.maxDurationS} s (LIBTRACER_MCP_MAX_DURATION_S) elapsed`;
+        break;
+      }
+      // Never faster than the reserved rate: operation n starts no earlier than start + n / rate.
+      const ahead = start + BigInt(Math.round((attempted / args.rate) * 1e9)) - now();
+      if (ahead > 0n) await sleep(Number(ahead / 1_000_000n), signal);
+      if (signal.aborted) {
+        stopped = 'cancelled';
         break;
       }
       attempted++;
@@ -214,6 +231,7 @@ export async function probe(conn: Connection, budget: MeasureBudget, caps: Caps,
       path,
       mode,
       size: args.size,
+      rate: args.rate,
       requested: args.count,
       attempted,
       succeeded: samples.length,
@@ -344,17 +362,28 @@ async function burstOne(
   let refused = 0;
   let failed = 0;
   let received = 0;
+  let duplicates = 0;
+  // One flag per sequence number: each write's delivery is timed once, so repeats (a producer
+  // that delivers twice, or an entry still live after an unanswered clear) cannot grow the
+  // samples, and the handler records nothing once the row is done.
+  const delivered = new Uint8Array(args.count);
+  let rowDone = false;
   // A holder, not a `let`: the write callbacks set it, and the loop reads it between writes.
   const refusal: { path: string | null } = { path: null };
   let sub: Subscription | null = null;
   if (args.returnPath) {
     sub = await client.subscribe(args.returnPath, (value) => {
-      if (value.length < 8) return;
+      if (rowDone || value.length < 8) return;
       const dv = new DataView(value.buffer, value.byteOffset, value.byteLength);
       if (dv.getUint32(0, true) !== tag) return;
       const seq = dv.getUint32(4, true);
       const t0 = sentAt[seq];
-      if (t0 === undefined) return;
+      if (t0 === undefined || seq >= delivered.length) return;
+      if (delivered[seq] !== 0) {
+        duplicates++;
+        return;
+      }
+      delivered[seq] = 1;
       received++;
       deliveryNs.push(Number(now() - t0));
     });
@@ -436,6 +465,7 @@ async function burstOne(
   // not arrived then is reported as not received.
   const drainUntil = now() + 1_000_000_000n;
   while (sub && received < acknowledged && now() < drainUntil && !signal.aborted) await sleep(5, signal);
+  rowDone = true;
   let clear: object | null = null;
   if (sub) {
     clear = await sub.unsubscribe().then(
@@ -458,6 +488,7 @@ async function burstOne(
     failed,
     failedBy,
     received: sub ? received : null,
+    duplicates: sub ? duplicates : null,
     stopped: stopped ?? (windowElapsed ? `window of ${durationS} s elapsed` : null),
     elapsedS,
     msgPerS,

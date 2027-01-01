@@ -18,22 +18,37 @@ import { LibtracerClient } from '@avatarsd-llc/libtracer-client';
 import type { ClientTransport, Subscription } from '@avatarsd-llc/libtracer-client';
 import type { Caps, DialedLink, ServerConfig } from './config.js';
 import { CapError } from './errors.js';
+import { renderTlv } from './render.js';
+import type { RenderedTlv } from './render.js';
 
 export { CapError };
 
-/** @brief One value a subscription received: its payload and the host's monotonic receive time. */
+/**
+ * @brief One value a subscription received, as retained: its bounded rendering, the bytes that
+ * rendering costs, and the host's monotonic receive time. The frame itself is not kept.
+ */
 export interface Received {
-  /** @brief The delivered VALUE's payload bytes. */
-  readonly value: Uint8Array;
-  /** @brief The delivered TLV. */
-  readonly tlv: Tlv;
+  /** @brief The delivered TLV, rendered within the render caps. */
+  readonly rendered: RenderedTlv;
+  /** @brief What it costs to keep and to return: its rendering's JSON size in bytes. */
+  readonly bytes: number;
   /** @brief `process.hrtime.bigint()` when the value arrived, in ns. */
   readonly atNs: bigint;
 }
 
 /**
- * @brief A buffer of received values bounded by count and by payload bytes: past either bound it
- * drops the oldest and counts it. A value larger than the byte bound alone is dropped on arrival.
+ * @brief What a buffer keeps of a delivered @p tlv: its rendering within the caps, charged at its
+ * JSON size. Rendering copies what it shows, so the frame and its decoded tree are not retained.
+ */
+export function retain(tlv: Tlv, atNs: bigint, caps: Caps): Received {
+  const rendered = renderTlv(tlv, caps.maxRenderBytes, caps.maxRenderNodes, caps.maxRenderDepth);
+  return { rendered, bytes: Buffer.byteLength(JSON.stringify(rendered)), atNs };
+}
+
+/**
+ * @brief A buffer of received values bounded by count and by the bytes it retains: past either
+ * bound it drops the oldest and counts it. A value larger than the byte bound alone is dropped on
+ * arrival.
  */
 export class DropOldest {
   private readonly slots: (Received | undefined)[];
@@ -59,7 +74,7 @@ export class DropOldest {
     this.maxBytes = maxBytes;
   }
 
-  /** @brief Payload bytes held now. */
+  /** @brief Bytes retained now. */
   get bytes(): number {
     return this.held;
   }
@@ -68,19 +83,20 @@ export class DropOldest {
   push(item: Received): void {
     if (this.released) return;
     this.receivedTotal++;
-    if (item.value.length > this.maxBytes) {
+    if (item.bytes > this.maxBytes) {
       this.countDrop();
       return;
     }
-    while (this.size === this.slots.length || this.held + item.value.length > this.maxBytes) this.dropHead();
+    while (this.size === this.slots.length || this.held + item.bytes > this.maxBytes) this.dropHead();
     this.slots[(this.head + this.size) % this.slots.length] = item;
     this.size++;
-    this.held += item.value.length;
+    this.held += item.bytes;
   }
 
   /**
-   * @brief Remove and return buffered values, oldest first, while their payload bytes stay within
-   * @p budget (at least one is returned when any is held). Resets {@link DropOldest.dropped}.
+   * @brief Remove and return buffered values, oldest first, while their retained bytes stay within
+   * @p budget. The oldest is returned even when it alone is over @p budget, so one value can never
+   * block the queue; the caller reports it by size. Resets {@link DropOldest.dropped}.
    * @returns the values, and whether more remain buffered
    */
   take(budget = Infinity): { values: Received[]; more: boolean } {
@@ -88,13 +104,13 @@ export class DropOldest {
     let spent = 0;
     while (this.size > 0) {
       const next = this.slots[this.head] as Received;
-      if (values.length > 0 && spent + next.value.length > budget) break;
-      spent += next.value.length;
+      if (values.length > 0 && spent + next.bytes > budget) break;
+      spent += next.bytes;
       values.push(next);
       this.slots[this.head] = undefined;
       this.head = (this.head + 1) % this.slots.length;
       this.size--;
-      this.held -= next.value.length;
+      this.held -= next.bytes;
     }
     this.dropped = 0;
     return { values, more: this.size > 0 };
@@ -112,7 +128,7 @@ export class DropOldest {
     this.slots[this.head] = undefined;
     this.head = (this.head + 1) % this.slots.length;
     this.size--;
-    this.held -= old.value.length;
+    this.held -= old.bytes;
     this.countDrop();
   }
 
@@ -220,6 +236,11 @@ export class Connection {
   /** @brief A fresh subscription id on this connection. */
   mintId(): string {
     return `s${this.nextId++}`;
+  }
+
+  /** @brief What a buffer on this connection keeps of a delivered @p tlv (see {@link retain}). */
+  retain(tlv: Tlv, atNs: bigint): Received {
+    return retain(tlv, atNs, this.caps);
   }
 
   /** @brief A new buffer of the configured count and byte bounds. */

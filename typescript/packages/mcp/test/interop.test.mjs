@@ -125,7 +125,7 @@ test(
       assert.equal((await call('unsubscribe', { connection: 'a', subscription: sub.body.subscription })).isError, false);
 
       // probe and a three-size burst.
-      const p = await call('probe', { connection: 'a', path: '/sensor/temp', count: 20, size: 16 });
+      const p = await call('probe', { connection: 'a', path: '/sensor/temp', count: 20, size: 16, rate: 1000 });
       assert.equal(p.body.succeeded, 20, JSON.stringify(p.body));
       const b = await call('burst', { connection: 'a', path: '/sensor/temp', count: 50, sizes: [16, 64, 1024], rate: 1000, returnPath: '/sensor/temp' });
       assert.equal(b.isError, false, JSON.stringify(b.body));
@@ -148,8 +148,8 @@ test(
       assert.ok(mixed.every((r) => !r.isError), JSON.stringify(mixed.filter((r) => r.isError)));
       nb.child.kill('SIGKILL');
       const during = await Promise.all([
-        call('probe', { connection: 'b', path: '/sensor/temp', count: 50, size: 16 }),
-        call('probe', { connection: 'a', path: '/sensor/temp', count: 50, size: 16 }),
+        call('probe', { connection: 'b', path: '/sensor/temp', count: 50, size: 16, rate: 400 }),
+        call('probe', { connection: 'a', path: '/sensor/temp', count: 50, size: 16, rate: 400 }),
       ]);
       assert.equal(during[1].body.succeeded, 50, 'a kept working while b went down');
       const after = await call('read', { connection: 'a', path: '/sensor/temp' });
