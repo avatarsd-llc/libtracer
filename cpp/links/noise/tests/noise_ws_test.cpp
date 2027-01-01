@@ -772,12 +772,16 @@ void test_shared_psk() {
         check(dialers[i]->start_receiving() && tr::testing::wait_until_up(*dialers[i]),
               "an initiator comes up");
     }
-    for (std::size_t i = 0; i < 3; ++i)
+    // One rekey at a time: three links at rest and one handshake fill the CI PSA leg's 17
+    // key slots, so each rekey is given time to finish before the next starts.
+    for (std::size_t i = 0; i < 3; ++i) {
         check(eventually([&] {
                   dialers[i]->rekey();
                   return hosts[i]->counter >= counters[i] + 2;
               }),
               "and rekeys");
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
     const bytes_t one = value_frame("one");
     for (auto& d : dialers) d->send(one);
     check(eventually([&] { return p.at_b.size() == 3; }), "each one's frame arrives after it");
