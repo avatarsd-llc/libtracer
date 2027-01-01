@@ -203,9 +203,9 @@ test('named connections are independent: dropping one leaves the other working',
 });
 
 test('DropOldest keeps the newest values and counts what it dropped', () => {
-  const buf = new DropOldest(3);
+  const buf = new DropOldest(3, 1024);
   for (let i = 0; i < 5; i++) buf.push({ value: Uint8Array.of(i), tlv: null, atNs: 0n });
-  assert.deepEqual(buf.take().map((r) => r.value[0]), [2, 3, 4]);
+  assert.deepEqual(buf.take().values.map((r) => r.value[0]), [2, 3, 4]);
   assert.equal(buf.droppedTotal, 2);
   assert.equal(buf.dropped, 0);
 });
@@ -366,7 +366,10 @@ test('an unanswered unsubscribe frees the buffer and keeps the id for a retry', 
   const l = links.get('ws://node-a');
   const realSend = l.send;
   l.send = () => undefined; // the node never hears the clear
+  // The client's deadline timer does not hold the event loop open; this does, until it fires.
+  const keepAlive = setInterval(() => undefined, 50);
   const un = await call('unsubscribe', { connection: 'a', subscription: sub.body.subscription });
+  clearInterval(keepAlive);
   assert.equal(un.isError, true);
   assert.equal(un.body.error.source, 'client', 'a local deadline, not a node answer');
   const after = await call('collect', { connection: 'a', subscription: sub.body.subscription });
