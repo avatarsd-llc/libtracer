@@ -702,8 +702,9 @@ class fwd_router_t {
      * **A removal ends the tenancy for the pair form too** (RFC-0029 §8.2 rule 1). A
      * point-to-point child's connection vertex is restamped (`graph_t::restamp`) after the
      * tombstone, so a PAIR minted for it before this call is refused `NOT_FOUND` even when
-     * a same-named @ref add_child keeps the vertex, and a handle to that vertex kept across
-     * the call answers `NOT_FOUND` as well; find it again by its path.
+     * a same-named @ref add_child keeps the vertex. A handle to that vertex kept across the
+     * call is stale: every door that resolves it answers `NOT_FOUND`, and `graph_t::retire`
+     * of it succeeds and retires nothing, so find the vertex again by its path first.
      * @param name The child's registered NAME.
      * @return true if @p name named a live child, false if it named none.
      */
