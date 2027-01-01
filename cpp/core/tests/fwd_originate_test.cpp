@@ -380,9 +380,11 @@ void reply_only_on_its_request_link() {
     check(got.calls == 0, "  the reply on net/mem/c is not paired with the record");
     check(n.stray == 0, "  ...and does not reach the on_reply sink either");
     check(slot.armed(), "  the record stays armed");
+    check(n.a.reply_refusals() == 1, "  the refused reply is counted");
     n.a.on_frame("net/mem/b", reply);
     check(got.calls == 1 && u32_of(got) == 21u, "  the same reply on net/mem/b is paired");
     check(!slot.armed() && n.stray == 0, "  disarmed by it, on_reply untouched");
+    check(n.a.reply_refusals() == 1, "  and it is not counted as refused");
 }
 
 /** @brief A bus with two peers, `n7` and `n8`, each with a queued directed endpoint. */
@@ -444,9 +446,11 @@ void reply_only_from_its_request_peer() {
     check(got.calls == 0, "  the reply from n8 is not paired with the record");
     check(stray == 0, "  ...and does not reach the on_reply sink either");
     check(slot.armed(), "  the record stays armed");
+    check(a.reply_refusals() == 1, "  the refused reply is counted");
     bus.inject(0, reply);
     check(got.calls == 1 && u32_of(got) == 21u, "  the same reply from n7 is paired");
     check(!slot.armed() && stray == 0, "  disarmed by it, on_reply untouched");
+    check(a.reply_refusals() == 1, "  and it is not counted as refused");
 }
 
 void refusals() {

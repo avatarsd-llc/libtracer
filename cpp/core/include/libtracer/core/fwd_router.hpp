@@ -508,6 +508,17 @@ class fwd_router_t {
     }
 
     /**
+     * @brief Replies refused because they did not arrive by their request's egress (#3698,
+     *        RFC-0030 §9.2 rule 2): the return route named an armed @ref origin_t, but the
+     *        reply came in on another link, or from another peer of the bus the request was
+     *        sent on. Such a reply pairs with no record and reaches no sink. Monotonic and
+     *        relaxed (`cpp/core/STYLE.md` §Introspection).
+     */
+    [[nodiscard]] std::size_t reply_refusals() const noexcept {
+        return reply_refused_.load(std::memory_order_relaxed);
+    }
+
+    /**
      * @brief Terminus replies whose egress link was found by NAME rather than taken from the
      *        receive context the request arrived on (#1709).
      *
@@ -1035,6 +1046,9 @@ class fwd_router_t {
         std::span<const std::byte> route_{};
         /** @brief Storage for the generated one-record return route (see `originate`). */
         std::array<std::byte, 16> token_{};
+        /** @brief The link and session the request left by, null for one resolved in process:
+         *         the only arrival its reply is accepted on. Written under the lock. */
+        peer_route_t egress_{};
     };
 
     /**
@@ -1060,6 +1074,13 @@ class fwd_router_t {
      * sharing one route pair oldest-first, the arrival-order fallback the reference states
      * for replies their route cannot tell apart. A reply no armed record matches goes to the
      * @ref on_reply sink, as before.
+     *
+     * A reply is accepted only on the link, and from the peer, its request used (RFC-0030
+     * §9.2 rule 2): the record keeps the egress the request left by, and on a bus link the
+     * directed endpoint of the peer it was sent to. A reply whose route names an armed record
+     * but that arrives any other way pairs with nothing, reaches no sink, and is counted in
+     * @ref reply_refusals. A request resolved in process is answered in process and pairs on
+     * its route alone.
      *
      * @param slot     The caller's record; must not already be armed.
      * @param op       `READ` or `WRITE`.
@@ -2278,21 +2299,41 @@ class fwd_router_t {
     std::atomic<std::size_t> await_refused_{0};
     /** @brief @ref await_reclaims's counter: cold state, beside the drops (#2902). */
     std::atomic<std::size_t> await_reclaimed_{0};
+    /** @brief @ref reply_refusals's counter: cold state, beside the drops (#3698). */
+    std::atomic<std::size_t> reply_refused_{0};
     /** @brief The READ run's census (#2774), advanced by @ref close_read_run; no byte when the
      *         budget is off. */
     [[no_unique_address]] read_census_t<kReadBudgetOn> read_run_;
 
     /**
      * @brief Where a terminating `FWD{REPLY}` goes: the oldest armed @ref origin_t whose return
-     *        route the reply's `dst` spells (disarmed as it is taken), else the @ref on_reply
-     *        sink (#1645). With nothing armed it is that sink's snapshot and nothing more.
+     *        route the reply's `dst` spells and whose egress it arrived by (disarmed as it is
+     *        taken), else the @ref on_reply sink (#1645). With nothing armed it is that sink's
+     *        snapshot and nothing more.
      *
      * @p pre is the routing peek's read of the reply: its `dst` window is the route compared,
-     * so a reply that is not a valid FWD matches no record and goes to the sink.
+     * so a reply that is not a valid FWD matches no record and goes to the sink. The arrival is
+     * @p inbound_name, @p inbound_ctx and @p peer, as the ingress got them; all three empty is
+     * a reply produced in process. A reply whose route names an armed record that it did not
+     * arrive by is refused: counted in @ref reply_refusals, and no sink (#3698).
      */
     template <class Cursor>
-    [[nodiscard]] sink_slot_t<reply_fn_t>::snapshot_t reply_target(const Cursor& cur,
-                                                                   const fwd_pre_t& pre);
+    [[nodiscard]] sink_slot_t<reply_fn_t>::snapshot_t reply_target(
+        const Cursor& cur, const fwd_pre_t& pre, std::string_view inbound_name,
+        const child_rx_ctx_t* inbound_ctx, peer_handle_t peer);
+
+    /**
+     * @brief Record @p egress on the request @ref originate is sending on this thread, once.
+     *        The forward hop calls it before the send, on its arm for a frame with no mount
+     *        run; a frame with an @p inbound_name is a hop and records nothing.
+     */
+    [[gnu::cold]] void note_origin_egress(std::string_view inbound_name,
+                                          const peer_route_t& egress) noexcept;
+
+    /** @brief The record whose request this thread is sending through @ref originate, or null.
+     *         Per thread, so concurrent originates and a re-originate from a reply sink each
+     *         see their own. */
+    static constinit inline thread_local origin_t* arming_ = nullptr;
 
     /**
      * @name The armed-origin list (#1645)

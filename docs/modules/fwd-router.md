@@ -253,6 +253,11 @@ the same operation a peer's frame is:
   reserved `~o<hex>` name that no mount begins with, so the reply's `dst` names exactly one
   record. A subscribe that names no target needs a chosen `src`, because the producer
   delivers to it, so `reply_to` supplies one. Requests that share a route pair oldest first.
+- **Accepted only by the request's egress.** The record also keeps the link the request left
+  by, and on a bus link the peer it was sent to (RFC-0030 §9.2 rule 2). A reply whose route
+  names the record but that arrives on another link, or from another peer of that bus, pairs
+  with nothing and reaches no sink, not even `on_reply`; `reply_refusals()` counts it. A
+  request resolved in process is answered in process and pairs on its route alone.
 
 ```cpp
 got_t got;                                            // the caller's own reply state

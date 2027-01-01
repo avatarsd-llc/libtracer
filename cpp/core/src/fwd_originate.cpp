@@ -150,6 +150,7 @@ graph::result_t<void> fwd_router_t::originate(origin_t& slot, fwd_op_t op, const
                 t[3 + i] = static_cast<std::byte>(kHex[(seq >> (28 - 4 * i)) & 0xFu]);
             slot.route_ = std::span<const std::byte>(t.data(), 11);
         }
+        slot.egress_ = {};  // in process, until the forward hop names the link it leaves by
         slot.next_ = origins_.load(std::memory_order_relaxed);
         slot.owner_.store(this, std::memory_order_release);
         origins_.store(&slot, std::memory_order_release);
@@ -180,9 +181,25 @@ graph::result_t<void> fwd_router_t::originate(origin_t& slot, fwd_op_t op, const
     // The ONE ingress every frame takes, with no inbound link: an empty name is the node's own
     // origin, so a forward hop grows `src` by nothing and a local terminus hands its reply to
     // the record (`resolve_terminus`). The view lets a local WRITE store by reference.
+    // The hop records its egress on `slot` before it sends (`note_origin_egress`), so a reply
+    // is paired only if it comes back that way (RFC-0030 §9.2 rule 2). Saved and restored: a
+    // reply sink may originate again on this thread, inside the send.
     const view_t frame = view_t::over(std::move(seg));
+    origin_t* const outer = std::exchange(arming_, &slot);
     on_frame_impl({}, frame.bytes(), &frame, nullptr, peer_handle_t{});
+    arming_ = outer;
     return {};
+}
+
+void fwd_router_t::note_origin_egress(std::string_view inbound_name,
+                                      const peer_route_t& egress) noexcept {
+    // A frame with an inbound link is a hop, not this node's request: a link the request's own
+    // terminus write wakes may forward one on this thread before any originated hop runs.
+    if (!inbound_name.empty()) return;
+    origin_t* const slot = std::exchange(arming_, nullptr);
+    if (slot == nullptr) return;
+    const std::lock_guard lock(origin_m_);
+    if (slot->owner_.load(std::memory_order_relaxed) == this) slot->egress_ = egress;
 }
 
 bool fwd_router_t::cancel(origin_t& slot) noexcept {
