@@ -376,6 +376,10 @@ POINTS = [
 # size or a sibling binary that was not built must never read as "not gated" again.
 MAY_BE_ABSENT = frozenset({"inproc-mt4/64/1/4", "acl-inherit-d4-mt4/64/1/4",
                            "poolalloc-mt4/64/1/1", "poolalloc-mt2/64/1/1"})
+# Every gated row a MULTI family emits: the rows above, and `poolalloc-mt1`, which runs on any
+# host but is still a worker thread's row. soft_count.py leaves all of them to the bench host
+# (callgrind runs one thread at a time, #3674).
+MULTI_THREADED = MAY_BE_ABSENT | {"poolalloc-mt1/64/1/1"}
 
 
 def missing_point(k: str) -> str:
