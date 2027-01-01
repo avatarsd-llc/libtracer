@@ -14,10 +14,12 @@
  *     sink vertex.
  *  2. `attach_link` mounts the link on each side: A reaches B under `/net/mem/b/…`, B
  *     reaches A under `/net/mem/a/…`.
- *  3. A subscribes its sink to B's source with an `originate`d append to
- *     `/net/mem/b/sensor/temp:subscribers[]`, whose return route is the sink.
- *     The producer-side spelling of the same edge is `graph_t::subscribe`, on B.
- *  4. A writes and reads B's vertex with `originate(WRITE)` and `originate(READ)`.
+ *  3. A subscribes its sink to B's source with an append to
+ *     `/net/mem/b/sensor/temp:subscribers[]`, written through A's own graph, whose return
+ *     route is the sink. The producer-side spelling of the same edge is `graph_t::subscribe`,
+ *     on B.
+ *  4. A writes and reads B's vertex with its own graph's `write` and `read`, on a path object
+ *     below the connection vertex: the mount is a door, and the call reaches B.
  *
  * The link is a `loopback_channel_t`, the in-process link: a frame sent on one end is
  * delivered on the other end's receive thread, as a socket link would deliver it. Swapping in
@@ -49,8 +51,9 @@
 namespace {
 
 using namespace std::chrono_literals;
-using tr::graph::fwd_op_t;
+using tr::graph::path_object_t;
 using tr::graph::path_t;
+using tr::graph::pending_t;
 using tr::graph::role_t;
 using tr::net::fwd_router_t;
 using tr::wire::opt_t;
@@ -167,14 +170,13 @@ int main() {
     //     mount. The return route is the sink, so every later write at B lands there.
     std::printf("A subscribes /display/temp to B's /sensor/temp:\n");
     inbox_t acks;
-    fwd_router_t::origin_t sub{&on_reply, &acks};
     const path_t sink_path("/display/temp");
-    check(ok,
-          router_a
-              .originate(sub, fwd_op_t::WRITE, path_t("/net/mem/b/sensor/temp:subscribers[]"),
-                         subscriber_tlv(), &sink_path)
-              .has_value(),
-          "the append was routed toward B");
+    pending_t sub{&on_reply, &acks, &sink_path};
+    const path_object_t temp_on_b = *node_a.make_path("/net/mem/b/sensor/temp");
+    const path_t append("/x:subscribers[]");  // the field tail; `[]` makes it an append
+    const auto sub_tlv = subscriber_tlv();
+    check(ok, node_a.write(temp_on_b, append.field(), owned(sub_tlv), sub).value_or(false),
+          "the append went through the door toward B");
     check(ok, acks.wait_for(1), "B acknowledged the subscription");
 
     // 3b. The same edge, made by B's own application: `graph_t::subscribe` names the target as
@@ -194,19 +196,18 @@ int main() {
     // 4. A writes B's vertex by path. B stores it, and its subscribers see it.
     std::printf("A writes B's /sensor/temp through the mount:\n");
     const auto t2 = value_tlv("22.0C");
-    fwd_router_t::origin_t wr{&on_reply, &acks};
-    check(ok,
-          router_a.originate(wr, fwd_op_t::WRITE, path_t("/net/mem/b/sensor/temp"), t2).has_value(),
-          "the write was routed toward B");
+    pending_t wr{&on_reply, &acks};
+    check(ok, node_a.write(temp_on_b, owned(t2), wr).value_or(false),
+          "the write went through the door toward B");
     check(ok, acks.wait_for(2), "B acknowledged the write");
     check(ok, sink.wait_for(2, t2), "the write came back to A's sink as a delivery");
 
     // ...and reads it back.
     std::printf("A reads B's /sensor/temp through the mount:\n");
     inbox_t reads;
-    fwd_router_t::origin_t rd{&on_reply, &reads};
-    check(ok, router_a.originate(rd, fwd_op_t::READ, path_t("/net/mem/b/sensor/temp")).has_value(),
-          "the read was routed toward B");
+    pending_t rd{&on_reply, &reads};
+    const auto r = node_a.read(temp_on_b, rd);
+    check(ok, r.has_value() && !r->has_value(), "the read went through the door toward B");
     check(ok, reads.wait_for(1, t2), "the reply carries 22.0C");
 
     channel.shutdown();

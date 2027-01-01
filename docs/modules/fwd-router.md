@@ -151,14 +151,9 @@ class fwd_router_t {
 
     void on_frame(std::string_view inbound_name, std::span<const std::byte> frame);
 
-    // Originate a READ or WRITE (an append is a WRITE to `:field[]`) from inside this node,
-    // through the same ingress (#1645). The reply goes to the caller-owned record; the
-    // caller's deadline ends it with cancel(). See "Originating an operation" below.
-    class origin_t { public: origin_t(reply_fn_t, void* ctx) noexcept; bool armed() const noexcept; };
-    graph::result_t<void> originate(origin_t& slot, graph::fwd_op_t op, const graph::path_t& dst,
-                                    std::span<const std::byte> payload = {},
-                                    const graph::path_t* reply_to = nullptr);
-    bool cancel(origin_t& slot) noexcept;
+    // No request entry point of its own: a host-API read or write whose path crosses a
+    // connection vertex reaches the router through the graph's door seam (#1944). See
+    // "A request through a door" below.
     const child_registry_t& registry() const noexcept;
 };
 
@@ -225,65 +220,57 @@ refused as an unserved type or answered with an error is still observed; on a bu
 the peer's. The observer gets the link name and nothing else, valid only for the call: no frame
 bytes, no copy, and no way to refuse or alter the frame, since `on_frame` is `void` and
 `noexcept`. It runs on the receiving task, so it must not block. A frame the node originates
-itself (`originate`) arrived on no link and is not observed. It is a compile-time policy, not a registration: the router holds no function
+itself (a host-API request through a door) arrived on no link and is not observed. It is a compile-time policy, not a registration: the router holds no function
 pointer or state for it, and the default `no_frame_observer_t` does nothing and compiles away.
 An application that keeps per-link liveness or traffic counts binds its own type in its
 `libtracer/config_override.hpp` (`using frame_observer_t = my_link_tally_t;`, a fragment as
 [ADR-0068](../adr/0068-build-configuration-is-plain-cpp-config-header.md) describes) and keeps
 the counts in that type.
 
-## Originating an operation
+## A request through a door
 
-A node that wants a remote value asks for it with `originate`, not by building `FWD` bytes and
-feeding them to `on_frame` under a child name nothing registered (#1645). Three things make it
-the same operation a peer's frame is:
+A node that wants a remote value reads or writes it with the graph's own host API, through a
+path object below the connection vertex, not by building `FWD` bytes and feeding them to
+`on_frame` under a child name nothing registered (RFC-0030 §6, #1944). The graph walks its own
+vertices first, so a local target never reaches the router. A path that misses locally is
+offered to the door seam, `graph_hooks_t::door`, which the router installs: when the path crosses
+a mount, the remainder goes to that link. Three things make it the same operation a peer's frame
+is:
 
-- **One ingress.** `originate` builds `FWD{ op, dst, FIELD?, src, payload? }` into one
+- **One ingress.** The router builds `FWD{ op, dst, FIELD?, src, payload? }` into one
   exactly-sized segment from the `egress` plane and routes it through the path an inbound frame
-  takes, with no inbound link. A forward hop strips the mount and grows `src` by nothing,
-  because the origin is not a hop. A `dst` that names no mount resolves locally, and its reply
-  goes straight to the caller's record before `originate` returns.
-- **The requester owns the request.** The record (`origin_t`) is the caller's storage. The
-  router threads armed records through an intrusive list and keeps nothing once one leaves, so
-  the hops stay stateless and the router allocates nothing per request. No timer and no clock
-  are involved: the caller decides how long to wait and calls `cancel` when its deadline
+  takes, with no inbound link. The forward hop strips the mount and grows `src` by nothing,
+  because the origin is not a hop. No local vertex below the door is read, written or made.
+- **The requester owns the request.** The pending handle (`graph::pending_t`) is the caller's
+  storage. The router threads armed handles through an intrusive list and keeps nothing once one
+  leaves, so the hops stay stateless and the router allocates nothing per request. No timer and
+  no clock are involved: the caller decides how long to wait and calls `cancel` when its deadline
   passes. A reply that arrives after that goes to the `on_reply` sink, the same place an
   unpaired reply has always gone.
 - **Pairing by return route.** By default each request gets its own one-record `src`, a
   reserved `~o<hex>` name that no mount begins with, so the reply's `dst` names exactly one
-  record. A subscribe that names no target needs a chosen `src`, because the producer
-  delivers to it, so `reply_to` supplies one. Requests that share a route pair oldest first.
-- **Accepted only on the link, connection and peer its request used.** The record also keeps
-  the link the request left by, the connection of it where the link has one
-  (`transport_t::link_epoch`), and on a bus link the peer or session it was sent to (RFC-0030
-  §9.2 rule 2). A reply whose route names the record but that arrives any other way pairs with
-  nothing and reaches no sink, not even `on_reply`; `router_stats_t::reply_arrival_dropped`
-  counts it. A request resolved in process is answered in process and pairs on its route
-  alone.
-- **Link down ends the request.** When the link the request left by goes down, or is removed,
-  the record ends (RFC-0030 §9.4): its sink gets a `TRANSPORT_DOWN` error reply, and
-  `origin_link_downs()` counts it. A reply that arrives later, over a new connection or a new
-  link at the same address, finds no record.
+  handle. A subscribe that names no target needs a chosen `src`, because the producer
+  delivers to it, so the handle's `reply_to` supplies one. Requests that share a route pair
+  oldest first. A synchronous write through a door asks for no reply: its `src` is empty, and
+  success means it was sent.
 
 ```cpp
 got_t got;                                            // the caller's own reply state
-fwd_router_t::origin_t slot{&on_got, &got};           // on_got(void*, const rope_t&)
-if (auto r = router.originate(slot, fwd_op_t::READ, path_t("/net/ws-client/up/sensor/temp")); !r)
-    return r;                                         // refused: nothing was sent
+tr::graph::pending_t slot{&on_got, &got};             // on_got(void*, const rope_t&)
+const auto temp = g.make_path("/net/ws-client/up/sensor/temp");
+if (auto r = g.read(*temp, slot); !r)
+    return r.error();                                 // refused: nothing was sent
 // ... wait on the caller's own condition, with the caller's own deadline ...
-if (timed_out && router.cancel(slot)) { /* no reply will reach on_got for this request */ }
+if (timed_out && slot.cancel()) { /* no reply will reach on_got for this request */ }
 
-const path_t probe("/probe");                         // must outlive the armed record
-(void)router.originate(slot, fwd_op_t::WRITE,         // an append: `[]` in the dst field tail
-                       path_t("/net/ws-client/up/sensor/temp:subscribers[]"), subscriber_tlv,
-                       &probe);
+const tr::graph::path_t probe("/probe");              // must outlive the armed handle
+tr::graph::pending_t append{&on_got, &got, &probe};   // deliveries go to the reply route
+const tr::graph::path_t field("/x:subscribers[]");    // an append: `[]` in the field tail
+(void)g.write(*temp, field.field(), subscriber_tlv, append);
 ```
 
-`AWAIT` is not originated through this entry point.
-
-Signature source: `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::originate`
-(`originate`), `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::origin_t` (`origin_t`),
-`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::cancel` (`cancel`).
+Signature source: `cpp/core/include/libtracer/core/graph.hpp:class pending_t` (`pending_t`),
+`cpp/core/include/libtracer/core/graph.hpp:using door_fn_t` (the door seam).
 
 ## Consequences
 

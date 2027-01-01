@@ -11,7 +11,7 @@
  * its configuration. The router calls `frame_observer_t::on_frame(inbound_link_name)` once per
  * frame and holds nothing for it: in each span-tier ingress (the link thunk, `on_frame`,
  * `on_frame_bus`) and at the top of the rope tier, never inside the shared `on_frame_impl` that
- * a one-link rope and `originate` also enter. A frame that dispatch
+ * a one-link rope and a host-API request through a door also enter. A frame that dispatch
  * then refuses (too short, a type the router does not serve, a READ of a vertex that does not
  * exist) is still a frame that arrived, so it is observed too. A frame the node originates
  * itself arrived on no link, so it is not.
@@ -30,7 +30,8 @@
  * - Refused frames count: a 2-byte runt, a non-`FWD` TLV, and a READ of a missing vertex.
  * - A single device-link rope, which CPU routing cannot read, is still observed once, and
  *   refused unread: nothing is sent on any link and no `router_stats_t` counter moves.
- * - `originate()` leaves the count unchanged: the node's own frame came in on no link.
+ * - A host-API read through a door leaves the count unchanged: the node's own frame came in
+ *   on no link.
  *
  * A CI leg that binds its own fragment has no counting observer; there the behavioural cases
  * print SKIP and the test exits 77.
@@ -216,12 +217,15 @@ void run() {
               "  counted once, as malformed_rx, and no other routing counter moved");
     }
     {
-        std::printf("originate() of a local READ (the node's own frame, on no link):\n");
+        std::printf("a host-API read through the door a (the node's own frame, on no link):\n");
         const std::size_t before = O::calls;
-        fwd_router_t::origin_t slot{[](void*, const tr::view::rope_t&) {}, nullptr};
-        check(router.originate(slot, fwd_op_t::READ, path_t("/sensor/temp")).has_value(),
-              "  originate accepted");
+        const std::size_t sent = a.calls_at_send.size();
+        tr::graph::pending_t slot{[](void*, const tr::view::rope_t&) {}, nullptr};
+        const auto dst = g.make_path("/a/sensor/temp");
+        check(dst && g.read(*dst, slot).has_value() && a.calls_at_send.size() == sent + 1,
+              "  the read went out on a");
         check(O::calls == before, "  not observed: it arrived on no link");
+        (void)slot.cancel();
     }
 
     if constexpr (tr::net::kBusLinks) {

@@ -60,26 +60,6 @@
 #include "libtracer/core/transport.hpp"
 #include "libtracer/platform/sync.hpp"
 
-namespace tr::detail {
-
-/**
- * @brief Test seam: called by `fwd_router_t::bound_egress` after its gate and just before it
- *        loads the door's egress word, so a test can remove and re-add the connection at
- *        exactly that point (#3683).
- *
- * Both callers, a PAIR hop and a remote delivery's first element, reach it between the door's
- * gate and the load; the element's generation is checked after the load. Install it before
- * the frame and clear it before the test returns. Consulted only when the build binds
- * `%tr::graph::default_config_t::kFaultInjection` (#1719): a default build carries no branch
- * for it.
- */
-struct pair_egress_load_hook_t {
-    /** @brief The armed hook, or null when no test has armed it. */
-    static inline void (*hook)() noexcept = nullptr;
-};
-
-}  // namespace tr::detail
-
 namespace tr::net {
 
 /** @brief Offsets a `dst` peek recorded for the head rebuild (defined in fwd_frame_view.hpp).
@@ -128,11 +108,11 @@ static_assert(frame_observer<graph::config_t::frame_observer_t>,
  * stated there applies verbatim (each field is one relaxed load, so a multi-field snapshot
  * may tear — the intended use is the difference between two snapshots).
  *
- * Every field counts a **`dropped`**, not a `refused`: these sites lose a frame and tell
- * nobody, which is exactly why the doctrine requires them counted. They are ROUTER-LOCAL and
- * deliberately NOT folded into the graph's delivery-drop counters — these frames die before
- * the graph is involved, and one refusal must not be tallied on both sides of the net/graph
- * seam (#1503 Q2).
+ * Every field but @ref door_refused counts a **`dropped`**, not a `refused`: these sites lose a
+ * frame and tell nobody, which is exactly why the doctrine requires them counted. They are
+ * ROUTER-LOCAL and deliberately NOT folded into the graph's delivery-drop counters — these frames
+ * die before the graph is involved, and one refusal must not be tallied on both sides of the
+ * net/graph seam (#1503 Q2).
  *
  * The resource causes are split per-cause because a sizing operator grows a *different* seam
  * for each; the malformed/opcode drops are fused into @ref malformed_rx because they are one
@@ -188,12 +168,12 @@ struct router_stats_t {
      *         sent. A new node never sends these codes, so a non-zero count names an old peer
      *         on some link. */
     std::size_t retired_rx = 0;
-    /** @brief Replies dropped because they did not arrive by their request's egress (RFC-0030
-     *         §9.2 rule 2, §9.3, #3698): the return route named an armed @ref
-     *         fwd_router_t::origin_t, but the reply came on another link, another connection
-     *         of it, or from another peer or session of the bus the request was sent on. Such a
-     *         reply pairs with no record and reaches no sink. */
-    std::size_t reply_arrival_dropped = 0;
+    /** @brief Requests through this node's own door (`graph_hooks_t::door`, #1944) that this
+     *         node refused, each answered by value: at the door, before anything was armed or
+     *         sent, when the first hop below a bus link is the bus's own NAME or a lasting name
+     *         no session holds; or at the forward hop, whose refusal answers the pending handle.
+     *         A `refused`, not a `dropped`, so it is not a `:stats.router.drops` noun. */
+    std::size_t door_refused = 0;
 };
 
 /**
@@ -463,6 +443,13 @@ class fwd_router_t {
              this});
         graph_.set_hook(&graph::graph_hooks_t::stats_sampler,
                         {&fwd_router_t::stats_sampler_thunk, this});
+        //  - door (RFC-0030 §6.1): which connection vertex is a door, and to which link, is
+        //    this router's binding, so a host-API call that misses locally asks here.
+        graph_.set_hook(&graph::graph_hooks_t::door,
+                        {[](void* ctx, const graph::door_request_t& req) -> graph::result_t<bool> {
+                             return static_cast<fwd_router_t*>(ctx)->door(req);
+                         },
+                         this});
         //  - link_name (#1941): an edge stores its link as a pair, and the session seam
         //    (#1841) still names a session. A build without that seam stores nothing for it.
         graph_.set_hook(&graph::graph_hooks_t::link_name,
@@ -480,7 +467,7 @@ class fwd_router_t {
     /**
      * @brief Answer nothing more: clear the graph seams this router installed (#2239), cancel
      *        every deferred AWAIT (ADR-0084), wait for any reply already being sent. Then
-     *        disarm every @ref origin_t still armed on this router (#1645).
+     *        disarm every `graph::pending_t` still armed on this router (#1645).
      */
     ~fwd_router_t();
 
@@ -511,17 +498,6 @@ class fwd_router_t {
      */
     [[nodiscard]] std::size_t await_reclaims() const noexcept {
         return await_reclaimed_.load(std::memory_order_relaxed);
-    }
-
-    /**
-     * @brief Requests this node originated that ended because their link went down (#3698,
-     *        RFC-0030 §9.4): the link or the connection the request left by went down, or was
-     *        removed, before its reply came. Each one's caller was answered with a
-     *        `TRANSPORT_DOWN` error reply. Monotonic and relaxed (`cpp/core/STYLE.md`
-     *        §Introspection).
-     */
-    [[nodiscard]] std::size_t origin_link_downs() const noexcept {
-        return origin_link_down_.load(std::memory_order_relaxed);
     }
 
     /**
@@ -557,7 +533,7 @@ class fwd_router_t {
                 .delivery_iov_dropped = delivery_iov_dropped_.load(std::memory_order_relaxed),
                 .malformed_rx = malformed_rx_.load(std::memory_order_relaxed),
                 .retired_rx = retired_rx_.load(std::memory_order_relaxed),
-                .reply_arrival_dropped = reply_arrival_dropped_.load(std::memory_order_relaxed)};
+                .door_refused = door_refused_.load(std::memory_order_relaxed)};
     }
 
     /**
@@ -736,13 +712,6 @@ class fwd_router_t {
      * name-keyed and slot-keyed lookup, and a later @ref add_child of the same name revives it
      * in place. That is what keeps `hop_mint` off the dead context after a
      * re-add, and what keeps create/remove churn on a stable name set from growing the chain.
-     *
-     * **A removal ends the tenancy for the pair form too** (RFC-0029 §8.2 rule 1). A
-     * point-to-point child's connection vertex is restamped (`graph_t::restamp`) after the
-     * tombstone, so a PAIR minted for it before this call is refused `NOT_FOUND` even when
-     * a same-named @ref add_child keeps the vertex. A handle to that vertex kept across the
-     * call is stale: every door that resolves it answers `NOT_FOUND`, and `graph_t::retire`
-     * of it succeeds and retires nothing, so find the vertex again by its path first.
      * @param name The child's registered NAME.
      * @return true if @p name named a live child, false if it named none.
      */
@@ -999,142 +968,6 @@ class fwd_router_t {
      */
     void close_read_run() noexcept { read_run_.close(); }
 
-    // -- origination (#1645) ------------------------------------------------------------
-
-    /**
-     * @brief The caller-owned record of ONE request this node originated with @ref originate.
-     *
-     * The requester owns correlation and deadline (RFC-0004 §B: forwarders are stateless), so
-     * the state an outstanding request needs lives HERE, in storage the caller provides, and
-     * not in the router. The router threads outstanding records through an intrusive list it
-     * only borrows; it allocates nothing per request and keeps nothing once a record leaves.
-     *
-     * A record is armed by @ref originate and disarmed exactly once, by whichever comes
-     * first: the matching `FWD{REPLY}` (the sink runs, then the record is free again), the
-     * link the request left by going down (the sink runs with a `TRANSPORT_DOWN` error reply,
-     * RFC-0030 §9.4), or @ref cancel — which is how the caller's own deadline ends a request. There
-     * is no timer and no clock anywhere in the router; "how long to wait" is the caller's decision.
-     * Destroying an armed record cancels it.
-     *
-     * Not copyable and not movable: the router holds its address while it is armed.
-     */
-    class origin_t {
-       public:
-        /**
-         * @brief A record whose reply goes to @p fn with @p ctx.
-         * @param fn  Called once with @p ctx and the frame that ends the record, rope-native
-         *            and with the same contract as the @ref on_reply sink: the matching
-         *            `FWD{REPLY}`, or a `TRANSPORT_DOWN` error reply when the link the request
-         *            left by goes down first. It runs on the thread that ends the record:
-         *            - for a reply, the thread that delivered it: a transport receive thread,
-         *              or the caller's own thread inside @ref originate when the reply is
-         *              produced synchronously (a local terminus, a synchronous link);
-         *            - for a link going down, the thread that reports the down: a transport's
-         *              own thread, or the caller's thread inside @ref remove_child or
-         *              @ref link_down, or inside any call that drives a self-healing link's
-         *              engine (a send through it among them).
-         *            The record is already disarmed when it runs, so it may re-originate on the
-         *            same record. It must not hold a lock the reporting thread may take.
-         * @param ctx Opaque pointer handed back as @p fn's first argument. It must outlive
-         *            every dispatch: when @ref cancel returns `false` a reply was, or is being,
-         *            delivered, and the caller synchronizes with its own @p fn.
-         */
-        origin_t(reply_fn_t fn, void* ctx) noexcept : fn_(fn), ctx_(ctx) {}
-        /** @brief Cancels the record if it is still armed. */
-        ~origin_t();
-        origin_t(const origin_t&) = delete;
-        origin_t& operator=(const origin_t&) = delete;
-
-        /** @brief True from a successful @ref originate until the record ends: its reply, its
-         *         link going down (`TRANSPORT_DOWN`), or @ref cancel. */
-        [[nodiscard]] bool armed() const noexcept {
-            return owner_.load(std::memory_order_acquire) != nullptr;
-        }
-
-       private:
-        friend class fwd_router_t;
-        /** @brief The router this record is armed on, or null. Written under its lock. */
-        std::atomic<fwd_router_t*> owner_{nullptr};
-        origin_t* next_ = nullptr; /**< @brief Next-newer-to-older link, under the lock. */
-        reply_fn_t fn_;            /**< @brief Reply sink. */
-        void* ctx_;                /**< @brief Reply sink context. */
-        /** @brief The return route's packed `PATH` body: `token_` or a caller's key. */
-        std::span<const std::byte> route_{};
-        /** @brief Storage for the generated one-record return route (see `originate`). */
-        std::array<std::byte, 16> token_{};
-        /** @brief The link and session the request left by, null for one resolved in process:
-         *         the only arrival its reply is accepted on. Written under the lock. */
-        peer_route_t egress_{};
-        /** @brief The session or connection the request was sent to: the `to` the forward hop
-         *         passed the link (`transport_t::send_on`), one read. Not valid when it named
-         *         neither, as on a link with no epoch on the sending thread. */
-        peer_handle_t to_{};
-        /** @brief The router's sequence number at arming: a link-down pass ends only records
-         *         armed before it began. Compared as a signed distance, so it orders correctly
-         *         while fewer than 2^31 records are armed during one pass. */
-        std::uint32_t seq_ = 0;
-        /** @brief The connection-vertex slot of the mount the request's `dst` names, the key
-         *         a link-down event carries; `graph::link_pair_t::kNoConn` for none. */
-        std::uint32_t door_ = graph::link_pair_t::kNoConn;
-    };
-
-    /**
-     * @brief Originate a `READ` or `WRITE` from inside this node, through the SAME ingress
-     *        a frame arriving on a link takes — without building wire bytes and without
-     *        feeding @ref on_frame under a made-up child name.
-     *
-     * Builds `FWD{ op, dst, FIELD?, src, payload? }` (RFC-0004 §B) into ONE exactly-sized
-     * segment from the injected egress backend (@ref router_planes_t::egress), arms @p slot,
-     * and routes the frame with no inbound link: a forward hop strips the mount from `dst`
-     * and grows `src` by nothing (this node is the origin), and a `dst` that names no mount
-     * is resolved here, its reply handed straight to @p slot. The segment is released before
-     * this returns; the router keeps no buffer and no per-request state.
-     *
-     * An **append** is a `WRITE` whose @p dst carries an append selector —
-     * `/…/vertex:subscribers[]` — and so needs no opcode of its own: @p dst's `:field` tail
-     * rides as the `FIELD` selector. `AWAIT` is not originated here.
-     *
-     * The reply is paired by its return route. Without @p reply_to the router spells a fresh
-     * one-segment route per request (a reserved `~o<hex>` NAME, valid as a segment and never a
-     * mount), so pairing is exact. With @p reply_to the request's `src` is that local path —
-     * which a subscribe needs, because the producer delivers to its `src` — and requests
-     * sharing one route pair oldest-first, the arrival-order fallback the reference states
-     * for replies their route cannot tell apart. A reply no armed record matches goes to the
-     * @ref on_reply sink, as before.
-     *
-     * A reply is accepted only on the link, and from the peer, its request used (RFC-0030
-     * §9.2 rule 2): the record keeps the egress the request left by, and on a bus link the
-     * directed endpoint of the peer it was sent to. A reply whose route names an armed record
-     * but that arrives any other way pairs with nothing, reaches no sink, and is counted in
-     * `router_stats_t::reply_arrival_dropped`. A request resolved in process is answered in process
-     * and pairs on its route alone.
-     *
-     * @param slot     The caller's record; must not already be armed.
-     * @param op       `READ` or `WRITE`.
-     * @param dst      The target, spelled from THIS node's root (`/net/<module>/<name>/…`),
-     *                 optionally with a `:field` tail.
-     * @param payload  A `WRITE`'s value — ONE complete TLV, copied into the frame. Empty for
-     *                 a `READ`.
-     * @param reply_to Optional local return route; must not route through a mount. When
-     *                 given, its bytes are borrowed and it must outlive the armed record.
-     * @return Success once the frame has been routed (a reply may already have been
-     *         delivered); `TYPE_MISMATCH` for any other @p op, or a `WRITE` without a
-     *         payload; `INVALID_PATH` for an empty @p dst or an unusable @p reply_to;
-     *         `BACKPRESSURE` when @p slot is already armed or the egress backend refuses the
-     *         frame.
-     */
-    [[nodiscard]] graph::result_t<void> originate(origin_t& slot, graph::fwd_op_t op,
-                                                  const graph::path_t& dst,
-                                                  std::span<const std::byte> payload = {},
-                                                  const graph::path_t* reply_to = nullptr);
-
-    /**
-     * @brief Disarm @p slot — the caller's deadline expired, or it no longer wants the reply.
-     * @return `true` iff @p slot was armed: its sink will not run for this request.
-     *         `false` if it was not armed — its reply was, or is being, delivered.
-     */
-    bool cancel(origin_t& slot) noexcept;
-
     /** @brief The connection registry (test introspection — the shared demux table). A link
      *         it names is for identity checks: nothing here brackets a send on it, so send
      *         through `transport_vertex_t::with_link` instead. */
@@ -1162,6 +995,33 @@ class fwd_router_t {
     // Test-only: hop_mint, session_tenant (#2413, the tenancy word in the bus token cache),
     // on_frame_rope.
     friend struct fwd_router_test_door_t;
+    friend class graph::pending_t;  // `pending_t::cancel` disarms through `cancel`.
+
+    /**
+     * @brief The DOOR seam's body (`graph::graph_hooks_t::door`, RFC-0030 §6.1): send a host-API
+     *        request whose path crosses a door through the SAME ingress a frame arriving on a
+     *        link takes, without building wire bytes and without feeding @ref on_frame under a
+     *        made-up child name.
+     *
+     * Builds `FWD{ op, dst, FIELD?, src, payload? }` (RFC-0004 §B) into ONE exactly-sized
+     * segment from the injected egress backend (@ref router_planes_t::egress), arms the
+     * request's record, and routes the frame with no inbound link: the forward hop strips the
+     * mount from `dst` and grows `src` by nothing (this node is the origin). The segment is
+     * released before this returns; the router keeps no buffer and no per-request state.
+     *
+     * `src` is the record's return route: its `reply_to`, or a fresh one-segment route minted
+     * per request (a reserved `~o<hex>` NAME, valid as a segment and never a mount), so the
+     * reply pairs exactly. With no record it is the empty `PATH`: no reply is asked for
+     * (RFC-0004 Amendment 2). A caller other than the local owner was judged by the graph
+     * before it asked (`graph::door_fn_t`).
+     *
+     * @return As `graph::door_fn_t`.
+     */
+    [[nodiscard]] graph::result_t<bool> door(const graph::door_request_t& req);
+
+    /** @brief Disarm @p slot: `true` iff it was armed on this router, and its sink will not
+     *         run. */
+    bool cancel(graph::pending_t& slot) noexcept;
 
     /** @brief Tags the constructor whose @p planes are already resolved: none null but
      *         `retained`. */
@@ -1192,7 +1052,7 @@ class fwd_router_t {
      * @brief Brackets one inbound frame, or one origination, on this thread.
      *
      * Every way into a child link goes through one of these: the child receivers, the bus
-     * notifiers, `on_frame`, `originate`, `deliver_remote`,
+     * notifiers, `on_frame`, `door`, `deliver_remote`,
      * `link_down` and a fired AWAIT. A link the transport plane
      * removes is parked on the graph at an epoch closed after it was unrouted
      * (`graph_t::park_release`), and `graph_t::collect()` frees it only once every bracket open at
@@ -1208,17 +1068,17 @@ class fwd_router_t {
     struct child_rx_ctx_t;  // defined below; the gate takes the arrival context (#3347)
 
     /**
-     * @brief The egress link the connection vertex @p element names leaves on, after its gate.
+     * @brief The egress link the connection vertex at @p slot leaves on, after its gate.
      *
      * A forwarder's hop and a stored chain's first element are the same act — consume the
      * element, dereference it, egress — so they share this last step. It evaluates the ACL at
-     * the door's vertex for @p right (§6.2: a generation match authorizes nothing), loads the
-     * door's egress word, and only then checks @p element against the vertex
-     * (`graph_t::deref_vertex_slot`), the order `anchor_tenant` reads in (#2234). A re-add
-     * publishes its link after the vertex revived one generation up, so a link loaded for
-     * a connection removed and re-added since the element was minted fails that check (#3683).
+     * the dereferenced vertex for @p right (§6.2: a generation match authorizes nothing).
      *
-     * @param element The element naming the connection vertex: its slot and generation.
+     * @pre The caller dereferenced the element (`graph_t::deref_vertex_slot`: bounds,
+     *      generation, saturation, registration) for this operation. It is not repeated here, so
+     *      a hop checks its element's generation once.
+     *
+     * @param slot   The index of the element that dereference honoured.
      * @param caller      The inbound link's name at a forwarder, the subscription's stored
      *                    caller on a remote delivery.
      * @param caller_ctx  The receive context the frame arrived through, or null (a delivery).
@@ -1226,18 +1086,18 @@ class fwd_router_t {
      *                    what `door_allows` derives the subject from.
      * @param right  The right the operation carries; `nullopt` for an opcode this build names
      *               no right for, which the gate refuses on a graph that enforces an ACL.
-     * @retval nullptr The gate refused, the element's generation no longer matches, or the
-     *         vertex is not a connection vertex of a live point-to-point child of this node.
-     *         The gate is `door_allows`, the one every spelling runs. The caller MUST then
-     *         drop — never repair, never fall through to a different route (§5.3). A bus PEER
-     *         is among the refusals and not by omission: a peer has no vertex, so no element
+     * @retval nullptr The gate refused, or the vertex is not a connection vertex
+     *         of a live point-to-point child of this node. The gate is `door_allows`, the
+     *         one every spelling runs. The caller MUST then drop —
+     *         never repair, never fall through to a different route (§5.3). A bus PEER is
+     *         among the refusals and not by omission: a peer has no vertex, so no element
      *         can name one, and egressing over the bus link itself would BROADCAST a
      *         directed operation (ADR-0073 §3 / RFC-0020).
      *
      * Private because the link it answers is valid only inside the frame bracket its caller
      * holds (`frame_scope_t`).
      */
-    [[nodiscard]] transport_t* bound_egress(wire::path_pair_t element, std::string_view caller,
+    [[nodiscard]] transport_t* bound_egress(std::uint32_t slot, std::string_view caller,
                                             const child_rx_ctx_t* caller_ctx,
                                             peer_handle_t caller_peer,
                                             std::optional<graph::acl_right_t> right) const;
@@ -1687,16 +1547,6 @@ class fwd_router_t {
      *         departure seam runs. Returns the number of edges the eviction reclaimed. */
     std::size_t link_gone(std::string_view link_name, graph::link_pair_t link,
                           bool removed = false);
-    /**
-     * @brief End every armed @ref origin_t whose request left by @p link (RFC-0030 §9.4, the
-     *        link-down end): the records through its mount, or with a valid `link.peer` only
-     *        those sent to that session or in that connection. Each is disarmed and its caller
-     *        answered with a `TRANSPORT_DOWN` error reply, counted in @ref origin_link_downs.
-     *        A record whose route the egress plane cannot spell an answer for still ends,
-     *        counted in `assemble_dropped` too. Runs the callers' sinks, so it takes no lock
-     *        of the caller's. Returns the number of records ended.
-     */
-    std::size_t end_origins(graph::link_pair_t link) noexcept;
     /** @brief The `graph::stats_sampler_fn_t` trampoline: `ctx` is the router
      *         (RFC-0010 Amendment 2). */
     static bool stats_sampler_thunk(void* ctx, std::string_view seam_class,
@@ -1723,9 +1573,11 @@ class fwd_router_t {
     /** @brief The answer for a subscriber target that names a mount nothing can be delivered
      *         through. Below a listener it may name a session that is not connected, by its
      *         lasting name: the answer then says so (`%wire_target_split_t::absent`), and the
-     *         graph decides. @p walk is over @p key. */
+     *         graph decides, and a request through the door is refused. @p walk is over @p key;
+     *         @p refused is the descent's answer that the first hop is a bus's own NAME. */
     [[nodiscard]] graph::wire_target_split_t unroutable_split(
-        std::span<const std::byte> key, wire::key_view_t::record_cursor_t& walk) const;
+        std::span<const std::byte> key, wire::key_view_t::record_cursor_t& walk,
+        bool refused) const;
     /** @brief `peer_names_t::in_use_fn_t`: @p ctx is the mount's receive context. */
     static bool name_in_use(void* ctx, peer_handle_t id);
     /** @brief The functions behind `graph::graph_hooks_t::peer_names`. */
@@ -1741,6 +1593,10 @@ class fwd_router_t {
      *         stack. */
     void on_frame_rope_impl(std::string_view inbound_name, view::rope_t frame,
                             const child_rx_ctx_t* inbound_ctx, peer_handle_t peer = {});
+    /** @brief Send a hop's refusal @p reply back where its request came from: the inbound
+     *         link, or, for a request this node's own door sent (empty @p inbound_name), the
+     *         pending record its return route names (#1944). An empty @p reply is dropped. */
+    void answer_refusal(std::string_view inbound_name, const view::rope_t& reply);
     /** @brief The shared routing body: @p frame_view is the owning frame when the
      *         link delivers ropes (nullptr on the borrowed-span path). @p bus_child is the
      *         owning child's qualified name when the frame came from a bus peer, else empty. */
@@ -2328,6 +2184,7 @@ class fwd_router_t {
     std::atomic<std::size_t> delivery_iov_dropped_{0};
     std::atomic<std::size_t> malformed_rx_{0};
     std::atomic<std::size_t> retired_rx_{0};
+    std::atomic<std::size_t> door_refused_{0};
     /** @} */
     /** @brief @ref reply_name_lookups's counter: cold state, so it sits with the drops. Bumped
      *         only on the by-name arm of `reply_link`, never on a point-to-point reply. */
@@ -2336,52 +2193,21 @@ class fwd_router_t {
     std::atomic<std::size_t> await_refused_{0};
     /** @brief @ref await_reclaims's counter: cold state, beside the drops (#2902). */
     std::atomic<std::size_t> await_reclaimed_{0};
-    /** @brief `router_stats_t::reply_arrival_dropped`'s counter (#3698). */
-    std::atomic<std::size_t> reply_arrival_dropped_{0};
-    /** @brief @ref origin_link_downs's counter: cold state, beside the drops (#3698). */
-    std::atomic<std::size_t> origin_link_down_{0};
     /** @brief The READ run's census (#2774), advanced by @ref close_read_run; no byte when the
      *         budget is off. */
     [[no_unique_address]] read_census_t<kReadBudgetOn> read_run_;
 
     /**
-     * @brief Where a terminating `FWD{REPLY}` goes: the oldest armed @ref origin_t whose return
-     *        route the reply's `dst` spells and whose egress it arrived by (disarmed as it is
-     *        taken), else the @ref on_reply sink (#1645). With nothing armed it is that sink's
-     *        snapshot and nothing more.
+     * @brief Where a terminating `FWD{REPLY}` goes: the oldest armed `graph::pending_t` whose
+     * return route the reply's `dst` spells (disarmed as it is taken), else the @ref on_reply sink
+     * (#1645). With nothing armed it is that sink's snapshot and nothing more.
      *
      * @p pre is the routing peek's read of the reply: its `dst` window is the route compared,
-     * so a reply that is not a valid FWD matches no record and goes to the sink. The arrival is
-     * @p inbound_name, @p inbound_ctx and @p peer, as the ingress got them; all three empty is
-     * a reply produced in process. A reply whose route names an armed record that it did not
-     * arrive by is refused: counted in `router_stats_t::reply_arrival_dropped`, and no sink
-     * (#3698).
+     * so a reply that is not a valid FWD matches no record and goes to the sink.
      */
     template <class Cursor>
-    [[nodiscard]] sink_slot_t<reply_fn_t>::snapshot_t reply_target(
-        const Cursor& cur, const fwd_pre_t& pre, std::string_view inbound_name,
-        const child_rx_ctx_t* inbound_ctx, peer_handle_t peer);
-
-    /**
-     * @brief Record @p egress on the request @ref originate is sending on this thread, once.
-     *        The forward hop calls it before the send, on its arm for a frame with no mount
-     *        run; a frame with an @p inbound_name is a hop and records nothing.
-     *
-     * Nothing on the rope tier: @ref originate enters through the span tier, so its
-     * `Cursor` instantiation compiles to no code and the rope hop is unchanged.
-     */
-    template <class Cursor>
-    void note_origin_egress(std::string_view inbound_name, const peer_route_t& egress,
-                            std::uint64_t to) noexcept;
-    /** @brief `note_origin_egress`'s body, out of line and cold: the span tier's call. */
-    [[gnu::cold, gnu::noinline]] void arm_origin_egress(std::string_view inbound_name,
-                                                        const peer_route_t& egress,
-                                                        std::uint64_t to) noexcept;
-
-    /** @brief The record whose request this thread is sending through @ref originate, or null.
-     *         Per thread, so concurrent originates and a re-originate from a reply sink each
-     *         see their own. */
-    static constinit inline thread_local origin_t* arming_ = nullptr;
+    [[nodiscard]] sink_slot_t<reply_fn_t>::snapshot_t reply_target(const Cursor& cur,
+                                                                   const fwd_pre_t& pre);
 
     /**
      * @name The armed-origin list (#1645)
@@ -2402,7 +2228,7 @@ class fwd_router_t {
      * departure seams take it, never a frame. Lock order: this → `graph_t::map_mutex_`.
      */
     tr::mutex_t tenancy_m_;
-    std::atomic<origin_t*> origins_{nullptr};
+    std::atomic<graph::pending_t*> origins_{nullptr};
     std::atomic<std::uint32_t> origin_seq_{0};
     /** @} */
 };

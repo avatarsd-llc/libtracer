@@ -65,9 +65,9 @@ routers only see a link.
 
 ## What this step leaves out
 
-- **Reading a remote value and getting a reply.** `fwd_router_t::originate` issues a remote
-  read or write, but its reply arrives as a raw `FWD{REPLY}` frame the caller must decode. A
-  page for it waits until the reply has a readable form.
+- **Reading a remote value and getting a reply.** A read through a door with a
+  `graph::pending_t` reaches the remote, but its reply arrives as a raw `FWD{REPLY}` frame the
+  caller must decode. A page for it waits until the reply has a readable form.
 - **A link created by configuration, and a secure link.** These are steps 5 and 6, tracked in
   [#3420](https://github.com/avatarsd-llc/libtracer/issues/3420) (ladder steps 5 and 6: mount
   a remote graph, a secure link).

@@ -15,6 +15,8 @@
 
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/guard.hpp"
+#include "libtracer/core/key_view.hpp"
+#include "libtracer/core/op_resolve.hpp"
 #include "libtracer/core/packed_path.hpp"
 #include "libtracer/core/path.hpp"
 
@@ -200,25 +202,105 @@ result_t<value_ref_t> graph_t::read(const path_object_t& p, const field_path_t& 
     return read(*vh, field, caller);
 }
 
-result_t<void> graph_t::write(const path_object_t& p, view::rope_t value, std::string_view caller) {
-    if (const std::optional<vertex_handle_t> vh = resolve(p))
-        return write(*vh, std::move(value), caller);
-    if (p.empty()) return std::unexpected(status_t::NOT_FOUND);
+result_t<std::optional<value_ref_t>> graph_t::read(const path_object_t& p, pending_t& pending,
+                                                   std::string_view caller) const {
+    return read(p, field_path_t{}, pending, caller);
+}
+
+result_t<std::optional<value_ref_t>> graph_t::read(const path_object_t& p,
+                                                   const field_path_t& field, pending_t& pending,
+                                                   std::string_view caller) const {
+    if (const std::optional<vertex_handle_t> vh = resolve(p)) {
+        result_t<value_ref_t> r = read(*vh, field, caller);
+        if (!r) return std::unexpected(r.error());
+        return std::optional<value_ref_t>{std::move(*r)};
+    }
+    // Not here: the remote's own root answers, through the door the path crosses (RFC-0030 §6.1).
+    const view::rope_t none;
+    const result_t<bool> sent = door({.op = fwd_op_t::READ,
+                                      .key = p.key(),
+                                      .field = field,
+                                      .payload = none,
+                                      .pending = &pending},
+                                     caller);
+    if (!sent) return std::unexpected(sent.error());
+    if (!*sent) return std::unexpected(status_t::NOT_FOUND);
+    return std::optional<value_ref_t>{};
+}
+
+result_t<bool> graph_t::write_through(const path_object_t& p, const field_path_t& field,
+                                      view::rope_t value, std::string_view caller,
+                                      pending_t* pending) {
+    if (const std::optional<vertex_handle_t> vh = resolve(p)) {
+        const result_t<void> r = write(*vh, field, std::move(value), caller);
+        if (!r) return std::unexpected(r.error());
+        return false;
+    }
+    // A target below a door is the remote's to write, and no local vertex is made for it
+    // (RFC-0030 §6.2). The door is asked before any creation hook, so a hook on a connection
+    // vertex never shadows the remote.
+    const result_t<bool> sent = door({.op = fwd_op_t::WRITE,
+                                      .key = p.key(),
+                                      .field = field,
+                                      .payload = value,
+                                      .pending = pending},
+                                     caller);
+    if (!sent || *sent) return sent;
     // A miss creates only where a parent's creation hook admits it (RFC-0030 §7), as the string
-    // form's does; the vertex it makes is the one the object names from now on.
+    // form's does; the vertex it makes is the one the object names from now on. A field write
+    // never creates.
+    if (p.empty() || !field.empty()) return std::unexpected(status_t::NOT_FOUND);
     const result_t<vertex_t*> made =
         find_or_create_ptr(p.key(), caller, [&]() -> const view::rope_t& { return value; });
     if (!made) return std::unexpected(made.error());
     const vertex_handle_t at = handle_of(*made);
     p.set_element0(vertex_slot(at));
-    return write_impl(*made, at.gen(), std::move(value), caller, nullptr);
+    const result_t<void> r = write_impl(*made, at.gen(), std::move(value), caller, nullptr);
+    if (!r) return std::unexpected(r.error());
+    return false;
+}
+
+result_t<void> graph_t::write(const path_object_t& p, view::rope_t value, std::string_view caller) {
+    const result_t<bool> r = write_through(p, field_path_t{}, std::move(value), caller, nullptr);
+    if (!r) return std::unexpected(r.error());
+    return {};
 }
 
 result_t<void> graph_t::write(const path_object_t& p, const field_path_t& field, view::rope_t value,
                               std::string_view caller) {
-    const std::optional<vertex_handle_t> vh = resolve(p);
-    if (!vh) return std::unexpected(status_t::NOT_FOUND);
-    return write(*vh, field, std::move(value), caller);
+    const result_t<bool> r = write_through(p, field, std::move(value), caller, nullptr);
+    if (!r) return std::unexpected(r.error());
+    return {};
+}
+
+result_t<bool> graph_t::write(const path_object_t& p, view::rope_t value, pending_t& pending,
+                              std::string_view caller) {
+    return write_through(p, field_path_t{}, std::move(value), caller, &pending);
+}
+
+result_t<bool> graph_t::write(const path_object_t& p, const field_path_t& field, view::rope_t value,
+                              pending_t& pending, std::string_view caller) {
+    return write_through(p, field, std::move(value), caller, &pending);
+}
+
+result_t<bool> graph_t::door(const door_request_t& req, std::string_view caller) const {
+    // An empty object names nothing, and so crosses no door.
+    const auto seam = door_.get();
+    if (req.key.empty() || seam.fn == nullptr) return false;
+    if (!caller.empty() && acl_enforced()) {
+        // The deepest vertex the path names here. None at all fails closed: a door with no
+        // connection vertex refuses under enforcement (#1938 stage 2).
+        vertex_t* at = nullptr;
+        wire::key_view_t::record_cursor_t walk{wire::key_view_t{req.key}};
+        std::size_t i = 0;
+        for (std::optional<wire::key_view_t::record_t> rec = walk.at(i); rec; rec = walk.at(++i))
+            if (vertex_t* const v = find_ptr(req.key.first(rec->end))) at = v;
+        const acl_right_t right =
+            req.op == fwd_op_t::WRITE ? acl_right_t::WRITE : acl_right_t::READ;
+        if (at == nullptr || !acl_allows(at, caller, right))
+            return std::unexpected(status_t::PERMISSION_DENIED);
+    }
+    return seam.fn(seam.ctx, req);
 }
 
 result_t<subscription_t> graph_t::subscribe(const path_object_t& src, subscriber_fn_t fn, void* ctx,
