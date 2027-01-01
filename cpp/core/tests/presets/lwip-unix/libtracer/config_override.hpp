@@ -31,7 +31,6 @@ struct ci_lwip_unix_config_t : default_config_t {
     static constexpr bool kCreationHooks = true;
     static constexpr bool kSessionAdmission = true;
     static constexpr std::size_t kLastingNames = 4;
-    /** @brief A host receives a borrowed UDP datagram on the stack (#2142). */
 };
 
 using config_t = ci_lwip_unix_config_t;
