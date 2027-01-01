@@ -297,7 +297,12 @@ const FILE_PROPS: Readonly<Record<string, readonly string[]>> = {
 /** @brief Properties refused whenever set: free-form option strings that can name files (x264enc `dump-yuv`, `stats`, `cqmfile`, `opencl-clbin`). */
 export const REFUSED_PROPS: ReadonlySet<string> = new Set(['option-string', 'bonding-addresses', 'stun-server', 'turn-server']);
 /** @brief String properties known to name nothing outside the process. */
-export const SAFE_STRING_PROPS: ReadonlySet<string> = new Set(['writing-app', 'sprop-parameter-sets', 'doctype', 'application-name', 'muxer-name', 'colorimetry']);
+export const SAFE_STRING_PROPS: ReadonlySet<string> = new Set([
+  'writing-app', 'sprop-parameter-sets', 'doctype', 'application-name', 'muxer-name', 'colorimetry',
+  // Values that name nothing outside: caps, fractions, number arrays and matrices.
+  'caps', 'pixel-aspect-ratio', 'framerate', 'channel-positions', 'mix-matrix', 'plane-strides', 'plane-offsets',
+  'temporal-scalability-target-bitrate', 'temporal-scalability-layer-id', 'temporal-scalability-rate-decimator',
+]);
 /** @brief A property name that reaches outside: on an element not recognised above, set to other than its default, it is refused. */
 export const OUTWARD = /(^|-)(location|uri|host|address|addresses|clients|path|file|filename|socket|device|dir|directory|proxy|server|template|url)($|-)/;
 
@@ -325,9 +330,9 @@ export function propertyClass(factory: string, name: string): 'file' | 'generate
  * stdout on a bridge) or an allowed source or sink, and at least one end is a bridge. A network
  * element is refused by name. Every other element is on its allowlist. File properties resolve
  * inside the workdir whatever their value; a property {@link propertyClass} calls `refused` or
- * `outward`, or an unclassified property of any kind but scalar or enum (a string, a string
- * list, an object such as a nested element, a structure or other boxed value), set to other
- * than its default is refused. A write-only property, whose value cannot be read, and an
+ * `outward`, or an unclassified string, set to other than its default is refused; an unclassified
+ * structure, caps, string list or other boxed value is refused when @p args assign it (it has no
+ * comparable default), and an unclassified object (a nested element) whenever it is set. A write-only property, whose value cannot be read, and an
  * element's own `generated` property are refused when @p args assign them; any `child::`
  * assignment is refused.
  * Left at its default it is accepted, so an encoder with an unused `stats-file` still runs;
@@ -370,7 +375,12 @@ export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], 
         throw refuse('is refused when set');
       } else if (!d && cls === 'outward') {
         throw refuse('is outward and not one the server checks');
-      } else if (!d && cls === null && kind !== 'scalar' && kind !== 'enum') {
+      } else if (cls === null && kind === 'string' && !d) {
+        throw refuse('is an unclassified string value');
+      } else if (cls === null && kind !== 'scalar' && kind !== 'enum' && kind !== 'string' && ((kind === 'object' && v !== null) || assigns(name))) {
+        // A structure, caps, string list or array has no default to compare with (the element
+        // fills it in), so it is judged by the pipeline's own text; an object, such as a nested
+        // element built from a description, whenever it is there.
         throw refuse(`is an unclassified ${kind} value`);
       }
     }

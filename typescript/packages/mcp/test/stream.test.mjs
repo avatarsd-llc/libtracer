@@ -627,8 +627,8 @@ test('pipeline refusals: each named, on the elements GStreamer parsed', () => {
     [[src, el('x264enc', { 'option-string': ['dump-yuv=/tmp/frames.yuv', false] }), fdsink], /element x264enc: property option-string is refused when set/, 'x264enc option-string'],
     [[src, el('myenc', { 'preset-name': ['fast', false] }), fdsink], /element myenc: property preset-name is an unclassified string value/, 'an unclassified string set'],
     [[src, el('myenc', { sink: ['<GstBin>', false, 'object'] }), fdsink], /property sink is an unclassified object value/, 'a nested element in an element-valued property'],
-    [[src, el('myenc', { 'muxer-properties': ['props, location=(string)/x', false, 'boxed'] }), fdsink], /property muxer-properties is an unclassified boxed value/, 'a structure property'],
-    [[src, el('myenc', { names: ['a,b', false, 'strv'] }), fdsink], /property names is an unclassified strv value/, 'a string list'],
+    [[src, el('myenc', { 'muxer-properties': ['props, location=(string)/x', false, 'boxed'] }), fdsink], /property muxer-properties is an unclassified boxed value/, 'a structure property', both, ['videotestsrc', '!', 'myenc', 'muxer-properties=props,location=/x', '!', 'fdsink']],
+    [[src, el('myenc', { names: ['a,b', false, 'strv'] }), fdsink], /property names is an unclassified strv value/, 'a string list', both, ['videotestsrc', '!', 'myenc', 'names=<a,b>', '!', 'fdsink']],
     [[src, el('myenc', { key: [null, true, 'string', true] }), fdsink], /property key is write-only/, 'a write-only property the pipeline sets', both, ['videotestsrc', '!', 'myenc', 'key=/etc/x', '!', 'fdsink']],
     [[src, el('mp4mux', { 'faststart-file': ['/tmp/qtmux123', false] }), fdsink], /property faststart-file is the element's own and refused when set/, 'mp4mux faststart-file set by the pipeline', both, ['videotestsrc', '!', 'mp4mux', 'faststart-file = /x', '!', 'fdsink']],
     [[src, fdsink], /child property/, 'a child:: assignment', both, ['videotestsrc', '!', 'fdsink', 'fdsink0::fd=2']],
@@ -643,7 +643,7 @@ test('pipeline refusals: each named, on the elements GStreamer parsed', () => {
   checkPipeline(p, [fdsrc, el('filesink', { location: ['sub/out.bin', false] }, 'sink')], both);
   checkPipeline(p, [el('pipeline'), fdsrc, el('queue2', { 'temp-template': ['sub/spill-XXXXXX', false] }), fdsink], both);
   // An untouched mp4mux names its own faststart file, an unset write-only property and an unset object pass.
-  checkPipeline(p, [src, el('mp4mux', { 'faststart-file': ['/tmp/qtmux123', false] }), el('myenc', { key: [null, true, 'string', true], sink: [null, true, 'object'] }), fdsink], both, ['videotestsrc', '!', 'mp4mux', '!', 'myenc', '!', 'fdsink']);
+  checkPipeline(p, [src, el('mp4mux', { 'faststart-file': ['/tmp/qtmux123', false] }), el('myenc', { key: [null, true, 'string', true], sink: [null, true, 'object'], matrix: ['<1,0>', false, 'boxed'] }), fdsink], both, ['videotestsrc', '!', 'mp4mux', '!', 'myenc', '!', 'fdsink']);
 });
 
 test('the property table: file, refused, outward and safe, and nothing else for a string', () => {

@@ -70,11 +70,11 @@ test('pipeline refusals through GStreamer\'s own parser: each by name, before an
   // property, and a sibling of an allowed element in the same plugin.
   const both = { stdin: { connection: 'a', path: '/in' }, stdout };
   const more = [
-    [['-q', 'videotestsrc', '!', 'splitmuxsink', 'sink=queue ! filesink location=/tmp/lt-nested.bin'], /property sink is an unclassified object value|not on the allowlist/, 'splitmuxsink sink="queue ! filesink …"'],
-    [['-q', 'videotestsrc', '!', 'splitmuxsink', 'sink=fdsink fd=2'], /property sink is an unclassified object value/, 'splitmuxsink sink="fdsink fd=2"'],
-    [['-q', 'videotestsrc', '!', 'splitmuxsink', 'muxer-properties=props,location=/tmp/lt-x'], /property muxer-properties is an unclassified boxed value/, 'splitmuxsink muxer-properties as a structure'],
+    [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', 'sink=queue ! filesink location=/tmp/lt-nested.bin'], /property sink is an unclassified object value|not on the allowlist/, 'splitmuxsink sink="queue ! filesink …"'],
+    [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', 'sink=fdsink fd=2'], /property sink is an unclassified object value/, 'splitmuxsink sink="fdsink fd=2"'],
+    [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', 'muxer-properties=props,location=/tmp/lt-x'], /property muxer-properties is an unclassified boxed value/, 'splitmuxsink muxer-properties as a structure'],
     [['-q', 'fdsrc', '!', 'identity', '!', 'fdsink'], /^element identity is not on the allowlist$/, 'identity, a sibling of fdsrc in coreelements'],
-    [['-q', 'videotestsrc', '!', 'splitmuxsink', 'sink::location=/tmp/x'], /child property/, 'a child:: assignment'],
+    [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', 'sink::location=/tmp/x'], /child property/, 'a child:: assignment'],
   ];
   for (const [args, re, what] of more) {
     const r = await call('run_open', { program: 'gst-launch-1.0', args, ...both });
