@@ -387,7 +387,8 @@ void reply_only_on_its_request_link() {
     check(n.a.reply_refusals() == 1, "  and it is not counted as refused");
 }
 
-/** @brief A bus with two peers, `n7` and `n8`, each with a queued directed endpoint. */
+/** @brief A bus with two peers, `n7` and `n8`, each with a queued directed endpoint, and a
+ *         third, `n9`, that it names but has no endpoint for (a node whose entry lapsed). */
 struct two_peer_bus_t : transport_t, tr::net::bus_link_t {
     queue_link_t n7; /**< @brief `peer_link("n7")`, handle index 0. */
     queue_link_t n8; /**< @brief `peer_link("n8")`, handle index 1. */
@@ -409,6 +410,7 @@ struct two_peer_bus_t : transport_t, tr::net::bus_link_t {
         if (!h.valid()) return {};
         return h.index == 0   ? std::string_view{"n7"}
                : h.index == 1 ? std::string_view{"n8"}
+               : h.index == 2 ? std::string_view{"n9"}
                               : std::string_view{};
     }
     /** @brief Push @p frame up the bus's receiver as sent by the peer at @p index. */
@@ -453,6 +455,31 @@ void reply_only_from_its_request_peer() {
     check(a.reply_refusals() == 1, "  and it is not counted as refused");
 }
 
+void reply_from_a_peer_with_no_endpoint() {
+    std::printf("a bus peer that resolves to no endpoint cannot answer a request kept here\n");
+    graph_t ga;
+    fwd_router_t a{ga};
+    two_peer_bus_t bus;
+    (void)a.attach_link("net/can/bus", bus);
+    int stray = 0;
+    a.on_reply([](void* c, const tr::view::rope_t&) { ++*static_cast<int*>(c); }, &stray);
+    got_t got;
+    fwd_router_t::origin_t slot{&on_got, &got};
+    // n9 has no endpoint, so the request leaves by no link and its record holds none.
+    check(a.originate(slot, fwd_op_t::READ, path_t("/net/can/bus/n9/sensor/temp")).has_value(),
+          "  originate accepted");
+    check(slot.armed() && bus.n7.q_.empty() && bus.n8.q_.empty(),
+          "  nothing was sent and the record stays armed");
+    // The router's first record carries the first token, `~o00000000`.
+    const auto reply = tr::testing::b_fwd_reply(reply_kind_t::RESULT, b_path({"~o00000000"}),
+                                                b_path({"sensor", "temp"}), b_value_u32(21));
+    bus.inject(2, reply);
+    check(got.calls == 0, "  the reply from n9 is not paired with the record");
+    check(stray == 0, "  ...and does not reach the on_reply sink either");
+    check(slot.armed(), "  the record stays armed");
+    check(a.reply_refusals() == 1, "  the refused reply is counted");
+}
+
 void refusals() {
     std::printf("refusals\n");
     pair_t n;
@@ -489,7 +516,10 @@ int main() {
     cancelled();
     local_terminus();
     reply_only_on_its_request_link();
-    if constexpr (tr::net::kBusLinks) reply_only_from_its_request_peer();  // a bus build only
+    if constexpr (tr::net::kBusLinks) {  // a bus build only
+        reply_only_from_its_request_peer();
+        reply_from_a_peer_with_no_endpoint();
+    }
     refusals();
     return tr::testing::summary("fwd_originate");
 }
