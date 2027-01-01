@@ -354,6 +354,13 @@ The record says how long its entry lives ([RFC-0021](https://github.com/avatarsd
 | a vertex on the producer | either | nothing: no connection is in its path, so no departure removes it |
 
 - **The connection** is the producer's own link, the first hop of the target. The producer does not see a connection beyond it close, and a link that never reports a departure (UDP, CAN) never removes an entry.
+- **A temporary entry's lifetime is its connection's, checked on every delivery.** A delivery over
+  an entry whose connection was retired, or removed and added again, since the entry was admitted
+  MUST NOT be sent: the producer counts it as `no_target` (`:stats.graph.delivery`). A permanent
+  entry is carried on the same link by its canonical return route instead
+  ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md)
+  Amendment 2; the reference implementation pins it in `edge_eviction_test.cpp` and
+  `one_edge_test.cpp`).
 - **A permanent entry pauses.** While the connection is down the entry delivers nothing, and no delivery is queued for it. When the connection is up again, the next write is delivered. The entry keeps its slot, generation, target and options, and drops its reverse chain (§`0x15`). Only a clear, a replace, its own `one_shot` delivery or the removal of the vertex it sits on ends it.
 - **A permanent entry needs a target that can come back.** A record with `permanent` = 1 whose target routes through a peer that has no name lasting beyond its connection MUST be refused `tr::path::invalid`, and no entry is added or replaced. That covers a peer of a flat listener, and a peer whose name the listener made up for one connection. Such a target takes a temporary entry (vector `subscriber/permanent-unnamed-peer`).
 - **Permanent is not persistent.** An entry is state in memory, and it does not survive a restart of the producer.
