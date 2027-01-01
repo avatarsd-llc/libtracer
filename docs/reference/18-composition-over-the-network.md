@@ -235,7 +235,8 @@ is the same on the device's next connection, so a permanent edge through it paus
 Amendment 1; `cpp/core/include/libtracer/core/peer_names.hpp:peer_names_t`). A session keeps
 answering to `p<slot>~<gen>` as well. `:subscribers[]` and `:children[]` show the name in effect, so
 a rename changes what they show and ends no edge. The owner may write a permanent edge for a name
-that no session has yet; for a peer that target is refused.
+that no session has yet; for a peer that target is refused. A host-API read or write through the
+door to such a name is refused with `INVALID_PATH`, with nothing sent and no pending handle armed.
 
 ### 4. There is no cross-node atomicity, and no cross-node order
 
