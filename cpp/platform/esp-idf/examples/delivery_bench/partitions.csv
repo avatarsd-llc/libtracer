@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# delivery_bench's partition table (#3720). Its images are flashed by hand onto boards that
+# carry other data, so it declares the app alone: no nvs (0x9000 in IDF's default table) and no
+# phy_init (0xf000), nothing in 0x9000-0xefff and nothing from 0x1e0000 up. The app stays at
+# 0x10000, as in the default table, and its partition ends at 0x1e0000.
+# tools/check_bench_image.py checks the built table and the image against these limits.
+# Name,   Type, SubType, Offset,  Size
+factory,  app,  factory, 0x10000, 0x1D0000

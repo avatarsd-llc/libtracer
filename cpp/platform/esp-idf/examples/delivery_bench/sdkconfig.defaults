@@ -39,3 +39,10 @@ CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
 # drops a datagram that arrives while it is full. 16 holds a whole burst.
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
 CONFIG_LWIP_NETIF_LOOPBACK=y
+
+# The example's own partition table (partitions.csv, #3720): the app alone at 0x10000, no nvs,
+# no phy_init. The bench uses no radio, so the PHY init data stays in the app image rather than
+# a phy_init partition; the table has none to read.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION is not set
