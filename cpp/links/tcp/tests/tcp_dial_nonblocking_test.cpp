@@ -15,6 +15,9 @@
  * lwIP cannot shut a connect in flight down (`shutdown` answers ERR_CONN, ENOTCONN to the
  * caller). The binary links with `-Wl,--wrap=shutdown`, so one case refuses every shutdown the
  * way lwIP does and shows the link still goes down on the check, at once.
+ *
+ * Every link waits on a module this test's own thread drives (#3489), so its edges are counted
+ * on that thread, inside a pass or inside the call that made them.
  */
 
 #include <arpa/inet.h>
@@ -26,17 +29,16 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
-#include <mutex>
+#include <utility>
 #include <vector>
 
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 /** @brief Refuse every shutdown, as lwIP refuses one on a connect in flight. */
@@ -54,34 +56,19 @@ extern "C" int __wrap_shutdown(int fd, int how) {
 namespace {
 
 using tr::testing::check;
+using tr::testing::pump;
+using tr::testing::pump_for;
 using namespace std::chrono_literals;
 
-/** @brief The link-state notifier's edges, latched. */
+/** @brief The link-state notifier's edges, counted on the driving thread. */
 struct edges_t {
-    std::mutex m;
-    std::condition_variable cv;
     int ups = 0;
     int downs = 0;
     static void notify(void* ctx, bool up) {
         auto* self = static_cast<edges_t*>(ctx);
-        {
-            const std::lock_guard lock(self->m);
-            ++(up ? self->ups : self->downs);
-        }
-        self->cv.notify_all();
+        ++(up ? self->ups : self->downs);
     }
-    bool wait_down(std::chrono::milliseconds d) {
-        std::unique_lock lock(m);
-        return cv.wait_for(lock, d, [&] { return downs != 0; });
-    }
-    bool wait_up(std::chrono::milliseconds d) {
-        std::unique_lock lock(m);
-        return cv.wait_for(lock, d, [&] { return ups != 0; });
-    }
-    std::pair<int, int> now() {
-        const std::lock_guard lock(m);
-        return {ups, downs};
-    }
+    [[nodiscard]] std::pair<int, int> now() const { return {ups, downs}; }
 };
 
 /** @brief A loopback socket bound to an ephemeral port, its port in @p port; listening with
@@ -145,11 +132,14 @@ void test_a_silent_server_does_not_hold_the_caller() {
     edges_t edges;
     // The server answers no SYN, so a constructor that waited for the connect would not
     // return before the kernel gave the connect up, past the test's timeout.
-    auto link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", server.port);
+    tr::net::wait_module_t io;
+    auto link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", server.port,
+                                                           tr::net::tcp_config_t{.wait = &io});
     check(link->ok(), "ok(): the dial started");
     check(!link->link_up(), "link_up(): false while the connect is in flight");
     link->set_link_state_notifier(&edges_t::notify, &edges);
     check(link->start_receiving(), "the connection went on the wait");
+    pump_for(io, 20ms);  // a wrong edge would be reported from these passes
     check(edges.now() == std::pair<int, int>{0, 0} && !link->link_up(),
           "the connect stays in flight: no up, no down");
     // The application's clock: the first check records the dial, a second one window on with
@@ -157,7 +147,7 @@ void test_a_silent_server_does_not_hold_the_caller() {
     (void)link->sweep(1000, 0);
     (void)link->sweep(3000, 1500);
     check(link->frozen_closed() == 1, "the liveness check abandoned the connect, counted");
-    check(edges.wait_down(4s), "and the link reported down");
+    check(pump(io, [&] { return edges.downs != 0; }, 4s), "and the link reported down");
     check(!link->link_up() && edges.now().first == 0, "never up");
     link.reset();  // a teardown that waited for the connect would outlast the test's timeout
 }
@@ -169,7 +159,9 @@ void test_an_unshut_connect_still_goes_down_on_the_check() {
     silent_server_t server;
     check(server.full, "the silent server's accept queue is full");
     edges_t edges;
-    auto link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", server.port);
+    tr::net::wait_module_t io;
+    auto link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", server.port,
+                                                           tr::net::tcp_config_t{.wait = &io});
     link->set_link_state_notifier(&edges_t::notify, &edges);
     check(link->ok() && link->start_receiving(), "dialled and on the wait");
     const std::vector<std::byte> early(16, std::byte{0x5A});
@@ -185,6 +177,7 @@ void test_an_unshut_connect_still_goes_down_on_the_check() {
     const auto before = link->drop_stats().dropped_tx;
     link->send(early);
     check(link->drop_stats().dropped_tx == before + 1, "a send after the abandon is shed, counted");
+    pump_for(io, 20ms);  // the socket still connects: a second edge would be reported here
     g_lwip_shutdown.store(false);
     link.reset();
     // Read after the teardown, this covers the link's whole life: the socket, still
@@ -196,7 +189,9 @@ void test_a_teardown_ends_a_connect_in_flight() {
     std::printf("a teardown ends a connect in flight at once:\n");
     silent_server_t server;
     check(server.full, "the silent server's accept queue is full");
-    auto link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", server.port);
+    tr::net::wait_module_t io;
+    auto link = std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", server.port,
+                                                           tr::net::tcp_config_t{.wait = &io});
     check(link->ok() && link->start_receiving() && !link->link_up(),
           "dialled, on the wait, not up");
     // The server answers no SYN: a destructor that waited for the connect would outlast the
@@ -211,13 +206,15 @@ void test_a_refused_connect_is_a_link_down() {
     std::uint16_t port = 0;
     const int held = bound(port, -1);
     edges_t edges;
-    tr::net::tcp_transport_t link("127.0.0.1", port);
+    tr::net::wait_module_t io;
+    tr::net::tcp_transport_t link("127.0.0.1", port, {.wait = &io});
     link.set_link_state_notifier(&edges_t::notify, &edges);
     if (!link.ok()) {
         check(true, "refused at once: the dial did not start, and ok() says so");
     } else {
         check(link.start_receiving(), "the connection went on the wait");
-        check(edges.wait_down(4s), "the refusal came back as a link-down");
+        check(
+            pump(io, [&] { return edges.downs != 0; }, 4s), "the refusal came back as a link-down");
     }
     check(!link.link_up() && edges.now().first == 0, "never up");
     ::close(held);
@@ -235,7 +232,8 @@ void test_sends_before_the_connect_are_counted_drops() {
     std::uint16_t port = 0;
     const int lfd = bound(port, 4);
     edges_t edges;
-    tr::net::tcp_transport_t link("127.0.0.1", port);
+    tr::net::wait_module_t io;
+    tr::net::tcp_transport_t link("127.0.0.1", port, {.wait = &io});
     check(link.ok(), "dialled");
     link.set_link_state_notifier(&edges_t::notify, &edges);
     const std::vector<std::byte> a(16, std::byte{0xA1});
@@ -244,16 +242,17 @@ void test_sends_before_the_connect_are_counted_drops() {
     link.send(a);
     check(link.drop_stats().dropped_tx == 2, "each send before the connect is a counted drop");
     check(link.start_receiving(), "the connection went on the wait");
-    check(edges.wait_up(4s), "the notifier reported up when the connect completed");
-    check(tr::testing::wait_until_up(link), "link_up(): true");
+    check(pump(
+              io, [&] { return edges.ups != 0; }, 4s),
+          "the notifier reported up when the connect completed");
+    check(pump(io, [&] { return link.link_up(); }), "link_up(): true");
     link.send(b);
     const int peer = ::accept(lfd, nullptr, nullptr);
     const std::vector<std::byte> want = record(0xB2, 32);
     std::vector<std::byte> got(want.size() + 1);
     std::size_t have = 0;
     while (have < want.size()) {
-        pollfd p{.fd = peer, .events = POLLIN, .revents = 0};
-        if (::poll(&p, 1, 4000) <= 0) break;
+        if (!tr::testing::pump_readable(io, peer, 4s)) break;
         const ssize_t n = ::recv(peer, got.data() + have, got.size() - have, 0);
         if (n <= 0) break;
         have += static_cast<std::size_t>(n);
@@ -269,7 +268,6 @@ void test_sends_before_the_connect_are_counted_drops() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== #2857: a tcp dial never blocks its caller ==\n");
     test_a_silent_server_does_not_hold_the_caller();
     test_an_unshut_connect_still_goes_down_on_the_check();
