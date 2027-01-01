@@ -110,8 +110,10 @@ the node does not publish answers `SCHEMA_NOT_FOUND`.
 Quote `latencyNs.steady` (min, p50, p99, max in ns) and say that the span includes the host,
 the network and the node. Report `latencyNs.warmup` separately; never fold it in or drop it.
 
-**burst**: throughput, one row per size. Sweep sizes across 1 KiB, 4 KiB and 16 KiB, not
-only small ones. With `returnPath`, it subscribes there for the run and counts deliveries.
+**burst**: throughput, one row per size. `rate` (whole messages per second) is required and
+bounded by the server's rate cap; a burst without one is refused. Sweep sizes across 1 KiB,
+4 KiB and 16 KiB, not only small ones. With `returnPath`, it subscribes there for the run
+and counts deliveries.
 
 ```json
 {"connection": "bench", "path": "/bench/sink", "count": 500,

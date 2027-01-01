@@ -39,7 +39,7 @@ Every tool but `connect` takes `connection`, the name given at `connect`.
 | `describe` | the `:schema` and `:acl` of a path, each as the node answered | no |
 | `stats` | one statistics seam of the node (`:stats.<class>.<name>`) | no |
 | `probe` | round-trip latency: N writes (or reads) of S bytes, one at a time | yes |
-| `burst` | N writes per size at a rate over a window, one row per size, with optional delivery counting | yes |
+| `burst` | N writes per size at a required rate over a window, one row per size, with optional delivery counting | yes |
 
 ## Rules
 
@@ -54,6 +54,9 @@ Every tool but `connect` takes `connection`, the name given at `connect`.
   sent it; nothing is retried or hidden. Each error names its source: `node`, `server` (a cap
   or the write flag) or `client` (a local deadline or a closed link).
 - **No secrets in arguments.** A URL carrying a user or password is refused.
+- **WebSocket only, for now.** `connect` takes `ws://` and `wss://`. A Noise link needs a
+  Noise client in the TypeScript transport, which comes later with
+  [#2297](https://github.com/avatarsd-llc/libtracer/issues/2297).
 - **Independent connections.** Each connection has its own link and client, so a slow or
   refused one never blocks another.
 

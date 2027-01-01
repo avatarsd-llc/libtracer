@@ -74,7 +74,7 @@ test('read-only by default: every writing tool is refused by the server, reads s
     ['subscribe', { path: '/sensor/temp' }],
     ['unsubscribe', { subscription: 's1' }],
     ['probe', { path: '/sensor/temp', count: 1, size: 1 }],
-    ['burst', { path: '/sensor/temp', count: 1, sizes: [16] }],
+    ['burst', { path: '/sensor/temp', count: 1, sizes: [16], rate: 10 }],
   ]) {
     const r = await call(tool, { connection: 'a', ...args });
     assert.equal(r.isError, true, tool);
@@ -129,11 +129,11 @@ test('caps refuse, never clip', async () => {
   assert.equal((await call('subscribe', { connection: 'a', path: '/sensor/temp' })).isError, false);
   assert.match((await call('subscribe', { connection: 'a', path: '/sensor/temp' })).body.error.message, /LIBTRACER_MCP_MAX_SUBSCRIPTIONS/);
   for (const args of [
-    { count: 11, sizes: [16] },
-    { count: 1, sizes: [4] },
-    { count: 1, sizes: [DEFAULT_CAPS.maxSize + 1] },
+    { count: 11, sizes: [16], rate: 10 },
+    { count: 1, sizes: [4], rate: 10 },
+    { count: 1, sizes: [DEFAULT_CAPS.maxSize + 1], rate: 10 },
     { count: 1, sizes: [16], rate: 101 },
-    { count: 1, sizes: [16], durationS: DEFAULT_CAPS.maxDurationS + 1 },
+    { count: 1, sizes: [16], rate: 10, durationS: DEFAULT_CAPS.maxDurationS + 1 },
   ]) {
     const r = await call('burst', { connection: 'a', path: '/sensor/temp', ...args });
     assert.equal(r.isError, true, JSON.stringify(args));
@@ -141,6 +141,21 @@ test('caps refuse, never clip', async () => {
   }
   assert.equal((await call('probe', { connection: 'a', path: '/sensor/temp', count: 11, size: 1 })).isError, true);
   assert.equal((await call('connect', { name: 'c', url: 'ws://u:p@node-c' })).body.error.message, 'url must not carry credentials');
+});
+
+test('burst without a rate is refused by the server, and nothing is written', async () => {
+  const { call } = harness({ allowWrite: true });
+  await call('connect', { name: 'a', url: 'ws://node-a' });
+  const r = await call('burst', { connection: 'a', path: '/fresh', count: 5, sizes: [16] });
+  assert.equal(r.isError, true);
+  assert.equal(r.body.error.source, 'server');
+  assert.match(r.body.error.message, /rate is required.*LIBTRACER_MCP_MAX_RATE/);
+  const read = await call('read', { connection: 'a', path: '/fresh' });
+  assert.equal(read.body.error.codeName, 'NOT_FOUND', 'no write reached the node');
+  for (const rate of [0, 1.5, -1]) {
+    const bad = await call('burst', { connection: 'a', path: '/fresh', count: 5, sizes: [16], rate });
+    assert.equal(bad.body.error.source, 'server', `rate ${rate}`);
+  }
 });
 
 test('probe and a three-size burst: counts add up, warm-up reported apart', async () => {
@@ -152,7 +167,7 @@ test('probe and a three-size burst: counts add up, warm-up reported apart', asyn
   assert.equal(p.body.latencyNs.warmup.n, DEFAULT_CAPS.warmupSamples);
   assert.equal(p.body.latencyNs.steady.n, 12 - DEFAULT_CAPS.warmupSamples);
   assert.match(p.body.clock, /monotonic/);
-  const b = await call('burst', { connection: 'a', path: '/sensor/temp', count: 20, sizes: [16, 64, 1024], returnPath: '/sensor/temp' });
+  const b = await call('burst', { connection: 'a', path: '/sensor/temp', count: 20, sizes: [16, 64, 1024], rate: 1000, returnPath: '/sensor/temp' });
   assert.equal(b.isError, false, JSON.stringify(b.body));
   assert.deepEqual(b.body.rows.map((r) => r.size), [16, 64, 1024]);
   for (const r of b.body.rows) {

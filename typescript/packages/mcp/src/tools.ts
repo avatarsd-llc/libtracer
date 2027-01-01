@@ -310,7 +310,7 @@ export const TOOLS: readonly ToolDef[] = [
   {
     name: 'burst',
     description:
-      'Throughput to a path: N writes of each size, paced at a rate (or as fast as backpressure and the in-flight cap allow) over a window of at most D seconds, one row per size. With returnPath, subscribes there for the run and counts deliveries. BACKPRESSURE is counted, never retried; the run stops at the first refusal of the path. Each row: sent = acknowledged + refused + failed.',
+      'Throughput to a path: N writes of each size, paced at a required rate (bounded by the server rate cap and the in-flight byte cap) over a window of at most D seconds, one row per size. With returnPath, subscribes there for the run and counts deliveries. BACKPRESSURE is counted, never retried; the run stops at the first refusal of the path. Each row: sent = acknowledged + refused + failed.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -318,11 +318,11 @@ export const TOOLS: readonly ToolDef[] = [
         path,
         count: { type: 'integer', minimum: 1 },
         sizes: { type: 'array', items: { type: 'integer', minimum: 8 }, description: 'For example [16, 64, 1024, 4096, 16384].' },
-        rate: { type: 'number', description: 'Messages per second; omit for as fast as allowed.' },
+        rate: { type: 'integer', minimum: 1, description: 'Messages per second, at most the server rate cap. Required.' },
         durationS: { type: 'integer', minimum: 1 },
         returnPath: { type: 'string', description: 'A path to subscribe to for the run, usually the written path.' },
       },
-      required: ['connection', 'path', 'count', 'sizes'],
+      required: ['connection', 'path', 'count', 'sizes', 'rate'],
     },
     writes: true,
     async run(ctx, args) {
