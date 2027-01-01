@@ -494,16 +494,19 @@ export const ENDPOINT_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/;
 
 /**
  * @brief The server's bridge folder, `<workdir>/.bridges`: where every `unix:` and `fifo:`
- * endpoint lives, by name. The server creates it (mode 0700) and pins its device and inode at
- * start; every open, connect and unlink first checks the folder is still that directory and
- * never a symbolic link. The sandbox binds it read-only, so a launched program can connect to
- * and open what is there but never swap it or what it holds.
+ * endpoint lives, by name. The server creates it (mode 0700), pins its device and inode, and
+ * holds it open (`O_DIRECTORY | O_NOFOLLOW`) from start. Every bind, connect, open, lstat and
+ * unlink goes through that descriptor (`/proc/self/fd/<fd>/<name>`), so it lands in the pinned
+ * directory even if the path is swapped later (this includes the unlink Node itself does when a
+ * listening socket closes); and an open refuses when the path no longer names that directory.
+ * The sandbox binds it read-only. Linux only: it needs /proc.
  */
 export class BridgeFolder {
-  /** @brief Its path. */
+  /** @brief Its path, as a peer outside the server names it. */
   readonly path: string;
   private readonly dev: number;
   private readonly ino: number;
+  private readonly fd: number;
 
   /**
    * @brief Create (or adopt) the folder under @p workdir.
@@ -514,6 +517,7 @@ export class BridgeFolder {
     mkdirSync(this.path, { recursive: true, mode: 0o700 });
     const st = lstatSync(this.path);
     if (!st.isDirectory() || st.isSymbolicLink()) throw new RangeError(`${this.path} is not a plain directory`);
+    this.fd = openSync(this.path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     this.dev = st.dev;
     this.ino = st.ino;
   }
@@ -529,13 +533,14 @@ export class BridgeFolder {
   }
 
   /**
-   * @brief The path of endpoint @p name, after checking the name and the folder.
+   * @brief Endpoint @p name, after checking the name and the folder: `at` reaches it through the
+   * held descriptor, `shown` is the path a peer outside uses.
    * @throws {CapError} naming the rule
    */
-  file(name: string, what: string): string {
+  file(name: string, what: string): { at: string; shown: string } {
     if (!ENDPOINT_NAME.test(name)) throw new CapError(`${what}: ${JSON.stringify(name)} is not an endpoint name; unix: and fifo: endpoints are names in the server's bridge folder`);
     if (!this.verified()) throw new CapError(`${what}: the bridge folder is not the verified directory; refused`);
-    return join(this.path, name);
+    return { at: `/proc/self/fd/${this.fd}/${name}`, shown: join(this.path, name) };
   }
 }
 
@@ -572,27 +577,27 @@ export async function openEndpoint(b: Bridge, spec: string, mode: 'listen' | 'co
   }
   switch (kind) {
     case 'unix': {
-      const path = (folder as BridgeFolder).file(rest, 'unix endpoint');
+      const { at, shown } = (folder as BridgeFolder).file(rest, 'unix endpoint');
       if (mode === 'connect') {
-        if (!isKind(path, 'socket')) throw new CapError(`unix endpoint: ${JSON.stringify(rest)} is not a socket in the bridge folder`);
-        b.attachStream(await connected(connect(path), signal));
-        return { path };
+        if (!isKind(at, 'socket')) throw new CapError(`unix endpoint: ${JSON.stringify(rest)} is not a socket in the bridge folder`);
+        b.attachStream(await connected(connect(at), signal));
+        return { path: shown };
       }
       const server = createServer((s) => b.attachStream(s));
-      await listening(server, { path });
+      await listening(server, { path: at });
+      // Close and unlink through the same descriptor path, so both land in the pinned folder only.
       b.onClose(() => {
         server.close();
-        // Unlink only our socket, only in the pinned folder: never through a swapped folder.
         try {
-          if ((folder as BridgeFolder).verified() && isKind(path, 'socket')) unlinkSync(path);
+          if (isKind(at, 'socket')) unlinkSync(at);
         } catch {
           // Gone already: nothing of ours is left to remove.
         }
       });
-      return { path };
+      return { path: shown };
     }
     case 'fifo': {
-      const path = (folder as BridgeFolder).file(rest, 'fifo endpoint');
+      const { at: path } = (folder as BridgeFolder).file(rest, 'fifo endpoint');
       if (!isKind(path, 'fifo')) throw new CapError(`fifo endpoint: ${JSON.stringify(rest)} is not a FIFO in the bridge folder`);
       let fd: number;
       try {
@@ -602,7 +607,7 @@ export async function openEndpoint(b: Bridge, spec: string, mode: 'listen' | 'co
         throw new CapError(code === 'ENXIO' ? `fifo endpoint: ${JSON.stringify(rest)} has no reader yet; start the reader first` : `fifo endpoint: ${JSON.stringify(rest)} could not be opened`);
       }
       b.attachStream(new Socket({ fd, readable: !out, writable: out }));
-      return { path };
+      return { path: join((folder as BridgeFolder).path, rest) };
     }
     case 'tcp': {
       const { host, port } = hostPort(rest, 'tcp endpoint');

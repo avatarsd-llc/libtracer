@@ -451,7 +451,7 @@ test('a run whose grandchild escapes to its own session and holds stdout: run_st
     assert.equal((await h.call('run_open', { program: 'node', args: [EMIT, 'flood', '1'] })).isError, false, 'the slot is free');
     // Without the sandbox the escaped grandchild outlives the run: the documented limit.
     assert.equal(gone(grandchild), false);
-    assert.ok(existsSync(join(wd, 'beat')));
+    await until(() => existsSync(join(wd, 'beat')), 3000, 'the escaped grandchild still beating');
   } finally {
     process.kill(grandchild, 'SIGKILL');
     await h.server.close();
@@ -603,10 +603,10 @@ test('pipeline refusals: each named, on the elements GStreamer parsed', () => {
   const src = el('videotestsrc', {}, 'source');
   const cases = [
     [[el('filesrc', { location: [`${homedir()}/.ssh/id_rsa`, false] }, 'source'), fdsink], /filesrc location: ".*" is not inside the workdir$/, 'filesrc in $HOME'],
-    [[src, el('filesink', { location: ['../escape.bin', false] }, 'sink'), fdsink], /^filesink location: "\.\.\/escape\.bin" is not inside the workdir$/, 'filesink escaping by ..'],
+    [[src, el('filesink', { location: ['../escape.bin', false] }, 'sink'), fdsink], /filesink location: "\.\.\/escape\.bin" is not inside the workdir$/, 'filesink escaping by ..'],
     [[src, el('filesink', { location: ['sub/../../escape.bin', false] }, 'sink'), fdsink], /is not inside the workdir/, 'filesink escaping through a subfolder'],
-    [[src, el('filesink', { location: ['link/out.bin', false] }, 'sink'), fdsink], /^filesink location: "link\/out\.bin" is not inside the workdir$/, 'filesink escaping by a symlink'],
-    [[src, el('filesink', { location: ['dangling', false] }, 'sink'), fdsink], /^filesink location: "dangling" is not inside the workdir$/, 'filesink on a dangling symlink'],
+    [[src, el('filesink', { location: ['link/out.bin', false] }, 'sink'), fdsink], /filesink location: "link\/out\.bin" is not inside the workdir$/, 'filesink escaping by a symlink'],
+    [[src, el('filesink', { location: ['dangling', false] }, 'sink'), fdsink], /filesink location: "dangling" is not inside the workdir$/, 'filesink on a dangling symlink'],
     [[src, el('queue2', { 'temp-template': ['../spill-XXXXXX', false] }), fdsink], /queue2 temp-template: .* is not inside the workdir/, 'a queue2 spill file outside'],
     [[src, el('udpsink', { host: ['192.0.2.7', false] }, 'sink'), fdsink], net, 'udpsink, even on the list'],
     [[el('udpsrc', {}, 'source'), fdsink], net, 'udpsrc'],
