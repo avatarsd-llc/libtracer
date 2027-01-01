@@ -1904,6 +1904,60 @@ void test_a_departed_tenancy_mints_no_successor_element() {
     check(reverse_starts_with_pair(), "positive control: gen 8's own request carries its PAIR");
 }
 
+/** @brief What the seam at a delivery's chain egress load runs, once: remove B's link to A and
+ *         add it again under the same name, over @ref next. */
+struct chain_readd_t {
+    static inline fwd_router_t* router = nullptr; /**< @brief B's router. */
+    static inline pipe_link_t* next = nullptr;    /**< @brief The link the re-add binds. */
+    static inline bool fired = false;             /**< @brief The seam ran. */
+    /** @brief The seam's body; it disarms itself, so the re-add's own frames pass. */
+    static void run() noexcept {
+        tr::detail::pair_egress_load_hook_t::hook = nullptr;
+        fired = true;
+        (void)router->remove_child("a");
+        (void)router->attach_link("a", *next);
+    }
+};
+
+/**
+ * @brief A remote delivery's chain arm checks its first element's generation after the final
+ *        egress load (RFC-0029 §8.2, #3564): with the connection re-added between the arm's
+ *        gate and the load, the bound leg sends nothing on the re-added link.
+ */
+void test_chain_arm_checks_after_the_egress_load() {
+    std::printf("a delivery's chain arm checks the generation after the egress load:\n");
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seams\n");
+        return;
+    }
+    graph_t ga, gb;
+    fwd_router_t ra(ga), rb(gb);
+    pipe_link_t a_to_b, b_to_a, b_to_a_next;
+    a_to_b.set_peer(b_to_a);
+    b_to_a.set_peer(a_to_b);
+    fake_bus_t bus;
+    (void)ra.attach_link("srv", bus);
+    (void)ra.attach_link("b", a_to_b);
+    (void)gb.register_vertex(path_t("/a"), role_t::STORED_VALUE);
+    (void)rb.attach_link("a", b_to_a);
+    const vertex_handle_t sensor = gb.register_vertex(path_t("/sensor"), role_t::STORED_VALUE);
+    bus.peer_arrive("p0");
+    bus.inject_peer("p0", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({}),
+                                b_field_subscribers_append(), b_subscriber("s1")));
+    const std::size_t wire_before = b_to_a.log().size();
+    check(gb.write(sensor, make_value(b_value_u8(0x11))).has_value() &&
+              b_to_a.log().size() == wire_before + 1,
+          "positive control: the delivery leaves on B's link to A");
+    chain_readd_t::router = &rb;
+    chain_readd_t::next = &b_to_a_next;
+    tr::detail::pair_egress_load_hook_t::hook = chain_readd_t::run;
+    (void)gb.write(sensor, make_value(b_value_u8(0x22)));
+    tr::detail::pair_egress_load_hook_t::hook = nullptr;
+    check(chain_readd_t::fired, "the seam ran between the chain arm's gate and its egress load");
+    check(b_to_a_next.log().empty(), "the bound leg sends nothing on the re-added link");
+    (void)rb.remove_child("a");
+}
+
 int main() {
     // #1438 — see tcp_test's twin of this guard. This suite's crash was NOT a null `bus()`:
     // with no bus module the router never registers a peer anchor, so the forwarding hop
@@ -1935,6 +1989,7 @@ int main() {
     test_default_route_bus_peer_hop_is_refused();
     test_refused_route_reclaims_the_edge();
     test_reverse_mint_closes_the_disclosure();
+    test_chain_arm_checks_after_the_egress_load();
     test_stale_connection_ends_a_temporary_edge();
     test_stale_connection_keeps_a_permanent_edge_on_the_canonical_route();
     test_chain_delivery_carries_the_edges_token();
