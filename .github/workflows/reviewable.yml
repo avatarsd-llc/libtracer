@@ -108,6 +108,7 @@ on:
       - "perf"
       - "pio-esp32-can"
       - "quic"
+      - "stm32-freertos"
       - "ts"
       - "wireshark-dissector"
       - "ws-interop"
