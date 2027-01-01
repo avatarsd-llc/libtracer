@@ -14,6 +14,299 @@ reference implementation is pre-1.0; the first cut release is `[0.3.0]`, in [CHA
 
 ## [Unreleased]
 
+## [0.25.1] — 2027-01-01
+
+**A patch release with breaking changes.** The maintainer chose a patch number for this release,
+as for 0.24.1, although it carries the breaking changes listed under "Changed (breaking)" and
+"Removed (breaking)" below. In short:
+
+- A subscription can outlive its connection: `delivery_policy` bit 10 (#3460).
+- A subscription's `PATH` is always a place on the producer; a record without one means its
+  writer (#3517).
+- A transport factory returns `transport_result_t`, whose refusal names the SPEC key at fault
+  (#3551).
+- With the link I/O pool on, a WebSocket client's long send draws one block of the pool's largest
+  class, not one as wide as the frame (#3505).
+- `vertex_t::edge_sources()` returning a `std::vector` is removed (#3552).
+
+Three entries under "Changed" and "Fixed" also change what a caller sees, though they are not
+marked breaking: `ws::decode_status_t` gains `OVER_CAP` and an end adapter of `ws_framing_t` gains
+`oversize(bytes)` (#3534); a vertex holds at most 65,536 subscriber slots on 64-bit targets too
+(#3509); and a Noise DIAL link that did not come up answers `BIND_FAILED`, not `DORMANT` (#3533).
+
+The TypeScript client and the Rust crate carry the matching changes to #3460 and #3517; see their
+changelogs. This release does part of some issues that stay open for 0.26.0: #3288 (IRAM
+placement ships opt-in; the defaults wait for board cycle counts), #3413 (per-link RAM), #3489
+(more test suites on wait modules), #3505 (the pool stays off by default), #3170 and #3261.
+
+**Speed against 0.25.0.** Counted in software (callgrind, x86-64), tag against this release, no
+gated row costs more: of 81 rows, 27 take fewer instructions and 54 are within 0.5 %.
+
+- Forwarding a frame one hop (`chain-forward`, 64 B and 16 KiB): 1,324 to 1,169 instructions,
+  -11.7 %.
+- A write fanning out to target vertices: -7.5 % (8 targets, software count), and up to -9 % at
+  1,024 to 8,192 targets on the bench host's instruction counter. A single local write: about -5 % at 64 B and
+  16 KiB. A forwarded value (`fwd-demux-value`, 16 KiB): -4.6 %.
+- On the bench host's PMU, against the last point measured before the 0.25.0 tag, forwarding takes
+  about 4 % to 6 % fewer cycles at 64 B, 1 KiB, 4 KiB and 16 KiB.
+- One row is worse and not yet explained: the one-thread pool allocation row (`poolalloc-mt1`)
+  counts about 3,280 instructions per operation, against 516 before the tag, while the two- and
+  four-thread rows count under 200. The 0.25.0 code shows the same count, so it is not from this
+  release's changes. #3675 tracks it, and #3674 will gate the row.
+- Not claimed: wall-clock time, whose bench point for this release is marked contaminated.
+
+### Added
+
+- **An example and a recipe for enrolling boards from a laptop (#1996).**
+  `cpp/policies/cwt/examples/enrol_two_boards.cpp` claims two boards by their label keys, issues each
+  a CWT credential, lets them meet without the laptop, revokes one and replaces the issuer. The
+  recipe, `docs/examples/enrol-two-boards.md`, says what each step trusts.
+- **A WebSocket dialer can name its server (#2296).** `ws_client_config_t::server_name` goes into
+  the opening request's `Host` header in place of the address, and `ws_client_config_t::path` is
+  the path it asks for in place of `/`, so one address can serve several nodes. A connection SPEC
+  sets them with the `ws` keys `server_name` and `path`. The library resolves no name: the
+  address dialled stays the numeric one. A value that cannot go into a request
+  (`ws_client_config_t::request_ok`) leaves the link with `ok()` false, and a SPEC that carries
+  one answers `TYPE_MISMATCH`.
+- **The Noise link runs over a WebSocket (#2296, reference/23 §13).**
+  `noise_ws_link_t<B, Host, Ws>` over `ws_client_transport_t` dials and initiates, over
+  `ws_server_transport_t` it answers every connection that offers the subprotocol
+  `tracer-noise-v1`, both over the application's seams of the UDP Noise link (`noise::link_host`),
+  in `libtracer/noise/transport_noise_ws.hpp`. A received message is decrypted in the segment it
+  was read into and handed on in it; a frame is sealed, as it is written, in the block its socket
+  is written from. A build binds `config_t::kWsSeal` for it; without that a WebSocket link carries
+  no byte of the seam's state (`ws_seal_t`, `libtracer/common/ws_seal.hpp`), and an ESP32-C6
+  image grows by 62 B (`full_node`) or 78 B (`transport_footprint`) with no static RAM. With it, every queued frame of every stream link is
+  8 B larger on a 32-bit target. Not built yet:
+  the IK pattern of the client family, the dial-out responder, and a connection SPEC kind.
+- **The stm32-freertos platform, compile-only (#3262).** `LIBTRACER_PLATFORM=stm32-freertos` builds
+  core, the socket links and the CAN link into an STM32CubeMX project with the `arm-none-eabi`
+  toolchain, on the plain FreeRTOS 11 kernel and lwIP 2.2's sockets. It composes the `freertos`,
+  `posix-sockets`, `lwip-sockets` and `psa-crypto` blocks, and adds
+  `<libtracer/stm32_can/stm32_can_link.hpp>`, `tr::net::stm32_can_link_t`, a `can_link_t` on ST's
+  HAL for an FDCAN or a bxCAN controller (`LIBTRACER_STM32_CAN`), and
+  `<libtracer/platform/stm32_config.hpp>`, `tr::graph::stm32_config_t`, the configuration an
+  application's fragment derives from. The project supplies the chip's random number generator as
+  newlib's `_getentropy`. CI compiles and links an example project and the seam contract suite for
+  an STM32H743 and an STM32F407. Nothing has run on a board.
+- **A WebSocket server can refuse an upgrade past `max_sockets` with close code 1013 (#3414,
+  close code for a busy refusal).** A browser's `WebSocket` hides the HTTP answer to a failed
+  upgrade and reports 1006, so its page cannot tell a full server from a broken one. A build
+  that binds the new `config_t::kWsBusyUpgrade = true` answers such an upgrade with its 101 and
+  a CLOSE of 1013 (Try Again Later). The refusal is decided by the same limit, before the
+  admission hook, and counted in `busy_refused`; a request that is not an upgrade still gets
+  `busy_response`. Off by default, and a build without it carries none of the code.
+- **`tr::random_fill`, the `random` platform seam (#3442, masking-key seed from a seam).**
+  `libtracer/platform/random.hpp` fills a buffer from the platform's random number generator
+  without blocking: `getrandom` on linux, `esp_fill_random` on an ESP-IDF chip. The WebSocket
+  client seeds its masking keys from it and no longer calls `getrandom` itself, so the link
+  builds on a platform that has no such call. A port that builds the WebSocket link provides
+  this header; the seam contract suite checks it.
+- **A device that dials in can have a lasting name (#3513, RFC-0031 Amendment 1).** With
+  `config_t::kLastingNames` above 0 (`CONFIG_LIBTRACER_LASTING_NAMES`; default 0, closed out) a
+  peer-named TCP or WebSocket listener keeps that many names for its sessions.
+  `fwd_router_t::name_peer(listener, session, name)` gives a live session one, and
+  `ws_auth_result_t::name` or `ws_admission_result_t::name` gives it before the session is served. The
+  name takes the place of `p<slot>~<gen>` in every path the node spells: the `src` a forwarded
+  request grows, a listed `PATH`, `:children[]`; `p<slot>~<gen>` goes on resolving, and stays the
+  subject. A `permanent` subscription through a lasting name pauses when the device leaves and
+  resumes when the name returns, in any slot. A name that a live session has refuses the newcomer
+  (`PATH_IN_USE`). The owner may subscribe a name that no session has yet. `graph_hooks_t` gains
+  `peer_names`, which the router installs, and a custom listener whose peers are sessions opts in
+  by deriving from `session_bus_link_t`. The result fields are a `graph::lasting_name_t`: a
+  `std::string_view`, or an empty type that takes one when the names are closed out. The wire field `:name` is not part of this.
+- **`transport_vertex_t::transport_factory(kind)` answers the factory registered for a kind
+  (#3551, factory refusal names the key).** An application wraps a built-in kind's factory with it
+  and reads the key a refusal names. `refuse_key(status, key)` builds such a refusal and
+  `missing_endpoint_key(settings)` names the `addr` or `port` a SPEC lacks for its role, for a
+  factory written outside the library.
+
+### Changed
+
+- **A UDP link holds no receive segment between readiness turns (#2209).** An owning link
+  already drew its segment after the wait module reported the socket readable, but kept it
+  across a refused datagram. The segment now goes back to `memory.rx` at the end of the turn, so
+  a datagram over `max_frame` costs one draw, as a delivered one does. `udp_transport_t` is one
+  pointer smaller. Still one receive call per datagram.
+- **A path resolves in fewer instructions (#2676).** The search over a parent's children stops on
+  the child it was looking for instead of narrowing past it and comparing it again. Counted with
+  callgrind on x86-64, one `find` takes 10 to 13% less with short names and 9 to 19% less with
+  long ones that share a prefix, for 1 to 4,096 children. No RAM moves.
+- **The WebSocket server gathers a retained delivery once (#3170).** Its `send(head, value, lane)`
+  fills the socket's gather table straight from the head and the value's links, instead of laying
+  the spans out in a second table on the stack first. A value too wide for the stack table is now
+  kept by reference like any other, for one block from `memory.io` where it took two. On a
+  sealed server a delivery of 9 to 16 spans now draws one block for its gather table, and a delivery
+  whose table is refused is counted in `dropped_tx`. No API change.
+- **A creator endpoint holds a call count, not a mutex and a condition variable (#3261, no
+  condition variable per endpoint).** Each `<net_root>/<module>/conn` endpoint kept both so that
+  `~transport_vertex_t` could wait out the writes already inside it. The count now carries a
+  closed bit, and the destructor parks on it (`%tr::park_wait`), as the egress close and the
+  self-heal sockets do. With the ESP32-C6's lock sizes (84 B mutex, 16 B condition variable) an
+  endpoint's context goes from 148 B to 48 B in a 32-bit compile. A write that arrives after the
+  destructor began still answers `NOT_FOUND`.
+- **Core compiles with a standard library built without threads (#3262).** Where libstdc++ has no
+  `std::mutex` and no `std::atomic_flag::wait`, core builds with `single_writer_slot_t` bound, and
+  a build that binds `hazard_slot_t` there is refused at compile time, because the hazard domain's
+  overflow lock blocks in `atomic_flag::wait`. The vertex stripe table is initialised on first
+  use. A build that has both is unchanged. A platform names the targets core links in
+  `LIBTRACER_PLATFORM_CORE_LIBRARIES`; the threads library is now the linux platform's.
+- **A link's receiver slot is guarded by one word, and all slots share one `tr::mutex_t`
+  (#3413).** On a build that binds `tr::static_sync_t` (the ESP-IDF default) that mutex is an 84 B
+  semaphore, so the transport base falls from 116 to 36 B and a Noise-over-UDP link, which holds
+  two of them, loses 160 B. On x86-64 the base falls from 104 to 72 B. Every session of a stream or
+  WebSocket server loses the same bytes. The image keeps one mutex for all of them. A delivery
+  takes no lock unless an install is running; then it waits on that mutex, whose holder inherits
+  its priority. The setters, the tier select and the thread contract are unchanged: an install may
+  race a delivery, and no frame is lost to it.
+- **The link I/O pool is split between its size classes at build time (#3505, link I/O pool
+  size classes).** With `config_t::kLinkIoBytes` set, `tr::mem::io_source()` used to carve
+  blocks on demand, so one early burst could take the whole region for its class. Each class
+  of 64 B to 4 KiB now owns a fixed number of blocks, `tr::mem::kLinkIoCounts`, derived from
+  the pool's size (`tr::mem::link_io_split`) or named by a build in the new
+  `config_t::kLinkIoCounts`; the counts add up to exactly the pool. A draw whose class has none
+  free is refused and counted, and never takes a larger block. The pool type is the new
+  `tr::mem::split_pool_t`. Nothing changes where `kLinkIoBytes` is 0, the default.
+- **The generation check every handle door makes is always inlined (#3508, vertex handle at
+  `-Os`).** `vertex_handle_t::get()` was a call of its own at `-Os`, and in
+  `graph_t::dispatch_edge_target` at `-O3`, so a door wrote its two-word handle to the stack to pass
+  its address. The control plane's `ctl_txn_t::publish` takes the handle by reference and needs
+  no frame. No behaviour changes.
+- **A subscriber entry is 48 B on 64-bit targets, from 56 B, and a vertex holds at most 65,536
+  subscriber slots on every target (#3509).** The published entry (`pub_edge_t`) names its slot in
+  16 bits on every width, as 32-bit targets already did, so the liveness flags, the slot and the
+  entry generation fill one word. The entry stays 32 B on 32-bit targets. On a 64-bit target,
+  `add_edge` and every subscribe door now refuse the 65,537th slot of one vertex as they refuse an
+  exhausted source; no `:subscribers[N]` address could name it.
+- **A WebSocket frame over the receive cap closes with 1009, a protocol breach with 1002, and
+  each has its own count (#3534, over-cap close).** Both the server and the dial-out client
+  used to close with no close code on either. `ws_server_transport_t::stats_t::rx_dropped_oversize`
+  now counts every session closed for a frame, or a fragmented message, over the cap, served
+  sessions as well as pending ones, and nothing else: a pending session's framing-rule breach
+  now moves `drop_stats().malformed_rx` alone. Over-cap closes are classified as every framed
+  transport classifies them (#932): over `max_frame` (or a pending session's
+  `kWsPendingMaxMessage`) stays `malformed_rx`, and within it but over what the rx backend can
+  hold moves from `malformed_rx` to `dropped_rx`. The connection still closes in both cases.
+  `ws::decode_status_t` gains `OVER_CAP`, which `ws::decode_header` and
+  `ws::decode_frame_checked` answer for an over-cap length in place of `PROTOCOL_ERROR`; an
+  end adapter of `ws_framing_t` gains `oversize(bytes)`. No per-session state is added.
+- **A `:subscribers[]` read allocates nothing under the stripe mutex (#3552).**
+  `graph_t::read_subscribers`, which serves the wire read, drew its table from the caller's source
+  while it held the producer's stripe mutex, so every edge mutation in that stripe waited on the
+  allocator. It now reads the size in one short hold, reserves with the mutex released, and
+  copies in a second hold. A table that concurrent subscribes outgrew is re-sized, at least
+  doubling, so the read ends in a bounded number of rounds and the listing is never cut short.
+  A caller that passes a table with room enough takes one hold; the wire read reserves its
+  8-slot frame first, so a listing of up to 8 slots does.
+- **A handle or a path element is checked once per operation, and an open graph's hop pays one load
+  for the door gate (#3629, #2747).** Every refusal stays: a stale handle, a stale element and a
+  peer without the right are answered as before. A PAIR hop checks its element's generation once
+  instead of twice, a subscription's bound target is not checked again right after its lookup, and
+  the door gate's work on a graph that enforces an ACL is out of line. A write is held to the
+  registration its handle names, where it read the vertex's generation again after the check, and
+  passes its rope by reference. Counted under callgrind on the host: a PAIR hop 1,327 to 1,220
+  instructions, a write 1,412 to 1,352, a write with eight local targets 4,063 to 3,771.
+  `graph_t::deref_vertex_slot` answers a handle under the generation it was asked for.
+
+### Fixed
+
+- **The CWT verifier reads a trust list written over a link (#1996).** The router stores a remote
+  write as the `VALUE` TLV it arrived in, and the module took the four header bytes for a damaged
+  list, so it refused every credential (`BAD_POLICY_DATA`) and `revoke_listed` ended no session. It
+  now skips a header that names exactly the bytes behind it. Lists written by local code read as
+  before, and a length that fits neither shape still refuses every credential.
+- **Destroying a Noise link no longer reads a flag its receive thread may be writing (#1996).** The
+  destructor looked at `listed_`, a bit in the same word as the link's state, before that thread was
+  joined. The flag is gone: leaving a list the link never joined does nothing.
+- **A one-peer QUIC or WebTransport listener's re-accept is pinned, and its bound is written down
+  (#3031, re-accept after a peer leaves).** The stall, where a second dial was never answered, was
+  the listener closing the previous connection's handles from the new connection's msquic callback:
+  when both connections ran on one msquic worker, that worker waited for itself. #3062 (each handle
+  closes on its own final event) removed that wait. `quic_test` and `webtransport_test` now follow
+  each departed peer with the next one. The `quic_transport_t` LISTEN constructor states when a
+  re-dial is refused and must be made again, and that a peer that vanishes without a close keeps
+  the slot until a frame sent to it times out. No behaviour changes here.
+- **A Noise DIAL link that did not come up reports `BIND_FAILED` (#3533, inert dialer state).**
+  `noise_link_t::state()` answered `DORMANT` on a DIAL link that was inert (no node static key
+  installed, an unknown PSK reference, a refused state block, a carrier that did not come up), so
+  a failed link read as an idle one. It now answers `BIND_FAILED` in both roles whenever `ok()` is
+  false. A link that came up reports what it did before.
+- **The router counts the frames it cannot route and answers to nobody (#3587).** A frame rope
+  holding a device-memory link was dropped with no trace. It now adds one to
+  `router_stats_t::malformed_rx`, as do the other drops that were silent: a frame too short
+  for a TLV header, an outer type that is neither `FWD`, a retired code nor a bare `ERROR`, and
+  a frame from a removed child or from a bus peer its link does not name. An edge reclaim whose flatten the byte backend refuses adds one to
+  `flatten_dropped`. Nothing new is routed, answered or refused, and a routed frame counts nothing.
+- **The `quic`, `webtransport` and `noise` links set their base's egress store from `memory.io`
+  (#3602, base egress store).** As the `udp`, `tcp` and `ws` links already do, their
+  constructors call `transport_t::set_egress_source`, so the base class's own draws (the gather
+  temporary of a wide send) come from the `io` the link was given, not from `mem::io_source()`.
+- **The HTTP responder's close order (#3605).** A connection is closed by reading off what is
+  left unread, then ending the sending side, then closing the socket. What the peer receives is
+  unchanged.
+
+### Changed (breaking)
+
+- **A subscription says whether it outlives its connection (#3460, RFC-0021 Amendment 3).**
+  `delivery_policy` bit 10 (`0x0400`, `delivery_policy_t::kPermanent`) keeps an entry when the
+  connection in its target path closes: it delivers nothing while the connection is down, queues
+  nothing, and delivers the next write once it is back. It keeps no reverse chain. A target that
+  is a peer with no lasting name refuses it with `tr::path::invalid`. Without the bit the entry
+  goes with that connection. An entry into a vertex of this node has no connection in its path,
+  so none ends it, whoever wrote it. An append of a live target with another policy replaces the
+  entry in its slot, under a new generation. **Migration:** a peer that wires two vertices of one
+  node clears that entry when it is done, and an owner's subscription over a link that redials
+  sets the bit to survive the redial. The session-admission seam offers a peer's entry into this
+  node with an empty `session`, and sends `RELEASE` per entry instead of `END` when a departure
+  leaves permanent entries in place.
+- **With the link I/O pool on, a WebSocket client's long send no longer draws one block as wide as
+  its frame (#3505, link I/O pool size classes).** A published value too long for the pool's largest
+  class, the new `tr::mem::kLinkIoBlockBytes`, is kept by reference and masked through one block of
+  that class as the socket takes it: the send costs one block whatever the value's length, masks
+  each byte once however many write turns it takes, and never writes the value's bytes. A frame of
+  borrowed bytes still needs one block as wide as the frame, and a draw over a quarter of the pool,
+  at most 4 KiB, is now always refused. A stream link's write turn draws no gather table on any
+  build: its stack table holds every frame a sender keeps, a value of at most 16 links, the stated
+  precondition of the stream endpoint's `frame_of`, `broadcast` and `send_session`, and
+  `retained_parts` now takes a table of exactly that many spans. A record of more than 16 spans
+  keeps no value, as before: an idle peer is written straight from its gather, and one that has to
+  wait gets a whole copy, so with the pool on a copy wider than the largest class is refused, one
+  counted drop. A sealed WebSocket frame (`config_t::kWsSeal`) is always copied whole: its cipher
+  covers the whole message. A build without the pool, the default, sends as before.
+  `egress_frame_t::make` gains a `stage` argument. **Migration:** none without the pool. With it,
+  size `kLinkIoBytes` to at least four times the widest copied frame, or name the classes in
+  `config_t::kLinkIoCounts`.
+- **A subscription's `PATH` is a place on the producer, whoever writes it (#3517, RFC-0021
+  Amendment 2).** A `SUBSCRIBER` a peer writes to `:subscribers[]` or `:subscribers[N]` is read
+  in the producer's frame, as the owner's always was: a vertex of this node, or a path through a
+  mount. It no longer falls back to the writer. A path that names nothing answers
+  `tr::path::not_found`, and one through a listener whose peers have no names
+  `tr::path::invalid`. A record with **no** `PATH` means its writer: the node composes the target
+  from its own name for the arrival link and the request's return address, and `:subscribers[]`
+  lists it. `:subscribers[N]` takes such a record too. One target has one entry, so an append of
+  a live target answers that entry, whoever made it. **Migration:** a client that sent its own
+  reply endpoint as the `PATH` omits it (`SUBSCRIBER{}`). `graph_t::subscribe_wire` keeps its
+  signature and follows the same rule. `graph_t::write` on a field takes a
+  `const return_address_t*` where it took the session's pair, `write_ctx_t::session_link` is
+  `write_ctx_t::back`, and `wire_target_split_t::peer_hop` is gone. A custom listener that
+  carries several unnamed peers overrides the new `transport_t::unnamed_peers`.
+- **A transport factory's refusal names the SPEC key that caused it (#3551, factory refusal names
+  the key).** `tr::net::transport_factory_t` returns `transport_result_t`, whose error is a
+  `factory_refusal_t`: the status and a `key`, static text, empty when no key is at fault. Every
+  built-in factory (`udp`, `tcp`, `ws`, `can`, `noise`, `quic`, `webtransport`) fills it: a
+  retired key, a missing one, or one whose value the kind cannot take. The refusal is the return
+  value, so a link holds nothing for it. A factory that returns `result_t<transport_ptr_t>` still
+  registers unchanged. Code that calls a factory directly and names the error's type changes it,
+  or reads `error().status`; a comparison with a `status_t` compiles as before. The creating write
+  still answers the status alone.
+
+### Removed (breaking)
+
+- **`vertex_t::edge_sources()` returning a `std::vector` is removed (#3552).** Nothing in the
+  library called it, and it reserved its vector under the stripe mutex. Call
+  `edge_sources(out)` with a `mem::block_array_t<view::view_t>`, or `graph_t::read_subscribers`,
+  which also checks the caller's READ right.
+
 ## [0.25.0] — 2026-12-30
 
 **Speed, counted in software.** The bench host that runs the performance gate was offline for this

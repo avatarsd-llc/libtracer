@@ -10,6 +10,42 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.25.1] — 2027-01-01
+
+### Added
+
+- **`CONFIG_LIBTRACER_WS_SEAL` (#2296, the Noise link over a WebSocket)**: compiles the seam
+  `noise_ws_link_t` needs into the WebSocket client and server. Off by
+  default. Binds `config_t::kWsSeal`.
+- **`CONFIG_LIBTRACER_IRAM_HOT_PATH` places the hot path in IRAM (#3288).** Off by default, and a
+  build with it off is unchanged. On, linker fragments in the component's `iram/` folder place
+  up to three groups, each with its own option and each off by default: the write path and the
+  fan-out (`CONFIG_LIBTRACER_IRAM_DELIVERY`, about 5 KB on esp32c6), the UDP link's send and
+  receive (`CONFIG_LIBTRACER_IRAM_UDP`, about 1.7 KB) and a received frame addressed to this node
+  (`CONFIG_LIBTRACER_IRAM_ROUTER`, about 19 KB, which needs the delivery group). Whether a group
+  becomes a default is decided on #3288 from cycle counts measured on an ESP32-C6 board. Only the
+  named functions move; one they call that no group names still runs from flash. It costs RAM,
+  so measure your own image with it on and off. The
+  Noise link is a header-only template compiled into the application, which no group places.
+- **`CONFIG_LIBTRACER_WS_SERVER_BUSY_UPGRADE` (#3414, close code for a busy refusal)**: an
+  upgrade past `ws_server_config_t::max_sockets` gets its 101 and a CLOSE of 1013 in place of
+  the busy response. Off by default. Binds `config_t::kWsBusyUpgrade`.
+- **The `random` seam on a chip (#3442, masking-key seed from a seam)**:
+  `libtracer/platform/random.hpp` answers `tr::random_fill` with `esp_fill_random`, and the
+  WebSocket client seeds its masking keys through it in place of `getrandom`.
+
+### Changed
+
+- **Three FreeRTOS files move to the shared `freertos` block (#3262, the stm32-freertos
+  platform).** `<libtracer/platform/critical_guard.hpp>`, `<libtracer/platform/critical_pool.hpp>`
+  and `static_thread.cpp` are now under `cpp/platform/blocks/freertos/`. Include names, types and
+  behaviour are the same; the component compiles the same sources.
+- **`CONFIG_LIBTRACER_LINK_IO_BYTES` splits its pool between the size classes at build time
+  (#3505, link I/O pool size classes).** No class of draws can starve another any more: 4096
+  gives 2 blocks each of 1024, 512, 256 and 128 B and 4 of 64 B, and a draw wider than the
+  largest class (a quarter of the pool, at most 4 KiB) is refused and counted. The option
+  still defaults to 0 (off).
+
 ## [0.25.0] — 2026-12-30
 
 ### Added
