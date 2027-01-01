@@ -54,6 +54,9 @@ LINK_UP = gi.handshake("IKpsk2", XA, XB, [b"\x01" + gi.CRED_A, b"\x02"], gi.COUN
                        challenge=CHAL)
 # ik-browser-session's inputs, on such a connection
 IK = gi.handshake("IK", gi.BROWSER_S, XB, [b"\x01" + gi.GRANT, b"\x02"], 0, challenge=CHAL)
+# xxpsk3-browser-claim's inputs, on such a connection
+CLAIM = gi.handshake("XXpsk3", gi.BROWSER_S, XB, [b"", b"\x02" + gi.CRED_B, b"\x01"], gi.COUNTER,
+                     psk=gi.CLAIM_PSK, challenge=CHAL)
 O = LINK_UP["outputs"]
 MSG1, MSG2 = O["msg1"], O["msg2"]
 CONF, PING = O["confirmation"], O["datagram_i2r"]
@@ -66,11 +69,12 @@ def replay_verdict(pattern: str, msg1: bytes, chal: bytes) -> tuple[str, int]:
     """A responder on a connection whose challenge is `chal` reads `msg1`: reference/23 §13.8's
     order for a PSK pattern, §13.11's for IK. Returns the verdict and the X25519 operations run."""
     psk = "psk" in pattern
+    key = gi.CLAIM_PSK if pattern == "XXpsk3" else gi.PSK
     if psk:
         body, ctr = msg1[:-24], int.from_bytes(msg1[-24:-16], "little")
-        if gi.mac_trailer(body, ctr, gi.PSK, chal) != msg1[-24:]:
+        if gi.mac_trailer(body, ctr, key, chal) != msg1[-24:]:
             return "noise_handshake_failed", 0
-    r = gi.Side(pattern, False, XB, gi.E_R, None, gi.PSK, gi.PROLOGUE + chal)
+    r = gi.Side(pattern, False, XB, gi.E_R, None, key, gi.PROLOGUE + chal)
     dh = 0
     real = gi.x_dh
 
@@ -93,6 +97,8 @@ def replay_verdict(pattern: str, msg1: bytes, chal: bytes) -> tuple[str, int]:
 # one at the MAC with no X25519, an IK one at the tag of its encrypted static key after `es`.
 assert replay_verdict("IKpsk2", MSG1, CHAL)[0] == "accept"
 assert replay_verdict("IKpsk2", MSG1, CHAL_OTHER) == ("noise_handshake_failed", 0)
+assert replay_verdict("XXpsk3", CLAIM["outputs"]["msg1"], CHAL)[0] == "accept"
+assert replay_verdict("XXpsk3", CLAIM["outputs"]["msg1"], CHAL_OTHER) == ("noise_handshake_failed", 0)
 assert replay_verdict("IK", IK["outputs"]["msg1"], CHAL)[0] == "accept"
 assert replay_verdict("IK", IK["outputs"]["msg1"], CHAL_OTHER) == \
     ("noise_handshake_failed", 1)
@@ -279,6 +285,21 @@ def build() -> dict[str, dict]:
         fr, {"c2s_messages": [MSG1.hex()], "s2c_messages": [CHAL.hex(), MSG2.hex()],
              "pong": fr[4]["bytes"]},
         challenge=CHAL.hex())
+
+    c = CLAIM["outputs"]
+    f = framer()
+    fr = [f.frame("s2c", CHAL), f.frame("c2s", c["msg1"]), f.frame("s2c", c["msg2"]),
+          f.frame("c2s", c["msg3"]), f.frame("c2s", c["confirmation"]),
+          f.frame("s2c", c["acknowledgement"])]
+    assert messages(fr, "c2s") == [c["msg1"], c["msg3"], c["confirmation"]]
+    cases["ws-xxpsk3-claim-transcript"] = case(
+        "ws-xxpsk3-claim-transcript",
+        "xxpsk3-browser-claim's handshake over WebSocket: the challenge in the prologue and the MAC",
+        fr, {"c2s_messages": [c["msg1"].hex(), c["msg3"].hex(), c["confirmation"].hex()],
+             "s2c_messages": [CHAL.hex(), c["msg2"].hex(), c["acknowledgement"].hex()],
+             **keys(c)},
+        challenge=CHAL.hex(), prologue=(gi.PROLOGUE + CHAL).hex())
+    cases["ws-xxpsk3-claim-transcript"]["based_on"] = "noise/xxpsk3-browser-claim"
 
     f = framer()
     ik1 = IK["outputs"]["msg1"]

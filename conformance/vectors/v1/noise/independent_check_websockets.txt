@@ -8,4 +8,5 @@ ok  noise/ws-oversize-single: 7 frames
 ok  noise/ws-ping-between-continuations: 6 frames
 ok  noise/ws-preproof-bound: 7 frames
 ok  noise/ws-text-opcode: 2 frames
-all 63 frames parse as recorded (websockets frame parser)
+ok  noise/ws-xxpsk3-claim-transcript: 6 frames
+all 69 frames parse as recorded (websockets frame parser)
