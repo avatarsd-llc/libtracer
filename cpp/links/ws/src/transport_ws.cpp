@@ -532,6 +532,9 @@ bool ws_server_transport_t::on_accept(session_base_t& base, int fd) {
     s.hs_buf.clear();
     s.ingress.reset();
     s.assembler.reset();
+    // A seal hears of the connection in the order its generation was drawn (#3668).
+    if (ws_seal_t* const seal = seal_.get())
+        seal->accepted(s.handle.index, s.handle.generation, s.sealed.slot());
     for (std::atomic<std::uint32_t>* c :
          {&s.counters.rx_frames, &s.counters.rx_bytes, &s.counters.rx_drops, &s.counters.tx_frames,
           &s.counters.tx_bytes, &s.counters.tx_drops})

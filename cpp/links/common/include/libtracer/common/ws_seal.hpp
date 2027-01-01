@@ -49,6 +49,9 @@ static_assert(sizeof(ws_seal_slot_t) <= 2 * sizeof(void*),
  */
 class ws_seal_t : public egress_finisher_t {
    public:
+    /** @brief A server accepted the connection @p at , of generation @p gen , which has sent
+     *         nothing yet: called in the order the generations were drawn, before any upgrade. */
+    virtual void accepted(std::uint32_t at, std::uint32_t gen, ws_seal_slot_t& slot) = 0;
     /** @brief The connection @p at , of generation @p gen , has agreed the subprotocol and its
      *         upgrade is complete: on a server its 101 is written, so the seal may send. */
     virtual void opened(std::uint32_t at, std::uint32_t gen, ws_seal_slot_t& slot) = 0;

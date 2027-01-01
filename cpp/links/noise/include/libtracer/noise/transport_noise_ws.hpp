@@ -186,8 +186,8 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         for (std::size_t i = 0; i < noise::kCounterNouns.size(); ++i)
             out.add(noise::kCounterNouns[i], counts_[i]);
         if constexpr (!kDial) {
-            out.add("noise_challenge_reseeds", counts_[kReseeds]);
-            out.add("noise_challenge_epoch_closed", counts_[kEpochClosed]);
+            out.add("noise_challenge_reseeds", side_.counts[0]);
+            out.add("noise_challenge_epoch_closed", side_.counts[1]);
         }
     }
 
@@ -285,7 +285,7 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
     void reseed()
         requires(!kDial)
     {
-        reseed_asked_.store(true, std::memory_order_relaxed);
+        side_.asked.store(true, std::memory_order_relaxed);
     }
 
     /** @brief Server: the seeds drawn since the first, and the connections closed because their
@@ -294,7 +294,7 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         requires(!kDial)
     {
         const std::lock_guard lock(mu_);
-        return {counts_[kReseeds], counts_[kEpochClosed]};
+        return {side_.counts[0], side_.counts[1]};
     }
 
     /**
@@ -374,11 +374,19 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         std::uint32_t base = 0;
         std::uint32_t span = 0; /**< @brief The largest distance from `base` served under it. */
         std::uint8_t epoch = 0; /**< @brief The current seed's index. */
+        /** @brief The last seed draw failed: no connection is challenged until one succeeds. */
+        bool dry = false;
+        std::atomic<bool> asked{false}; /**< @brief A reseed was asked for (`reseed()`). */
+        /** @brief `noise_challenge_reseeds` and `noise_challenge_epoch_closed`, under `mu_`. */
+        std::array<std::size_t, 2> counts{};
     };
     /** @brief A dialer's: the challenge its connection received; type byte 0 until one has. */
     struct dialer_side_t {
         noise::challenge_t challenge{}; /**< @brief As received. */
     };
+    // Two seeds and the id span; the flags share a word; then the two counters.
+    static_assert(sizeof(server_side_t) == (sizeof(void*) == 4 ? 84 : 96));
+    static_assert(sizeof(dialer_side_t) == noise::kChallengeBytes);
     /** @brief Where a first message came in: its connection's slot index and generation. */
     struct who_t {
         std::uint32_t at = 0;  /**< @brief The slot index. */
@@ -431,14 +439,24 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
 
     // ---- ws_seal_t: the driving thread, and seal() from any -------------------------------
 
+    /** @brief Server: the connection's id is taken here, in the order generations are drawn, so
+     *         the order its upgrade completes in does not matter (§13.8). A bound of 0 until the
+     *         upgrade marks a connection no seed could be drawn for. */
+    void accepted(std::uint32_t /*at*/, std::uint32_t gen, ws_seal_slot_t& slot) override {
+        (void)gen;
+        (void)slot;
+        if constexpr (!kDial) {
+            slot.bound = take_id(slot, gen) ? kFirstMessageBound : 0;
+            slot.epoch = side_.epoch;
+        }
+    }
+
     void opened(std::uint32_t at, std::uint32_t gen, ws_seal_slot_t& slot) override {
         todo_t todo;
         if constexpr (!kDial) {
-            // The server speaks first: the connection's challenge, derived from a seed (§13.8).
-            slot.bound = kFirstMessageBound;
-            const bool seeded = take_id(slot, gen);
-            slot.epoch = side_.epoch;
-            if (seeded)
+            // The server speaks first: the connection's challenge, derived from its seed. One
+            // that has none is closed unanswered (§13.8).
+            if (slot.bound != 0)
                 todo.out = this->make_message(noise::kChallengeBytes, [&](std::span<std::byte> m) {
                     return challenge_for({at, gen}, slot, m.first<noise::kChallengeBytes>());
                 });
@@ -651,6 +669,8 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         if (*counter <= last) return bump(noise::counter_t::HANDSHAKE_REPLAYED), nullptr;
         todo.prove = c == nullptr;
         if (c == nullptr) c = draw_conn(slot);
+        // The connection's last counter becomes this one before its slot draw (§13.8 step 3).
+        if (c != nullptr) c->counter = *counter;
         // A rekey is IKpsk2 only (RFC-0038 §6.7). An exhausted store refuses the newcomer and
         // evicts no session (§13.8).
         if (c == nullptr || (c->current.live && pattern == noise::pattern_t::XXPSK3) ||
@@ -659,7 +679,6 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
             todo.close = c == nullptr || !c->current.live;
             return nullptr;
         }
-        c->counter = *counter;
         c->ends_at = deadline(*c, host_.timing().pending_expiry);
         return c;
     }
@@ -974,12 +993,14 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
      */
     [[nodiscard]] bool take_id(const ws_seal_slot_t& slot, std::uint32_t gen) {
         const std::uint32_t d = gen - side_.base;
-        const bool asked = reseed_asked_.exchange(false, std::memory_order_relaxed);
-        if (d > side_.span && !asked) {
+        const bool asked = side_.asked.exchange(false, std::memory_order_relaxed);
+        if (d > side_.span && !asked && !side_.dry) {
             side_.span = d;
             return true;
         }
-        if (!draw_seed(slot)) return false;
+        // A failed draw challenges nobody until one succeeds, with no fallback.
+        side_.dry = !draw_seed(slot);
+        if (side_.dry) return false;
         side_.base = gen;
         side_.span = 0;
         return true;
@@ -1004,8 +1025,8 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         noise::wipe(fresh);
         side_.epoch = next;
         const std::lock_guard lock(mu_);
-        ++counts_[kReseeds];
-        counts_[kEpochClosed] += closed;
+        ++side_.counts[0];
+        side_.counts[1] += closed;
         return true;
     }
 
@@ -1040,11 +1061,6 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         });
     }
 
-    /** @brief The index of `noise_challenge_reseeds` in the counters. */
-    static constexpr std::size_t kReseeds = std::size_t(noise::counter_t::COUNT);
-    /** @brief The index of `noise_challenge_epoch_closed`. */
-    static constexpr std::size_t kEpochClosed = kReseeds + 1;
-
     /** @brief The largest first message this responder accepts: an IKpsk2 one with a credential
      *         at the cap (§13.2). */
     static constexpr std::uint32_t kFirstMessageBound =
@@ -1065,10 +1081,8 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
     noise::subject_t subject_{}; /**< @brief Dialer: the peer's subject. */
     /** @brief A server's seeds and id span, or a dialer's challenge (§13.8). */
     std::conditional_t<kDial, dialer_side_t, server_side_t> side_{};
-    /** @brief Server: a reseed was asked for (`reseed()`). */
-    std::atomic<bool> reseed_asked_{false};
-    /** @brief The counters, indexed by @ref tr::net::noise::counter_t, then the server's two. */
-    std::array<std::size_t, std::size_t(noise::counter_t::COUNT) + 2> counts_{};
+    /** @brief The counters, indexed by @ref tr::net::noise::counter_t. */
+    std::array<std::size_t, std::size_t(noise::counter_t::COUNT)> counts_{};
 };
 
 }  // namespace tr::net
