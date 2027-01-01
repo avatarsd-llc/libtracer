@@ -1509,20 +1509,25 @@ std::optional<wire::path_ref_element_t> fwd_router_t::reverse_hop_ref(
     return wire::path_ref_element_t{.index = slot->index, .generation = slot->generation};
 }
 
-transport_t* fwd_router_t::bound_egress(std::uint32_t slot, std::string_view caller,
+transport_t* fwd_router_t::bound_egress(wire::path_pair_t element, std::string_view caller,
                                         const child_rx_ctx_t* caller_ctx, peer_handle_t caller_peer,
                                         std::optional<graph::acl_right_t> right) const {
-    // §5.1's bounds and generation are the caller's dereference, made once per element. What is
-    // left is the door the vertex is and its ONE gate. The authorization comes last and is
-    // never skipped — a generation match authorizes nothing (§6.2).
-    const child_registry_t::child_t* const door = registry_.by_conn_slot(slot);
+    // What is left after the caller's dereference is the door the vertex is and its ONE gate.
+    // The authorization comes before the load and is never skipped — a generation match
+    // authorizes nothing (§6.2).
+    const child_registry_t::child_t* const door = registry_.by_conn_slot(element.index);
     if (door == nullptr || !door_allows(door, caller, caller_ctx, caller_peer, right))
         return nullptr;
     ::tr::detail::fire_fault_hook<::tr::detail::pair_egress_load_hook_t>();  // #3683
     // The link and its shape from ONE word (#882). A bus mount's door is never an egress:
     // its `send()` broadcasts (§10, ADR-0073 §3).
     const child_registry_t::egress_t eg = door->egress();
-    return eg.multi_peer ? nullptr : eg.link;  // null ⇒ tombstoned ⇒ drop
+    // The word FIRST, the generation after, as `anchor_tenant` reads (#2234): a re-add
+    // publishes its link only after the vertex revived one generation up, so a link loaded
+    // here that is not the element's tenancy's fails this check.
+    return eg.multi_peer || !graph_.deref_vertex_slot(element.index, element.generation)
+               ? nullptr
+               : eg.link;  // null ⇒ tombstoned ⇒ drop
 }
 
 std::optional<graph::acl_right_t> fwd_router_t::fwd_op_right(std::uint8_t op_byte) noexcept {
@@ -1628,8 +1633,7 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(
         // `NOT_FOUND` (§10). A tail below a vertex that is no door names nothing below itself,
         // `INVALID_PATH` (§6 step 3) — asked only once the hop has refused, so a forwarded
         // hop scans the registry once.
-        egress.link =
-            bound_egress(pair.index, inbound_name, inbound_ctx, peer, fwd_op_right(op_byte));
+        egress.link = bound_egress(pair, inbound_name, inbound_ctx, peer, fwd_op_right(op_byte));
         if (egress.link == nullptr && registry_.by_conn_slot(pair.index) == nullptr) {
             reject(graph::status_t::INVALID_PATH, pre);
             return head_dst_t::HANDLED;
@@ -2848,9 +2852,9 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     const std::optional<wire::path_pair_t> e0 = rev.size() > 4u + wire::kPathPairRecordBytes
                                                     ? wire::path_pair_at(rev.subspan(4), 0)
                                                     : std::nullopt;
-    if (e0 && graph_.deref_vertex_slot(e0->index, e0->generation)) {
+    if (e0) {
         if (transport_t* const bound =
-                bound_egress(e0->index, sub.caller, nullptr, {}, graph::acl_right_t::READ)) {
+                bound_egress(*e0, sub.caller, nullptr, {}, graph::acl_right_t::READ)) {
             out = bound;
             if (bound != link) to = 0;  // another link's token is not this one's
             dst = rev.subspan(4u + wire::kPathPairRecordBytes);
