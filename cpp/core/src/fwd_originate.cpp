@@ -137,12 +137,12 @@ graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
     // The caller's return route, which must TERMINATE here: one whose head names a mount would
     // be forwarded on by this node's own ingress instead of reaching the record. Any mount at all
     // refuses it, routable or not, a lasting name no session holds among them (its split names
-    // the mount and is unroutable too).
+    // the mount and is unroutable too): only the local answer, no link and routable, passes.
     graph::pending_t* const slot = req.pending;
     const std::span<const std::byte> back =
         slot != nullptr && slot->reply_to_ != nullptr ? slot->reply_to_->key() : req.key.first(0);
     if (const graph::wire_target_split_t at = split_subscriber_target(back);
-        !at.link.empty() || at.unroutable)
+        std::pair{at.link.empty(), at.unroutable} != std::pair{true, false})
         return std::unexpected(graph::status_t::INVALID_PATH);
     // A record with no return route of its own gets a minted one-record route (below). With no
     // record `src` is the empty `PATH`: no reply is asked for.
