@@ -819,7 +819,7 @@ bool fwd_router_t::add_child(std::string_view name, transport_t& link, mem::bloc
     // already have a live recv thread, so `set_receiver` is the publish point — once the
     // callback is installed, on_frame can read the registry on that thread. Adding the
     // child first ensures the entry is visible before any inbound frame can resolve it
-    // (the set_receiver mutex provides the release/acquire fence). No lock is taken on the
+    // (the receiver slot's publish is the release/acquire edge). No lock is taken on the
     // read hot path.
     // A registry that could not grow registers NOTHING, and this is the only place that can
     // tell the caller so. Refusing HERE — before `set_receiver` — is what keeps the failure

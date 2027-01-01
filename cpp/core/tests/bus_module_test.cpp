@@ -13,6 +13,9 @@
  * consumer reaches the module through the ONE door `tr::net::bus_of` so the closure is a
  * compile-time fold rather than a run-time branch.
  *
+ * The listeners name a wait module nobody drives (#3489): every claim here is about a
+ * listener's construction, registration and layout, and none of them accepts a peer.
+ *
  * This file follows the binding by `if constexpr`, exactly as `reclaim_test.cpp` follows
  * ADR-0080's, so ONE executable serves both legs of the seam. Six properties:
  *
@@ -70,8 +73,8 @@
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
-#include "own_thread_links.hpp"
 #include "peer_link_by_name.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 #include "transport_vertex_test_access.hpp"
 
@@ -219,7 +222,9 @@ void test_the_registry_follows_the_gate() {
 /** @brief (c) A FLAT listener is what the knob must not disturb. */
 void test_a_flat_listener_is_untouched() {
     std::printf("(c) a FLAT listener comes up and stays flat under both bindings:\n");
-    tr::net::ws_server_transport_t flat(kEphemeral, {.max_frame = 1024, .max_peers = 4});
+    tr::net::wait_module_t io;
+    tr::net::ws_server_transport_t flat(kEphemeral,
+                                        {.max_frame = 1024, .max_peers = 4, .wait = &io});
     check(flat.ok(), "a peer_named=false ws listener comes up on every binding");
     check(flat.bus() == nullptr && bus_of(flat) == nullptr, "and exposes no bus facet, either way");
     check(!flat.peer_named(), "its mode authority answers FLAT");
@@ -236,8 +241,9 @@ void test_a_flat_listener_is_untouched() {
 /** @brief (d) A PEER-NAMED listener is refused rather than demoted, when the module is closed. */
 void test_a_peer_named_listener_is_refused_when_closed() {
     std::printf("(d) a peer_named listener: served when present, REFUSED when closed:\n");
-    tr::net::ws_server_transport_t named(kEphemeral,
-                                         {.max_frame = 1024, .max_peers = 4, .peer_named = true});
+    tr::net::wait_module_t io;
+    tr::net::ws_server_transport_t named(
+        kEphemeral, {.max_frame = 1024, .max_peers = 4, .peer_named = true, .wait = &io});
     check(named.ok() == kBusLinks,
           "ok() — the came-up predicate make_checked asks — is true iff the module is present");
     check((named.bus() != nullptr) == kBusLinks, "and the facet follows it");
@@ -247,9 +253,10 @@ void test_a_peer_named_listener_is_refused_when_closed() {
 /** @brief (e) The same refusal through the in-band SPEC door, for both stream kinds. */
 void test_the_spec_factory_refuses_the_key_when_closed() {
     std::printf("(e) SPEC{peer_named=1} is answered with an error when closed:\n");
+    tr::net::wait_module_t io;
     graph_t node;
     fwd_router_t router(node);
-    transport_vertex_t net(node, router);
+    transport_vertex_t net(node, router, "/net", &tr::mem::net_backend(), nullptr, nullptr, &io);
     declare_listener_modules(net);
     const std::string ws_conn = endpoint_of(tr::net::kWsServerSuggestedModule);
     const std::string tcp_conn = endpoint_of(tr::net::kTcpServerSuggestedModule);
@@ -316,7 +323,6 @@ void test_the_layout_follows_the_binding() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("bus module bound by this build: kBusLinks = %s\n", kBusLinks ? "true" : "false");
     test_the_gate_is_the_only_door();
     test_the_registry_follows_the_gate();

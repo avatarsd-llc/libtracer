@@ -1233,40 +1233,75 @@ void ws_client_transport_t::send(std::span<const std::span<const std::byte>> iov
 void ws_client_transport_t::send(std::span<const std::span<const std::byte>> head,
                                  const graph::value_t& value, const graph::delivery_lane_t& lane) {
     // The record's spans on the stack, masked as they are gathered (#2145): never flattened
-    // first. An unusually wide record takes the base's general lowering (the copy path).
+    // first, or, past a link I/O pool block, as the socket takes them (#3505). An unusually wide
+    // record takes the base's general lowering (the copy path).
     std::array<std::span<const std::byte>, kMaxInlineIov> parts;
     const std::size_t n = retained_parts(parts, head, value);
     if (n > parts.size()) {
         transport_t::send(head, value, lane);
         return;
     }
-    send_masked(std::span<const std::span<const std::byte>>(parts.data(), n), lane);
+    send_masked(std::span<const std::span<const std::byte>>(parts.data(), n), lane, &value);
 }
 
+namespace {
+
+/** @brief Masks a kept value's bytes on their way out (`egress_frame_t::stage_t`): the key and
+ *         where the payload starts are read back from the frame's own header. */
+[[maybe_unused]] void mask_stage(std::byte* out, std::span<const std::byte> in,
+                                 std::span<const std::byte> head, std::size_t at) noexcept {
+    const ws::header_t h = ws::decode_header(head, ws::kNoPayloadCap);
+    (void)ws::detail::mask_copy(out, in, h.mask_key, at - h.size);
+}
+
+}  // namespace
+
 void ws_client_transport_t::send_masked(std::span<const std::span<const std::byte>> frame,
-                                        const graph::delivery_lane_t& lane) {
+                                        const graph::delivery_lane_t& lane,
+                                        const graph::value_t* value) {
     // One MASKED record per frame, through the link's egress (ADR-0087 §2). A client frame
-    // MUST be masked (RFC 6455 §5.1), so unlike every server-side send this one cannot gather
-    // the caller's bytes by reference: its wire bytes are written once, gathered and masked in
-    // ONE pass (`ws::detail::mask_copy`, #2145), into the one frame `once` draws from the
-    // link's own egress source (#2267). The idle writer writes that frame and lets it go; a
-    // write the socket holds keeps the SAME frame on the wire, never a second masked copy; a
-    // publisher that arrives while a write is in flight shares it. So the link keeps no
-    // buffer between sends, and exhaustion drops the frame (#848, #932) instead of aborting
-    // under -fno-exceptions. The writer never waits (#2252).
+    // MUST be masked (RFC 6455 §5.1), so unlike every server-side send this one cannot write
+    // the caller's bytes by reference: they are gathered and masked in ONE pass
+    // (`ws::detail::mask_copy`, #2145) into the one frame `once` draws from the link's own
+    // egress source (#2267). On a build with a link I/O pool, a published value too long for the
+    // pool's widest block (#3505) is kept by reference instead, and masked through what the block
+    // has left as the socket takes it: its vertex and other subscribers share those bytes, so
+    // they are only read. Either way the draw comes before the first byte is written, so a
+    // refused one drops the frame whole (#848, #932) and the stream never holds half a frame for
+    // want of memory. A write the socket holds keeps the SAME frame on the wire, and a publisher
+    // that arrives while a write is in flight shares it, so the link keeps no buffer between
+    // sends. The writer never waits (#2252).
     const std::uint32_t epoch = epoch_.of(0);  // before anything is drawn
     std::size_t len = 0;
     for (const std::span<const std::byte>& part : frame) len += part.size();
+    // A sealed frame is one block of its own bytes, never the staged form below: its cipher runs
+    // over the whole message, at the frame's first write, and the mask goes on after it.
     if (ws_seal_t* const seal = seal_.get()) {
         if (seal->admits(len)) seal_to(frame, len, lane, epoch);
         return;
     }
     const std::uint32_t key = next_mask_key();
-    egress_once_t once([&] {
-        return egress_frame_t::make(
-            *io_src_, ws::detail::client_frame_bytes(len), [&](std::span<std::byte> out) {
-                return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, frame, key, true);
-            });
+    egress_once_t once([&]() -> egress_frame_t* {
+        const std::size_t wire = ws::detail::client_frame_bytes(len);
+        // A pool of 64 B blocks alone has no room for a header, a head and a window to mask in.
+        if constexpr (mem::kLinkIoBytes != 0 && mem::kLinkIoBlockBytes >= 128) {
+            constexpr std::size_t kRoom = mem::kLinkIoBlockBytes - sizeof(egress_frame_t);
+            // At least half the block is left to mask the value through; a head that long has no
+            // business in front of a value, and takes the copy.
+            if (value != nullptr && wire > kRoom && wire - value->total_length() <= kRoom / 2) {
+                const auto head = frame.first(frame.size() - value->link_count());
+                return egress_frame_t::make(
+                    *io_src_, kRoom,
+                    [&](std::span<std::byte> out) {
+                        return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, head, key,
+                                                            true, value->total_length());
+                    },
+                    value, &mask_stage);
+            }
+        }
+        return egress_frame_t::make(*io_src_, wire, [&](std::span<std::byte> out) {
+            return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, frame, key, true);
+        });
     });
     egress_send(
         once,

@@ -1,7 +1,7 @@
 /**
  * @file
  * @brief `tr::mem::critical_pool_t` — the interrupt-disable
- *        critical-section policy for `tr::mem::synchronized_pool_t` on ESP-IDF.
+ *        critical-section policy for `tr::mem::synchronized_pool_t` on FreeRTOS.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -15,7 +15,7 @@
  * whereas a critical section cannot be preempted at all, so the ~120 ns free-list section
  * completes before anything else observes it.
  *
- * It lives in the esp-idf platform, NOT in `cpp/core/`, because it needs ESP-IDF's FreeRTOS
+ * It lives in the FreeRTOS block, NOT in `cpp/core/`, because it needs the FreeRTOS
  * portMUX — the same platform-TU rule the TWAI link follows (selection by which TU compiles,
  * never an in-source feature `#ifdef`). Which policy a target uses is a compile-time
  * choice (ADR-0068): the target's concurrency model is known at build time.
@@ -50,10 +50,10 @@
 namespace tr::mem {
 
 /**
- * @brief A bounded, caller-slab pool safe to inject at a shared seam on an ESP32.
+ * @brief A bounded, caller-slab pool safe to inject at a shared seam on a FreeRTOS chip.
  *
  * `tr::mem::synchronized_pool_t` specialised on `tr::critical_guard_t` (the one
- * interrupt-masked guard the ESP-IDF component binds for the LKV slot too) — the variant
+ * interrupt-masked guard a FreeRTOS platform binds for the LKV slot too) — the variant
  * ADR-0060 §2 names for a single-core priority-preemptive target. Construct it over the
  * application's own slab and inject it; see the file comment for the wiring.
  */
