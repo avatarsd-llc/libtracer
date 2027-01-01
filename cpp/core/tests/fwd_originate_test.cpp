@@ -20,6 +20,9 @@
  *   - `cancel` (the caller's deadline) disarms the record, and the late reply falls to the
  *     `on_reply` sink instead;
  *   - a local `dst` is answered synchronously into the record;
+ *   - a reply is accepted only on the link, and from the bus peer, its request used
+ *     (RFC-0030 §9.2 rule 2): the same reply bytes arriving on another link, or from another
+ *     peer of the same bus, pair with nothing and reach neither the record nor `on_reply`;
  *   - the argument refusals.
  */
 
@@ -39,6 +42,7 @@
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
+#include "peer_link_by_name.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
@@ -358,6 +362,93 @@ void local_terminus() {
     check(!slot.armed() && n.a_to_b.q_.empty(), "  disarmed, nothing on the wire");
 }
 
+void reply_only_on_its_request_link() {
+    std::printf("a reply is accepted only on the link its request left by\n");
+    pair_t n;
+    queue_link_t a_to_c;  // a second link of A's, which the request does not take
+    (void)n.a.attach_link("net/mem/c", a_to_c);
+    got_t got;
+    fwd_router_t::origin_t slot{&on_got, &got};
+    check(n.a.originate(slot, fwd_op_t::READ, path_t("/net/mem/b/sensor/temp")).has_value(),
+          "  originate accepted");
+    check(a_to_c.q_.empty(), "  the request left by net/mem/b alone");
+    n.to_b();
+    check(n.b_to_a.q_.size() == 1, "  B answered");
+    const std::vector<std::byte> reply = n.b_to_a.q_.front();
+    n.b_to_a.q_.clear();
+    n.a.on_frame("net/mem/c", reply);
+    check(got.calls == 0, "  the reply on net/mem/c is not paired with the record");
+    check(n.stray == 0, "  ...and does not reach the on_reply sink either");
+    check(slot.armed(), "  the record stays armed");
+    n.a.on_frame("net/mem/b", reply);
+    check(got.calls == 1 && u32_of(got) == 21u, "  the same reply on net/mem/b is paired");
+    check(!slot.armed() && n.stray == 0, "  disarmed by it, on_reply untouched");
+}
+
+/** @brief A bus with two peers, `n7` and `n8`, each with a queued directed endpoint. */
+struct two_peer_bus_t : transport_t, tr::net::bus_link_t {
+    queue_link_t n7; /**< @brief `peer_link("n7")`, handle index 0. */
+    queue_link_t n8; /**< @brief `peer_link("n8")`, handle index 1. */
+    void send(std::span<const std::byte>) override {}
+    void send(std::span<const std::span<const std::byte>>) override {}
+    tr::net::bus_link_t* bus() override { return this; }
+    transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
+    transport_t* peer_link(std::string_view name) override {
+        return name == "n7" ? &n7 : name == "n8" ? &n8 : nullptr;
+    }
+    void enumerate_peers(const tr::net::bus_link_t::peer_visitor_t& visit) const override {
+        visit("n7");
+        visit("n8");
+    }
+    [[nodiscard]] std::string_view peer_name(tr::net::peer_handle_t h,
+                                             std::span<char>) const override {
+        if (!h.valid()) return {};
+        return h.index == 0   ? std::string_view{"n7"}
+               : h.index == 1 ? std::string_view{"n8"}
+                              : std::string_view{};
+    }
+    /** @brief Push @p frame up the bus's receiver as sent by the peer at @p index. */
+    void inject(std::uint32_t index, std::span<const std::byte> frame) {
+        peer_rx_.deliver_borrowed(tr::net::peer_handle_t{index, 1}, frame);
+    }
+};
+
+void reply_only_from_its_request_peer() {
+    std::printf("on a bus, a reply is accepted only from the peer its request was sent to\n");
+    graph_t ga;
+    graph_t gb;
+    fwd_router_t a{ga};
+    fwd_router_t b{gb};
+    two_peer_bus_t bus;
+    queue_link_t b_to_a;
+    (void)a.attach_link("net/can/bus", bus);
+    (void)b.attach_link("net/can/a", b_to_a);
+    const vertex_handle_t temp =
+        gb.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
+    (void)gb.write(temp, make_value(b_value_u32(21)));
+    int stray = 0;
+    a.on_reply([](void* c, const tr::view::rope_t&) { ++*static_cast<int*>(c); }, &stray);
+    got_t got;
+    fwd_router_t::origin_t slot{&on_got, &got};
+    check(a.originate(slot, fwd_op_t::READ, path_t("/net/can/bus/n7/sensor/temp")).has_value(),
+          "  originate accepted");
+    check(bus.n7.q_.size() == 1 && bus.n8.q_.empty(), "  the request went to n7 alone");
+    if (bus.n7.q_.empty()) return;
+    b.on_frame("net/can/a", bus.n7.q_.front());
+    check(b_to_a.q_.size() == 1, "  n7 answered");
+    if (b_to_a.q_.empty()) return;
+    const std::vector<std::byte> reply = b_to_a.q_.front();
+    bus.inject(1, reply);
+    check(got.calls == 0, "  the reply from n8 is not paired with the record");
+    check(stray == 0, "  ...and does not reach the on_reply sink either");
+    check(slot.armed(), "  the record stays armed");
+    bus.inject(0, reply);
+    check(got.calls == 1 && u32_of(got) == 21u, "  the same reply from n7 is paired");
+    check(!slot.armed() && stray == 0, "  disarmed by it, on_reply untouched");
+}
+
 void refusals() {
     std::printf("refusals\n");
     pair_t n;
@@ -393,6 +484,8 @@ int main() {
     reordered_replies();
     cancelled();
     local_terminus();
+    reply_only_on_its_request_link();
+    reply_only_from_its_request_peer();
     refusals();
     return tr::testing::summary("fwd_originate");
 }
