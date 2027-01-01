@@ -913,7 +913,7 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
 
     /** @brief The per-link half of `revoke` (RFC-0038 §6.10): end every connection whose session,
      *         or whose handshake in flight, is bound to @p key , and close it (§13.6). */
-    static void revoke_step(noise::revocable_link_t& self, const noise::static_key_t& key) {
+    static std::size_t revoke_step(noise::revocable_link_t& self, const noise::static_key_t& key) {
         noise_ws_link_t& link = static_cast<noise_ws_link_t&>(self);
         link.each([&](ws_seal_slot_t& slot) {
             const std::lock_guard lock(link.mu_);
@@ -925,6 +925,7 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
             link.doom(*c);
             return true;
         });
+        return 0;  // its handshakes run under its lock: no step is in flight to end
     }
 
     /** @brief The largest first message this responder accepts: an IKpsk2 one with a credential

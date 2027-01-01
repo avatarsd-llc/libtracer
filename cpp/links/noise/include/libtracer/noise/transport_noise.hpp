@@ -936,21 +936,23 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
 
     /** @brief The @ref tr::net::noise::revocable_link_t::revoke_fn_t this link joins its list with.
      */
-    static void revoke_step(noise::revocable_link_t& self, const noise::static_key_t& key) {
-        static_cast<noise_link_t&>(self).revoke_key(key);
+    static std::size_t revoke_step(noise::revocable_link_t& self, const noise::static_key_t& key) {
+        return static_cast<noise_link_t&>(self).revoke_key(key);
     }
 
     /**
      * @brief End every session and the handshake bound to @p key (RFC-0038 §6.10): under the
      *        lock, so no frame of it is decrypted or sealed once this returns.
-     * @return Whether anything was bound to it.
+     * @return The handshake steps in flight it ended, whatever their key: 0 or 1, counted by the
+     *         list (@ref tr::net::noise::link_list_t::steps_cancelled).
      */
-    bool revoke_key(const noise::key32_t& key) {
+    std::size_t revoke_key(const noise::key32_t& key) {
         edges_t edges;
-        bool bound = false;
+        std::size_t cancelled = 0;
         {
             const std::lock_guard lock(mu_);
-            if (st_ == nullptr) return false;
+            if (st_ == nullptr) return 0;
+            cancelled = busy_;
             const bool session = st_->current.live && st_->remote == key;
             // Only what is bound to the key ends: another key's handshake in flight, or another
             // key's live session, is untouched (identity is bound at promotion). A step running
@@ -958,7 +960,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             // ends whatever its key, and publishes nothing (#3600).
             const bool handshake =
                 !busy_ && hs_ != nullptr && (hs_->hs.remote_static() == key || hs_->remote == key);
-            bound = session || handshake;
+            const bool bound = session || handshake;
             if (handshake || busy_) release_hs();
             // The session's public key and subject stay until a promotion replaces them: a
             // step running unlocked may be reading them, and nothing reads them without a
@@ -971,7 +973,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             edges = take_edges();
         }
         fire(edges);
-        return bound;
+        return cancelled;
     }
 
     /** @brief Handle one datagram under the lock, then deliver its frame without it. */

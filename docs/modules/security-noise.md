@@ -157,7 +157,10 @@ split then run with the lock released, on the thread that claimed it (the carrie
 thread, or the application thread whose send, `dial()`, `rekey()` or `sweep` started an
 attempt). Its result is published under the lock in one place. While it runs, the slot is the
 step's alone. A `revoke`, a `replace_psk` or an expired deadline that reaches the link meanwhile
-ends the step, whatever its key: it publishes nothing, sends nothing, and returns its slot. A
+ends the step, whatever its key: it publishes nothing, sends nothing, and returns its slot. The
+module counts the steps a `revoke` ended this way, once for all its links, in
+`link_list_t::steps_cancelled()`; a rising count is revokes racing handshakes, each of which
+costs its peer a new attempt. A
 sender that arrives during a step does not wait for it. With no session its frame is dropped,
 counted in `dropped_tx`, and counts as a demand, as it would between handshakes; during a rekey
 it goes out on the current session. The longest hold is one AEAD over the largest frame,

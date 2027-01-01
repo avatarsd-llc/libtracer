@@ -2897,9 +2897,15 @@ void steps_run_unlocked() {
         n.a.dial();
         std::thread rx([&n] { n.b.carrier().pump_one(); });
         check(g.reached(), "  (setup: B's step waits in its verifier)");
+        const std::size_t cancelled = n.host_b.link_list().steps_cancelled();
         check(returns_while_held(g, [&] { n.host_b.link_list().revoke(a_pub); }),
               "  revoke does not wait for a step in flight");
         rx.join();
+        check(n.host_b.link_list().steps_cancelled() == cancelled + 1,
+              "  ... and the module counts the step it ended (steps_cancelled)");
+        n.host_b.link_list().revoke(a_pub);
+        check(n.host_b.link_list().steps_cancelled() == cancelled + 1,
+              "  ... a revoke with no step in flight counts none");
         check(sent_by(n.wire, 1) == 0 && !n.b.remote_static() && !n.b.link_up() &&
                   state_b.live == mem_link_t::state_bytes(),
               "  ... which publishes nothing: no second message, no session, its slot returned");

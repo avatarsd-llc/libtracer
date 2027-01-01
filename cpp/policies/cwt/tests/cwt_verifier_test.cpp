@@ -462,10 +462,11 @@ struct fake_link_t : tr::net::noise::revocable_link_t {
     ~fake_link_t() { leave(list_); }
 
     /** @brief The per-link revoke step: a session for this link's key ends. */
-    static void on_revoke(tr::net::noise::revocable_link_t& self,
-                          const tr::net::noise::static_key_t& key) {
+    static std::size_t on_revoke(tr::net::noise::revocable_link_t& self,
+                                 const tr::net::noise::static_key_t& key) {
         auto& link = static_cast<fake_link_t&>(self);
         link.ended += key == link.key_ ? 1 : 0;
+        return 0;  // no handshake step in flight to end
     }
 
     int ended = 0; /**< @brief Sessions `revoke` ended on this link. */
