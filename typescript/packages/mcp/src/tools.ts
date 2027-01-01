@@ -13,6 +13,7 @@ import { DELIVERY_DURABILITY_REQUEST, encodeValue, FwdError } from '@avatarsd-ll
 import type { Tlv } from '@avatarsd-llc/libtracer';
 import type { ServerConfig } from './config.js';
 import { CapError } from './errors.js';
+import { collectElement } from './connections.js';
 import type { Connection, ConnectionRegistry } from './connections.js';
 import { burst, probe } from './measure.js';
 import type { BurstArgs, MeasureBudget, ProbeArgs } from './measure.js';
@@ -54,8 +55,6 @@ export interface ToolDef {
 
 const connection = { type: 'string', description: 'The connection name given at connect.' };
 
-/** @brief Room a `collect` result keeps for its own fields and the JSON around each value. */
-const COLLECT_ENVELOPE_BYTES = 1024;
 const path = { type: 'string', description: 'A vertex path, such as /sensor/temp.' };
 
 /** @brief A string argument, or a thrown refusal naming it. */
@@ -278,24 +277,28 @@ export const TOOLS: readonly ToolDef[] = [
       const id = str(args, 'subscription');
       const sub = conn.subscriptions.get(id);
       if (!sub) throw new CapError(`no subscription ${id} on connection ${conn.name}`);
-      const dropped = sub.buffer.dropped;
-      // Each value is charged at its rendering's size, so taking what fits the result cap (less a
-      // margin for the envelope) keeps the result under it; the rest stays queued, with `more`. A
-      // single value over the cap is returned by size alone rather than lost in a cut result.
-      const budget = Math.max(1, ctx.config.caps.maxResultBytes - COLLECT_ENVELOPE_BYTES);
-      const taken = sub.buffer.take(budget);
-      const values = taken.values.map((r) =>
-        r.bytes > budget ? { atNs: r.atNs.toString(), truncated: true, bytes: r.bytes } : { atNs: r.atNs.toString(), value: r.rendered },
-      );
-      return {
+      // Each value is charged at the exact JSON of its element plus a comma (`retain`), so what
+      // fits is the cap less the measured envelope: this result with an empty list. The rest stays
+      // queued, with `more`. A value over that budget alone is returned by size, never cut away.
+      const head = {
         subscription: id,
         path: sub.path,
-        values,
-        more: taken.more,
-        dropped,
+        more: false,
+        dropped: sub.buffer.dropped,
         droppedTotal: sub.buffer.droppedTotal,
         receivedTotal: sub.buffer.receivedTotal,
         clock: 'process.hrtime.bigint (monotonic, ns)',
+      };
+      const envelope = Buffer.byteLength(JSON.stringify({ ...head, values: [] }));
+      const budget = Math.max(1, ctx.config.caps.maxResultBytes - envelope);
+      const taken = sub.buffer.take(budget);
+      const values = taken.values.map((r) =>
+        r.bytes > budget ? { atNs: r.atNs.toString(), truncated: true, bytes: r.bytes } : collectElement(r.atNs, r.rendered),
+      );
+      return {
+        ...head,
+        values,
+        more: taken.more,
       };
     },
   },

@@ -18,7 +18,8 @@ nothing in the lockfile. For each entry that names a tarball it checks:
 
 Only two kinds of entry are not fetched: an entry whose key has no `node_modules/` segment (the
 root `""` and the workspace directories such as `packages/core`), and a `link: true` entry whose
-`resolved` is exactly such a key present in the same lockfile (an installed workspace). Every
+`resolved` is a workspace directory: a key present in the same lockfile that matches one of the
+root's `workspaces` globs, whose entry's `name` is the package name the link installs. Every
 other entry without a `resolved`, and every other link, is refused, since npm would install it
 unchecked. Any failure is printed with its key and the script exits 1. The ts-lockfile workflow runs it on every pull request that touches a
 workspace manifest or the lockfile.
@@ -29,6 +30,7 @@ Unit tests in `tools/tests/test_check_lockfile_integrity.py`. Standard library o
 from __future__ import annotations
 
 import base64
+import fnmatch
 import hashlib
 import json
 import pathlib
@@ -75,15 +77,30 @@ def is_workspace_key(key: str) -> bool:
     return "node_modules/" not in key and not key.startswith("node_modules")
 
 
-def check_entry(key: str, entry: dict, fetcher=fetch, keys: frozenset = frozenset()) -> list[str]:
-    """Every problem with one lockfile entry; empty when it verifies. @p keys are the lockfile's keys."""
+def matches_workspaces(path: str, globs: list) -> bool:
+    """Whether @p path matches one of the root's `workspaces` globs, segment by segment (`*` never spans `/`)."""
+    parts = path.split("/")
+    for glob in globs:
+        gparts = str(glob).rstrip("/").split("/")
+        if len(gparts) == len(parts) and all(fnmatch.fnmatchcase(p, g) for p, g in zip(parts, gparts)):
+            return True
+    return False
+
+
+def check_entry(key: str, entry: dict, fetcher=fetch, packages: dict | None = None) -> list[str]:
+    """Every problem with one lockfile entry; empty when it verifies. @p packages is the whole `packages` map."""
+    packages = packages or {}
     if is_workspace_key(key):
         return []
     resolved = entry.get("resolved")
     if entry.get("link"):
-        if isinstance(resolved, str) and is_workspace_key(resolved) and resolved in keys:
-            return []
-        return [f"{key}: a link to {resolved!r}, which is not a workspace directory in this lockfile; refused"]
+        globs = packages.get("", {}).get("workspaces", [])
+        target = packages.get(resolved) if isinstance(resolved, str) else None
+        if not (isinstance(resolved, str) and is_workspace_key(resolved) and target is not None and matches_workspaces(resolved, globs)):
+            return [f"{key}: a link to {resolved!r}, which is not a workspace directory in this lockfile; refused"]
+        if target.get("name") != package_name(key):
+            return [f"{key}: links {resolved!r}, whose name is {target.get('name')!r}, not {package_name(key)!r}; refused"]
+        return []
     if not resolved:
         return [f"{key}: no resolved tarball, so npm would install it unchecked; refused"]
     problems = []
@@ -110,10 +127,9 @@ def check_entry(key: str, entry: dict, fetcher=fetch, keys: frozenset = frozense
 def check(lock: dict, fetcher=fetch, workers: int = 8) -> list[str]:
     """Every problem in a parsed lockfile, in key order."""
     packages = lock.get("packages", {})
-    keys = frozenset(packages)
     entries = sorted(packages.items())
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(lambda kv: check_entry(kv[0], kv[1], fetcher, keys), entries))
+        results = list(pool.map(lambda kv: check_entry(kv[0], kv[1], fetcher, packages), entries))
     return [p for r in results for p in r]
 
 

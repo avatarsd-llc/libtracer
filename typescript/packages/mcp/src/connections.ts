@@ -30,19 +30,28 @@ export { CapError };
 export interface Received {
   /** @brief The delivered TLV, rendered within the render caps. */
   readonly rendered: RenderedTlv;
-  /** @brief What it costs to keep and to return: its rendering's JSON size in bytes. */
+  /**
+   * @brief What it costs to keep and to return, in bytes: the JSON of the exact element `collect`
+   * puts in its `values` list, `{"atNs":…,"value":…}`, plus the comma that separates it.
+   */
   readonly bytes: number;
   /** @brief `process.hrtime.bigint()` when the value arrived, in ns. */
   readonly atNs: bigint;
 }
 
 /**
- * @brief What a buffer keeps of a delivered @p tlv: its rendering within the caps, charged at its
- * JSON size. Rendering copies what it shows, so the frame and its decoded tree are not retained.
+ * @brief What a buffer keeps of a delivered @p tlv: its rendering within the caps, charged at the
+ * JSON size of the element `collect` returns for it (see {@link collectElement}). Rendering copies
+ * what it shows, so the frame and its decoded tree are not retained.
  */
 export function retain(tlv: Tlv, atNs: bigint, caps: Caps): Received {
   const rendered = renderTlv(tlv, caps.maxRenderBytes, caps.maxRenderNodes, caps.maxRenderDepth);
-  return { rendered, bytes: Buffer.byteLength(JSON.stringify(rendered)), atNs };
+  return { rendered, bytes: Buffer.byteLength(JSON.stringify(collectElement(atNs, rendered))) + 1, atNs };
+}
+
+/** @brief The element `collect` returns for one received value. */
+export function collectElement(atNs: bigint, rendered: RenderedTlv): { atNs: string; value: RenderedTlv } {
+  return { atNs: atNs.toString(), value: rendered };
 }
 
 /**

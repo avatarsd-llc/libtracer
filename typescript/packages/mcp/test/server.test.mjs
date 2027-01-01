@@ -478,3 +478,32 @@ test('port-qualified entries allow only that port; a bare host allows every port
   assert.match((await call('connect', { name: 'y', url: 'wss://node-c' })).body.error.message, /port 443/);
   assert.equal(dialled.length, 3);
 });
+
+test('collect at default caps: 256 values that nearly fill one result are all returned, none cut', async () => {
+  const { call, server } = harness({ allowWrite: true });
+  await call('connect', { name: 'a', url: 'ws://node-a' });
+  const sub = await call('subscribe', { connection: 'a', path: '/fill' });
+  // Payloads of 480..490 bytes render as about 1 KB each; 256 of them come to just over the
+  // 256 KiB result cap once each element's {"atNs":…,"value":…} wrapper is counted, and just
+  // under it without. Charging only the rendering took all 256 and the size marker replaced them.
+  for (let i = 0; i < 256; i++) {
+    const n = 480 + ((i * 7) % 11);
+    await call('write', { connection: 'a', path: '/fill', type: 'bytes', value: 'cd'.repeat(n) });
+  }
+  let returned = 0;
+  let calls = 0;
+  for (;;) {
+    const r = await server.handle({ jsonrpc: '2.0', id: 9000 + calls, method: 'tools/call', params: { name: 'collect', arguments: { connection: 'a', subscription: sub.body.subscription } } });
+    calls++;
+    const body = r.result.structuredContent;
+    assert.equal(body.truncated, undefined, 'the result was never replaced by the size marker');
+    assert.ok(Buffer.byteLength(r.result.content[0].text) <= DEFAULT_CAPS.maxResultBytes);
+    assert.ok(body.values.every((v) => v.value && !v.truncated), 'every value came back whole');
+    returned += body.values.length;
+    if (!body.more) break;
+    assert.ok(calls < 10);
+  }
+  assert.equal(returned, 256, 'every value was returned, in one call or the next');
+  assert.ok(calls >= 2, 'the first call left the rest queued');
+  assert.equal((await call('collect', { connection: 'a', subscription: sub.body.subscription })).body.droppedTotal, 0);
+});
