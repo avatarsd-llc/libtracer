@@ -124,9 +124,11 @@ Releases follow a train, not a fixed list of features.
 - **When:** a release is cut after about 25 pull requests have landed on `main` since the
   last tag, or 7 days after it, whichever comes first.
 - **Which number:** a minor bump (`0.26.0`, `0.27.0`, …) when anything in the release is
-  breaking; a patch (`0.26.1`) only when nothing is. A release is breaking when the `[Unreleased]`
-  section of any package changelog holds a breaking heading, `### Breaking` or
-  `### Changed (breaking)` / `### Removed (breaking)`.
+  breaking; a patch (`0.26.1`) only when nothing is. A release is breaking when any package's
+  `changelog.d/` holds a fragment of a breaking kind (`*.changed-breaking.md`,
+  `*.removed-breaking.md`), which after the fold in step 1 is a breaking heading in that
+  changelog's `[Unreleased]` section: `### Breaking`, `### Changed (breaking)` or
+  `### Removed (breaking)`.
 - **Milestones are a priority, not a promise.** The next version's milestone is "the next
   release": its issues are worked in priority order, and whatever is still open at the cut
   moves to the following version's milestone. A release never waits for a milestone to
