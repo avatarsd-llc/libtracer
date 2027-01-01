@@ -1146,6 +1146,8 @@ sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(
             transport_t* const via = inbound_ctx != nullptr
                                          ? child_registry_t::resolve_peer(*inbound_ctx->entry, peer)
                                          : registry_.by_name(inbound_name);
+            // The connection it arrived in, on a link whose connections follow one another.
+            const peer_handle_t epoch = via != nullptr ? via->link_epoch() : peer_handle_t{};
             const std::lock_guard lock(origin_m_);
             // Newest-first list, so the LAST match is the oldest outstanding request. A record
             // whose route matches but whose egress the reply did not arrive by refuses it.
@@ -1157,7 +1159,7 @@ sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(
                 if (!same_route(o->route_)) continue;
                 const peer_handle_t session = o->egress_.session;
                 refused = o->egress_.link != via || (via == nullptr) != in_process ||
-                          (session.valid() && session != peer);
+                          o->epoch_ != epoch || (session.valid() && session != peer);
                 if (!refused) {
                     match_prev = prev;
                     match = o;
@@ -1174,7 +1176,7 @@ sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(
                 return s;
             }
             if (refused) {
-                count_drop(reply_refused_);
+                count_drop(reply_arrival_dropped_);
                 return {nullptr, nullptr};
             }
         }
@@ -1219,6 +1221,9 @@ std::size_t fwd_router_t::link_gone(std::string_view link_name, graph::link_pair
                                     bool removed) {
     const frame_scope_t scope;
     const std::size_t evicted = graph_.evict_link_edges(link_name, link, std::nullopt, removed);
+    // A request this node sent over the link ends here, answered `TRANSPORT_DOWN` (RFC-0030
+    // §9.4): a later connection's reply, or a new link at the same address, finds no record.
+    (void)end_origins(link);
     // A deferred AWAIT's reply has nowhere to go once its link is down: release its waiter
     // (ADR-0084). The receiver holds no deadline, so this is how an unanswered one ends.
     const std::lock_guard lock(awaits_.m);
@@ -1953,6 +1958,7 @@ bool fwd_router_t::sample_stats(std::string_view seam_class, std::string_view se
         out->add("delivery_iov_dropped", s.delivery_iov_dropped);
         out->add("malformed_rx", s.malformed_rx);
         out->add("retired_rx", s.retired_rx);
+        out->add("reply_arrival_dropped", s.reply_arrival_dropped);
         return true;
     }
     if (seam_class != "link") return false;

@@ -188,6 +188,12 @@ struct router_stats_t {
      *         sent. A new node never sends these codes, so a non-zero count names an old peer
      *         on some link. */
     std::size_t retired_rx = 0;
+    /** @brief Replies dropped because they did not arrive by their request's egress (RFC-0030
+     *         §9.2 rule 2, §9.3, #3698): the return route named an armed @ref
+     *         fwd_router_t::origin_t, but the reply came on another link, another connection
+     *         of it, or from another peer or session of the bus the request was sent on. Such a
+     *         reply pairs with no record and reaches no sink. */
+    std::size_t reply_arrival_dropped = 0;
 };
 
 /**
@@ -508,14 +514,14 @@ class fwd_router_t {
     }
 
     /**
-     * @brief Replies refused because they did not arrive by their request's egress (#3698,
-     *        RFC-0030 §9.2 rule 2): the return route named an armed @ref origin_t, but the
-     *        reply came in on another link, or from another peer of the bus the request was
-     *        sent on. Such a reply pairs with no record and reaches no sink. Monotonic and
-     *        relaxed (`cpp/core/STYLE.md` §Introspection).
+     * @brief Requests this node originated that ended because their link went down (#3698,
+     *        RFC-0030 §9.4): the link or the connection the request left by went down, or was
+     *        removed, before its reply came. Each one's caller was answered with a
+     *        `TRANSPORT_DOWN` error reply. Monotonic and relaxed (`cpp/core/STYLE.md`
+     *        §Introspection).
      */
-    [[nodiscard]] std::size_t reply_refusals() const noexcept {
-        return reply_refused_.load(std::memory_order_relaxed);
+    [[nodiscard]] std::size_t origin_link_downs() const noexcept {
+        return origin_link_down_.load(std::memory_order_relaxed);
     }
 
     /**
@@ -550,7 +556,8 @@ class fwd_router_t {
                 .reply_iov_dropped = reply_iov_dropped_.load(std::memory_order_relaxed),
                 .delivery_iov_dropped = delivery_iov_dropped_.load(std::memory_order_relaxed),
                 .malformed_rx = malformed_rx_.load(std::memory_order_relaxed),
-                .retired_rx = retired_rx_.load(std::memory_order_relaxed)};
+                .retired_rx = retired_rx_.load(std::memory_order_relaxed),
+                .reply_arrival_dropped = reply_arrival_dropped_.load(std::memory_order_relaxed)};
     }
 
     /**
@@ -1049,6 +1056,12 @@ class fwd_router_t {
         /** @brief The link and session the request left by, null for one resolved in process:
          *         the only arrival its reply is accepted on. Written under the lock. */
         peer_route_t egress_{};
+        /** @brief The connection of @ref egress_'s link the request was sent in
+         *         (`transport_t::link_epoch`), not valid for a link with no epoch. */
+        peer_handle_t epoch_{};
+        /** @brief The connection-vertex slot of the mount the request's `dst` names, the key
+         *         a link-down event carries; `graph::link_pair_t::kNoConn` for none. */
+        std::uint32_t door_ = graph::link_pair_t::kNoConn;
     };
 
     /**
@@ -1079,8 +1092,8 @@ class fwd_router_t {
      * §9.2 rule 2): the record keeps the egress the request left by, and on a bus link the
      * directed endpoint of the peer it was sent to. A reply whose route names an armed record
      * but that arrives any other way pairs with nothing, reaches no sink, and is counted in
-     * @ref reply_refusals. A request resolved in process is answered in process and pairs on
-     * its route alone.
+     * `router_stats_t::reply_arrival_dropped`. A request resolved in process is answered in process
+     * and pairs on its route alone.
      *
      * @param slot     The caller's record; must not already be armed.
      * @param op       `READ` or `WRITE`.
@@ -1660,6 +1673,16 @@ class fwd_router_t {
      *         departure seam runs. Returns the number of edges the eviction reclaimed. */
     std::size_t link_gone(std::string_view link_name, graph::link_pair_t link,
                           bool removed = false);
+    /**
+     * @brief End every armed @ref origin_t whose request left by @p link (RFC-0030 §9.4, the
+     *        link-down end): the records through its mount, or with a valid `link.peer` only
+     *        those sent to that session or in that connection. Each is disarmed and its caller
+     *        answered with a `TRANSPORT_DOWN` error reply, counted in @ref origin_link_downs.
+     *        A record whose route the egress plane cannot spell an answer for still ends,
+     *        counted in `assemble_dropped` too. Runs the callers' sinks, so it takes no lock
+     *        of the caller's. Returns the number of records ended.
+     */
+    std::size_t end_origins(graph::link_pair_t link) noexcept;
     /** @brief The `graph::stats_sampler_fn_t` trampoline: `ctx` is the router
      *         (RFC-0010 Amendment 2). */
     static bool stats_sampler_thunk(void* ctx, std::string_view seam_class,
@@ -2299,8 +2322,10 @@ class fwd_router_t {
     std::atomic<std::size_t> await_refused_{0};
     /** @brief @ref await_reclaims's counter: cold state, beside the drops (#2902). */
     std::atomic<std::size_t> await_reclaimed_{0};
-    /** @brief @ref reply_refusals's counter: cold state, beside the drops (#3698). */
-    std::atomic<std::size_t> reply_refused_{0};
+    /** @brief `router_stats_t::reply_arrival_dropped`'s counter (#3698). */
+    std::atomic<std::size_t> reply_arrival_dropped_{0};
+    /** @brief @ref origin_link_downs's counter: cold state, beside the drops (#3698). */
+    std::atomic<std::size_t> origin_link_down_{0};
     /** @brief The READ run's census (#2774), advanced by @ref close_read_run; no byte when the
      *         budget is off. */
     [[no_unique_address]] read_census_t<kReadBudgetOn> read_run_;
@@ -2315,7 +2340,8 @@ class fwd_router_t {
      * so a reply that is not a valid FWD matches no record and goes to the sink. The arrival is
      * @p inbound_name, @p inbound_ctx and @p peer, as the ingress got them; all three empty is
      * a reply produced in process. A reply whose route names an armed record that it did not
-     * arrive by is refused: counted in @ref reply_refusals, and no sink (#3698).
+     * arrive by is refused: counted in `router_stats_t::reply_arrival_dropped`, and no sink
+     * (#3698).
      */
     template <class Cursor>
     [[nodiscard]] sink_slot_t<reply_fn_t>::snapshot_t reply_target(

@@ -84,10 +84,10 @@
     },
     "tr::net::fwd_router_t::reply_target": {
       "ccn": [
-        17
+        19
       ],
       "file": "cpp/core/src/fwd_router.cpp",
-      "note": "17: a reply pairs only with a record whose return route it spells and whose egress it arrived by: the arrival link, the bus peer's session where the kind has one, and the test that an arrival resolving to no endpoint is not the in-process one (RFC-0030 §9.2 rule 2, #3698). Each of those is reachable from a peer, so none is dropped to stay at the ceiling. Pinned by maintainer decision (2027-01-01, #3698)."
+      "note": "19: a reply pairs only with a record whose return route it spells and whose egress it arrived by: the arrival link, the connection of it (the link epoch, on a link whose connections follow one another), the bus peer's session where the kind has one, and the test that an arrival resolving to no endpoint is not the in-process one (RFC-0030 §9.2 rule 2, #3698). Each of those is reachable from a peer, so none is dropped to stay at the ceiling. Pinned by maintainer decision (2027-01-01, #3698)."
     },
     "tr::net::fwd_router_t::route_fwd_forward": {
       "ccn": [
