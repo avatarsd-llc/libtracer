@@ -219,9 +219,13 @@ struct timing_t {
  *  - `timing()` is the deadlines every link of this host runs on (@ref tr::net::noise::timing_t):
  *    one set for the module, read where a deadline is armed, never copied into a link.
  *
- * A link calls `verify`, `ephemeral` and `next_counter` with its own lock released, from a
- * handshake step that may run on an application thread or on the carrier's receive thread, and
- * the other seams under its lock (#3600); a host shared by several links serialises itself.
+ * `verify`, `ephemeral` and `next_counter` are called with the link's lock released, from the
+ * handshake step that needs them, on an application thread or on the carrier's receive thread:
+ * per link serial, across links concurrent. A link runs at most one step at a time (a step is
+ * claimed under the lock, and no other is claimed until it is published, #3600), so one link
+ * never makes two of these calls at once; two links of one host may. The other seams are called
+ * under the link's lock, and may overlap a step's call on the same link. A host shared by
+ * several links serialises itself.
  */
 template <class H, class B>
 concept link_host =
@@ -1008,7 +1012,10 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             datagram.size() > fixed + noise::kCredentialCap)
             return malformed();
         // The first and third messages are the responder's to read, the second the initiator's.
-        if ((index == 1) != (role_ == conn_role_t::DIAL)) return bump_none(noise::counter_t::STALE);
+        // While a step runs, the link's handshake is that step's: a message for it is stale, so
+        // one link never runs two steps, or two host calls of them, at once (#3600).
+        if ((index == 1) != (role_ == conn_role_t::DIAL) || busy_)
+            return bump_none(noise::counter_t::STALE);
         if (index == 0) on_first(datagram, pattern);
         if (index == 1) on_second(datagram);
         if (index == 2) on_third(datagram);
@@ -1727,8 +1734,10 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
  *                 such a link directly.
  * @tparam Config  The carrier's config type.
  * @param host    Shared by every link built here; must outlive them. A link calls `verify`,
- *                `ephemeral` and `next_counter` with its own lock released, and its other seams
- *                under it, so a host shared by several links serialises itself.
+ *                `ephemeral` and `next_counter` with its own lock released, per link serial and
+ *                across links concurrent, and its other seams under its lock
+ *                (@ref tr::net::noise::link_host), so a host shared by several links serialises
+ *                itself.
  * @param carrier The carrier config every link starts from: its `memory` is also the Noise
  *                link's (the session block from `state`, a send block from `io`: the receiving
  *                link pays), and its wait module, if any, carries every link built here. Must

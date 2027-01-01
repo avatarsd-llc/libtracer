@@ -2906,6 +2906,92 @@ void steps_run_unlocked() {
     }
 }
 
+/** @brief A state source that, as each block comes back, looks in it for the PSK's bytes: a
+ *         handshake slot keeps its own copy of the PSK, which must be wiped on every way out
+ *         (#3600). Atomic: a block may come back on a step's thread. */
+class psk_scan_source_t final : public tr::mem::block_source_t {
+   public:
+    psk_scan_source_t() : block_source_t("psk-scan") {}
+    /** @brief Draw from the heap. */
+    void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
+        return tr::mem::heap_source().try_alloc(bytes, align);
+    }
+    /** @brief Look for the PSK in the block, then return it to the heap. */
+    void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
+        const auto* const b = static_cast<const std::byte*>(p);
+        const bool kept = std::search(b, b + bytes, kPsk.begin(), kPsk.end()) != b + bytes;
+        ++released;
+        holding += kept ? 1U : 0U;
+        tr::mem::heap_source().release(p, bytes, align);
+    }
+    std::atomic<std::size_t> released{0}; /**< @brief Blocks returned. */
+    std::atomic<std::size_t> holding{0};  /**< @brief Of them, blocks that still held the PSK. */
+};
+
+/**
+ * @brief #3600: the handshake slot's copy of the PSK is all zero when the slot comes back, on
+ *        every way a handshake ends: promoted, refused, and cancelled by a `revoke` while its
+ *        step ran. After that `revoke`, no accessor answers the ended session's key or subject.
+ */
+void psk_copy_and_identity_after_the_handshake() {
+    std::printf("a handshake slot's PSK copy is wiped on every way out (#3600):\n");
+    const key32_t a_pub = key(kDeviceA.x_public);
+    const key32_t b_pub = key(kDeviceB.x_public);
+    psk_scan_source_t sa;
+    psk_scan_source_t sb;
+    const auto config = [](psk_scan_source_t& src) {
+        noise_config_t c = mem_config();
+        c.memory.state = &src;
+        return c;
+    };
+    {
+        mem_pair_t n(config(sa), config(sb));
+        bring_up(n);  // an XXpsk3 first contact, promoted
+        n.a.rekey();  // an IKpsk2 rekey, promoted
+        n.settle();
+        check(n.a.link_up() && sa.released == 2 && sb.released == 2,
+              "  (setup: a first contact and a rekey, each slot returned at promotion)");
+        check(sa.holding == 0 && sb.holding == 0, "  promoted: no returned slot holds the PSK");
+    }
+    {
+        mem_pair_t n(config(sa), config(sb));
+        n.host_b.refuse_all = true;
+        n.a.dial();
+        n.settle();
+        check(n.b.count(counter_t::IDENTITY_REFUSED) == 1 && sb.holding == 0 && sa.holding == 0,
+              "  refused by the verifier: no returned slot holds the PSK");
+    }
+    {
+        // An IKpsk2 link-up from A, held in B's verifier, then revoked.
+        mem_pair_t n(config(sa), config(sb));
+        n.host_a.peer = b_pub;
+        gate_t g;
+        n.host_b.on_verify = [&g] { g.wait(); };
+        n.a.dial();
+        std::thread rx([&n] { n.b.carrier().pump_one(); });
+        check(g.reached(), "  (setup: B's step waits in its verifier)");
+        const std::size_t before = sb.released;
+        check(returns_while_held(g, [&] { n.host_b.link_list().revoke(a_pub); }),
+              "  (setup: revoked while the step runs)");
+        rx.join();
+        check(sb.released == before + 1 && sb.holding == 0,
+              "  cancelled by a revoke: the slot comes back, and it holds no PSK");
+    }
+    {
+        mem_pair_t n;
+        bring_up(n);
+        std::vector<std::string> seen;
+        n.sink_b.then = [&](std::span<const std::byte>) { seen.push_back(subject_of(n.b)); };
+        n.host_b.refuse(a_pub);
+        n.host_b.link_list().revoke(a_pub);
+        n.a.send(std::span<const std::byte>(value_frame("after")));
+        n.b.carrier().pump();
+        check(subject_of(n.b).empty() && !n.b.remote_static() && seen.empty(),
+              "  after a revoke the subject reads none, the key none, and no frame carries "
+              "either");
+    }
+}
+
 int main() {
     if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     first_contact_request_reply();
@@ -2939,6 +3025,7 @@ int main() {
     revoke_cases();
     revoke_with_two_keys();
     steps_run_unlocked();
+    psk_copy_and_identity_after_the_handshake();
     mark_across_a_responder_reboot();
     replaced_initiator_is_admitted();
     door_and_terminus_judge_the_same_subject();
