@@ -2,7 +2,7 @@
 
 > **Normative annex of [Tracer v1](../spec/v1.md#3-wire-format), per v1 §3.** It applies to a link that uses the binding.
 
-> **Status**: normative, v1, 2026-12-27. Incorporated by [docs/spec/v1.md](../spec/v1.md) §3 as an annex that applies **to a link that uses the binding**; a link that does not use it is unaffected. Two instruments authorise it, both **amendments**. [RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) (accepted 2026-10-10, maintainer ruling "all rec" on its §15) created the binding, its framing, transport phase, deadlines, reports and its Amendment 2 WebSocket carrier (accepted 2026-11-10); its §15 Q1 ruled that the normative text lives on this page and not in the RFC. [RFC-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) (accepted 2026-12-25, maintainer ruling on its §16, recorded on [#3337](https://github.com/avatarsd-llc/libtracer/pull/3337), changed the same day by the claim-and-relay ruling recorded on [#1993](https://github.com/avatarsd-llc/libtracer/issues/1993)) is RFC-0033's **Amendment 3**: it deletes NNpsk0 and puts the identity patterns in its place, XXpsk3 for a first contact and IKpsk2 between devices, IK for a client's later sessions, all on the node's ed25519 key in X25519 form, with the subject from a verifier policy. Its slice S1 ([#3483](https://github.com/avatarsd-llc/libtracer/issues/3483)) rewrote this page, and its Amendment 1 (2026-12-27, maintainer decision; window waived by default and not invoked) admits a send on the initiator's unacknowledged session on a first handshake too (§1, §4, §10). Both comment windows were waived by default and not invoked. §Terms is RFC-0033 §4 with RFC-0038 §4; §1–§13 carry RFC-0033 §5, §6 and Amendments 1 and 2 as RFC-0038 §6–§9 amend them; Appendix A is RFC-0038's Appendix A.
+> **Status**: normative, v1, 2026-12-27. Incorporated by [docs/spec/v1.md](../spec/v1.md) §3 as an annex that applies **to a link that uses the binding**; a link that does not use it is unaffected. Two instruments authorise it, both **amendments**. [RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) (accepted 2026-10-10, maintainer ruling "all rec" on its §15) created the binding, its framing, transport phase, deadlines, reports and its Amendment 2 WebSocket carrier (accepted 2026-11-10); its §15 Q1 ruled that the normative text lives on this page and not in the RFC. [RFC-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) (accepted 2026-12-25, maintainer ruling on its §16, recorded on [#3337](https://github.com/avatarsd-llc/libtracer/pull/3337), changed the same day by the claim-and-relay ruling recorded on [#1993](https://github.com/avatarsd-llc/libtracer/issues/1993)) is RFC-0033's **Amendment 3**: it deletes NNpsk0 and puts the identity patterns in its place, XXpsk3 for a first contact and IKpsk2 between devices, IK for a client's later sessions, all on the node's ed25519 key in X25519 form, with the subject from a verifier policy. Its slice S1 ([#3483](https://github.com/avatarsd-llc/libtracer/issues/3483)) rewrote this page, and its Amendment 1 (2026-12-27, maintainer decision; window waived by default and not invoked) admits a send on the initiator's unacknowledged session on a first handshake too (§1, §4, §10). Its Amendment 2 (2027-01-01, maintainer ruling recorded on [#3668](https://github.com/avatarsd-llc/libtracer/issues/3668)) replaces the counter mark on the WebSocket carrier with a listener challenge that the first-message MAC covers (§2, §3, §13.8). Every comment window was waived by default and not invoked. §Terms is RFC-0033 §4 with RFC-0038 §4; §1–§13 carry RFC-0033 §5, §6 and Amendments 1 and 2 as RFC-0038 §6–§9 amend them; Appendix A is RFC-0038's Appendix A.
 > **Numbering**: a bare section sign (§1–§13) on this page names a section of this page. A section of another document is always prefixed with its name (RFC-0038 §6.6, Noise §9, RFC 7748 §4.1).
 > **See also**: [RFC-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) for the motivation, the key-separation argument (§6.3), the cost across NARROW, MID and WIDE (§10), the alternatives and the rulings; [RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) for the transport phase's history; [ADR-0086](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0086-identity-is-app-level-key-plus-opaque-credential-anchored-names-are-a-policy.md) Decisions 1–9 and their dated notes; [ADR-0045](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md) Decisions 4 and 5; [19 — Transports are vertices](19-transports-are-vertices.md) for the connection vertex a Noise link has.
 
@@ -44,7 +44,10 @@ These terms are used throughout the page. They are defined here because the [glo
   session to current on that side.
 - **Counter, mark.** An application-supplied number in every XXpsk3 and IKpsk2 first message that
   strictly increases across an initiator's attempts. The responder's **mark** is the highest counter
-  it has accepted on a link.
+  it has accepted on a UDP link. On the WebSocket carrier the counter is scoped to one connection
+  and there is no mark (§13.8).
+- **Challenge.** The 16-byte nonce a WebSocket responder sends first on every connection, which
+  every XXpsk3 and IKpsk2 first message on that connection is MAC'd over (§2, §13.8).
 - **Key phase.** One bit that tells a receiver which of its sessions a transport message was
   sealed under. Each new session takes the other phase.
 - **Held refused.** The state of a DIAL link whose verifier refused the responder, or whose peer
@@ -93,7 +96,7 @@ byte.
   deadlines of §7 and the retry cap are provided by the host, in the units of `now`; their
   values and how the host supplies them are not fixed here.
 - **Host seams.** The shape of the poll seam that takes `now` and reports the next deadline, the
-  counter seam, the seam that clears the mark, the key-store seam that resolves the PSK
+  counter seam, the seam that clears a UDP link's mark, the key-store seam that resolves the PSK
   reference, the seam that installs the node's static key and credential, the seam that hands an
   initiator its peer's static key (§4), the spellings of `verify` and `revoke` (§4, §10), the
   release of a link held refused (§4), the client family's admission hook (§13.11), and the
@@ -235,6 +238,18 @@ follow §1–§11. A link that does not follow it is not a conforming Tracer Noi
   `K_mac` depends only on the PSK, so it SHOULD be computed once per PSK, not per link or per
   message. The counter is in clear, authenticated by the MAC (§4). The MAC is compared in constant
   time.
+
+  **On the WebSocket carrier** the MAC also covers the connection's **challenge** (§13.8), the
+  17-byte `0x08` datagram as the initiator received it, placed first *(RFC-0038 Amendment 2,
+  2027-01-01)*:
+
+  ```
+  mac   = first 16 bytes of HMAC-SHA-256(key = K_mac, message = challenge ‖ type ‖ Noise message ‖ counter)
+  ```
+
+  `K_mac` and `T` are the same, so no first message changes size. A WebSocket input begins with
+  `0x08` and a UDP input with `0x18` or `0x28`, so a MAC made on one carrier never verifies on the
+  other.
 - **Crypto primitives:** X25519 (RFC 7748), ChaCha20-Poly1305 (RFC 8439) with Noise's nonce encoding
   (32 zero bits, then the 64-bit counter little-endian), SHA-256 with Noise's HMAC-based HKDF, and
   SHA-512 for the key map. The **ephemeral keys** MUST come from a cryptographic random source that
@@ -259,6 +274,7 @@ payload of `n` bytes costs `n + 16`. `T` is the trailer of §2.
 | ---- | ---- | ---- | ---- | ---- |
 | `0x04` | transport message, key phase 0 | `nonce` (u64 LE, 8) ‖ ciphertext (frame length) ‖ tag (16) | — | 25 B + frame |
 | `0x05` | transport message, key phase 1 | as `0x04` | — | 25 B + frame |
+| `0x08` | challenge, responder to initiator, WebSocket carrier only (§13.8) | `nonce` (16) | — | **17** |
 | `0x18` | XXpsk3 first (`-> e`) | `e.pub` (32) ‖ enc(empty) (16) ‖ `T` (24) | none | **73** |
 | `0x19` | XXpsk3 second (`<- e, ee, s, es`) | `e.pub` (32) ‖ enc `s` (48) ‖ enc(flags ‖ cred) | the responder's | **98 + L** |
 | `0x1A` | XXpsk3 third (`-> s, se, psk`) | enc `s` (48) ‖ enc(flags ‖ cred) | the initiator's | **66 + L** |
@@ -269,7 +285,8 @@ payload of `n` bytes costs `n + 16`. `T` is the trailer of §2.
 
 - `0x01` and `0x02`, NNpsk0's, are **retired**: reserved, and never reissued, so a peer still on
   NNpsk0 fails at the type check instead of half-working. `0x10`–`0x12` are reserved too. Every
-  other unlisted value is reserved.
+  other unlisted value is reserved. `0x08` is reserved on UDP: it exists on the WebSocket carrier
+  only.
 - A receiver MUST drop a datagram with a reserved type, or with the type of a pattern it does not
   accept (§1), and count it in `malformed_rx`. The type byte and the nonce travel in clear and are
   not authenticated additional data. Changing either one makes a tag or MAC check fail, so neither
@@ -370,8 +387,10 @@ provisioning, such as an ed25519 key read from `:identity` over a path it trusts
 
 **The initiator counter.** Every XXpsk3 and IKpsk2 first message carries a u64 counter in its
 trailer (§2). It MUST strictly increase across all the attempts an initiator makes under one PSK,
-rekeys included. The retransmissions of one attempt are byte-identical, so they carry the same
-counter. The counter comes from an application seam, never from a library clock:
+rekeys included. On the WebSocket carrier it is scoped to one connection instead, and the rest of
+this paragraph and the mark below apply to UDP only (§13.8). The retransmissions of one attempt are
+byte-identical, so they carry the same counter. The counter comes from an application seam, never
+from a library clock:
 
 - an initiator that has a wall clock or a monotonic counter that survives its reboots uses it (for
   example, nanoseconds since an epoch);
@@ -381,8 +400,8 @@ counter. The counter comes from an application seam, never from a library clock:
 - an initiator that can do neither must have its responder's mark cleared (below) after each of its
   reboots. Otherwise its counter is refused until it passes the old one.
 
-**The responder's mark.** A responder keeps one u64 **mark** per link: the highest counter it has
-accepted. It starts at 0, so the first counter must be at least 1.
+**The responder's mark.** A UDP responder keeps one u64 **mark** per link: the highest counter it
+has accepted. A WebSocket responder keeps none (§13.8). It starts at 0, so the first counter must be at least 1.
 
 - The mark **resets to 0 when the link's PSK is replaced**. A counter is only meaningful under the
   PSK it was accepted with. Replacing the PSK changes no static key, and a session already up
@@ -397,7 +416,7 @@ accepted. It starts at 0, so the first counter must be at least 1.
 
 **Responder: a first message.** It processes an XXpsk3 or IKpsk2 first message in this order. The
 order is normative, because the checks are ordered by cost and the retransmit check must come
-before the counter check.
+before the counter check. On the WebSocket carrier §13.8's order replaces it.
 
 1. **Size and type** (§3).
 2. **Retransmit.** A first message byte-identical to the one behind its handshake in flight
@@ -657,7 +676,8 @@ datagram waits for the next demand.
   byte-identical compare, and one HMAC-SHA-256 under `K_mac`. Key generation, the Diffie-Hellman
   and the slot draw run only after the MAC verifies and the counter is fresh. A first message that
   fails touches no state. A replayed first message passes the MAC and stops at the counter (§4),
-  still before any Diffie-Hellman. The mark costs 8 bytes per link.
+  still before any Diffie-Hellman. The mark costs 8 bytes per UDP link; the WebSocket carrier keeps
+  none (§13.8).
 - **No library-internal buffers.** A transport message is decrypted **in place** in the receive
   segment the carrier drew from the link's source, and so is a handshake payload: the credential is
   read where it was decrypted, during the verifier call, and never copied. Sealing a frame needs a
@@ -687,9 +707,9 @@ initiator. Every failure is a silent drop on the wire and one counter step:
 | a first message whose MAC fails; a handshake message whose tag fails, whose flags byte is invalid, whose first-contact first payload is not empty, or with an all-zero Diffie-Hellman result; a rekey whose remote static key changed or that carries a credential; a first message the responder could not take up (no handshake slot, or a mark it could not persist) | `noise_handshake_failed` |
 | a handshake whose remote static key and credential the verifier refused | `noise_identity_refused` |
 | a transport message whose tag fails | `noise_decrypt_failed` |
-| a first message whose counter is not above the mark | `noise_handshake_replayed` |
+| a first message whose counter is not above the mark, or on the WebSocket carrier below the connection's last | `noise_handshake_replayed` |
 | a transport message refused by the replay window | `noise_replayed` |
-| a well-formed datagram for state this side does not hold: a phase with no session, a second message of another pattern or with no attempt waiting for it, a third message with no first contact waiting for it, a message for the other role, a byte-identical first message from another address | `noise_stale` |
+| a well-formed datagram for state this side does not hold: a phase with no session, a second message of another pattern or with no attempt waiting for it, a third message with no first contact waiting for it, a message for the other role, a byte-identical first message from another address, a challenge out of place on the WebSocket carrier (§13.8) | `noise_stale` |
 
 Because nothing is answered, an initiator whose PSK is wrong, whose stored peer key is stale, or
 whose credential the responder refuses learns nothing from the responder. It sees only a handshake
@@ -788,7 +808,7 @@ Every noun counts a failure or a loss symptom and is bumped off the success path
 | noun | counts |
 | ---- | ---- |
 | `noise_handshake_failed` | handshake messages refused by the first-message MAC, a tag, the flags byte or payload, an all-zero Diffie-Hellman result or the rekey check, and first messages the responder could not take up (§9) |
-| `noise_handshake_replayed` | first messages refused because their counter was not above the mark (§4) |
+| `noise_handshake_replayed` | first messages refused because their counter was not above the mark (§4), or on the WebSocket carrier below the connection's last (§13.8) |
 | `noise_pending_superseded` | responder handshakes discarded unconfirmed, waiting for a third message or a confirmation, because a newer first message replaced them: the initiator restarted its attempt, which sizes the retry and attempt deadlines |
 | `noise_pending_expired` | responder handshakes discarded unconfirmed at their expiry: the initiator went away mid-handshake |
 | `noise_retransmits` | first messages and first-contact third messages retransmitted (initiator); stored second messages resent, and byte-identical third messages dropped (responder) |
@@ -858,7 +878,9 @@ Each UDP link keeps its own mark (§4), so a first message recorded on one link 
 another link that shares its PSK passes the counter check there until that link's mark has passed
 it. It costs that responder a handshake slot and Diffie-Hellman work until the handshake expires or
 is superseded, and it cannot be completed without the original initiator's secrets. A PSK per
-link pair keeps a replayed first message to the link it came from.
+link pair keeps a replayed first message to the link it came from. On the WebSocket carrier a
+first message is valid only under its connection's challenge, so a PSK shared by many initiators or
+endpoints carries no replay between them (§13.8).
 
 ### 12.5 First-message replay
 
@@ -875,6 +897,9 @@ handshake in flight, and it would cost the responder public-key work with no rat
   handshake either, because the live initiator's counter is always the highest, and the mark rises
   past every lower one as soon as the live first message passes its MAC. Persisting the mark closes
   even that window.
+- **On the WebSocket carrier, the challenge** (§13.8) takes the counter's place across
+  connections: a first message recorded on one connection fails the MAC on any other, with no
+  state kept between connections, so a responder reboot opens no window.
 - **The acknowledgement** (§4) makes `up` truthful whatever else puts the two sides out of step,
   such as a handshake that expired or a responder that rebooted mid-handshake.
 
@@ -895,7 +920,8 @@ exactly a Noise transport message.
 
 - **Without the PSK:** one HMAC-SHA-256 per datagram (§8), and no state. Nothing is answered.
 - **With a replayed first message:** the same, plus one 8-byte compare against the mark. No
-  Diffie-Hellman, no state, no answer (§12.5).
+  Diffie-Hellman, no state, no answer (§12.5). On the WebSocket carrier a replay from another
+  connection stops at the MAC itself (§13.8).
 - **With the PSK and a fresh counter:** a responder spends public-key work and a handshake slot
   on any PSK holder before its verifier decides: two Diffie-Hellmans on an IKpsk2 first message,
   two on an XXpsk3 first message and one more on its third. A revoked device that still holds the
@@ -949,7 +975,8 @@ This section is [RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/d
 Amendment 2, accepted 2026-11-10 (maintainer ruling, every question of its A2.13 as
 recommended), as [RFC-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md)
 §7.5, §8 and §11.1 amend it: the carrier is per hop, its admission applies to every XXpsk3 and
-IKpsk2 first message, and §13.11 gives the client family's IK its own admission. A plain
+IKpsk2 first message, and §13.11 gives the client family's IK its own admission. RFC-0038
+Amendment 2 (2027-01-01) replaces the counter mark with a listener challenge (§13.8). A plain
 WebSocket link is unchanged, and a build that does not select this carrier pays nothing for it.
 
 ### 13.1 What this adds
@@ -1001,10 +1028,10 @@ the datagram of §3 travels unchanged as the content of one message.
 - **Control frames and RFC 6455 errors.** Ping, Pong and Close carry no Noise message and are not
   authenticated. A violation of RFC 6455 itself is handled by the WebSocket layer as on a plain link.
 
-The frame header adds to the 25 bytes of §3. In the `ws-handshake-transcript` case, the client's
-IKpsk2 first message of 151 bytes travels as 2 + 2 + 4 + 151 = 159 bytes, beginning `82 FE 00 97`,
-then the four masking bytes; the server's 50-byte second message travels as 52 bytes, beginning
-`82 32`. A transport message adds 2 to 10 bytes of header, plus 4 of mask from a client.
+The frame header adds to the 25 bytes of §3. In the `ws-handshake-transcript` case, the server's
+17-byte challenge travels as 19 bytes, beginning `82 11 08`; the client's IKpsk2 first message of
+151 bytes travels as 2 + 2 + 4 + 151 = 159 bytes, beginning `82 FE 00 97`, then the four masking
+bytes; the server's 50-byte second message travels as 52 bytes, beginning `82 32`. A transport message adds 2 to 10 bytes of header, plus 4 of mask from a client.
 
 ### 13.3 Telling a Noise link from a plain one
 
@@ -1035,8 +1062,9 @@ then the four masking bytes; the server's 50-byte second message travels as 52 b
 
 **Normative.** One WebSocket connection carries one Noise link and one peer. The §4 **peer
 address** rules do not apply: a connection has no source address, and a responder answers on the
-connection the first message arrived on. Roles never swap (§4). An initiator sends its first
-message as its first data message after the upgrade.
+connection the first message arrived on. Roles never swap (§4). The responder speaks first: its
+first data message after the upgrade is the challenge (§13.8). The initiator's first data message
+is its first message, sent only after the challenge has arrived.
 
 The Noise role comes from the link's connection role, as §Terms says, and a WebSocket client is
 normally a DIAL link. A node that opens the connection but answers the handshake on it, such as a
@@ -1084,8 +1112,8 @@ guarantee.
   per-frame acknowledgements. The responder's answer to an empty transport message also stays.
 - **A connection that ends an attempt.** If a first handshake reaches its attempt deadline with no
   session on the connection, or the initiator's verifier refuses the responder, the initiator MUST
-  close the connection. A new attempt uses a new connection, a fresh ephemeral key and a new
-  counter. A message dropped silently on the path is recovered only by this deadline. An
+  close the connection. A new attempt uses a new connection, a new challenge and a fresh ephemeral
+  key. A message dropped silently on the path is recovered only by this deadline. An
   application that passes no `now` has no such recovery, and its attempt waits until the
   connection closes.
 - **Liveness.** A Pong proves that the next hop is alive, and a browser cannot send a Ping at all.
@@ -1099,8 +1127,8 @@ A session is scoped to the WebSocket connection that carried its handshake.
 
 **Normative.**
 
-- A session MUST NOT be used on any other connection. A reconnect is always a new handshake, with a
-  fresh ephemeral key and a new counter where the pattern has one.
+- A session MUST NOT be used on any other connection. A reconnect is always a new handshake, under
+  the new connection's challenge and with a fresh ephemeral key.
 - When the connection closes for any reason, each side discards every session and any handshake in
   flight on it. A Close frame is not authenticated, and it is read only as the fact that the
   carrier ended.
@@ -1129,7 +1157,7 @@ rekey are binary messages like any others.
   that a proxy delivers after the confirmation is counted in `noise_stale`.
 - A rekey attempt that reaches its attempt deadline before its second message arrived ends without
   closing the connection, because the current session is still good. The next attempt uses a fresh
-  ephemeral key and a new counter. One abandoned unacknowledged discards the current session and so
+  ephemeral key and a counter above the connection's last. One abandoned unacknowledged discards the current session and so
   closes the connection (§13.6).
 - A rekey whose handshake slot cannot be drawn is refused like a newcomer (§13.8) and keeps the
   current session until `reject_after`.
@@ -1137,24 +1165,72 @@ rekey are binary messages like any others.
 ### 13.8 Resources and admission (XXpsk3 and IKpsk2)
 
 **Normative.** A WebSocket server admits peers. The terms below replace §8's "drawn when the link
-is built" and §4's "one mark per link" on this carrier, for every XXpsk3 and IKpsk2 first message,
-a client's claim included. The rest of §8 applies. §13.11 replaces this section for IK.
+is built" and §4's counter mark on this carrier, for every XXpsk3 and IKpsk2 first message, a
+client's claim included. The rest of §8 applies. §13.11 replaces this section for IK. This section
+is [RFC-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md)
+Amendment 2 (2027-01-01) as it applies here.
 
-**Order of admission.** A first message passes, in order: size and type with the pre-proof bound
-(§13.2), the duplicate check (§13.5), the MAC (§2) and the counter (§4). The mark rises at the
-counter check, as §4 says. Only then is the connection's handshake slot drawn, and the draw comes
-before the ephemeral key and the Diffie-Hellman. The Noise processing and the verifier follow as
-§4 says.
+**The challenge.** A connection is live and ordered before any Noise message, so the responder
+speaks first on it, and a first message is valid only on the connection it was made for.
+
+- **The responder sends one challenge per connection**, as its first data message after the
+  upgrade: on an accepted connection after the server's 101, on a dial-out responder once the
+  upgrade completes. It is a `0x08` datagram carrying a 16-byte **challenge nonce** (§3). It sends
+  no other challenge on that connection.
+- **The nonce** MUST NOT repeat under one PSK, across connections, endpoints and the responder's
+  reboots, and MUST NOT be predictable to a party without the PSK. It comes from the application's
+  cryptographic random source, directly or through a seed drawn from it (§2). There is no library
+  clock or entropy source to take it from.
+- **The initiator waits for it.** It sends no first message on a connection before the challenge
+  has arrived there. Every XXpsk3 and IKpsk2 first message it sends on the connection, first
+  handshake and rekeys alike, is MAC'd over that challenge (§2). Its attempt deadline (§7) covers
+  the wait.
+- **Other challenges.** A challenge that reaches a responder, a second challenge on one connection,
+  and a challenge that arrives after the initiator's first message are dropped and counted in
+  `noise_stale`. A `0x08` datagram of another size than 17 is counted in `malformed_rx`. The
+  challenge is not authenticated: a changed nonce makes the first message fail the MAC, which ends
+  only that handshake, as closing the connection would.
+
+**The counter, per connection.** The initiator's counter (§4) MUST strictly increase across the first
+messages it sends on one connection. Its value on a connection's first handshake is free, at least 1.
+The responder compares it with the last counter it accepted on the connection, 0 on a new one. No
+boot counter, persisted value or shared clock is needed, and initiators that share a PSK do not
+share a counter space.
+
+**Order of admission.** A first message passes, in order:
+
+1. size and type, with the pre-proof bound (§13.2);
+2. the **MAC** over the connection's challenge (§2). A failure is counted in
+   `noise_handshake_failed`, sends nothing, changes no state and runs no Diffie-Hellman;
+3. the **counter** against the connection's last. An equal counter is a duplicate, dropped and
+   counted in `noise_retransmits` (§13.5); a lower one is a replay, dropped and counted in
+   `noise_handshake_replayed`. Neither runs a Diffie-Hellman. Otherwise the connection's last
+   counter becomes this one;
+4. only then the connection's **handshake slot** is drawn, before the ephemeral key and the
+   Diffie-Hellman. The Noise processing and the verifier follow as §4 says.
 
 - **No Noise state before the proof.** A connection's handshake slot MUST be drawn from the
   connection's own source only at that point. Before it, a connection costs what a plain
   WebSocket connection costs (the server's admission limit), reassembles at most the pre-proof
-  bound (§13.2), and adds no bytes of Noise state beyond the mark per PSK.
+  bound (§13.2), and holds no Noise state. Its challenge is the only thing the responder sends it
+  before the proof.
 - **Exhaustion refuses the newcomer.** When the source is exhausted, the responder sends no second
   message and closes the connection, with the status it uses for any other close. It does not evict
-  an existing session. The mark has already risen, so the initiator's next attempt uses a new
-  counter, as every attempt does. This answer goes only to a sender that passed the MAC and counter
-  checks.
+  an existing session. The initiator's next attempt is on a new connection, under a new challenge.
+  This answer goes only to a sender that passed the MAC and counter checks.
+
+**No mark.** On this carrier a responder keeps no counter mark. There is nothing to restore at
+start, persist when it rises, clear through a host seam, or reset when the PSK is replaced: §4's
+mark and its seams are UDP's alone. Replacing the PSK still makes every first message made under
+the old one fail the MAC. A PSK MAY be shared by any number of initiators on one endpoint, and by a
+WebSocket endpoint and a UDP link: a first message made on one carrier fails the MAC on the other
+(§2).
+
+*Informative.* The reference implementation holds no byte per connection for the challenge. It
+draws an 8-byte seed from the application's random source when the endpoint is built, derives each
+connection's nonce from the seed and a value the connection already holds with an HMAC under
+`K_mac`, and derives it again when the first message arrives. The connection's last counter lives
+in the connection state drawn at the proof.
 
 **Connection lifetime.** An accepted connection is **live** while it holds a current session or an
 unexpired handshake. An accepted connection that is not live MUST be closed, at the first of:
@@ -1177,39 +1253,8 @@ unexpired handshake. An accepted connection that is not live MUST be closed, at 
   reachable beyond its own administrative domain SHOULD pass `now`.
 - **Failure stays silent.** §9 applies: a failed first message is dropped and counted, and is
   answered by nothing, including a Close frame. The connection stays open until `first_message`.
-  Its close uses the same status as any other.
-
-**The counter mark.**
-
-- A responder keeps one mark per PSK across the connections of an endpoint (§13.4), and advances it
-  atomically. It SHOULD persist it (§4).
-- A PSK SHOULD have **one live initiator** per endpoint. Two initiators on one PSK share one counter
-  space: the one whose counter is lower has its first handshakes and rekeys refused, counted in
-  `noise_handshake_replayed`, for as long as the other keeps raising the mark. A refused rekey ends
-  at `reject_after`, which closes the connection (§13.6).
-- A PSK SHOULD NOT be shared between a WebSocket endpoint and a UDP link: the two hold separate
-  marks.
-
-**An initiator whose counter went lower** is refused silently and cannot tell why. The responder's
-`noise_handshake_replayed` is the signal for the operator.
-
-- **Replacing the PSK is the only recovery for that initiator.** The mark resets (§4), and every
-  first message made under the old PSK stops passing the MAC, so nothing is left behind.
-- **Clearing the mark is not a recovery for that case.** It helps only an initiator whose new counter
-  is at or above every counter used earlier under this PSK. After a clear the mark is 0, so a first
-  message recorded earlier passes the counter check again, each at most once and in increasing
-  counter order. One with a higher counter raises the mark above a lower-counter initiator, which is
-  then refused again. Such a message can draw a handshake slot that cannot be completed without the
-  sender's static secret, and costs public-key work and one connection slot until the handshake
-  expires. When a clear does apply, the initiator SHOULD connect immediately after it.
-- An initiator whose source is a clock is admitted again without action once the clock passes the
-  mark.
-
-**A far-future counter.** A counter above the mark is accepted however large it is: the binding has
-no clock to compare it with, and a first message with one passes only if its sender holds the PSK.
-Once accepted, the mark holds that value, and an initiator with an ordinary counter is refused until
-the PSK is replaced. **This limit stands:** the responder cannot bound a counter, and a clear cannot
-distinguish earlier first messages from current ones.
+  Its close uses the same status as any other. The challenge is not an answer: it goes to every
+  connection before any Noise message and says nothing about one (§13.10).
 
 ### 13.9 Browser constraints
 
@@ -1230,21 +1275,37 @@ The browser `WebSocket` API fixes what an initiator can do. These rules are the 
   fleet PSK, and its own static key.
 - Ephemeral keys, and a static key the tab generates, MUST come from `crypto.getRandomValues` or an
   equivalent cryptographic source (§2).
-- The initiator counter of a claim (§4) MUST strictly increase across attempts under one claim
-  PSK. A browser SHOULD use the larger of the wall clock in nanoseconds and the persisted value plus
-  one. The u64 needs `BigInt`, and `Date.now()` resolves only to the millisecond, so tabs that share
-  a claim PSK MUST coordinate through the persisted value. Only persistence protects against a clock
-  stepping back: a private window has none, so after such a step its claims are refused until the
-  clock passes the mark or the operator acts (§13.8). IK carries no counter (§13.11).
+- The initiator counter of a claim is scoped to its connection (§13.8): it strictly increases
+  across the first messages of one connection, and the connection's first may be 1. A tab needs no
+  clock, no persisted value and no coordination with other tabs that share its claim PSK. The u64
+  still needs `BigInt`. IK carries no counter (§13.11).
 - `now` is the application's own value. `performance.now()` suits it. A throttled background tab
   only delays a deadline.
 
 ### 13.10 Security considerations (informative)
 
 - **What the path sees.** Between the two Tracer nodes of a connection, a proxy or observer sees
-  Noise ciphertext, the message types, the counter of every XXpsk3 and IKpsk2 first message,
-  nonces, sizes and timing. It cannot read a frame or forge one. It can withhold traffic or close a
+  Noise ciphertext, the message types, the challenge, the counter of every XXpsk3 and IKpsk2 first
+  message, nonces, sizes and timing. It cannot read a frame or forge one. It can withhold traffic or close a
   connection, as any path can.
+- **Replay.** A first message recorded on one connection fails the MAC on any other, because it
+  covers the first connection's challenge. Within a connection only the path can replay, and the
+  per-connection counter stops it before any Diffie-Hellman. Neither needs state that outlives the
+  connection, so a responder reboot reopens nothing.
+- **Pre-play.** A party on the initiator's path can hand it a challenge of its choosing and keep the
+  first message made over it. The recording is useful only where a responder issues the same
+  nonce, which an unpredictable 16-byte nonce rules out. That is why §13.8 requires
+  unpredictability as well as uniqueness.
+- **Sending before any proof.** The responder writes a 19-byte challenge to every connection that
+  completes an upgrade, and keeps no state for it. This is no amplification: the peer has completed
+  a TCP handshake and an upgrade request, both larger, from an address it receives at. The
+  challenge tells the peer only what the subprotocol echo already does (§13.3). UDP keeps the mark
+  because a UDP responder would have to answer any source address, a forged one included.
+- **No downgrade.** The form is fixed by the carrier and never negotiated: an initiator always
+  waits for the challenge and MACs over it, and a responder always checks it. Stripping the
+  challenge leaves the initiator silent until its attempt deadline. A peer on the form before
+  RFC-0038 Amendment 2 does not interoperate with one after it, in either role, and fails closed
+  and silently.
 - **TLS** on the connection is optional defence for it. Nothing here depends on it.
 - **The page is inside the trust boundary.** Script that runs the binding sees the keys. A client's
   static key and claim PSK are as safe as the origin that serves the page.
@@ -1275,8 +1336,10 @@ a secret (§12.7).
    says: no second message, the connection closed, no existing session evicted.
 7. The ephemeral key, `ee`, `se` and the second message. The bound becomes `max_frame + 25`.
 
-**Counter scope: none for IK.** IK carries no counter. A session is scoped to its connection
-(§13.6). A first message replayed on another connection cannot be finished by the replayer and costs
+**Counter scope: none for IK.** IK carries no counter and no MAC, so it does not cover the
+challenge. The responder still sends the challenge on every connection, because it learns the
+pattern only from the first message, and an IK initiator waits for it like any other (§13.4). A
+session is scoped to its connection (§13.6). A first message replayed on another connection cannot be finished by the replayer and costs
 what a fresh one from anyone costs. Within a connection only the path can replay, and the path can
 already close it.
 
@@ -1293,23 +1356,31 @@ copied: it is read where it was decrypted in place, during the verifier call.
 
 **Conformance vectors** (the `noise/` category). A conforming WebSocket-carrier Noise link MUST
 reproduce the following. The Noise bytes of every case are the `ikpsk2-link-up` case's
-(Appendix A), so the derivations that gate that case gate them. Each case is a directory
+(Appendix A), so the derivations that gate that case gate them; only the first message's MAC
+differs from it, being over the challenge (§2). Each case is a directory
 `conformance/vectors/v1/noise/<case>/` holding `ws.json` and its `description.md`.
 
 | Case | Inputs | Expected |
 | --- | --- | --- |
-| `ws-handshake-transcript` | `ikpsk2-link-up`'s inputs and a fixed masking key per client frame | every WebSocket frame byte for byte, with that case's datagrams as the payloads |
+| `ws-handshake-transcript` | `ikpsk2-link-up`'s inputs, a fixed challenge nonce and a fixed masking key per client frame | every WebSocket frame byte for byte: the challenge, then that case's datagrams as the payloads, the first message's MAC over the challenge |
 | `ws-fragmented` | the same transcript, each message split into continuation frames at given offsets | identical reassembled datagrams and session keys |
 | `ws-text-opcode` | a valid first message sent as opcode `0x1` | refused, `malformed_rx` |
 | `ws-oversize-fragments` | after proof, fragments whose running total passes `max_frame + 25` | refused at the crossing fragment, counted once, later fragments discarded through FIN |
 | `ws-oversize-single` | after proof, one unfragmented message above `max_frame + 25` | refused, `malformed_rx`, connection open |
 | `ws-preproof-bound` | before proof, a message one byte past `122 + C` (379 bytes at `C` = 256), whole and fragmented | refused at byte 379, `malformed_rx` |
 | `ws-ping-between-continuations` | a Ping between the continuation frames of a first message | identical reassembled datagram |
+| `ws-challenge-replay` | the transcript's first message, MAC'd under its challenge, sent on a second connection whose challenge differs | refused at the MAC, `noise_handshake_failed`, no second message, no Diffie-Hellman |
 
 **Behaviour** an implementation demonstrates (over an in-memory WebSocket pair):
 
-- A first message recorded on one connection and replayed on another is refused and counted in
-  `noise_handshake_replayed`.
+- A first message recorded on one connection and replayed on another fails the MAC, is counted in
+  `noise_handshake_failed`, and runs no Diffie-Hellman.
+- Three initiators under one PSK, whose counters are unrelated, all connect to one endpoint and
+  rekey.
+- The responder's first data message on every connection is its challenge, and an initiator sends
+  no first message before it. A challenge at a responder, a second one, and one after the first
+  message are counted in `noise_stale`.
+- A rekey whose counter is not above the connection's last is refused before any Diffie-Hellman.
 - A transport message from an earlier connection is refused on a new one.
 - A message duplicated or reordered inside the window is handled as §5 says. One outside it is
   counted in `noise_replayed`.
@@ -1336,14 +1407,14 @@ reproduce the following. The Noise bytes of every case are the `ikpsk2-link-up` 
   server initiator is refused when the link is built.
 - `first_message` of 0 is never due on a dial-out responder and is refused on an accepted
   connection.
-- Two connections racing one PSK's mark: exactly one counter wins.
 - One accepted connection closing does not advance the generation of the listener's vertex.
 - `revoke` closes the connection bound to the key and leaves the listener's other connections
   untouched.
 
 **Cost.** Per frame, 25 B as on UDP (§3), plus the WebSocket header the plain link already pays.
 Per authenticated connection, the session state of §8, the handshake slot drawn after the proof.
-The mark is 8 B per PSK instead of per link.
+The challenge adds 19 bytes on the wire per connection and
+needs no byte of state per connection, and this carrier keeps no mark.
 
 ---
 
