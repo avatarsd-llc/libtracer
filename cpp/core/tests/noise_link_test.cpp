@@ -159,7 +159,6 @@ namespace {
 namespace noise = tr::net::noise;
 using noise::counter_t;
 using noise::key32_t;
-using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
 using tr::graph::role_t;
@@ -2079,18 +2078,18 @@ void two_nodes_over_udp() {
     (void)rb.attach_link("a", b);
 
     got_t dropped;
-    tr::net::fwd_router_t::origin_t first{&on_got, &dropped};
-    check(ra.originate(first, fwd_op_t::READ, path_t("/b/sensor/temp")).has_value(),
-          "  a READ on the dormant link is originated");
+    tr::graph::pending_t first{&on_got, &dropped};
+    check(ga.read(*ga.make_path("/b/sensor/temp"), first).has_value(),
+          "  a READ on the dormant link is sent through the door");
     check(a.drop_stats().dropped_tx == 1, "  ... fails at once, counted, and dials");
-    (void)ra.cancel(first);
+    (void)first.cancel();
     check(drive(
               a, b, [&] { return a.link_up(); }, std::chrono::milliseconds(3000)),
           "  the initiator holds a session after the first contact");
 
     got_t got;
-    tr::net::fwd_router_t::origin_t second{&on_got, &got};
-    check(ra.originate(second, fwd_op_t::READ, path_t("/b/sensor/temp")).has_value(),
+    tr::graph::pending_t second{&on_got, &got};
+    check(ga.read(*ga.make_path("/b/sensor/temp"), second).has_value(),
           "  the READ is sent on the session");
     check(drive(
               a, b, [&] { return got.calls.load() == 1; }, std::chrono::milliseconds(3000)),
@@ -2314,20 +2313,18 @@ void config_created_over_udp() {
     const auto temp = b.g.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
     (void)b.g.write(temp, tr::testing::make_value(value_frame("21.5")));
     got_t dropped;
-    tr::net::fwd_router_t::origin_t first{&on_got, &dropped};
+    tr::graph::pending_t first{&on_got, &dropped};
     (void)a.net.sweep(now_ms(), 0);
     (void)b.net.sweep(now_ms(), 0);
-    check(a.router.originate(first, fwd_op_t::READ, path_t("/net/noise-client/b/sensor/temp"))
-              .has_value(),
-          "  a READ on the link without a session is originated");
+    check(a.g.read(*a.g.make_path("/net/noise-client/b/sensor/temp"), first).has_value(),
+          "  a READ on the link without a session is sent through the door");
     check(la->drop_stats().dropped_tx == 1, "  ... fails at once, counted, and dials");
-    (void)a.router.cancel(first);
+    (void)first.cancel();
     check(drive_nodes(a, b, [&] { return la->link_up(); }),
           "  the handshake completes on the swept node's now");
     got_t got;
-    tr::net::fwd_router_t::origin_t second{&on_got, &got};
-    check(a.router.originate(second, fwd_op_t::READ, path_t("/net/noise-client/b/sensor/temp"))
-              .has_value(),
+    tr::graph::pending_t second{&on_got, &got};
+    check(a.g.read(*a.g.make_path("/net/noise-client/b/sensor/temp"), second).has_value(),
           "  the READ is sent on the session");
     check(drive_nodes(a, b, [&] { return got.calls.load() == 1; }), "  the reply arrives");
     check(la->state() == link_state_t::UP && lb->count(counter_t::HANDSHAKE_FAILED) == 0,
@@ -2619,8 +2616,8 @@ void door_and_terminus_judge_the_same_subject() {
         check(client.state() == link_state_t::UP && cli.remote_static().has_value(),
               "  (setup: the client is up, verified as dev-a)");
         got_t got;
-        tr::net::fwd_router_t::origin_t at_terminus{&on_got, &got};
-        (void)rc.originate(at_terminus, fwd_op_t::READ, path_t("/relay/sensor/temp"));
+        tr::graph::pending_t at_terminus{&on_got, &got};
+        (void)gc.read(*gc.make_path("/relay/sensor/temp"), at_terminus);
         settle();
         const auto value = value_frame("21.5");
         bool terminus_allows = false;
@@ -2631,11 +2628,11 @@ void door_and_terminus_judge_the_same_subject() {
                 std::ranges::search(got.bytes, std::span(value).subspan(4)).size() != 0;
         }
         got_t through;
-        tr::net::fwd_router_t::origin_t at_door{&on_got, &through};
-        (void)rc.originate(at_door, fwd_op_t::READ, path_t("/relay/up/x"));
+        tr::graph::pending_t at_door{&on_got, &through};
+        (void)gc.read(*gc.make_path("/relay/up/x"), at_door);
         settle();
         const bool door_allows = up.sent.size() == 1;
-        (void)rc.cancel(at_door);
+        (void)at_door.cancel();
         check(terminus_allows == grant_subject,
               grant_subject ? "  granted to the verified subject: the terminus allows"
                             : "  granted to the link name only: the terminus refuses");

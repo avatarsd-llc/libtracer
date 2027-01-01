@@ -174,10 +174,10 @@ tr::view::view_t value_u16(std::uint16_t x) {
 // [/doc]
 
 // [doc:subscribe]
-/** @brief Subscribe @p reply_to to the vertex @p dst names: one routed `:subscribers[]`
- *         append, whose reply arrives on @p slot. */
-tr::graph::result_t<void> subscribe(tr::net::fwd_router_t& r, tr::net::fwd_router_t::origin_t& slot,
-                                    std::string_view dst, const tr::graph::path_t& reply_to) {
+/** @brief Subscribe to the vertex @p dst names: one `:subscribers[]` append through the door
+ *         its path crosses, whose reply arrives on @p slot (and whose `reply_to` is the target). */
+tr::graph::result_t<bool> subscribe(tr::graph::graph_t& g, tr::graph::pending_t& slot,
+                                    std::string_view dst) {
     std::vector<std::byte> policy;
     tr::wire::emit_name(policy, "delivery_policy");
     tr::wire::emit_value_le(policy, std::uint16_t{0x0040}, 2);  // bits 6-7: delivery class 1
@@ -187,15 +187,15 @@ tr::graph::result_t<void> subscribe(tr::net::fwd_router_t& r, tr::net::fwd_route
     tr::wire::emit_tlv(record, tr::wire::type_t::SUBSCRIBER, tr::wire::opt_t{.pl = true}, settings);
     const auto target = tr::graph::path_t::parse(dst);
     if (!target) return std::unexpected(target.error());
-    return r.originate(slot, tr::graph::fwd_op_t::WRITE, *target, record, &reply_to);
+    const auto at = g.make_path(target->key());
+    if (!at) return std::unexpected(at.error());
+    return g.write(*at, target->field(), value_of(record), slot);
 }
 
 /** @brief The subscription every variant rides: B's `/x`, over the link C mounts as
  *         `net/link/b`. */
-tr::graph::result_t<void> subscribe_direct(tr::net::fwd_router_t& r,
-                                           tr::net::fwd_router_t::origin_t& slot,
-                                           const tr::graph::path_t& reply_to) {
-    return subscribe(r, slot, "/net/link/b/x:subscribers[]", reply_to);
+tr::graph::result_t<bool> subscribe_direct(tr::graph::graph_t& g, tr::graph::pending_t& slot) {
+    return subscribe(g, slot, "/net/link/b/x:subscribers[]");
 }
 // [/doc]
 
@@ -293,10 +293,8 @@ void subtree_flush(tr::graph::graph_t& g, tr::graph::vertex_handle_t arm,
 
 // [doc:hop]
 /** @brief C subscribes to B's `/x` through A's mount of B; the routed append is the same. */
-tr::graph::result_t<void> subscribe_through_hop(tr::net::fwd_router_t& r,
-                                                tr::net::fwd_router_t::origin_t& slot,
-                                                const tr::graph::path_t& reply_to) {
-    return subscribe(r, slot, "/net/link/a/net/link/b/x:subscribers[]", reply_to);
+tr::graph::result_t<bool> subscribe_through_hop(tr::graph::graph_t& g, tr::graph::pending_t& slot) {
+    return subscribe(g, slot, "/net/link/a/net/link/b/x:subscribers[]");
 }
 
 /** @brief B writes as it always does: the PAIR route is learned at subscribe, and there is
@@ -809,11 +807,11 @@ void join(pipe_link_t& a, pipe_link_t& b) {
     b.connect(a);
 }
 
-/** @brief The originate records and return routes a node's subscriptions keep alive. */
+/** @brief The pending handles and return routes a node's subscriptions keep alive. */
 struct subscriptions_t {
     std::deque<path_t> routes; /**< @brief Each subscription's return route, kept alive. */
-    /** @brief Each subscription's originate record, armed until its reply. */
-    std::vector<std::unique_ptr<tr::net::fwd_router_t::origin_t>> slots;
+    /** @brief Each subscription's pending handle, armed until its reply. */
+    std::vector<std::unique_ptr<tr::graph::pending_t>> slots;
     int replies = 0; /**< @brief Replies received so far. */
 
     /** @brief Subscribe through @p fn on @p client, home at @p reply_to; true once the reply
@@ -821,13 +819,13 @@ struct subscriptions_t {
     template <class F>
     bool add(node_t& client, std::string_view reply_to, F&& fn) {
         routes.emplace_back(reply_to);
-        slots.push_back(std::make_unique<tr::net::fwd_router_t::origin_t>(
+        slots.push_back(std::make_unique<tr::graph::pending_t>(
             [](void* ctx, const tr::view::rope_t&) {
                 ++static_cast<subscriptions_t*>(ctx)->replies;
             },
-            this));
+            this, &routes.back()));
         const int before = replies;
-        const auto r = fn(client.r, *slots.back(), routes.back());
+        const auto r = fn(client.g, *slots.back());
         pump();
         return r.has_value() && replies == before + 1;
     }
@@ -917,8 +915,9 @@ void direct_variants() {
     at_c.tap(nullptr);
     check(b.g.has_subscribers(x) && !sub_frames.empty(), "the subscribe bound, and was seen");
     const auto to = [](std::string_view dst) {
-        return [dst](tr::net::fwd_router_t& r, tr::net::fwd_router_t::origin_t& slot,
-                     const path_t& reply_to) { return subscribe(r, slot, dst, reply_to); };
+        return [dst](tr::graph::graph_t& g, tr::graph::pending_t& slot) {
+            return subscribe(g, slot, dst);
+        };
     };
     check(subs.add(c, "/stream-sink", to("/net/link/b/s:subscribers[]")) &&
               subs.add(c, "/fold/arm", to("/net/link/b/arm:subscribers[]")),

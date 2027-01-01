@@ -32,7 +32,7 @@ runs, with its expected output on the page, and each adds one thing to the one b
 | [Wire codec round-trip](wire-roundtrip.md) | L2/L3 codec | `encode` / `tlv_node_t::over`, the CRC trailer, and zero-copy borrowed payloads |
 | [Wire codec deep-dive & throughput](wire-codec.md) | L2/L3 codec | frame anatomy + encode/decode/round-trip throughput |
 | [Rope scatter-gather](rope-scatter.md) | L1 views | compose a multi-link `rope_t`; `to_iovec` (zero copy) vs `flatten` (one copy) |
-| [Two nodes, one value](two-nodes-one-value.md) | L4 + transport | the task page: mount a remote node, bind a sink to its source (`originate` append, `graph_t::subscribe`), remote write and read |
+| [Two nodes, one value](two-nodes-one-value.md) | L4 + transport | the task page: mount a remote node, bind a sink to its source (an append through the door, `graph_t::subscribe`), remote write and read |
 | [A secure board-to-board link](secure-board-to-board-link.md) | L4 + transport + security | the task page: keys, the Noise link, the mount, `subject_lookup`, the ACL at the mount, `sweep`, revoke |
 | [A laptop enrols two boards](enrol-two-boards.md) | L4 + transport + security | the task page: claim by label, issue a CWT credential, two boards meet, revoke, replace the issuer; what each step trusts |
 | [Two nodes over a wire — FWD delivery](two-node-fwd.md) | L4 + transport | `fwd_router_t` source-routing across a channel; cross-wire latency |

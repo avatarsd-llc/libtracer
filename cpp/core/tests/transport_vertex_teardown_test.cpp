@@ -442,17 +442,16 @@ void forward_held_across_collects() {
     (void)router.remove_child(kListener);
 }
 
-/** @brief An app thread's origination, held inside the removed link. */
+/** @brief An app thread's read through a door, held inside the removed link. */
 void origination_held_across_collects() {
     graph_t g;
     fwd_router_t router(g);
     probe_t p;
     auto net = plane_owning_x(g, router, p);
-    fwd_router_t::origin_t slot([](void*, const tr::view::rope_t&) {}, nullptr);
-    const path_t dst("/net/m/x/p0");
-    collect_with_frame_inside(
-        g, *net, p, [&] { (void)router.originate(slot, tr::graph::fwd_op_t::READ, dst, {}); });
-    (void)router.cancel(slot);
+    tr::graph::pending_t slot([](void*, const tr::view::rope_t&) {}, nullptr);
+    const auto dst = g.make_path("/net/m/x/p0/v");
+    collect_with_frame_inside(g, *net, p, [&] { (void)g.read(*dst, slot); });
+    (void)slot.cancel();
 }
 
 /** @brief An app thread's `with_link` call, held inside the removed link by its callback. */
@@ -523,12 +522,11 @@ void destruction_joins_its_links() {
     if constexpr (tr::net::kBusLinks && tr::graph::reclaim_policy_t::kDefersToDispatchExit) {
         probe_t p;
         net = plane_owning_x(g, router, p);
-        fwd_router_t::origin_t slot([](void*, const tr::view::rope_t&) {}, nullptr);
-        const path_t dst("/net/m/x/p0");
+        tr::graph::pending_t slot([](void*, const tr::view::rope_t&) {}, nullptr);
+        const auto dst = g.make_path("/net/m/x/p0/v");
         p.stay.store(true);
         p.hold.store(true);
-        std::thread inside(
-            [&] { (void)router.originate(slot, tr::graph::fwd_op_t::READ, dst, {}); });
+        std::thread inside([&] { (void)g.read(*dst, slot); });
         while (!p.entered.load()) std::this_thread::yield();
         std::atomic<bool> done{false};
         std::thread destroyer([&] {
@@ -544,7 +542,7 @@ void destruction_joins_its_links() {
         destroyer.join();
         check(!p.closed_inside.load(), "the link was never destroyed under the frame");
         check(p.closed.load(), "and once the frame left, the destruction destroyed the link");
-        (void)router.cancel(slot);
+        (void)slot.cancel();
     }
 }
 
@@ -556,12 +554,11 @@ void full_table_destruction_joins_its_links() {
         fwd_router_t router(g);
         probe_t p;
         auto net = plane_owning_x(g, router, p);
-        fwd_router_t::origin_t slot([](void*, const tr::view::rope_t&) {}, nullptr);
-        const path_t dst("/net/m/x/p0");
+        tr::graph::pending_t slot([](void*, const tr::view::rope_t&) {}, nullptr);
+        const auto dst = g.make_path("/net/m/x/p0/v");
         p.stay.store(true);
         p.hold.store(true);
-        std::thread inside(
-            [&] { (void)router.originate(slot, tr::graph::fwd_op_t::READ, dst, {}); });
+        std::thread inside([&] { (void)g.read(*dst, slot); });
         while (!p.entered.load()) std::this_thread::yield();
         // The frame inside the link keeps every pair retired now from ripening: fill the table.
         std::atomic<int> released{0};
@@ -585,7 +582,7 @@ void full_table_destruction_joins_its_links() {
         check(!p.closed_inside.load(), "the link was never destroyed under the frame");
         check(p.closed.load(), "and once the frame left, the destruction destroyed the link");
         check(released.load() == filled, "every pair that filled the table was released");
-        (void)router.cancel(slot);
+        (void)slot.cancel();
     }
 }
 

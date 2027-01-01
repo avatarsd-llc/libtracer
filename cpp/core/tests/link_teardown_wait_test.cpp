@@ -292,12 +292,12 @@ struct node_a_t {
         });
     }
     /** @brief Write @p payload to @p dst on B, through the @p kind dialer @p via . */
-    bool write(tr::net::fwd_router_t::origin_t& slot, std::string_view via, std::string_view dst,
+    bool write(tr::graph::pending_t& slot, std::string_view via, std::string_view dst,
                const tr::view::view_t& payload, std::string_view kind = "udp") {
         const std::string to =
             "/net/" + std::string(kind) + "-client/" + std::string(via) + std::string(dst);
-        return router.originate(slot, tr::graph::fwd_op_t::WRITE, path_t(to), payload.bytes())
-            .has_value();
+        const auto p = g.make_path(to);
+        return p && g.write(*p, payload, slot).has_value();
     }
 };
 
@@ -318,12 +318,12 @@ void test_removed_by_its_own_write(bool on_module) {
         const std::vector<long> b_threads = new_since(census);
         check(a.dial("tob", port), "A dials B");
         const std::vector<long> before = thread_ids();
-        tr::net::fwd_router_t::origin_t slot{&ignore_reply, nullptr};
+        tr::graph::pending_t slot{&ignore_reply, nullptr};
         check(a.write(slot, "tob", "/net/udp-server/conn", tr::net::conn_remove("srv")),
               "A sends B the removal of the link it arrives on");
         check_or_exit(eventually([&] { return !b.has("net/udp-server/srv"); }),
                       "the link's teardown, run on its own callback, completes");
-        (void)a.router.cancel(slot);
+        (void)slot.cancel();
         check(eventually([&] {
                   b.g.collect();  // until no frame still holds the removed link
                   return all_gone(b_threads) && spawned_since(before) == 0;
@@ -354,8 +354,8 @@ void test_removed_while_its_callback_waits_for_the_control_plane() {
                   "a creation holds B's control plane");
     // Queue the removal of `x` (arriving on `y`) first, then a creation arriving on `x`, so
     // the removal is the first waiter and `x`'s callback waits behind it.
-    tr::net::fwd_router_t::origin_t remove{&ignore_reply, nullptr};
-    tr::net::fwd_router_t::origin_t create{&ignore_reply, nullptr};
+    tr::graph::pending_t remove{&ignore_reply, nullptr};
+    tr::graph::pending_t create{&ignore_reply, nullptr};
     check(a.write(remove, "toy", "/net/udp-server/conn", tr::net::conn_remove("x")),
           "the removal of x is sent over y");
     std::this_thread::sleep_for(100ms);
@@ -368,8 +368,8 @@ void test_removed_while_its_callback_waits_for_the_control_plane() {
                   "the teardown of x completes while x's callback waited for the control plane");
     check_or_exit(eventually([&] { return b.has("net/gate-client/late"); }),
                   "and x's own write still ran to completion");
-    (void)a.router.cancel(remove);
-    (void)a.router.cancel(create);
+    (void)remove.cancel();
+    (void)create.cancel();
     b.g.collect();
 }
 
@@ -392,8 +392,8 @@ void test_two_links_removing_each_other() {
     });
     check_or_exit(eventually([] { return g_gate.entered.load() == 1; }),
                   "a creation holds B's control plane");
-    tr::net::fwd_router_t::origin_t rx{&ignore_reply, nullptr};
-    tr::net::fwd_router_t::origin_t ry{&ignore_reply, nullptr};
+    tr::graph::pending_t rx{&ignore_reply, nullptr};
+    tr::graph::pending_t ry{&ignore_reply, nullptr};
     check(a.write(rx, "tox", "/net/udp-server/conn", tr::net::conn_remove("y")),
           "the removal of y is sent over x");
     check(a.write(ry, "toy", "/net/udp-server/conn", tr::net::conn_remove("x")),
@@ -404,8 +404,8 @@ void test_two_links_removing_each_other() {
     check_or_exit(
         eventually([&] { return !b.has("net/udp-server/x") && !b.has("net/udp-server/y"); }),
         "both teardowns complete");
-    (void)a.router.cancel(rx);
-    (void)a.router.cancel(ry);
+    (void)rx.cancel();
+    (void)ry.cancel();
     check_or_exit(eventually([&] {
                       b.g.collect();
                       return all_gone(b_threads) && spawned_since(before) == 0;
@@ -423,7 +423,7 @@ struct removed_by_its_own_write_t {
     node_a_t a;
     std::uint16_t port = 0;
     std::vector<long> link_threads;  // B's link's own
-    tr::net::fwd_router_t::origin_t slot{&ignore_reply, nullptr};
+    tr::graph::pending_t slot{&ignore_reply, nullptr};
     std::string kind;
     int half_open = -1;  // a raw connection whose WebSocket upgrade request is half sent
     explicit removed_by_its_own_write_t(std::string_view k = "tcp", bool with_half_open = false)
@@ -457,7 +457,7 @@ struct removed_by_its_own_write_t {
                       "the link's teardown, run on its own callback, completes");
     }
     ~removed_by_its_own_write_t() {
-        (void)a.router.cancel(slot);
+        (void)slot.cancel();
         if (half_open >= 0) ::close(half_open);
     }
     /** @brief Call B's collect() until the removed link is freed (a frame may still hold it
@@ -586,7 +586,7 @@ void test_listener_removed_by_another_link_while_peers_arrive() {
     });
     check_or_exit(eventually([] { return g_gate.entered.load() == 1; }),
                   "a creation holds B's control plane");
-    tr::net::fwd_router_t::origin_t slot{&ignore_reply, nullptr};
+    tr::graph::pending_t slot{&ignore_reply, nullptr};
     check(a.write(slot, "toctl", "/net/tcp-server/conn", tr::net::conn_remove("srv")),
           "A sends B the removal of the listener over another link");
     std::this_thread::sleep_for(100ms);  // it waits behind the held creation
@@ -613,7 +613,7 @@ void test_listener_removed_by_another_link_while_peers_arrive() {
     char byte = 0;
     check(::recv(peer, &byte, 1, 0) == 0,
           "the session the accept attached after the teardown is shut down at once");
-    (void)a.router.cancel(slot);
+    (void)slot.cancel();
     check(eventually([&] {
               b.g.collect();
               return sockets_on(psrv, SOCK_STREAM) == 0;
