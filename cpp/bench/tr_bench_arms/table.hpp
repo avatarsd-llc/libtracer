@@ -86,6 +86,9 @@ void field_write_arms(table_t& out);
 /** @brief The plain-value read arms of #3286, accessor vs `over` (plain_value_arms.cpp). */
 void plain_value_arms(table_t& out);
 
+/** @brief The control-loop arms of #3562, per step over three block sources (control_arms.cpp). */
+void control_arms(table_t& out);
+
 /**
  * @brief Every shared arm set, in order, into @p out (run.cpp).
  *
