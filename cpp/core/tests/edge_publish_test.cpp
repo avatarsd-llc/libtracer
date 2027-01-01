@@ -38,6 +38,7 @@
  * loses a live subscription nor delivers to a cleared one.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -49,6 +50,7 @@
 #include <thread>
 #include <vector>
 
+#include "ctor_egress.hpp"
 #include "graph_sinks.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
@@ -477,6 +479,179 @@ void test_teardown_flushes_the_retire_list() {
     check(true, "the graph destructed without a leak (LSan is the real assertion)");
 }
 
+/** @brief A source that subscribes @ref dst targets to its producer from inside `try_alloc`, so
+ *         a listing's table is always outgrown between its sizing and its copy. */
+class outgrowing_source_t final : public tr::mem::block_source_t {
+   public:
+    /** @brief Admit edges `/t/list/src` -> @p targets on @p g, one more than each table holds. */
+    outgrowing_source_t(graph_t& g, const path_t& src, const std::vector<path_t>& targets)
+        : tr::mem::block_source_t("outgrowing"), g_(g), src_(src), targets_(targets) {}
+
+    [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
+        ++allocs;
+        // Takes the producer's stripe mutex: under the lock this never returns.
+        while (admitted < targets_.size() && admitted <= bytes / sizeof(view_t))
+            if (!g_.subscribe(src_, targets_[admitted++])) refused = true;
+        return tr::mem::heap_source().try_alloc(bytes, align);
+    }
+    void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
+        tr::mem::heap_source().release(p, bytes, align);
+    }
+
+    std::size_t allocs = 0;   /**< @brief Tables drawn. */
+    std::size_t admitted = 0; /**< @brief Edges admitted so far, the test's own included. */
+    bool refused = false;     /**< @brief A subscribe answered an error. */
+
+   private:
+    graph_t& g_;
+    const path_t& src_;
+    const std::vector<path_t>& targets_;
+};
+
+/** @brief @p n registered targets, `/t/list/<tag><i>`, one distinct edge each. */
+[[nodiscard]] std::vector<path_t> make_targets(graph_t& g, const char* tag, std::size_t n) {
+    std::vector<path_t> out;
+    for (std::size_t i = 0; i < n; ++i) {
+        out.push_back(*path_t::parse("/t/list/" + std::string(tag) + std::to_string(i)));
+        (void)g.register_vertex(out.back(), role_t::STORED_VALUE);
+    }
+    return out;
+}
+
+/**
+ * @brief A `:subscribers[]` listing draws its table with the stripe mutex released, and a table
+ *        that subscribes outgrew in between is re-sized, neither cut short nor looped on (#3552).
+ *
+ * Deterministic and single-threaded: the table's own source is the racing subscriber. An
+ * implementation that reserves under the mutex deadlocks here (the test's TIMEOUT reports it).
+ */
+void test_listing_table_outgrown_while_sized() {
+    std::printf("a listing's table is drawn unlocked and re-sized when outgrown (#3552):\n");
+    graph_t g;
+    const path_t src = *path_t::parse("/t/list/src");
+    const auto v = g.register_vertex(src, role_t::STORED_VALUE);
+    constexpr std::size_t kEdges = 200;
+    const std::vector<path_t> targets = make_targets(g, "t", kEdges);
+
+    outgrowing_source_t source(g, src, targets);
+    check(g.subscribe(src, targets[source.admitted++]).has_value(), "one edge stands");
+    tr::mem::block_array_t<view_t> out(source);
+    const auto n = g.read_subscribers(v, out);
+    check(!source.refused && source.admitted == kEdges, "every table drawn was outgrown");
+    check(n && *n == kEdges && out.size() == kEdges, "the listing holds every edge");
+    // 1, 2, 4 … 256: a table per doubling, not one per edge that landed.
+    check(source.allocs == 9, "the re-sizes are logarithmic in the edge count");
+
+    const auto again = g.read_subscribers(v, out);
+    check(again && *again == kEdges && source.allocs == 9, "a table with room is reused");
+
+    // Cleared slots and a suspended edge: the listing is compacted today (positional with
+    // #2092, RFC-0035 §5.2), and a suspended edge is listed.
+    for (std::size_t i = 1; i < kEdges; ++i)
+        if (i != 7) (void)g.unsubscribe(g.subscription_at(v, i));
+    check(g.set_suspended(g.subscription_at(v, 7), true).has_value(), "one edge is suspended");
+    tr::mem::block_array_t<view_t> few(tr::mem::heap_source());
+    const auto m = g.read_subscribers(v, few);
+    check(m && *m == 2, "the listing holds the two live edges");
+
+    tr::mem::block_array_t<view_t> none(tr::mem::null_source());
+    const auto r = g.read_subscribers(v, none);
+    check(!r && r.error() == tr::graph::status_t::BACKPRESSURE && none.empty(),
+          "a refused table is BACKPRESSURE, never a short listing");
+}
+
+/**
+ * @brief A read into a table with room draws nothing from the graph's table source up to 8
+ *        slots, and past them only what lasting names need (#3552).
+ */
+void test_short_listing_draws_nothing() {
+    std::printf("a short listing draws nothing on the graph's account (#3552):\n");
+    tr::testing::counted_io_t tables;  // outlives the graph
+    graph_t g(tables);
+    const path_t src = *path_t::parse("/t/list/src");
+    const auto v = g.register_vertex(src, role_t::STORED_VALUE);
+    const std::vector<path_t> targets = make_targets(g, "t", 9);
+    tr::mem::block_array_t<view_t> out(tr::mem::heap_source());
+    check(out.reserve(targets.size()), "the caller's table has the room");
+    for (std::size_t n = 0;; ++n) {
+        const std::size_t before = tables.served();
+        const auto got = g.read_subscribers(v, out);
+        const std::size_t drawn = tables.served() - before;
+        check(got && *got == n, "the listing is whole");
+        check(drawn == (n > 8 && tr::graph::kLastingNames != 0 ? 1 : 0),
+              "no draw up to 8 slots, one table past them with lasting names");
+        if (n == targets.size()) break;
+        check(g.subscribe(src, targets[n]).has_value(), "one more edge stands");
+    }
+}
+
+/**
+ * @brief Listings race admissions, clears and the reclamation of what they displaced (#3552).
+ *
+ * Two edges stand in slots 0 and 1 throughout, so every listing must start with their records;
+ * every other record listed must be whole. ASan reads the clones after the clears released the
+ * slots' own views, and TSan reads the copy against the in-place release.
+ */
+void test_listing_under_churn() {
+    std::printf("`:subscribers[]` listings under subscribe/unsubscribe churn (#3552):\n");
+    graph_t g;
+    const path_t src = *path_t::parse("/t/list/src");
+    const auto v = g.register_vertex(src, role_t::STORED_VALUE);
+    const std::vector<path_t> standing = make_targets(g, "s", 2);
+    for (const path_t& t : standing) check(g.subscribe(src, t).has_value(), "an edge stands");
+    const auto want = tr::testing::read_subscribers(g, v);
+    check(want && want->size() == 2, "both standing edges are listed");
+    if (!want || want->size() != 2) return;
+
+    constexpr std::size_t kChurners = 2;
+    constexpr std::size_t kReaders = 2;
+    constexpr std::size_t kWide = 24;  // edges each churner adds, then clears
+    std::vector<std::vector<path_t>> targets;
+    for (std::size_t c = 0; c < kChurners; ++c)
+        targets.push_back(make_targets(g, c == 0 ? "a" : "b", kWide));
+
+    std::atomic<std::size_t> churning{kChurners};
+    std::atomic<std::size_t> bad{0};
+    std::atomic<std::size_t> listings{0};
+    std::vector<std::thread> ts;
+    for (std::size_t r = 0; r < kReaders; ++r) {
+        ts.emplace_back([&] {
+            do {
+                tr::mem::block_array_t<view_t> out(tr::mem::heap_source());
+                const auto n = g.read_subscribers(v, out);
+                bool ok = n && *n == out.size() && *n >= 2 && *n <= 2 + kChurners * kWide;
+                for (std::size_t i = 0; ok && i < out.size(); ++i) {
+                    const auto got = out[i].bytes();
+                    ok = i < 2 ? std::ranges::equal(got, (*want)[i].bytes())
+                               : got.size() > 4 &&
+                                     got[0] == static_cast<std::byte>(tr::wire::type_t::SUBSCRIBER);
+                }
+                bad.fetch_add(ok ? 0 : 1, std::memory_order_relaxed);
+                listings.fetch_add(1, std::memory_order_relaxed);
+            } while (churning.load(std::memory_order_acquire) != 0);
+        });
+    }
+    for (std::size_t c = 0; c < kChurners; ++c) {
+        ts.emplace_back([&, c] {
+            for (int round = 0; round < 60; ++round) {
+                std::vector<tr::graph::subscriber_entry_t> mine;
+                for (const path_t& t : targets[c])
+                    if (const auto e = g.subscribe(src, t)) mine.push_back(*e);
+                if (mine.size() != kWide) bad.fetch_add(1, std::memory_order_relaxed);
+                for (const auto& e : mine)
+                    if (!g.unsubscribe(g.subscription_at(v, e.slot)))
+                        bad.fetch_add(1, std::memory_order_relaxed);
+            }
+            churning.fetch_sub(1, std::memory_order_acq_rel);
+        });
+    }
+    for (auto& t : ts) t.join();
+    check(listings.load() >= kReaders, "every reader listed at least once");
+    check(bad.load() == 0, "every listing was whole and in slot order");
+    const auto after = tr::testing::read_subscribers(g, v);
+    check(after && after->size() == 2, "only the standing edges are left");
+}
+
 }  // namespace
 
 int main() {
@@ -491,5 +666,8 @@ int main() {
                                       "more publishers than kEdgePinSlots — mutex fallback");
     test_remote_cold_half_under_churn(4);
     test_teardown_flushes_the_retire_list();
+    test_listing_table_outgrown_while_sized();
+    test_short_listing_draws_nothing();
+    test_listing_under_churn();
     return tr::testing::summary("edge_publish");
 }
