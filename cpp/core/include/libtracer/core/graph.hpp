@@ -2612,8 +2612,31 @@ class graph_t {
      *        REPLY (RFC-0004 §D, no byte copy).
      *
      * The table is drawn from @p out's own source (the caller's choice), so nothing here
-     * allocates on the graph's account.
+     * allocates on the graph's account, and never while a lock is held (#3552).
+     *
+     * **The lock, and who waits on it.** The copy holds @p v's stripe mutex
+     * (`%vertex_stripe_of`), for one refcount per populated slot. Whatever else takes that mutex
+     * waits, on @p v or on any vertex that hashes to its stripe: a subscribe, an unsubscribe, a
+     * clear, a suspend, another `:subscribers` read, an `:acl` or app-field change, and a write
+     * that appends to a history ring or wakes an await. A write that only replaces the last value
+     * and fans out does not wait: the fan-out reads the edges under a pin, and takes the mutex only
+     * on a thread past the `kEdgePinSlots` pin cells. A table that subscribes outgrew while it was
+     * being sized is re-sized with the mutex released, so the listing is complete as of the copy,
+     * in a bounded number of rounds. An @p out that arrives with room enough takes one hold, one
+     * without it two. On a build with lasting names (`config_t::kLastingNames`) the links
+     * beside the views take up to 8 entries on the stack, and past them a table from
+     * @ref table_source and the second hold.
+     *
+     * The listing is compacted today: a cleared slot is not in it, so entry `i` is not slot
+     * `i`. It becomes positional, a hole per cleared slot, with #2092 (RFC-0035 §5.2).
+     *
+     * To watch ONE edge, do not poll the whole array. `graph_hooks_t::subscription_observer`
+     * reports each entry added or cleared, by slot and generation, when it happens (a link's
+     * departure is the admission hook's `END` instead). A `:subscribers[N]` read whose
+     * address carries the generation (RFC-0030 §9.7) answers `NOT_FOUND` once that entry is
+     * gone, also when its slot was reused; it takes the same mutex, for one entry.
      * @return The number of views written.
+     * @retval status_t::NOT_FOUND @p v is not registered, or was retired during the read.
      * @retval status_t::PERMISSION_DENIED @p caller lacks READ.
      * @retval status_t::BACKPRESSURE @p out's source refused the table; @p out is left empty.
      */

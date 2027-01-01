@@ -315,6 +315,13 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "re-subscribe.",
         "ns per write · deliveries/s · ns per switch"),
     instrument_t(
+        "bench_subscribers_read.cpp", "inproc", (),
+        "Lists one producer's whole `:subscribers[]` at 0, 1, 4, 8 and 16 populated slots, alone and "
+        "beside 64 cleared slots, into a fresh frame-first table as the terminus does and into "
+        "a reused one. Uncontended: it prices the call, not the wait it causes. A diagnostic, "
+        "not a gate.",
+        "ns per read · heap blocks per read"),
+    instrument_t(
         "bench_subscription_selector.cpp", "inproc", (),
         "Switches a subscription selector between two options at fan-out 1, 32 and 1024, "
         "through the host API and through the `active` field write, and writes to a producer "

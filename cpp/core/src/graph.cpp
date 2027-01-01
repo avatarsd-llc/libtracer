@@ -4724,7 +4724,12 @@ result_t<std::size_t> graph_t::read_subscribers(vertex_handle_t vh,
     if constexpr (kLastingNames == 0) {
         if (!v->edge_sources(out)) return std::unexpected(status_t::BACKPRESSURE);
     } else {
-        mem::block_array_t<link_pair_t> links(*tables_);
+        // A stack frame first, spilling to the table source, as the terminus holds @p out: a
+        // listing of up to 8 slots draws nothing here and locks once.
+        alignas(link_pair_t) std::array<std::byte, 8 * sizeof(link_pair_t)> bytes;
+        mem::bump_source_t frame(bytes, *tables_);
+        mem::block_array_t<link_pair_t> links(frame);
+        (void)links.reserve(8);
         if (!v->edge_sources(out, &links)) return std::unexpected(status_t::BACKPRESSURE);
         for (std::size_t i = 0; i < out.size(); ++i)
             if (!respell_peer(out[i], links[i])) {
