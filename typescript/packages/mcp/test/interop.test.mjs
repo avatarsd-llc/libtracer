@@ -247,6 +247,8 @@ test(
       const got = (await call('collect', { connection: 'a', subscription: sub.body.subscription })).body.values;
       assert.equal(got.length, N);
       assert.ok(got.every((v) => v.value.hex.length === 1024));
+      // The values can all land before the process's exit is seen; the log is read after it.
+      await until(async () => !(await call('run_status', { run: r.body.run })).body.running, 10000, 'gst-launch-1.0 to exit');
       const log = (await call('run_status')).body.log;
       assert.deepEqual(log.map((e) => e.event), ['started', 'exited']);
       assert.equal(log[1].code, 0);
