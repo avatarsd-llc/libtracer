@@ -1464,7 +1464,7 @@ struct ws_client_transport_t::framing_t {
         if (link.shut()) return link.drops_.count_dropped_rx();
         if (ws_seal_t* const seal = link.seal_.get()) {
             message = tr::view::rope_t(
-                seal->open(0, link.seal_state_.slot(), std::move(message.links()[0])));
+                seal->open(0, 0, link.seal_state_.slot(), std::move(message.links()[0])));
             if (message.links()[0].empty()) return;
         }
         link.drops_.count_dropped_rx(
