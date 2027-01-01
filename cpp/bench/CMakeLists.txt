@@ -163,6 +163,12 @@ add_executable(bench_subscriber_suspend bench_subscriber_suspend.cpp)
 target_link_libraries(bench_subscriber_suspend PRIVATE libtracer)
 target_compile_options(bench_subscriber_suspend PRIVATE -Wall -Wextra)
 
+# #3552: a whole `:subscribers[]` read at 0 / 1 / 4 / 8 / 16 populated slots, alone and beside 64
+# cleared ones (A/B: build the same file on a pre-#3552 tree).
+add_executable(bench_subscribers_read bench_subscribers_read.cpp)
+target_link_libraries(bench_subscribers_read PRIVATE libtracer)
+target_compile_options(bench_subscribers_read PRIVATE -Wall -Wextra)
+
 # #2024: a subscription-selector switch at fan 1 / 32 / 1024, and a fan-out write with a
 # selector's suspended edges standing beside the delivering ones.
 add_executable(bench_subscription_selector bench_subscription_selector.cpp)
