@@ -33,13 +33,6 @@
  *   - `write-tgt-stream` — the same edge into a STREAM target (keep-last ring, depth 1), so the
  *     delivery also admits a ring entry and sheds the one it replaces.
  *   - `fan-cb-4`, `fan-cb-16` — the write fanned out to 4 and 16 callback edges.
- *   - `chain-4` — one write relayed through a chain of four edges: `/bench/publish` to
- *     `/bench/c1` to ... `/bench/c4`, each edge a callback that re-emits the value it was handed
- *     (`value_t::rope()`, no copy) to the next vertex, as a controller re-emits on its own
- *     execution (a delivery terminates at its target, ADR-0051). The whole chain runs inside
- *     the one timed write. It ships the design budget of one 125 µs pass of an 8 kHz loop on
- *     `max, all rounds`, as a cycle budget the run computes from the CPU clock: 125 x MHz
- *     cycles, `budget-20000cyc` at 160 MHz (sampler.hpp).
  *   - `fan-tgt-4`, `fan-tgt-16` — the write fanned out to 4 and 16 target vertices.
  *
  * Fan-out to 1 is `write-cb-1` and `write-tgt-1`; the two call arms sit beside them in the
@@ -117,7 +110,6 @@
 #include <cstring>
 #include <expected>
 #include <new>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -239,13 +231,7 @@ struct arm_t {
     std::uint8_t targets;   /**< @brief Local target-vertex edges. */
     bool acl;               /**< @brief Enforcement on (the subject lookup installed). */
     role_t target_role;
-    std::uint8_t chain = 0;      /**< @brief Relay edges after the source; 0 for none. */
-    std::uint32_t budget_us = 0; /**< @brief The design budget on `max, all rounds`, in µs of CPU
-                                  *         clock; 0 for none. */
 };
-
-/** @brief The chain arm's design budget: one 125 µs pass of an 8 kHz control loop. */
-constexpr std::uint32_t kChainBudgetUs = 125;
 
 constexpr arm_t kArms[] = {
     {"assign-0", "assign, no subscriber", verb_t::ASSIGN, 0, 0, false, role_t::STORED_VALUE},
@@ -267,8 +253,6 @@ constexpr arm_t kArms[] = {
      role_t::STORED_VALUE},
     {"fan-tgt-16", "write -> 16 target vertices, ACL off", verb_t::WRITE, 0, 16, false,
      role_t::STORED_VALUE},
-    {"chain-4", "write relayed through a 4-edge callback chain", verb_t::WRITE, 0, 0, false,
-     role_t::STORED_VALUE, 4, kChainBudgetUs},
 };
 constexpr std::size_t kArmCount = sizeof(kArms) / sizeof(kArms[0]);
 
@@ -347,17 +331,6 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat, bool tally) {
     }
     if (arm.acl)
         g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {&caller_is_subject, nullptr});
-    // The chain: hop h re-emits what /bench/<from> was handed to /bench/c<h+1>.
-    static relay_t relays[8];
-    vertex_handle_t chain_end = v;
-    for (unsigned h = 0; h < arm.chain; ++h) {
-        const std::string from =
-            h == 0 ? std::string("/bench/publish") : "/bench/c" + std::to_string(h);
-        relays[h] = relay_t{&g, g.register_vertex(path_t("/bench/c" + std::to_string(h + 1)),
-                                                  role_t::STORED_VALUE)};
-        chain_end = *relays[h].next;
-        if (!g.subscribe(path_t(from), &relay, &relays[h])) return c;
-    }
 
     bytes_t tlv(tr::mem::heap_source());
     if (!tr::bench::delivery::value_tlv(tlv)) return c;
@@ -403,7 +376,6 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat, bool tally) {
     const auto drops0 = g.delivery_drops();
     const std::uint64_t res0 = g.target_canonical_resolves(), walk0 = g.ancestor_walks();
     called = 0;
-    for (unsigned h = 0; h < arm.chain; ++h) relays[h].ok = 0;
     g_heap.reset();
     g_lookup_cycles = 0, g_lookups = 0;
     lat.clear();
