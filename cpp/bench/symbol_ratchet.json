@@ -5,8 +5,8 @@
     {
       "binary": "bench_libtracer",
       "symbol": "tr::graph::graph_t::deliver_pair",
-      "bytes": 912,
-      "note": "PINNED at 912 B by #3564 (one edge, one delivery call), measured by CI's symbol-ratchet job (run 53185776568, g++ 13.3.0, Ubuntu 24.04): the one delivery step of every edge that is not an in-process callback. It replaces dispatch_edge_target (461 B) and dispatch_edge_remote (493 B), 954 B together, and the always-inlined dispatch_edge in fan_out; with fan_out -281 B and copy_published -160 B the delivery symbols sum 3138 -> 2655 B."
+      "bytes": 889,
+      "note": "RE-PINNED 912 -> 889 (-23 B) by #3564 review: the connection generation check moved into the link's send, after its egress load, so deliver_pair only loads the send and counts what the send answers. Measured by CI's symbol-ratchet job (run 53195894139, g++ 13.3.0, Ubuntu 24.04); the delivery symbols sum 3138 -> 2632 B. PREVIOUS NOTE: PINNED at 912 B by #3564 (one edge, one delivery call), measured by CI's symbol-ratchet job (run 53185776568, g++ 13.3.0, Ubuntu 24.04): the one delivery step of every edge that is not an in-process callback. It replaces dispatch_edge_target (461 B) and dispatch_edge_remote (493 B), 954 B together, and the always-inlined dispatch_edge in fan_out; with fan_out -281 B and copy_published -160 B the delivery symbols sum 3138 -> 2655 B."
     },
     {
       "binary": "bench_libtracer",
