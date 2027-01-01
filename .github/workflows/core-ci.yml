@@ -620,7 +620,7 @@ jobs:
           hazard='{"acl_full":"OFF","lkv_slot":"hazard_slot_t","preset":"hazard-slot"}'
           heap='{"acl_full":"OFF","lkv_slot":"single_writer_slot_t","root":"heap","preset":"heap-root"}'
           strict='{"acl_full":"OFF","lkv_slot":"single_writer_slot_t","reclaim":"strict","preset":"reclaim-strict"}'
-          inline='{"acl_full":"OFF","lkv_slot":"single_writer_slot_t","sync":"inline","preset":"inline","ctest_args":"-L core -LE threads"}'
+          inline='{"acl_full":"OFF","lkv_slot":"single_writer_slot_t","sync":"inline","preset":"inline","ctest_args":"-LE threads -E ^example_"}'
           san_single='{"acl_full":"OFF","lkv_slot":"single_writer_slot_t","preset":""}'
           if [ "$NIGHTLY" = true ]; then
             variant_legs="[$wide,$narrow,$acl,$hazard,$heap,$strict,$inline]"
@@ -890,8 +890,8 @@ jobs:
         # no preemption and no second core), and a seam whose other member nothing builds has
         # already rotted. `reclaim_test` follows the binding by `if constexpr`.
         # The nightly also adds sync=inline (#2596, presets/inline): the single-executor
-        # policy `tr::inline_sync_t` with no park table, the whole tree built under it and the
-        # core suite's single-threaded tests run (`ctest_args`).
+        # policy `tr::inline_sync_t` with no park table, the whole tree built under it and every
+        # test that starts no thread of its own run, core's and the links', examples aside (`ctest_args`).
         include: ${{ fromJSON(needs.changes.outputs.variant_legs) }}
     name: build-test (acl_full=${{ matrix.acl_full }}, slot=${{ matrix.lkv_slot }})${{ matrix.root && format(' root={0}', matrix.root) || '' }}${{ matrix.reclaim && format(' reclaim={0}', matrix.reclaim) || '' }}${{ matrix.sync && format(' sync={0}', matrix.sync) || '' }}
     env:
@@ -1000,7 +1000,7 @@ jobs:
         # and config_binding_test (the `this build binds:` line in the ctest output) checks
         # each against the LT_EXPECT_* above. `ctest_args` narrows a leg's run: the
         # sync=inline leg (#2596) builds the whole tree under the single-executor policy and
-        # runs the core suite's single-threaded tests, `-L core -LE threads`.
+        # runs every test that starts no thread of its own, `-LE threads`, examples aside (#3261).
         run: |
           preset="-I$PWD/cpp/core/tests/presets/${{ matrix.preset }}"
           echo "preset: $preset"
