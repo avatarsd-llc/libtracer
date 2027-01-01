@@ -1206,8 +1206,9 @@ speaks first on it, and a first message is valid only on the connection it was m
     verify. Dropping the previous seed closes, first, any connection whose epoch names it (§13.6).
     *Informative:* the reference implementation's `id` is the slot index and the slot's generation,
     and generations are drawn from one counter for the whole process. It records the first
-    generation under a seed and admits each later one only while its serial distance from it grows,
-    reseeding when it does not; so every generation under one seed is distinct.
+    generation under a seed and admits each later one, taken when its connection is accepted and so
+    in the order generations are drawn, only while its serial distance from it grows, reseeding when
+    it does not; so every generation under one seed is distinct.
   - **Lifetime.** An open connection keeps its challenge until the seed it was derived with is
     dropped, at the second reseed after the connection opened. In the reference implementation a
     seed's period is bounded by the process's generation draws, at most 2^32 of them, which every

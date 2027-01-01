@@ -1418,8 +1418,9 @@ only, so no state has to outlive the connection to refuse a replay.
      verify. Dropping the previous seed closes, first, any connection whose epoch names it (§13.6).
      *Informative:* the reference implementation's `id` is the slot index and the slot's generation,
      and generations are drawn from one counter for the whole process. It records the first
-     generation under a seed and admits each later one only while its serial distance from it grows,
-     reseeding when it does not; so every generation under one seed is distinct.
+     generation under a seed and admits each later one, taken when its connection is accepted and so
+     in the order generations are drawn, only while its serial distance from it grows, reseeding
+     when it does not; so every generation under one seed is distinct.
    - **Lifetime.** An open connection keeps its challenge until the seed it was derived with is
      dropped, at the second reseed after the connection opened. In the reference implementation a
      seed's period is bounded by the process's generation draws, at most 2^32 of them, which every
@@ -1563,12 +1564,13 @@ The reference implementation keeps no byte per connection for the challenge beyo
 which it takes from the seal slot's 32-bit bound word (31 bits of bound, 1 of epoch). It derives a
 connection's nonce by Am2.2 item 2 from the slot index and the slot's generation, and again when the
 first message arrives and when it builds the prologue. Generations come from one counter for the
-whole process, so the endpoint records the first one under a seed and reseeds when a new one's
-serial distance from it does not grow; that costs 8 bytes per endpoint, beside the two 32-byte seeds
-that replace the 8-byte mark, 56 bytes more in all. It counts each reseed and each connection a
-dropped seed closes. The per-connection counter is the one the connection's state already held for
-its duplicate check. The mark's restore, persist and clear paths are deleted on the WebSocket
-carrier, and UDP keeps them.
+whole process, so the endpoint takes each connection's id when it is accepted, in the order
+generations are drawn, records the first one under a seed and reseeds when a new one's serial
+distance from it does not grow; that costs 8 bytes per endpoint, beside the two 32-byte seeds that
+replace the 8-byte mark, 56 bytes more in all. It counts each reseed and each connection a dropped
+seed closes. The per-connection counter is the one the connection's state already held for its
+duplicate check. The mark's restore, persist and clear paths are deleted on the WebSocket carrier,
+and UDP keeps them.
 
 ### Am2.6 Normative pages, vectors and tests
 

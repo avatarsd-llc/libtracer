@@ -283,12 +283,12 @@ its seed, in its seal slot. A server that cannot draw a seed is not `ok()`.
 | replace the PSK | `replace_psk(ref)` | no challenge changes; first messages under the old PSK fail the MAC |
 
 The server also draws a new seed itself when a connection's generation does not lie past every
-generation the current seed has served, a serial distance that grows with every connection the
-process makes. Generations are drawn process-wide, so the period between two such reseeds is
-bounded by 2^32 draws of the whole process: at 1,000 accepts a second, about 50 days. A connection
-is closed when its seed is dropped, at the second reseed after it opened, so a connection that
-lasts longer than about 100 days under that load is closed once; a long-lived link should expect
-it and dial again.
+generation the current seed has served, taken when the connection is accepted, a serial distance
+that grows with every connection the process makes. Generations are drawn process-wide, so the
+period between two such reseeds is bounded by 2^32 draws of the whole process: at 1,000 accepts a
+second, about 50 days. A connection is closed when its seed is dropped, at the second reseed after
+it opened, so a connection that lasts longer than about 100 days under that load is closed once; a
+long-lived link should expect it and dial again.
 
 **Copies.** A received message is unmasked, decrypted and handed up in the one segment it was read
 into, and a receiver that keeps the frame keeps that segment. A fragmented message is copied once,
