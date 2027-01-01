@@ -120,7 +120,7 @@ inline std::optional<std::uint32_t> test_conn_slot(const tr::graph::graph_t& g,
 
 /**
  * @brief The pair of a REAL connection vertex for the test link @p name on @p g (#3564): a routed
- *        edge delivers by the send its connection vertex carries, so a test names its links
+ *        edge's delivery re-checks its connection's generation, so a test names its links
  *        by this.
  *
  * Registered on first use and hidden from listings, so its generation is a real one the

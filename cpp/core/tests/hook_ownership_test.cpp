@@ -141,8 +141,9 @@ void subject_seam_after_router_keeps_remote_delivery() {
 
 /**
  * @brief A write to a remote-edged vertex after its router is destroyed does not call into
- *        the router (ASan reports a use-after-free if it does): the router evicts the routed
- *        edges that name its sends (#3564), and it clears only the seams that are still its own.
+ *        the router (ASan reports a use-after-free if it does): the router disarms, in place,
+ *        the routed edges that name its sends (#3564), and it clears only the seams that are
+ *        still its own.
  */
 void write_after_router_destroyed_calls_nothing() {
     std::printf("a write after the router is destroyed does not call into it (#2239):\n");
@@ -160,8 +161,8 @@ void write_after_router_destroyed_calls_nothing() {
     g.set_hook(&graph_hooks_t::stats_sampler, {&app_sampler, &g});
     router.reset();
 
-    check(g.own_subs(src) == 0,
-          "the router took its routed edge with it (#3564): the edge named the router's send");
+    check(g.own_subs(src) == 1,
+          "the routed edge stays (#3564): the router disarmed it in place, it did not clear it");
     check(g.hook(&graph_hooks_t::link_send).fn == nullptr, "the router cleared its link-send seam");
     check(g.hook(&graph_hooks_t::wire_target).fn == nullptr,
           "the router cleared its wire-target seam");

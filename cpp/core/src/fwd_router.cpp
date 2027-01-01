@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <cstring>
 #include <new>
 #include <optional>
@@ -25,6 +26,7 @@
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/packed_path.hpp"
 #include "libtracer/core/path.hpp"
+#include "libtracer/core/qsbr.hpp"
 #include "libtracer/core/rope_decode.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/tlv_view.hpp"
@@ -3044,14 +3046,34 @@ fwd_router_t::~fwd_router_t() {
     graph_.clear_hook(&graph::graph_hooks_t::stats_sampler, this);
     graph_.clear_hook(&graph::graph_hooks_t::link_name, this);
     graph_.clear_hook(&graph::graph_hooks_t::peer_names, this);
-    // Then every routed edge that names one of this router's sends goes (#3564): an edge names
-    // its link's send, which lives in this router's receive context, so none may outlive it.
-    // This is a behaviour of its own: until #3564 the edges stayed, and delivered nothing. The
-    // graph clears them with the seams above already gone, so nothing calls into this router or
-    // touches a link, which may be gone already.
+    // Then every routed edge that names one of this router's sends is disarmed in place
+    // (#3564): its send is in this router's receive context, so from here on its delivery sends
+    // nothing. The edges stay, as they did before #3564, and deliver nothing. Nothing is drawn
+    // and nothing can be refused, so no edge is left armed.
     for (const child_rx_ctx_t* c = rx_head_.load(std::memory_order_acquire); c != nullptr;
          c = c->next.load(std::memory_order_acquire))
-        (void)graph_.evict_link_send(*c);
+        graph_.disarm_link_send(*c);
+    // A delivery that loaded one of those sends BEFORE its disarm is still running the send's
+    // code, and that code is this router's: its registry, its counters, its graph reference.
+    // Disarming cannot stop it, and the router's own storage is its owner's to free, not the
+    // library's to defer. So the contexts and the rest of this object are freed only after one
+    // QSBR grace period: every bracket open at the epoch below has closed. A routed delivery
+    // always runs inside one (the fan-out's dispatch bracket, or under reclaim_strict the frame
+    // it opens before its first routed edge). The wait is bounded by the deliveries already in
+    // flight and waits for no later write. A thread that destroys a router from inside a
+    // bracket of its own would wait on itself; that is refused as a contract breach.
+    assert(graph::detail_qsbr::rec().depth == 0 &&
+           "a router is not destroyed from inside a delivery");
+    const std::uint32_t epoch = graph::detail_qsbr::advance();
+    for (unsigned spins = 0; !graph::detail_qsbr::horizon([](const graph::detail_qsbr::horizon_t&) {
+                                  return true;
+                              }).past(epoch);
+         ++spins) {
+        if (spins < 64)
+            yield_thread();
+        else
+            nap_thread(std::chrono::microseconds{20});
+    }
     std::unique_lock lock(awaits_.m);
     awaits_.stop = true;
     cancel_awaits_locked({}, {}, false);

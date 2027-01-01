@@ -247,9 +247,13 @@ struct edge_route_t {
     /**
      * @brief The send of the link the edge delivers over (RFC-0029 §6, #3564), learned once at
      *        admission (`graph_hooks_t::link_send`); null when no transport plane served it, and
-     *        the edge then never delivers. Its owner evicts the edge before the send goes.
+     *        the edge then never delivers.
+     *
+     * The record's one mutable word: the send's owner DISARMS the edge in place before the send
+     * goes (`graph_t::disarm_link_send`), storing null, and a delivery loads it (acquire) before
+     * it calls it. Atomic, so a disarm races a delivery with no lock and no memory drawn.
      */
-    const link_send_t* send = nullptr;
+    mutable std::atomic<const link_send_t*> send{nullptr};
 };
 
 /**

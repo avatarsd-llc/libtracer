@@ -103,7 +103,7 @@ INDIRECT_EDGES = (
     # callback is the graph's one delivery step (kept out of line).
     ("edge delivery", r"^([^(]* )?tr::graph::graph_t::fan_out\(", r"\.deliver\(",
      r"^tr::graph::graph_t::deliver_pair\("),
-    # A routed edge's delivery step calls its connection vertex's send, the router's thunk.
+    # A routed edge's delivery step calls its link's send, the router's thunk.
     ("remote delivery", r"^([^(]* )?tr::graph::graph_t::deliver_pair\(", r"\bsend->fn\(",
      r"^tr::net::fwd_router_t::deliver_thunk\("),
     # A fired await is woken by `vertex_t::wake_waiters` (`fired->fire(...)`), wherever the

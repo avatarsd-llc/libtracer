@@ -176,8 +176,8 @@ An edge is one bound call, `{deliver, ctx}`, chosen once at admission
 nothing about its kind. An in-process callback edge binds the caller's pair. Every other edge
 binds `deliver_pair` to its `edge_record_t` (`subscriber.hpp:edge_record_t`), so a local target
 and a routed edge are the same edge on the same path; they differ only in the vertex their
-element 0 names. A routed edge's connection vertex carries the link's send
-(`graph.hpp:link_send_t`), installed by the router when it registers the link.
+element 0 names. A routed edge names its link's send (`graph.hpp:link_send_t`), asked once at
+its admission; the router that owns the send disarms the edge in place before the send goes.
 
 `bubble_up` (`graph.cpp:graph_t::bubble_up`, entered only when `listeners_above() > 0`, `graph.cpp:graph_t::deliver_vertex`) walks parent pointers, which
 are immutable once linked, and so takes **no lock at all**; a placeholder ancestor holds no edges

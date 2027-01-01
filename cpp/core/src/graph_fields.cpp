@@ -1341,7 +1341,8 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
                                        .value_or(vertex_slot_t{.generation = kGenerationSaturated});
         r->element0 = {.index = split.pair.conn, .generation = conn.generation};
         const auto send_of = link_send_.get();
-        out.send = send_of.fn != nullptr ? send_of.fn(send_of.ctx, split.pair) : nullptr;
+        out.send.store(send_of.fn != nullptr ? send_of.fn(send_of.ctx, split.pair) : nullptr,
+                       std::memory_order_relaxed);  // published with the edge array
         out.peer = split.pair.peer;
         out.return_route = std::move(route);
         r->permanent = permanent;
@@ -1769,34 +1770,9 @@ bool graph_t::may_subscribe(vertex_t* v, bool read, bool callback, const edge_re
 result_t<std::size_t> graph_t::expire_subscriptions() {
     // With no subject hook no gate is evaluated, so no edge's subject can have lost READ.
     if (!subject_lookup_.installed()) return 0;
-    // Judged for the subject the edge was admitted under (RFC-0036 Amendment 1). An edge with no
-    // record was made by the owner in process, and an empty stored context is the owner's too
-    // (the gate allows it). Only a definite refusal clears: an edge whose subject the gate
-    // reached no answer for is judged again by the next call.
-    return clear_edges_where(
-        [this](vertex_t* v, const edge_view_t& e) {
-            return e.record != nullptr &&
-                   acl_judge(v, e.caller(), acl_right_t::READ) == gate_verdict_t::REFUSED;
-        },
-        true);
-}
-
-result_t<std::size_t> graph_t::evict_link_send(const link_send_t& send) {
-    // Teardown of the party that owns @p send (#3564): every routed edge that names it goes,
-    // wherever it is indexed, a bus session's included.
-    return clear_edges_where(
-        [&send](vertex_t*, const edge_view_t& e) {
-            const edge_record_t* const r = e.record.routed();
-            return r != nullptr && r->route().send == &send;
-        },
-        false);
-}
-
-result_t<std::size_t> graph_t::clear_edges_where(
-    function_ref_t<bool(vertex_t*, const edge_view_t&)> doomed, bool report) {
     // Two-phase, as `for_each_vertex` and `evict_link_edges` are: the vertices that have edges
     // are listed under ONE shared map hold, and each edge is judged and cleared outside it.
-    // The judgement may run a hook, and the clear takes its own shared hold.
+    // The judgement runs the subject hook, and the clear takes its own shared hold.
     mem::block_array_t<vertex_t*> subscribed(*tables_);
     bool ok = true;
     {
@@ -1813,14 +1789,20 @@ result_t<std::size_t> graph_t::clear_edges_where(
     std::size_t cleared = 0;
     for (vertex_t* v : subscribed) {
         for (std::size_t slot = 0, end = v->edge_slots(); slot < end; ++slot) {
-            // The view's shares keep its records alive, and the clear lands only on that edge: a
-            // slot cleared and filled again since this read is left alone. As the owner: the
-            // empty context, so the counters unwind and the admission is released exactly as a
-            // `:subscribers[N]` clear by the owner does it.
+            // Judged for the subject the edge was admitted under (RFC-0036 Amendment 1). The
+            // view's shares keep its records alive, and the clear lands only on that edge: a
+            // slot cleared and filled again since this read is left alone. An edge
+            // with no cold half was made by the owner in process, and an empty stored context
+            // is the owner's too (the gate allows it). Only a definite refusal clears: an edge
+            // whose subject the gate reached no answer for is judged again by the next call.
             std::uint32_t generation = 0;
-            const edge_view_t edge = v->edge_at(slot, generation);
-            if (doomed(v, edge))
-                cleared += clear_subscriber_slot(v, slot, generation, {}, {}, nullptr, report);
+            const edge_view_t admitted = v->edge_at(slot, generation);
+            if (admitted.record == nullptr ||
+                acl_judge(v, admitted.caller(), acl_right_t::READ) != gate_verdict_t::REFUSED)
+                continue;
+            // As the owner: the empty context, so the counters unwind and the admission is
+            // released exactly as a `:subscribers[N]` clear by the owner does it.
+            cleared += clear_subscriber_slot(v, slot, generation, {}, {}, nullptr);
         }
     }
     return cleared;

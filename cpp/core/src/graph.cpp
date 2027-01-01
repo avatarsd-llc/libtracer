@@ -1179,6 +1179,24 @@ void graph_t::restamp(vertex_handle_t v) {
     if (vertex_t* const vx = v.get()) vx->restamp();
 }
 
+void graph_t::disarm_link_send(const link_send_t& send) noexcept {
+    // The tree under one shared map hold, each vertex's entries under its stripe lock: the lock
+    // order every edge walk takes. A cleared entry still in the array is disarmed too. Only the
+    // send's owner stores null, so a plain store is the whole disarm.
+    const std::shared_lock lock(map_mutex_);
+    const auto disarm = [&send](vertex_t& v) {
+        v.with_edges([&send](std::span<const pub_edge_t> edges) {
+            for (const pub_edge_t& e : edges) {
+                const edge_record_t* const r = e.record.routed();
+                if (r != nullptr && r->route().send.load(std::memory_order_relaxed) == &send)
+                    r->route().send.store(nullptr, std::memory_order_release);
+            }
+        });
+    };
+    disarm(*root());
+    root()->for_each_descendant(disarm);
+}
+
 bool graph_t::allows(vertex_handle_t v, std::string_view caller, acl_right_t right) const {
     vertex_t* const vx = v.get();
     return vx != nullptr && acl_allows(vx, caller, right);
@@ -1754,7 +1772,7 @@ void graph_t::note_subscribers(vertex_t* v, std::int32_t delta) {
 
 bool graph_t::clear_subscriber_slot(vertex_t* v, std::size_t slot, std::uint32_t expect,
                                     std::string_view caller, std::string_view link,
-                                    void** retired_ctx, bool report) {
+                                    void** retired_ctx) {
     // ONE out-of-line clear for both doors, so `vertex_t::clear_edge` is compiled once rather
     // than inlined here and again out of line in graph_fields.cpp (#1711, rv32 flash).
     //
@@ -1781,9 +1799,8 @@ bool graph_t::clear_subscriber_slot(vertex_t* v, std::size_t slot, std::uint32_t
     // Only a slot that WAS active is an unsubscribe; clearing an already-empty one changed
     // nothing and must not be reported as a removal. The event names the cleared edge's session
     // and its generation, which the clear landed only on (`expect`).
-    if (report)
-        notify_subscription(sub_event_t::kind_t::REMOVED, v, caller, link, retired_record,
-                            cleared_tlv, slot, expect);
+    notify_subscription(sub_event_t::kind_t::REMOVED, v, caller, link, retired_record, cleared_tlv,
+                        slot, expect);
     return true;
 }
 
@@ -2210,9 +2227,10 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
         // connection (RFC-0021 Amendment 3): the send reports it, and the delivery is counted
         // as one to a missing target. A PERMANENT edge keeps no reverse chain and is carried on
         // the link's next connection by its canonical route. An edge no router served (none
-        // installed at its admission) sends nothing and counts nothing.
+        // installed at its admission), or one its router disarmed as it went, sends nothing and
+        // counts nothing.
         const edge_route_t& route = r.route();
-        const link_send_t* const send = route.send;
+        const link_send_t* const send = route.send.load(std::memory_order_acquire);
         if (send == nullptr) return;
         // The route is read straight off the SHARED record (#1448): the snapshot holds a
         // reference to it, so the caller `string_view` is valid for the whole call and the two

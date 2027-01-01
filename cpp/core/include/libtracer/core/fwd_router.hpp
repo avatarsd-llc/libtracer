@@ -437,10 +437,13 @@ class fwd_router_t {
         // the application's seams (subject, subscription observer) are never touched and an
         // application that installs one later never unplugs these. Each is the captureless
         // {fn, ctx} pair the ADR-0047 doctrine prescribes (#1049), published through a
-        // `sink_slot_t`; `~fwd_router_t` clears them if they are still this router's. `this`
-        // must still outlive every dispatch already in flight; constructing a router against a
-        // graph that is ALREADY serving frames is unsupported. A routed edge's delivery is not
-        // one of them: each link's connection vertex carries its send (`add_child`, #3564).
+        // `sink_slot_t`; `~fwd_router_t` clears them if they are still this router's.
+        // Constructing a router against a graph that is ALREADY serving frames is unsupported.
+        // A routed edge's delivery reads none of them: the edge names its link's send, which
+        // lives in this router's receive context (#3564). `~fwd_router_t` disarms those edges
+        // in place and then waits out the deliveries already in flight, so a write on another
+        // thread may race the destruction; destroying a router from inside a delivery may not.
+        //  - link_send (#3564): a routed edge's send, asked once at its admission.
         //  - wire_target (RFC-0021, #491): a SUBSCRIBER's PATH child is an address in THIS
         //    node's frame, so deciding whether it leaves the node is a mount question — the
         //    transport plane's, which L4 cannot name.
@@ -455,7 +458,6 @@ class fwd_router_t {
              this});
         graph_.set_hook(&graph::graph_hooks_t::stats_sampler,
                         {&fwd_router_t::stats_sampler_thunk, this});
-        //  - link_send (#3564): a routed edge names its link's send, asked once at admission.
         graph_.set_hook(&graph::graph_hooks_t::link_send, {&fwd_router_t::link_send_of, this});
         //  - link_name (#1941): an edge stores its link as a pair, and the session seam
         //    (#1841) still names a session. A build without that seam stores nothing for it.
@@ -2128,7 +2130,7 @@ class fwd_router_t {
     [[nodiscard]] std::optional<wire::path_ref_element_t> hop_mint(
         std::string_view inbound_name, const child_rx_ctx_t* inbound_ctx) const;
     /**
-     * @brief A connection vertex's send (#136, #3564): emit one producer delivery to @p sub
+     * @brief A link's send (#136, #3564): emit one producer delivery to @p sub
      *        over the link @p ctx is the receive context of.
      *
      * Sends `FWD{WRITE, dst, src=<empty PATH>, payload}` over the stored PAIR chain when its

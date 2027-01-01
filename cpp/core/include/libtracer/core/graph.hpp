@@ -161,8 +161,9 @@ using remote_delivery_fn_t = bool (*)(const link_send_t& self, const remote_deli
  * (#3564). A routed edge's record names the send of the link its connection vertex is, learned
  * once at admission (@ref graph_hooks_t::link_send), so a delivery finds its link with no lookup.
  * One word: the transport plane embeds it in its own per-link record and recovers the record
- * from the reference @ref fn is handed. The send must outlive every routed edge that names it;
- * `tr::net::fwd_router_t` evicts its routed edges before it goes.
+ * from the reference @ref fn is handed. The send must outlive every delivery that may still load
+ * it: `tr::net::fwd_router_t` disarms its routed edges in place (`graph_t::disarm_link_send`) and
+ * waits out the deliveries in flight before it goes.
  */
 struct link_send_t {
     remote_delivery_fn_t fn = nullptr; /**< @brief The send. */
@@ -2605,17 +2606,17 @@ class graph_t {
     [[nodiscard]] result_t<std::size_t> expire_subscriptions();
 
     /**
-     * @brief Clear every routed edge that names @p send (#3564) — the teardown of the transport
-     *        plane that owns it, wherever the edges are indexed.
+     * @brief Disarm, in place, every routed edge that names @p send (#3564): its delivery sends
+     *        nothing from here on. The teardown of the transport plane that owns the send.
      *
      * A routed edge names its link's send from its admission on, so the send's owner calls this
-     * for each of its sends before the send goes: `fwd_router_t`'s destructor does. Each edge is
-     * cleared as the owner's `:subscribers[N]` clear clears it, and silently, as a departure
-     * evicts. A walk of every vertex with edges: teardown only, never a data path.
-     * @return The number of edges cleared.
-     * @retval status_t::BACKPRESSURE The walk could not list the vertices; nothing was cleared.
+     * for each of its sends before the send goes: `fwd_router_t`'s destructor does. The edges
+     * stay, and deliver nothing. It draws no memory and refuses nothing: one walk of the tree
+     * under the shared map lock, each vertex's published edges under its stripe lock. An edge
+     * only an in-flight snapshot still names is not reached; the owner waits out the brackets
+     * deliveries run in before it frees the send.
      */
-    [[nodiscard]] result_t<std::size_t> evict_link_send(const link_send_t& send);
+    void disarm_link_send(const link_send_t& send) noexcept;
     /**
      * @brief The non-blocking form of @ref await (ADR-0084): gate @p caller for READ, then arm
      *        the one-shot waiter @p w on @p v and return at once.
@@ -3952,10 +3953,9 @@ class graph_t {
     // both run (#1711). False iff the slot was not active, or held another edge than the one
     // of generation `expect` (#3429). `retired_ctx` and `expect` as for vertex_t::clear_edge.
     // `link` is the name the event reports the op arrived over (@ref sub_event_t::link).
-    // `report` false clears silently, as a departure evicts (a transport plane's teardown).
     [[nodiscard]] bool clear_subscriber_slot(vertex_t* v, std::size_t slot, std::uint32_t expect,
                                              std::string_view caller, std::string_view link,
-                                             void** retired_ctx = nullptr, bool report = true);
+                                             void** retired_ctx = nullptr);
     // The one SUBSCRIBER door's tail (#3447), shared by `subscribe_wire` and the
     // `:subscribers[]` field write (append and `[N]` replace), so a record means one edge
     // whichever door carried it (RFC-0021 Amendment 2). With a route in `back` the target is the
@@ -4152,11 +4152,6 @@ class graph_t {
     // is handed the generation and lands only on that edge, so a slot cleared and reused after
     // the check is not written, whatever reused it. Runs on the `:subscribers[N]` control path
     // only, never on delivery.
-    // Clear, as the owner, every edge `doomed` names, reported to the subscription observer iff
-    // `report`: the one walk `expire_subscriptions` and `evict_link_send` share. BACKPRESSURE
-    // when the vertices could not be listed.
-    [[nodiscard]] result_t<std::size_t> clear_edges_where(
-        function_ref_t<bool(vertex_t*, const edge_view_t&)> doomed, bool report);
     [[nodiscard]] bool may_write_slot(vertex_t* v, std::size_t slot, std::string_view caller,
                                       edge_view_t& edge, std::uint32_t& generation) const;
     // The subscription gate (RFC-0036 Amendment 1), one for every party and every
