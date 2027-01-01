@@ -10,6 +10,8 @@
 import type { ClientTransport } from '@avatarsd-llc/libtracer-client';
 import { EMPTY_POLICY, loadPolicy } from './policy.js';
 import type { Policy } from './policy.js';
+import { policyFrom } from './stream-policy.js';
+import type { StreamPolicy } from './stream-policy.js';
 
 /** @brief A link the server dialled: the client's transport seam plus a way to close it. */
 export interface DialedLink extends ClientTransport {
@@ -59,6 +61,24 @@ export interface Caps {
   readonly maxConcurrentRuns: number;
   /** @brief `probe` / `burst`: the first K samples of a run, reported apart from the rest. */
   readonly warmupSamples: number;
+  /** @brief Stream bridges open at once on one connection, open or closed and not yet released. */
+  readonly maxBridgesPerConnection: number;
+  /** @brief Stream bridges held by the whole server. */
+  readonly maxBridges: number;
+  /** @brief Values one bridge holds: queued for a slow reader (out) or written and unanswered (in). */
+  readonly bridgeQueue: number;
+  /** @brief Payload bytes one bridge holds the same way; each bridge reserves this from {@link Caps.maxBridgeBytes}. */
+  readonly bridgeQueueBytes: number;
+  /** @brief Bytes every bridge of the server may hold together. */
+  readonly maxBridgeBytes: number;
+  /** @brief Largest value a bridge moves, in bytes; a longer length-prefixed frame closes the bridge. */
+  readonly maxFrameBytes: number;
+  /** @brief Launched processes running at once. */
+  readonly maxRuns: number;
+  /** @brief Longest a launched process runs before its process group is killed, in seconds. */
+  readonly runTimeoutS: number;
+  /** @brief Bytes of a launched process's stdout and stderr kept, each; the tail is kept. */
+  readonly captureBytes: number;
 }
 
 /** @brief The whole server configuration. */
@@ -73,6 +93,11 @@ export interface ServerConfig {
   readonly policy: Policy;
   /** @brief How a `connect` opens its link. */
   readonly dial: DialFn;
+  /**
+   * @brief What stream bridges and launched processes may reach. Absent: remote endpoints and
+   * launching are off and no file path is allowed.
+   */
+  readonly stream?: StreamPolicy;
 }
 
 /** @brief The caps used when the environment names none. */
@@ -94,6 +119,15 @@ export const DEFAULT_CAPS: Caps = Object.freeze({
   maxInFlightBytes: 65536,
   maxConcurrentRuns: 4,
   warmupSamples: 5,
+  maxBridgesPerConnection: 4,
+  maxBridges: 8,
+  bridgeQueue: 64,
+  bridgeQueueBytes: 4 << 20,
+  maxBridgeBytes: 16 << 20,
+  maxFrameBytes: 1 << 20,
+  maxRuns: 2,
+  runTimeoutS: 60,
+  captureBytes: 16384,
 });
 
 /** @brief The environment variable that sets each cap. */
@@ -115,6 +149,15 @@ export const CAP_ENV: Readonly<Record<keyof Caps, string>> = Object.freeze({
   maxInFlightBytes: 'LIBTRACER_MCP_MAX_IN_FLIGHT_BYTES',
   maxConcurrentRuns: 'LIBTRACER_MCP_MAX_CONCURRENT_RUNS',
   warmupSamples: 'LIBTRACER_MCP_WARMUP_SAMPLES',
+  maxBridgesPerConnection: 'LIBTRACER_MCP_MAX_BRIDGES_PER_CONNECTION',
+  maxBridges: 'LIBTRACER_MCP_MAX_BRIDGES',
+  bridgeQueue: 'LIBTRACER_MCP_BRIDGE_QUEUE',
+  bridgeQueueBytes: 'LIBTRACER_MCP_BRIDGE_QUEUE_BYTES',
+  maxBridgeBytes: 'LIBTRACER_MCP_MAX_BRIDGE_BYTES',
+  maxFrameBytes: 'LIBTRACER_MCP_MAX_FRAME_BYTES',
+  maxRuns: 'LIBTRACER_MCP_MAX_RUNS',
+  runTimeoutS: 'LIBTRACER_MCP_RUN_TIMEOUT_S',
+  captureBytes: 'LIBTRACER_MCP_CAPTURE_BYTES',
 });
 
 /** @brief The caps counted in bytes: each must be at least 1 and under 2^31 (ws reads 0 as no limit). */
@@ -150,6 +193,8 @@ export function checkCaps(caps: Caps): void {
  * `--allow-write` (or `LIBTRACER_MCP_ALLOW_WRITE=1`) enables the writing tools. `--config <file>`
  * names the JSON policy file ({@link loadPolicy}); without it nothing is reachable. Each cap reads
  * its {@link CAP_ENV} variable, a non-negative integer; a malformed one is an error, not a default.
+ * `--allow-remote` and `--allow-launch` turn on the stream policy's remote endpoints and launching
+ * ({@link policyFrom}, from the same file). Both are off by default.
  *
  * @param argv the arguments after the program name
  * @param env  the environment
@@ -159,11 +204,16 @@ export function checkCaps(caps: Caps): void {
 export function configFrom(argv: readonly string[], env: NodeJS.ProcessEnv, dial: DialFn): ServerConfig {
   let allowWrite = env.LIBTRACER_MCP_ALLOW_WRITE === '1';
   let policy: Policy = EMPTY_POLICY;
+  let file: string | null = null;
+  let allowRemote = false;
+  let allowLaunch = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--allow-write') allowWrite = true;
-    else if (arg === '--config' && i + 1 < argv.length) policy = loadPolicy(argv[++i]);
-    else throw new RangeError(`unknown argument ${JSON.stringify(arg)}; the flags are --allow-write and --config <file>`);
+    else if (arg === '--allow-remote') allowRemote = true;
+    else if (arg === '--allow-launch') allowLaunch = true;
+    else if (arg === '--config' && i + 1 < argv.length) policy = loadPolicy((file = argv[++i]));
+    else throw new RangeError(`unknown argument ${JSON.stringify(arg)}; the flags are --allow-write, --allow-remote, --allow-launch and --config <file>`);
   }
   const caps: Record<string, number> = { ...DEFAULT_CAPS };
   for (const [key, name] of Object.entries(CAP_ENV)) {
@@ -178,6 +228,7 @@ export function configFrom(argv: readonly string[], env: NodeJS.ProcessEnv, dial
     caps: caps as unknown as Caps,
     policy,
     dial,
+    stream: policyFrom(file, policy, allowRemote, allowLaunch),
   };
 }
 

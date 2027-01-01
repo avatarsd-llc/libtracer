@@ -255,7 +255,7 @@ test('the bin speaks newline-delimited JSON-RPC on stdio', async () => {
   await new Promise((r) => child.once('exit', r));
   const byId = Object.fromEntries(lines.map((l) => [l.id, l]));
   assert.match(byId[1].result.instructions, /Read-only/);
-  assert.equal(byId[2].result.tools.length, TOOL_NAMES.length);
+  assert.equal(byId[2].result.tools.length, TOOL_NAMES.length + 6, 'the bin also registers the six stream tools (#3691)');
 });
 
 test('connect dials only allowlisted hosts: names, addresses and CIDR blocks; loopback is not free', async () => {

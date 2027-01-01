@@ -21,7 +21,8 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
-    "libtracer-mcp": "dist/cli.js"
+    "libtracer-mcp": "dist/cli.js",
+    "libtracer-pipe": "dist/pipe.js"
   },
   "exports": {
     ".": {
@@ -30,7 +31,7 @@
     },
     "./package.json": "./package.json"
   },
-  "files": ["dist", "README.md", "SKILL.md", "LICENSE"],
+  "files": ["dist", "gst-check.py", "README.md", "SKILL.md", "LICENSE"],
   "publishConfig": {
     "access": "public"
   },

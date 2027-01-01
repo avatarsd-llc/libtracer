@@ -116,6 +116,104 @@ at least 1 and under 2^31, and every count cap at least 1.
 | `LIBTRACER_MCP_MAX_CONCURRENT_RUNS` | 4 | `probe` / `burst` runs in progress at once |
 | `LIBTRACER_MCP_WARMUP_SAMPLES` | 5 | first samples reported apart as warm-up |
 | `LIBTRACER_MCP_REQUEST_TIMEOUT_MS` | 10000 | the client's per-request deadline |
+| `LIBTRACER_MCP_MAX_BRIDGES_PER_CONNECTION` | 4 | stream bridges per connection |
+| `LIBTRACER_MCP_MAX_BRIDGES` | 8 | stream bridges in the whole server |
+| `LIBTRACER_MCP_BRIDGE_QUEUE` | 64 | values a bridge holds (queued out, unanswered in) |
+| `LIBTRACER_MCP_BRIDGE_QUEUE_BYTES` | 4194304 | payload bytes a bridge holds the same way |
+| `LIBTRACER_MCP_MAX_BRIDGE_BYTES` | 16777216 | the server's bridge byte budget; each bridge reserves its queue bytes |
+| `LIBTRACER_MCP_MAX_FRAME_BYTES` | 1048576 | bytes in one bridged value (an out-bridge's values are also bounded by the link's `LIBTRACER_MCP_MAX_INBOUND_FRAME_BYTES`) |
+| `LIBTRACER_MCP_MAX_RUNS` | 2 | launched processes at once |
+| `LIBTRACER_MCP_RUN_TIMEOUT_S` | 60 | longest run, seconds; then its process group is killed |
+| `LIBTRACER_MCP_CAPTURE_BYTES` | 16384 | stdout and stderr tail kept per run, each |
+
+## Stream bridges and launched processes
+
+High-rate data (camera frames, lidar scans, IMU streams) should not go through tool calls.
+A **stream bridge** moves a vertex's values to or from a byte endpoint inside the server, so
+the bytes never pass through the agent: `bridge_open` / `bridge_close` / `bridge_stats`.
+
+- **Directions:** `out` subscribes to a path and writes each value to the endpoint; `in` reads
+  the endpoint and writes each value to a path. Both need `--allow-write`, and the graph ACL
+  applies.
+- **Endpoints:** `unix:<path>` and `fifo:<path>` inside the config's `workdir`,
+  `tcp:<host>:<port>` and `udp:<host>:<port>`, with `mode` `listen` (one peer) or `connect`.
+  The host must be on `allowedEndpoints`, loopback included, as for `connect` (a listed host
+  allows any of its ports); a non-loopback host also needs `--allow-remote`.
+- **Framing:** `raw` (payloads back to back; `frameBytes` cuts an in-stream into fixed-size
+  values), `length` (u32 LE length, then the payload; the default) or `timestamped` (u32 LE
+  length, u64 LE capture time from the value's absolute timestamp or 0, u64 LE host receive
+  time from `process.hrtime.bigint()`, then the payload).
+- **Bounded:** an out-bridge holds `LIBTRACER_MCP_BRIDGE_QUEUE` values and
+  `LIBTRACER_MCP_BRIDGE_QUEUE_BYTES` bytes for a slow reader and drops the oldest, counted. An
+  in-bridge holds that many writes and bytes unanswered and pauses its stream past either; a
+  datagram source drops instead, counted. Every bridge reserves its queue bytes from the
+  server-wide `LIBTRACER_MCP_MAX_BRIDGE_BYTES` before anything opens. The node's `BACKPRESSURE` is
+  counted, never retried. A received payload is written to the endpoint as the client's view,
+  with no copy in the bridge.
+
+`run_open` / `run_stop` / `run_status` launch a program, with `--allow-launch` and a config
+file. Its stdin can be fed by an out-bridge and its stdout can feed an in-bridge, so
+`gst-launch-1.0 -q videotestsrc ! … ! fdsink` feeds a vertex with no manual plumbing. The
+guard rails:
+
+- Only a program on the config's `programs` list, by absolute path or base name. Arguments are
+  argv, never a shell; one carrying a shell metacharacter (any of `;` `&` `|` `` ` `` `$` `<` `>` `*` `?` `~` `\` `'` `"`, or a control character) is refused, and a program's `argPattern` can restrict them further.
+- The working folder and the whole environment come from the config. Nothing of the server's
+  own environment is passed on.
+- A timeout (at most `LIBTRACER_MCP_RUN_TIMEOUT_S`), a cap on concurrent runs, and a bounded
+  stdout/stderr tail with the dropped bytes counted. On stop, timeout or exit the whole process
+  group is killed, and so is every run's group on each server exit path (its input ending,
+  SIGINT, SIGTERM, SIGHUP, process exit).
+- A run dies with a server that is itself killed (SIGKILL): the sandbox dies with its parent,
+  and without it, on Linux, the program runs under `setpriv --pdeathsig KILL`. That covers the
+  program, not processes it starts in a session of their own. Where setpriv is missing (macOS,
+  a minimal image), nothing does; `run_status` names which (`orphanGuard`).
+- Every launch and every refusal is logged to stderr and returned by `run_status`, with the
+  argv, the exit status and the duration.
+- Under bubblewrap (`bwrap`) when it works: every namespace unshared (the network only under
+  `--allow-remote`, and then all of it: the sandbox does not filter by host, the pipeline
+  checks do), the system folders read-only, a fresh `/tmp`, no `$HOME`, and the
+  working folder the only writable place. `sandbox: "require"` refuses to start without it;
+  without it, the server says so at startup and in `run_status`.
+- A `gst-launch-1.0` pipeline is parsed first by GStreamer's own parser (`gst-check.py`, with
+  `gst_parse_launchv`, the same call `gst-launch-1.0` makes) and refused, by name, before it
+  runs, unless each of the following holds:
+  - every end is a bridge end (`fdsrc` fd 0 or `fdsink` fd 1 on a bridged stdio, `-q` when
+    stdout is bridged), an allowed source (default `videotestsrc`, `audiotestsrc`) or an
+    allowed sink (default `fakesink`), and at least one end is a bridge;
+  - every other element is on the element list (default: converters, scalers, coders,
+    (de)muxers, parsers, `queue`, `tee` and caps filters);
+  - file elements' paths resolve inside the working folder, after `..` and symbolic links;
+  - network elements' hosts, and URI properties, are on `allowedEndpoints`;
+  - no outward property (`location`, `uri`, `host`, `address`, `path`, `file`, `device`, …) is
+    set to other than its default on an element the server cannot check. Left at its default
+    it is accepted, so an encoder with an unused `stats-file` still runs.
+
+  Only `-e` and `-q` are accepted as options.
+
+The config file (`--config <file>`), every key optional:
+
+```json
+{
+  "allowedEndpoints": ["192.0.2.0/24", "camera-1.lan"],
+  "workdir": "/srv/agent-work",
+  "programs": [{ "path": "/usr/bin/gst-launch-1.0" }, { "path": "/opt/slam/bin/slam", "argPattern": "^[A-Za-z0-9_.=/-]+$" }],
+  "env": { "GST_DEBUG": "1" },
+  "sandbox": "auto",
+  "gst": { "elements": ["queue", "videoconvert"], "sources": ["videotestsrc"], "sinks": ["fakesink"] }
+}
+```
+
+`libtracer-pipe`, in the same package, is the same bridge on stdio, for shell pipelines:
+
+```sh
+libtracer-pipe sub ws://127.0.0.1:9000 /camera/frame | gst-launch-1.0 fdsrc ! …
+… ! fdsink | libtracer-pipe pub ws://127.0.0.1:9000 /display/frame --framing raw --frame-bytes 460800
+```
+
+`sub` takes `--count N` and `--latch`; both take `--framing`. Its counters go to stderr as one
+JSON line on exit. CI runs `libtracer-pipe sub` into `gst-launch-1.0 fdsrc ! fakesink` and
+checks the message count (`test/interop.test.mjs`).
 
 ## Timing
 
@@ -131,7 +229,9 @@ column order (`cpp/bench/bench_common.hpp`).
 `LibtracerMcpServer` takes a `ServerConfig` (the write flag, the caps and a dial function) and
 answers JSON-RPC messages; `serveStdio` runs it on a stream pair. `register(tool)` adds a tool
 that reaches the same named connections (`ConnectionRegistry`) and caps; a module that holds
-state per connection releases it through `Connection.onClosed`, and checks any endpoint it opens
-with `checkHost` against the same `allowedEndpoints` list (adding its own keys to `CONFIG_KEYS`).
+state per connection releases it through `Connection.onClosed`, one that holds state beyond a
+connection releases it through `LibtracerMcpServer.onClose`, and every module checks any
+endpoint it opens with `checkHost` against the same `allowedEndpoints` list (adding its own keys
+to `CONFIG_KEYS`). `registerStreamTools` adds the six stream tools this way.
 
 Apache-2.0.

@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+
+/**
+ * @brief A program the stream tests launch through `run_open`. Modes:
+ * - `flood <bytes>`: that many bytes on stdout and on stderr, then exit.
+ * - `frames <n> <size>`: n length-prefixed frames of size bytes (frame i filled with i) on stdout.
+ * - `grandchild`: start a grandchild in the same process group, print its pid, then wait forever.
+ * - `count <n>`: read length-prefixed frames from stdin; after n, print n and exit.
+ */
+
+import { spawn } from 'node:child_process';
+
+const [mode, a, b] = process.argv.slice(2);
+if (mode === 'flood') {
+  process.stdout.write(Buffer.alloc(Number(a), 'o'));
+  process.stderr.write(Buffer.alloc(Number(a), 'e'));
+} else if (mode === 'frames') {
+  for (let i = 0; i < Number(a); i++) {
+    const h = Buffer.alloc(4);
+    h.writeUInt32LE(Number(b), 0);
+    process.stdout.write(Buffer.concat([h, Buffer.alloc(Number(b), i)]));
+  }
+} else if (mode === 'grandchild') {
+  const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  process.stdout.write(`${g.pid}\n`);
+  setInterval(() => {}, 1000);
+} else if (mode === 'count') {
+  let buf = Buffer.alloc(0);
+  let n = 0;
+  process.stdin.on('data', (c) => {
+    buf = Buffer.concat([buf, c]);
+    while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32LE(0)) {
+      buf = buf.subarray(4 + buf.readUInt32LE(0));
+      if (++n === Number(a)) {
+        process.stdout.write(`${n}\n`);
+        process.exit(0);
+      }
+    }
+  });
+}
