@@ -11,7 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { connect, createServer } from 'node:net';
 import { once } from 'node:events';
@@ -20,8 +20,8 @@ import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { FwdError, FWD_ERROR, encodeValue } from '@avatarsd-llc/libtracer-client';
-import { Bridge, retained, checkEndpoint, checkPipeline, configFrom, SETPRIV, TIMESTAMPED_HEADER_BYTES } from '../dist/index.js';
-import { frame, gone, harness, lengthFrames, policy, tempDir, until } from './stream-harness.mjs';
+import { Bridge, BRIDGE_DIR, NETWORK_ELEMENT, propertyClass, retained, checkEndpoint, checkPipeline, configFrom, SETPRIV, TIMESTAMPED_HEADER_BYTES } from '../dist/index.js';
+import { frame, gone, harness, lengthFrames, policy, tempDir, until, finished } from './stream-harness.mjs';
 
 const EMIT = fileURLToPath(new URL('./fixtures/emit.mjs', import.meta.url));
 const STREAM_TOOLS = ['bridge_open', 'bridge_close', 'bridge_stats', 'run_open', 'run_stop', 'run_status'];
@@ -223,7 +223,6 @@ test('a bridge has one peer: a second is refused, counted and disconnected', asy
 
 test('endpoint refusals: each named, before anything is bound or subscribed', async () => {
   const wd = tempDir('lt-wd');
-  writeFileSync(join(wd, 'plain'), '');
   const local = harness({ stream: policy({ workdir: wd }) });
   const remote = harness({ stream: policy({ workdir: wd, allowedEndpoints: ['192.0.2.0/24'] }, { remote: true }) });
   const noWorkdir = harness();
@@ -236,10 +235,13 @@ test('endpoint refusals: each named, before anything is bound or subscribed', as
   refused(await open(local, 'udp:127.0.0.1:5004', 'in'), /host "127\.0\.0\.1" port 5004 is not in allowedEndpoints/, 'a loopback bind not on the list');
   refused(await open(local, 'tcp:localhost:5000'), /host "localhost" port 5000 is not in allowedEndpoints/, 'localhost not on the list');
   refused(await open(remote, 'udp:0.0.0.0:5004', 'in'), /host "0\.0\.0\.0" port 5004 is not in allowedEndpoints/, 'a wildcard bind not on the list');
-  refused(await open(local, 'unix:../escape.sock'), /outside the workdir/, 'a unix path escaping by ..');
-  refused(await open(local, `unix:${homedir()}/x.sock`), /outside the workdir/, 'a unix path in $HOME');
-  refused(await open(noWorkdir, 'unix:x.sock'), /no workdir is configured/, 'a unix path with no workdir');
-  refused(await open(local, 'fifo:plain'), /is not a FIFO/, 'a fifo that is a regular file');
+  writeFileSync(join(wd, BRIDGE_DIR, 'plain'), '');
+  refused(await open(local, 'unix:../escape.sock'), /"\.\.\/escape\.sock" is not an endpoint name/, 'a unix path escaping by ..');
+  refused(await open(local, `unix:${homedir()}/x.sock`), /is not an endpoint name/, 'a unix path in $HOME');
+  refused(await open(local, 'unix:.hidden'), /is not an endpoint name/, 'a dot name');
+  refused(await open(noWorkdir, 'unix:x.sock'), /unix endpoint: it needs a workdir/, 'a unix endpoint with no workdir');
+  refused(await open(local, 'fifo:plain'), /"plain" is not a FIFO in the bridge folder/, 'a fifo that is a regular file');
+  refused(await open(local, 'unix:plain', 'out', 'connect'), /"plain" is not a socket in the bridge folder/, 'a unix connect to a regular file');
   refused(await open(local, 'tcp:127.0.0.1:99999'), /is not host:port/, 'a bad port');
   refused(await open(local, 'http://127.0.0.1/'), /the kinds are/, 'an unknown kind');
   refused(await open(local, 'unix:x.sock', 'sideways'), /direction must be out or in/);
@@ -247,6 +249,29 @@ test('endpoint refusals: each named, before anything is bound or subscribed', as
     assert.deepEqual((await h.call('bridge_stats')).body.bridges, [], 'nothing left open');
     await h.server.close();
   }
+});
+
+test('the bridge folder: a swapped folder is refused at open and never unlinked through at close', async () => {
+  const wd = tempDir('lt-wd');
+  const outside = tempDir('lt-outside');
+  const { call, server } = harness({ stream: policy({ workdir: wd }) });
+  await call('connect', { name: 'a', url: 'ws://node-a' });
+  const folder = join(wd, BRIDGE_DIR);
+  const open = await call('bridge_open', { connection: 'a', path: '/p', direction: 'out', endpoint: 'unix:x.sock' });
+  assert.equal(open.isError, false, JSON.stringify(open.body));
+  // Swap the folder for a symbolic link to a folder holding a file of the same name.
+  renameSync(folder, `${folder}-moved`);
+  symlinkSync(outside, folder);
+  writeFileSync(join(outside, 'x.sock'), 'keep me');
+  refused(await call('bridge_open', { connection: 'a', path: '/p', direction: 'out', endpoint: 'unix:y.sock' }), /the bridge folder is not the verified directory/, 'open through a swapped folder');
+  refused(await call('bridge_open', { connection: 'a', path: '/p', direction: 'in', endpoint: 'fifo:x.sock' }), /not the verified directory/, 'a fifo through a swapped folder');
+  assert.equal((await call('bridge_close', { bridge: open.body.bridge })).isError, false);
+  assert.equal(readFileSync(join(outside, 'x.sock'), 'utf8'), 'keep me', 'close unlinked nothing through the swapped folder');
+  await server.close();
+  // A folder that is already a symbolic link at start is refused at start.
+  const wd2 = tempDir('lt-wd');
+  symlinkSync(outside, join(wd2, BRIDGE_DIR));
+  assert.throws(() => harness({ stream: policy({ workdir: wd2 }) }), /is not a plain directory/);
 });
 
 test('checkEndpoint: every host on allowedEndpoints, loopback too; a non-loopback one also needs --allow-remote', () => {
@@ -361,9 +386,11 @@ test('launch refusals: each named and logged, and nothing starts', async () => {
   assert.equal((await off.call('run_status')).body.sandbox, 'none: launching is off');
   await off.server.close();
 
-  const fakeGst = join(tempDir('lt-bin'), 'gst-launch-1.0');
-  writeFileSync(fakeGst, '');
-  const { stream } = launchPolicy({ programs: [{ path: process.execPath, argPattern: '^[A-Za-z0-9_./=-]+$' }, { path: fakeGst }] });
+  const bin = tempDir('lt-bin');
+  const fakeGst = join(bin, 'gst-launch-1.0');
+  const fakeInspect = join(bin, 'gst-inspect-1.0');
+  for (const f of [fakeGst, fakeInspect]) writeFileSync(f, '');
+  const { stream } = launchPolicy({ programs: [{ path: process.execPath, argPattern: '[A-Za-z0-9_./=-]+' }, { path: fakeGst }, { path: fakeInspect, argPattern: '[a-z0-9_-]+' }] });
   const h = harness({ stream, caps: { launchTimeoutS: 5 } });
   await h.call('connect', { name: 'a', url: 'ws://node-a' });
   const cases = [
@@ -380,7 +407,11 @@ test('launch refusals: each named and logged, and nothing starts', async () => {
     [{ program: 'node', args: ['a,b'] }, /does not match node's argPattern/, 'an argument outside the pattern'],
     [{ program: 'node', args: [EMIT], timeoutS: 6 }, /timeoutS must be a whole number from 1 to 5/, 'a timeout over the cap'],
     [{ program: 'node', args: 'x' }, /args must be an array/, 'args not an array'],
-    [{ program: 'gst-launch-1.0', args: ['--gst-plugin-load=evil.so', 'fakesrc', '!', 'fakesink'] }, /option --gst-plugin-load=evil.so is refused/, 'a gst-launch option'],
+    [{ program: 'gst-launch-1.0', args: ['--gst-plugin-load=evil.so', 'fakesrc', '!', 'fakesink'] }, /--gst-\* options are refused for every GStreamer tool/, 'a --gst option to gst-launch-1.0'],
+    [{ program: 'gst-inspect-1.0', args: ['--gst-plugin-path=plugins'] }, /--gst-\* options are refused/, 'a --gst option to gst-inspect-1.0'],
+    [{ program: 'gst-inspect-1.0', args: ['evil.so'] }, /does not match gst-inspect-1.0's argPattern/, 'a plugin file for gst-inspect-1.0'],
+    [{ program: 'gst-inspect-1.0', args: ['x264enc/x'] }, /argPattern/, 'a pattern match that is not the whole argument'],
+    [{ program: 'gst-launch-1.0', args: ['-v', 'fakesrc', '!', 'fakesink'] }, /gst-launch-1.0 option -v is refused/, 'a gst-launch option other than -e and -q'],
     [{ program: 'gst-launch-1.0', args: ['videotestsrc', '!', 'fdsink'], stdout: { connection: 'a', path: '/p' } }, /pass -q when stdout is on a bridge/, 'a bridged stdout without -q'],
     [{ program: 'node', args: [EMIT], stdout: { connection: 'nope', path: '/p' } }, /no open connection "nope"/, 'a bridge on no connection'],
   ];
@@ -408,16 +439,57 @@ test('the run cap: one at a time, and the next is refused until it exits', async
   await h.server.close();
 });
 
+test('a run whose grandchild escapes to its own session and holds stdout: run_stop answers and frees the slot', async () => {
+  const { wd, stream } = launchPolicy();
+  const h = harness({ stream, caps: { maxLaunches: 1 } });
+  const r = await h.call('run_open', { program: 'node', args: [EMIT, 'escape'] });
+  assert.equal(r.isError, false, JSON.stringify(r.body));
+  const grandchild = Number(await until(async () => (await h.call('run_status', { run: r.body.run })).body.stdout.tail.trim(), 5000, 'the grandchild pid'));
+  try {
+    const st = (await h.call('run_stop', { run: r.body.run })).body;
+    assert.deepEqual([st.running, st.stopped, st.exit.signal], [false, true, 'SIGKILL']);
+    assert.equal((await h.call('run_open', { program: 'node', args: [EMIT, 'flood', '1'] })).isError, false, 'the slot is free');
+    // Without the sandbox the escaped grandchild outlives the run: the documented limit.
+    assert.equal(gone(grandchild), false);
+    assert.ok(existsSync(join(wd, 'beat')));
+  } finally {
+    process.kill(grandchild, 'SIGKILL');
+    await h.server.close();
+  }
+});
+
+test('the bridge cap counts one bridge per run end, on two connections too', async () => {
+  const { stream } = launchPolicy();
+  const h = harness({ stream, caps: { maxBridges: 2 } });
+  await h.call('connect', { name: 'a', url: 'ws://node-a' });
+  await h.call('connect', { name: 'b', url: 'ws://node-b' });
+  assert.equal((await h.call('bridge_open', { connection: 'a', path: '/p', direction: 'out', endpoint: 'unix:one.sock' })).isError, false);
+  refused(
+    await h.call('run_open', { program: 'node', args: [EMIT, 'flood', '1'], stdin: { connection: 'a', path: '/in' }, stdout: { connection: 'b', path: '/out' } }),
+    /the server holds at most 2 bridges \(LIBTRACER_MCP_MAX_BRIDGES\)/,
+    'two ends at cap - 1',
+  );
+  assert.equal((await h.call('bridge_stats')).body.bridges.length, 1, 'nothing opened for the refused run');
+  await h.server.close();
+});
+
+test('startup refusals: a required sandbox that does not work, a program in the workdir, remote with no sandbox', () => {
+  const wd = tempDir('lt-wd');
+  assert.throws(() => harness({ stream: policy({ workdir: wd, programs: [{ path: process.execPath }], sandbox: 'require', bwrap: '/nonexistent/bwrap' }, { launch: true }) }), /sandbox is required and none: bwrap/);
+  const inside = join(wd, 'tool');
+  writeFileSync(inside, '');
+  assert.throws(() => policy({ workdir: wd, programs: [{ path: inside }] }, { launch: true }), /lies inside the writable workdir/);
+  assert.throws(() => policy({ workdir: wd, programs: [{ path: process.execPath }], sandbox: 'off' }, { launch: true, remote: true }), /--allow-launch with --allow-remote needs the sandbox/);
+  assert.throws(() => harness({ stream: policy({ workdir: wd, programs: [{ path: process.execPath }], bwrap: '/nonexistent/bwrap' }, { launch: true, remote: true }) }), /needs a working sandbox/);
+});
+
 test('capture is bounded: the tail is kept and the dropped bytes counted; the launch and its exit are logged', async () => {
   const { stream } = launchPolicy();
   const h = harness({ stream, caps: { captureBytes: 1000 } });
   const r = await h.call('run_open', { program: 'node', args: [EMIT, 'flood', '100000'] });
   assert.equal(r.isError, false, JSON.stringify(r.body));
   assert.equal(r.body.sandbox, 'off (config)');
-  const st = await until(async () => {
-    const s = (await h.call('run_status', { run: r.body.run })).body;
-    return !s.running && s;
-  }, 5000, 'the exit');
+  const st = await finished(h.call, r.body.run);
   assert.equal(st.exit.code, 0);
   assert.deepEqual([st.stdout.tail.length, st.stdout.droppedBytes], [1000, 99000]);
   assert.deepEqual([st.stderr.tail, st.stderr.droppedBytes], ['e'.repeat(1000), 99000]);
@@ -438,10 +510,7 @@ test('a timeout, and run_stop, kill the whole process group', async () => {
     const grandchild = Number(await until(async () => (await h.call('run_status', { run: r.body.run })).body.stdout.tail.trim(), 5000, 'the grandchild pid'));
     assert.equal(gone(grandchild), false);
     const st = how === 'timeout'
-      ? await until(async () => {
-          const s = (await h.call('run_status', { run: r.body.run })).body;
-          return !s.running && s;
-        }, 5000, 'the timeout')
+      ? await finished(h.call, r.body.run)
       : (await h.call('run_stop', { run: r.body.run })).body;
     assert.equal(how === 'timeout' ? st.timedOut : st.stopped, true, how);
     assert.equal(st.exit.signal, 'SIGKILL', how);
@@ -479,10 +548,7 @@ test('a run wired to bridges: stdout feeds a path, a path feeds stdin; the bytes
   const counter = await h.call('run_open', { program: 'node', args: [EMIT, 'count', '3'], stdin: { connection: 'a', path: '/to-stdin' } });
   assert.equal(counter.isError, false, JSON.stringify(counter.body));
   for (const v of [1, 2, 3]) await h.call('write', { connection: 'a', path: '/to-stdin', type: 'u8', value: v });
-  const st = await until(async () => {
-    const s = (await h.call('run_status', { run: counter.body.run })).body;
-    return !s.running && s;
-  }, 5000, 'the counter exit');
+  const st = await finished(h.call, counter.body.run);
   assert.equal(st.stdout.tail, '3\n');
   await h.server.close();
 });
@@ -510,13 +576,13 @@ test('configFrom: the stream flags and the config file, and what it refuses at s
 
 // ----- the pipeline checks, on elements as gst-check.py reports them ------------------------
 
-/** @brief An element as the checker reports it: `props` maps a name to `[value, isDefault]`. */
+/** @brief An element as the checker reports it: `props` maps a name to `[value, isDefault, isString]`. */
 function el(factory, props = {}, kind = 'element') {
   return {
     factory,
     source: kind === 'source',
     sink: kind === 'sink',
-    props: Object.fromEntries(Object.entries(props).map(([k, [v, d]]) => [k, { v, d }])),
+    props: Object.fromEntries(Object.entries(props).map(([k, [v, d, str = typeof v === 'string']]) => [k, { v, d, s: str }])),
   };
 }
 const fdsink = el('fdsink', { fd: [1, true] }, 'sink');
@@ -529,41 +595,51 @@ test('pipeline refusals: each named, on the elements GStreamer parsed', () => {
   mkdirSync(join(wd, 'sub'));
   symlinkSync(outside, join(wd, 'link'));
   symlinkSync(join(outside, 'nothing'), join(wd, 'dangling'));
-  const p = policy(
-    {
-      workdir: wd,
-      allowedEndpoints: ['192.0.2.0/24'],
-      gst: { sources: ['videotestsrc', 'filesrc', 'souphttpsrc', 'udpsrc'], sinks: ['fakesink', 'filesink', 'udpsink', 'multiudpsink'], elements: ['queue', 'myenc'] },
-    },
-    { remote: true },
-  );
+  const p = policy({
+    workdir: wd,
+    gst: { sources: ['videotestsrc', 'filesrc', 'udpsrc', 'souphttpsrc'], sinks: ['fakesink', 'filesink', 'udpsink'], elements: ['queue', 'queue2', 'myenc', 'x264enc'] },
+  });
+  const net = /is a network element: a launched pipeline gets no network; put a bridge end there .* open a udp: or tcp: bridge/;
+  const src = el('videotestsrc', {}, 'source');
   const cases = [
-    [[el('filesrc', { location: [`${homedir()}/.ssh/id_rsa`, false] }, 'source'), fdsink], /filesrc location: .* outside the workdir/, 'filesrc in $HOME'],
-    [[el('videotestsrc', {}, 'source'), el('filesink', { location: ['../escape.bin', false] }, 'sink'), fdsink], /filesink location: "\.\.\/escape\.bin" resolves to .* outside the workdir/, 'filesink escaping by ..'],
-    [[el('videotestsrc', {}, 'source'), el('filesink', { location: ['sub/../../escape.bin', false] }, 'sink'), fdsink], /outside the workdir/, 'filesink escaping through a subfolder'],
-    [[el('videotestsrc', {}, 'source'), el('filesink', { location: ['link/out.bin', false] }, 'sink'), fdsink], /filesink location: "link\/out\.bin" resolves to .* outside the workdir/, 'filesink escaping by a symlink'],
-    [[el('videotestsrc', {}, 'source'), el('filesink', { location: ['dangling', false] }, 'sink'), fdsink], /dangling symbolic link/, 'filesink on a dangling symlink'],
-    [[el('videotestsrc', {}, 'source'), el('udpsink', { host: ['198.51.100.9', false] }, 'sink'), fdsink], /udpsink host: host "198\.51\.100\.9" is not in allowedEndpoints/, 'udpsink to a host not on the list'],
-    [[el('videotestsrc', {}, 'source'), el('udpsink', { host: ['localhost', true] }, 'sink'), fdsink], /udpsink host: host "localhost" is not in allowedEndpoints/, 'udpsink to its default host'],
-    [[el('videotestsrc', {}, 'source'), el('multiudpsink', { clients: ['192.0.2.1:5000,198.51.100.9:5000', false] }, 'sink'), fdsink], /multiudpsink clients: host "198\.51\.100\.9"/, 'multiudpsink with one client not on the list'],
-    [[el('udpsrc', { address: ['0.0.0.0', true], uri: ['udp://0.0.0.0:5004', true] }, 'source'), fdsink], /udpsrc address: host "0\.0\.0\.0" is not in allowedEndpoints/, 'udpsrc on its default wildcard'],
-    [[el('souphttpsrc', { location: ['http://198.51.100.9/feed', false] }, 'source'), fdsink], /souphttpsrc location: host "198\.51\.100\.9" port 80 is not in allowedEndpoints/, 'souphttpsrc to a host not on the list'],
-    [[el('souphttpsrc', { location: ['http://192.0.2.5/feed', false], proxy: ['http://198.51.100.9:3128', false] }, 'source'), fdsink], /souphttpsrc proxy/, 'souphttpsrc through a proxy not on the list'],
-    [[el('videotestsrc', {}, 'source'), el('identity'), fdsink], /element identity is not on the element allowlist/, 'an element not on the list'],
+    [[el('filesrc', { location: [`${homedir()}/.ssh/id_rsa`, false] }, 'source'), fdsink], /filesrc location: ".*" is not inside the workdir$/, 'filesrc in $HOME'],
+    [[src, el('filesink', { location: ['../escape.bin', false] }, 'sink'), fdsink], /^filesink location: "\.\.\/escape\.bin" is not inside the workdir$/, 'filesink escaping by ..'],
+    [[src, el('filesink', { location: ['sub/../../escape.bin', false] }, 'sink'), fdsink], /is not inside the workdir/, 'filesink escaping through a subfolder'],
+    [[src, el('filesink', { location: ['link/out.bin', false] }, 'sink'), fdsink], /^filesink location: "link\/out\.bin" is not inside the workdir$/, 'filesink escaping by a symlink'],
+    [[src, el('filesink', { location: ['dangling', false] }, 'sink'), fdsink], /^filesink location: "dangling" is not inside the workdir$/, 'filesink on a dangling symlink'],
+    [[src, el('queue2', { 'temp-template': ['../spill-XXXXXX', false] }), fdsink], /queue2 temp-template: .* is not inside the workdir/, 'a queue2 spill file outside'],
+    [[src, el('udpsink', { host: ['192.0.2.7', false] }, 'sink'), fdsink], net, 'udpsink, even on the list'],
+    [[el('udpsrc', {}, 'source'), fdsink], net, 'udpsrc'],
+    [[el('souphttpsrc', { location: ['http://192.0.2.5/feed', false] }, 'source'), fdsink], net, 'souphttpsrc'],
+    [[src, el('identity'), fdsink], /element identity is not on the element allowlist/, 'an element not on the list'],
     [[el('v4l2src', {}, 'source'), fdsink], /element v4l2src is not on the source allowlist/, 'a source not on the list'],
-    [[el('videotestsrc', {}, 'source'), el('autovideosink', {}, 'sink'), fdsink], /element autovideosink is not on the sink allowlist/, 'a sink not on the list'],
-    [[el('videotestsrc', {}, 'source'), el('myenc', { 'stats-file': ['/etc/shadow', false] }), fdsink], /element myenc: property stats-file reaches outside/, 'an outward property set on an element the server cannot check'],
-    [[el('videotestsrc', {}, 'source'), el('fdsink', { fd: [2, false] }, 'sink')], /fdsink is a bridge end only/, 'fdsink to stderr'],
+    [[src, el('autovideosink', {}, 'sink'), fdsink], /element autovideosink is not on the sink allowlist/, 'a sink not on the list'],
+    [[src, el('myenc', { 'stats-file': ['/etc/shadow', false] }), fdsink], /element myenc: property stats-file is outward and not one the server checks/, 'an outward property set'],
+    [[src, el('x264enc', { 'option-string': ['dump-yuv=/tmp/frames.yuv', false] }), fdsink], /element x264enc: property option-string is refused when set/, 'x264enc option-string'],
+    [[src, el('myenc', { 'preset-name': ['fast', false] }), fdsink], /element myenc: property preset-name is a string the server has not classified/, 'an unclassified string set'],
+    [[src, el('fdsink', { fd: [2, false] }, 'sink')], /fdsink is a bridge end only/, 'fdsink to stderr'],
     [[fdsrc, el('fakesink', {}, 'sink')], /fdsrc is a bridge end only/, 'fdsrc with stdin not on a bridge', { stdin: false, stdout: true }],
-    [[el('videotestsrc', {}, 'source'), el('fakesink', {}, 'sink')], /starts or ends at a bridge/, 'no bridge end'],
+    [[src, el('fakesink', {}, 'sink')], /starts or ends at a bridge/, 'no bridge end'],
   ];
   for (const [elements, re, what, wired = both] of cases) assert.throws(() => checkPipeline(p, elements, wired), re, what);
-  // What passes: the bridge ends, test sources, queues, a file inside the workdir, a listed host,
-  // an allowed element's unknown property, and an outward property left at its default.
-  checkPipeline(p, [el('videotestsrc', { pattern: [1, false] }, 'source'), el('queue', { 'max-size-buffers': [3, false] }), el('myenc', { 'stats-file': ['x.log', true] }), fdsink], both);
+  // What passes: the bridge ends, test sources, queues, a file inside the workdir, a harmless
+  // string, a non-string unknown property, and outward or unclassified properties at their defaults.
+  checkPipeline(p, [el('videotestsrc', { pattern: [1, false] }, 'source'), el('queue', { 'max-size-buffers': [3, false] }), el('myenc', { 'stats-file': ['x.log', true], 'preset-name': ['medium', true], 'writing-app': ['me', false] }), fdsink], both);
   checkPipeline(p, [fdsrc, el('filesink', { location: ['sub/out.bin', false] }, 'sink')], both);
-  checkPipeline(p, [el('videotestsrc', {}, 'source'), el('udpsink', { host: ['192.0.2.7', false] }, 'sink'), fdsink], both);
-  checkPipeline(p, [el('pipeline'), fdsrc, fdsink], both);
+  checkPipeline(p, [el('pipeline'), fdsrc, el('queue2', { 'temp-template': ['sub/spill-XXXXXX', false] }), fdsink], both);
+});
+
+test('the property table: file, refused, outward and safe, and nothing else for a string', () => {
+  assert.equal(propertyClass('filesink', 'location'), 'file');
+  assert.equal(propertyClass('downloadbuffer', 'temp-template'), 'file');
+  assert.equal(propertyClass('x264enc', 'option-string'), 'refused');
+  assert.equal(propertyClass('ristsink', 'bonding-addresses'), 'refused');
+  assert.equal(propertyClass('webrtcbin', 'stun-server'), 'refused');
+  assert.equal(propertyClass('mp4mux', 'moov-recovery-file'), 'outward');
+  assert.equal(propertyClass('matroskamux', 'writing-app'), 'safe');
+  assert.equal(propertyClass('myenc', 'preset-name'), null);
+  for (const f of ['udpsrc', 'udpsink', 'multiudpsink', 'tcpserversrc', 'tcpclientsink', 'souphttpsrc', 'rtspsrc', 'webrtcbin', 'srtsink', 'ristsrc', 'rtmp2sink', 'uridecodebin', 'playbin']) assert.match(f, NETWORK_ELEMENT, f);
+  for (const f of ['rtph264pay', 'rtpjpegdepay', 'tee', 'queue', 'videotestsrc', 'fdsink']) assert.doesNotMatch(f, NETWORK_ELEMENT, f);
 });
 
 test('an in-bridge value over 64 KiB takes the long length form', async () => {

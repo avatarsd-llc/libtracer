@@ -23,7 +23,7 @@ export type { ToolDef, ToolContext } from './tools.js';
 export { dialWs, DIAL_DEADLINE_MS } from './dial.js';
 export { CLOCK, SPAN, percentiles, probe, burst, MeasureBudget } from './measure.js';
 export type { Percentiles, SplitLatency, ProbeArgs, BurstArgs } from './measure.js';
-export { Bridge, retained, openEndpoint, FRAMINGS, TIMESTAMPED_HEADER_BYTES, MAX_DATAGRAM_BYTES, CONNECT_DEADLINE_MS } from './bridge.js';
+export { Bridge, BridgeFolder, ENDPOINT_NAME, retained, openEndpoint, FRAMINGS, TIMESTAMPED_HEADER_BYTES, MAX_DATAGRAM_BYTES, CONNECT_DEADLINE_MS } from './bridge.js';
 export type { Framing, BridgeOptions, BridgeStats } from './bridge.js';
 export {
   policyFrom,
@@ -38,9 +38,16 @@ export {
   DEFAULT_GST_SOURCES,
   DEFAULT_GST_SINKS,
   STREAM_CONFIG_KEYS,
+  BRIDGE_DIR,
+  ALWAYS_BUILT,
+  NETWORK_ELEMENT,
+  REFUSED_PROPS,
+  SAFE_STRING_PROPS,
+  propertyClass,
+  networkRefusal,
 } from './stream-policy.js';
 export type { StreamPolicy, ProgramRule, SandboxMode, GstElement, Wiring } from './stream-policy.js';
-export { Runs, Run, Tail, bwrapArgs, SETPRIV, RUN_LOG_ENTRIES, FINISHED_RUNS, CHECK_DEADLINE_MS, GST_LAUNCH_OPTIONS } from './run.js';
+export { Runs, Run, Tail, bwrapArgs, SETPRIV, STDIO_LINGER_MS, RUN_LOG_ENTRIES, FINISHED_RUNS, CHECK_DEADLINE_MS, GST_LAUNCH_OPTIONS } from './run.js';
 export type { RunLogEntry } from './run.js';
 export { StreamHub, streamTools, registerStreamTools } from './stream-tools.js';
 export { renderTlv, renderError, encodeLeaf, schemaWriteType, hex, LEAF_TYPES, DEFAULT_RENDER_NODES, DEFAULT_RENDER_DEPTH } from './render.js';

@@ -12,7 +12,8 @@
  * counted), and counts the node's BACKPRESSURE, never retrying it.
  */
 
-import { constants, lstatSync, openSync, unlinkSync } from 'node:fs';
+import { constants, lstatSync, mkdirSync, openSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { createSocket } from 'node:dgram';
 import type { Socket as DgramSocket } from 'node:dgram';
 import { createServer, connect, isIP, Socket } from 'node:net';
@@ -22,7 +23,7 @@ import type { Tlv } from '@avatarsd-llc/libtracer';
 import { DELIVERY_DURABILITY_REQUEST, encodeValue, FWD_ERROR, FwdError } from '@avatarsd-llc/libtracer-client';
 import type { LibtracerClient } from '@avatarsd-llc/libtracer-client';
 import { CapError } from './errors.js';
-import { checkEndpoint, insideWorkdir } from './stream-policy.js';
+import { BRIDGE_DIR, checkEndpoint } from './stream-policy.js';
 import type { StreamPolicy } from './stream-policy.js';
 
 /** @brief How values are laid out on the endpoint. */
@@ -488,25 +489,92 @@ function connected(s: Socket, signal?: AbortSignal): Promise<Socket> {
   });
 }
 
+/** @brief An endpoint name in the bridge folder: no separator, no leading dot, at most 100 characters. */
+export const ENDPOINT_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/;
+
+/**
+ * @brief The server's bridge folder, `<workdir>/.bridges`: where every `unix:` and `fifo:`
+ * endpoint lives, by name. The server creates it (mode 0700) and pins its device and inode at
+ * start; every open, connect and unlink first checks the folder is still that directory and
+ * never a symbolic link. The sandbox binds it read-only, so a launched program can connect to
+ * and open what is there but never swap it or what it holds.
+ */
+export class BridgeFolder {
+  /** @brief Its path. */
+  readonly path: string;
+  private readonly dev: number;
+  private readonly ino: number;
+
+  /**
+   * @brief Create (or adopt) the folder under @p workdir.
+   * @throws {RangeError} when it exists and is not a plain directory
+   */
+  constructor(workdir: string) {
+    this.path = join(workdir, BRIDGE_DIR);
+    mkdirSync(this.path, { recursive: true, mode: 0o700 });
+    const st = lstatSync(this.path);
+    if (!st.isDirectory() || st.isSymbolicLink()) throw new RangeError(`${this.path} is not a plain directory`);
+    this.dev = st.dev;
+    this.ino = st.ino;
+  }
+
+  /** @brief Whether the folder is still the directory pinned at start. */
+  verified(): boolean {
+    try {
+      const st = lstatSync(this.path);
+      return st.isDirectory() && !st.isSymbolicLink() && st.dev === this.dev && st.ino === this.ino;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * @brief The path of endpoint @p name, after checking the name and the folder.
+   * @throws {CapError} naming the rule
+   */
+  file(name: string, what: string): string {
+    if (!ENDPOINT_NAME.test(name)) throw new CapError(`${what}: ${JSON.stringify(name)} is not an endpoint name; unix: and fifo: endpoints are names in the server's bridge folder`);
+    if (!this.verified()) throw new CapError(`${what}: the bridge folder is not the verified directory; refused`);
+    return join(this.path, name);
+  }
+}
+
+/** @brief Whether @p path is a file of the kind @p is asks for, and not a symbolic link. */
+function isKind(path: string, is: 'socket' | 'fifo'): boolean {
+  try {
+    const st = lstatSync(path);
+    return is === 'socket' ? st.isSocket() : st.isFIFO();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * @brief Check @p spec against the policy, then open it and attach it to @p b.
  *
- * `unix:<path>` and `fifo:<path>` must resolve inside the workdir; a FIFO must exist, and an
- * out-bridge's FIFO must already have its reader. `tcp:<host>:<port>` and `udp:<host>:<port>`
+ * `unix:<name>` and `fifo:<name>` are names in the {@link BridgeFolder}; a FIFO must exist
+ * there, and an out-bridge's FIFO must already have its reader. `tcp:<host>:<port>` and `udp:<host>:<port>`
  * must be on `allowedEndpoints`, loopback included; a non-loopback host also needs `--allow-remote`. `listen` binds and takes the
  * first peer; `connect` dials, and gives up on @p signal. UDP sends (out) or binds (in).
  * @returns what was bound: a path, or a host and port
  * @throws {CapError} naming the endpoint and the rule
  */
-export async function openEndpoint(b: Bridge, spec: string, mode: 'listen' | 'connect', p: StreamPolicy, signal?: AbortSignal): Promise<Record<string, unknown>> {
+export async function openEndpoint(b: Bridge, spec: string, mode: 'listen' | 'connect', p: StreamPolicy, folder: BridgeFolder | null, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const colon = spec.indexOf(':');
   const kind = colon < 0 ? spec : spec.slice(0, colon);
   const rest = spec.slice(colon + 1);
   const out = b.opts.direction === 'out';
   switch (kind) {
+    case 'unix':
+    case 'fifo':
+      if (folder === null) throw new CapError(`${kind} endpoint: it needs a workdir in the config`);
+      break;
+  }
+  switch (kind) {
     case 'unix': {
-      const path = insideWorkdir(p, rest, 'unix endpoint');
+      const path = (folder as BridgeFolder).file(rest, 'unix endpoint');
       if (mode === 'connect') {
+        if (!isKind(path, 'socket')) throw new CapError(`unix endpoint: ${JSON.stringify(rest)} is not a socket in the bridge folder`);
         b.attachStream(await connected(connect(path), signal));
         return { path };
       }
@@ -514,23 +582,24 @@ export async function openEndpoint(b: Bridge, spec: string, mode: 'listen' | 'co
       await listening(server, { path });
       b.onClose(() => {
         server.close();
+        // Unlink only our socket, only in the pinned folder: never through a swapped folder.
         try {
-          unlinkSync(path);
+          if ((folder as BridgeFolder).verified() && isKind(path, 'socket')) unlinkSync(path);
         } catch {
-          // Already gone: nothing of ours is left to remove.
+          // Gone already: nothing of ours is left to remove.
         }
       });
       return { path };
     }
     case 'fifo': {
-      const path = insideWorkdir(p, rest, 'fifo endpoint');
-      if (!lstatSync(path).isFIFO()) throw new CapError(`fifo endpoint: ${path} is not a FIFO`);
+      const path = (folder as BridgeFolder).file(rest, 'fifo endpoint');
+      if (!isKind(path, 'fifo')) throw new CapError(`fifo endpoint: ${JSON.stringify(rest)} is not a FIFO in the bridge folder`);
       let fd: number;
       try {
         fd = openSync(path, (out ? constants.O_WRONLY : constants.O_RDONLY) | constants.O_NONBLOCK | constants.O_NOFOLLOW);
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
-        throw new CapError(code === 'ENXIO' ? `fifo endpoint: ${path} has no reader yet; start the reader first` : `fifo endpoint: ${path}: ${code}`);
+        throw new CapError(code === 'ENXIO' ? `fifo endpoint: ${JSON.stringify(rest)} has no reader yet; start the reader first` : `fifo endpoint: ${JSON.stringify(rest)} could not be opened`);
       }
       b.attachStream(new Socket({ fd, readable: !out, writable: out }));
       return { path };

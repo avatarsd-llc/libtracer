@@ -3,16 +3,20 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 """Parse a gst-launch-1.0 pipeline with GStreamer's own parser and print its elements as JSON.
 
-libtracer-mcp runs this before it launches a pipeline, with the same argument list
-gst-launch-1.0 will get (minus its -e/-q options): gst-launch-1.0 parses it with the same
-gst_parse_launchv. The pipeline is built but never set to a running state, so no element
-opens a file, a socket or a device here. The policy checks run in the server, on this output.
+libtracer-mcp runs this before it launches a pipeline:
+    gst-check.py --allow <factory,factory,...> -- <the gst-launch-1.0 arguments minus -e/-q>
+gst-launch-1.0 parses the same arguments with the same gst_parse_launchv. Every element factory
+not on --allow is dropped from the registry FIRST, so the parser builds and configures only
+allowed elements; the pipeline is never set to a running state, so no element opens a file, a
+socket or a device here. The policy checks run in the server, on this output.
 
-Output: {"elements": [{"factory", "source", "sink", "props": {name: {"v", "d"}}}]} on success,
-{"error": "..."} and exit status 2 when the pipeline does not parse.
+Output: {"elements": [{"factory", "source", "sink", "props": {name: {"v", "d", "s"}}}]} on
+success; {"refused": "<factory>"} when the pipeline names a factory not allowed; {"error": "..."}
+when it does not parse. Both refusals exit with status 2.
 """
 
 import json
+import re
 import sys
 
 import gi
@@ -51,7 +55,7 @@ def describe(el):
             d = bool(v == spec.default_value)
         except Exception:  # noqa: BLE001 - no comparable default: treated as set
             d = False
-        props[spec.name] = {"v": plain(v), "d": d}
+        props[spec.name] = {"v": plain(v), "d": d, "s": spec.value_type == GObject.TYPE_STRING}
     return {
         "factory": factory.get_name() if factory else type(el).__name__.lower(),
         "source": not has_sink and has_src,
@@ -61,11 +65,26 @@ def describe(el):
 
 
 def main(argv):
+    if len(argv) < 3 or argv[0] != "--allow" or argv[2] != "--":
+        print(json.dumps({"error": "usage: gst-check.py --allow <factories> -- <pipeline>"}))
+        return 2
+    allow = set(argv[1].split(","))
+    pipeline = argv[3:]
     Gst.init(None)
+    registry = Gst.Registry.get()
+    dropped = set()
+    for feature in registry.get_feature_list(Gst.ElementFactory):
+        if feature.get_name() not in allow:
+            dropped.add(feature.get_name())
+            registry.remove_feature(feature)
     try:
-        top = Gst.parse_launchv_full(argv, None, Gst.ParseFlags.FATAL_ERRORS)
+        top = Gst.parse_launchv_full(pipeline, None, Gst.ParseFlags.FATAL_ERRORS)
     except GLib.Error as e:
-        print(json.dumps({"error": e.message}))
+        missing = re.search(r'no element "([^"]+)"', e.message)
+        if missing and missing.group(1) in dropped:
+            print(json.dumps({"refused": missing.group(1)}))
+        else:
+            print(json.dumps({"error": e.message}))
         return 2
     elements = [top]
     if isinstance(top, Gst.Bin):

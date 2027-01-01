@@ -14,7 +14,7 @@
 import { basename } from 'node:path';
 import { checkCaps } from './config.js';
 import type { Caps, ServerConfig } from './config.js';
-import { Bridge, FRAMINGS, openEndpoint } from './bridge.js';
+import { Bridge, BridgeFolder, FRAMINGS, openEndpoint } from './bridge.js';
 import type { Framing } from './bridge.js';
 import { CapError } from './errors.js';
 import type { Connection } from './connections.js';
@@ -31,6 +31,8 @@ export class StreamHub {
   readonly policy: StreamPolicy;
   /** @brief The launched processes. */
   readonly runs: Runs;
+  /** @brief The bridge folder under the workdir, or `null` with no workdir. */
+  readonly folder: BridgeFolder | null;
   private readonly caps: Caps;
   private readonly bridges = new Map<string, { bridge: Bridge; conn: Connection }>();
   private readonly watched = new WeakSet<Connection>();
@@ -46,20 +48,24 @@ export class StreamHub {
     this.caps = config.caps;
     // configFrom checks the caps; an embedder that builds its own config gets the same check.
     checkCaps(config.caps);
+    this.folder = this.policy.workdir === null ? null : new BridgeFolder(this.policy.workdir);
     this.runs = new Runs(this.policy, config.caps, write);
   }
 
-  /** @brief Refuse unless @p n more bridges fit on @p conn. */
   /**
-   * @brief Refuse unless @p n more bridges fit: on @p conn, in the whole server, and in the
-   * server's byte budget (each bridge holds {@link Caps.bridgeQueueBytes}). A bridge counts from
-   * {@link StreamHub.open} to its release, so a caller that checks here and opens before its
-   * first `await` can never be overtaken by a concurrent call.
+   * @brief Refuse unless one more bridge per entry of @p conns fits: on each connection, in the
+   * whole server, and in the server's byte budget (each bridge holds {@link Caps.bridgeQueueBytes}).
+   * A bridge counts from {@link StreamHub.open} to its release, so a caller that checks here and
+   * opens before its first `await` can never be overtaken by a concurrent call.
    */
-  room(conn: Connection, n: number): void {
-    const held = [...this.bridges.values()].filter((e) => e.conn === conn).length;
+  room(...conns: Connection[]): void {
     const { maxBridgesPerConnection: per, maxBridges: all, bridgeQueueBytes: each, maxBridgeBytes: bytes } = this.caps;
-    if (held + n > per) throw new CapError(`connection ${conn.name} holds at most ${per} bridges (LIBTRACER_MCP_MAX_BRIDGES_PER_CONNECTION); bridge_close frees one`);
+    for (const conn of new Set(conns)) {
+      const held = [...this.bridges.values()].filter((e) => e.conn === conn).length;
+      const more = conns.filter((c) => c === conn).length;
+      if (held + more > per) throw new CapError(`connection ${conn.name} holds at most ${per} bridges (LIBTRACER_MCP_MAX_BRIDGES_PER_CONNECTION); bridge_close frees one`);
+    }
+    const n = conns.length;
     if (this.bridges.size + n > all) throw new CapError(`the server holds at most ${all} bridges (LIBTRACER_MCP_MAX_BRIDGES); bridge_close frees one`);
     if ((this.bridges.size + n) * each > bytes) {
       throw new CapError(`${n} more bridges of ${each} bytes on top of ${this.bridges.size} would pass the server's ${bytes}-byte bridge budget (LIBTRACER_MCP_MAX_BRIDGE_BYTES)`);
@@ -159,14 +165,14 @@ export function streamTools(hub: StreamHub): ToolDef[] {
     {
       name: 'bridge_open',
       description:
-        "Move a vertex's values to or from a byte endpoint inside the server; the bytes never pass through the agent. out: subscribe to path and write each value to the endpoint; in: read the endpoint and write each value to path. Endpoints: unix:<path> or fifo:<path> inside the server's workdir, tcp:<host>:<port>, udp:<host>:<port>; loopback only, unless the server allows that remote host. mode listen (default) binds and takes one peer; connect dials. Bounded: a slow reader drops the oldest, a slow node pauses the source, and BACKPRESSURE is counted, never retried. Read the counters with bridge_stats.",
+        "Move a vertex's values to or from a byte endpoint inside the server; the bytes never pass through the agent. out: subscribe to path and write each value to the endpoint; in: read the endpoint and write each value to path. Endpoints: unix:<name> or fifo:<name> (a plain name in the server's bridge folder), tcp:<host>:<port>, udp:<host>:<port>, each on the server's allowedEndpoints (loopback too; a remote host also needs --allow-remote). mode listen (default) binds and takes one peer; connect dials. Bounded: a slow reader drops the oldest, a slow node pauses the source, and BACKPRESSURE is counted, never retried. Read the counters with bridge_stats.",
       inputSchema: {
         type: 'object',
         properties: {
           connection,
           path: { type: 'string', description: 'A vertex path.' },
           direction: { type: 'string', enum: ['out', 'in'] },
-          endpoint: { type: 'string', description: 'For example unix:cam.sock, tcp:127.0.0.1:5000, udp:127.0.0.1:5004.' },
+          endpoint: { type: 'string', description: 'For example unix:cam.sock, tcp:127.0.0.1:5000, udp:0.0.0.0:5004.' },
           mode: { type: 'string', enum: ['listen', 'connect'] },
           framing,
           frameBytes,
@@ -185,10 +191,10 @@ export function streamTools(hub: StreamHub): ToolDef[] {
         const endpoint = str(args, 'endpoint');
         const mode = (args.mode ?? 'listen') as 'listen' | 'connect';
         if (mode !== 'listen' && mode !== 'connect') throw new CapError('mode must be listen or connect');
-        hub.room(conn, 1);
+        hub.room(conn);
         const b = hub.open(conn, path, direction, f, fb, endpoint);
         try {
-          const bound = await openEndpoint(b, endpoint, mode, hub.policy, signal);
+          const bound = await openEndpoint(b, endpoint, mode, hub.policy, hub.folder, signal);
           if (direction === 'out') await b.subscribe(args.latch === true);
           return { bridge: b.opts.id, bound, stats: b.stats() };
         } catch (err) {
@@ -218,7 +224,7 @@ export function streamTools(hub: StreamHub): ToolDef[] {
     {
       name: 'run_open',
       description:
-        "Launch a program on the server's executable allowlist, with argv only (never a shell): no shell metacharacters, the server's working folder and environment, a timeout, its process group killed at the end, under a sandbox when one works. stdin can be fed from a path (an out-bridge) and stdout can feed a path (an in-bridge), so the bytes bypass the agent. A gst-launch-1.0 pipeline is parsed by GStreamer first and must start or end at a bridge (fdsrc fd=0 / fdsink fd=1, with -q), use only allowed elements, and name only allowed files and hosts. Needs --allow-launch.",
+        "Launch a program on the server's executable allowlist, with argv only (never a shell): no shell metacharacters, the server's working folder and environment, a timeout, its process group killed at the end, under a sandbox when one works. stdin can be fed from a path (an out-bridge) and stdout can feed a path (an in-bridge), so the bytes bypass the agent. A gst-launch-1.0 pipeline is parsed by GStreamer first and must start or end at a bridge (fdsrc fd=0 / fdsink fd=1, with -q), use only allowed elements, name no network element (use a bridge for remote streams) and only files in the working folder. A launched program never has the network. Needs --allow-launch.",
       inputSchema: {
         type: 'object',
         properties: {
@@ -254,7 +260,7 @@ export function streamTools(hub: StreamHub): ToolDef[] {
           const inEnd = endOf(ctx, args.stdin, 'stdin');
           const outEnd = endOf(ctx, args.stdout, 'stdout');
           if ((inEnd || outEnd) && !ctx.config.allowWrite) throw new CapError('a bridge on a run subscribes or writes; the server is read-only (start it with --allow-write)');
-          for (const e of [inEnd, outEnd]) if (e) hub.room(e.conn, inEnd?.conn === outEnd?.conn ? 2 : 1);
+          hub.room(...[inEnd, outEnd].filter((e): e is RunEnd => e !== null).map((e) => e.conn));
           const wired = { stdin: inEnd !== null, stdout: outEnd !== null };
           stdinB = inEnd && hub.open(inEnd.conn, inEnd.path, 'out', inEnd.framing, undefined, `stdin of ${program}`);
           stdoutB = outEnd && hub.open(outEnd.conn, outEnd.path, 'in', outEnd.framing, outEnd.frameBytes, `stdout of ${program}`);

@@ -135,12 +135,13 @@ the bytes never pass through the agent: `bridge_open` / `bridge_close` / `bridge
 - **Directions:** `out` subscribes to a path and writes each value to the endpoint; `in` reads
   the endpoint and writes each value to a path. Both need `--allow-write`, and the graph ACL
   applies.
-- **Endpoints:** `unix:<path>` and `fifo:<path>` inside the config's `workdir`,
-  `tcp:<host>:<port>` and `udp:<host>:<port>`, with `mode` `listen` (one peer) or `connect`.
+- **Endpoints:** `unix:<name>` and `fifo:<name>` are names (no `/`) in the server's bridge
+  folder, `<workdir>/.bridges`, which the server creates at start, pins, and checks is still
+  the same directory before every open, connect and unlink; the sandbox sees it read-only.
+  `tcp:<host>:<port>` and `udp:<host>:<port>` take `mode` `listen` (one peer) or `connect`.
   The host and port must be on `allowedEndpoints`, loopback included, as for `connect`: a
   `host:port` entry opens that port only (list `127.0.0.1:5000`, not `127.0.0.1`, to open one
   local port), a bare host or CIDR every port. A non-loopback host also needs `--allow-remote`.
-  Pipeline hosts are checked the same way, with the element's `port` (or the URI's).
 - **Framing:** `raw` (payloads back to back; `frameBytes` cuts an in-stream into fixed-size
   values), `length` (u32 LE length, then the payload; the default) or `timestamped` (u32 LE
   length, u64 LE capture time from the value's absolute timestamp or 0, u64 LE host receive
@@ -159,24 +160,35 @@ file. Its stdin can be fed by an out-bridge and its stdout can feed an in-bridge
 guard rails:
 
 - Only a program on the config's `programs` list, by absolute path or base name. Arguments are
-  argv, never a shell; one carrying a shell metacharacter (any of `;` `&` `|` `` ` `` `$` `<` `>` `*` `?` `~` `\` `'` `"`, or a control character) is refused, and a program's `argPattern` can restrict them further.
+  argv, never a shell; one carrying a shell metacharacter (any of `;` `&` `|` `` ` `` `$` `<` `>` `*` `?` `~` `\` `'` `"`, or a control character) is refused. A program's `argPattern` must match each whole argument. For every `gst-*` tool, `--gst-*` options are refused (they load plugins and set paths); give `gst-inspect-1.0` the pattern `[a-z0-9_-]+`, so it takes element and plugin names and never a file.
+- A program, `python` or `bwrap` that lies inside the writable workdir is refused at start.
 - The working folder and the whole environment come from the config. Nothing of the server's
   own environment is passed on.
-- A timeout (at most `LIBTRACER_MCP_LAUNCH_TIMEOUT_S`), a cap on concurrent runs, and a bounded
-  stdout/stderr tail with the dropped bytes counted. On stop, timeout or exit the whole process
-  group is killed, and so is every run's group on each server exit path (its input ending,
-  SIGINT, SIGTERM, SIGHUP, process exit).
+- A timeout (at most `LIBTRACER_MCP_LAUNCH_TIMEOUT_S`), a cap on concurrent runs
+  (`LIBTRACER_MCP_MAX_LAUNCHES`), and a bounded stdout/stderr tail with the dropped bytes
+  counted. On stop and timeout the whole process group is killed, and so is every run's group
+  on each server exit path (its input ending, SIGINT, SIGTERM, SIGHUP, process exit). A run
+  ends when its program exits, even if something it started still holds its output; the
+  pipes are closed two seconds later, and its slot is free at once. Once the program has been
+  reaped its group is never signalled again, since its id can be reused.
 - A run dies with a server that is itself killed (SIGKILL): the sandbox dies with its parent,
-  and without it, on Linux, the program runs under `setpriv --pdeathsig KILL`. That covers the
-  program, not processes it starts in a session of their own. Where setpriv is missing (macOS,
-  a minimal image), nothing does; `run_status` names which (`orphanGuard`).
+  and without it, on Linux, the program runs under `setpriv --pdeathsig KILL`. Where setpriv is
+  missing (macOS, a minimal image), nothing does; `run_status` names which (`orphanGuard`).
+- **The setsid limit.** Without the sandbox, a process a program starts in a session of its
+  own (setsid) has left the group: stop, timeout, the program's exit and a killed server do not
+  reach it. Under the sandbox it ends with the sandbox's pid namespace in every one of those
+  cases.
 - Every launch and every refusal is logged to stderr and returned by `run_status`, with the
   argv, the exit status and the duration.
-- Under bubblewrap (`bwrap`) when it works: every namespace unshared (the network only under
-  `--allow-remote`, and then all of it: the sandbox does not filter by host, the pipeline
-  checks do), the system folders read-only, a fresh `/tmp`, no `$HOME`, and the
-  working folder the only writable place. `sandbox: "require"` refuses to start without it;
-  without it, the server says so at startup and in `run_status`.
+- **No network, ever.** A launched program never gets the network, under `--allow-remote` too:
+  remote streams come in and go out only through bridges, which check `allowedEndpoints`.
+  Under bubblewrap (`bwrap`) every namespace is unshared, the network included, in every mode;
+  the system folders are read-only, only the program file itself is bound (not its folder),
+  `/tmp` is fresh, `$HOME` is absent, the working folder is the only writable place and its
+  bridge folder is read-only. Without the sandbox nothing keeps a non-GStreamer program off the
+  network, so `--allow-launch` with `--allow-remote` refuses to start unless the sandbox works.
+  `sandbox: "require"` refuses to start without it; otherwise the server says so at startup
+  and in `run_status`.
 - A `gst-launch-1.0` pipeline is parsed first by GStreamer's own parser (`gst-check.py`, with
   `gst_parse_launchv`, the same call `gst-launch-1.0` makes) and refused, by name, before it
   runs, unless each of the following holds:
@@ -185,13 +197,29 @@ guard rails:
     allowed sink (default `fakesink`), and at least one end is a bridge;
   - every other element is on the element list (default: converters, scalers, coders,
     (de)muxers, parsers, `queue`, `tee` and caps filters);
-  - file elements' paths resolve inside the working folder, after `..` and symbolic links;
-  - network elements' hosts, and URI properties, are on `allowedEndpoints`;
-  - no outward property (`location`, `uri`, `host`, `address`, `path`, `file`, `device`, …) is
-    set to other than its default on an element the server cannot check. Left at its default
-    it is accepted, so an encoder with an unused `stats-file` still runs.
+  - no network element (`udpsrc`, `udpsink`, `tcp*`, `souphttp*`, `rtsp*`, `webrtc*`, `srt*`,
+    `rist*`, `rtmp*`, `uri*`, `playbin`, …) appears: each is refused by name, with the bridge
+    to use instead;
+  - file elements' paths (`location`, `queue2`'s `temp-template`, …) resolve inside the working
+    folder, after `..` and symbolic links;
+  - no property classed refused (`option-string`, whose keys can name files) or outward
+    (`location`, `uri`, `host`, `address`, `path`, `file`, `device`, `server`, …), and no string
+    property the server has not classified, is set to other than its default. Left at its
+    default it is accepted, so an encoder with an unused `stats-file` still runs; an audit test
+    fails CI on any unclassified string property of a default element.
 
-  Only `-e` and `-q` are accepted as options.
+  Only `-e` and `-q` are accepted as options. The checker drops every factory not allowed from
+  GStreamer's registry before it parses, so nothing else is built, and a refusal names the
+  element and the rule, never what a path resolved to.
+
+**Capturing a stream from a remote node.** The remote node's pipeline ends in
+`udpsink host=<this host> port=5004`; here, list `<remote host>` and `127.0.0.1:5004` (or the
+interface you bind) in `allowedEndpoints` and open `bridge_open {direction: "in", endpoint:
+"udp:0.0.0.0:5004", framing: "raw"}` onto a vertex (a bind on a non-loopback address also
+needs `--allow-remote`). A local pipeline then reads that vertex through its bridge source:
+`run_open {program: "gst-launch-1.0", args: ["-q", "fdsrc", "!", …], stdin: {connection, path,
+framing: "raw"}}`. Sending works the other way round: `… ! fdsink` on stdout, then an out-bridge
+to `udp:<remote>:<port>`. CI runs this recipe end to end (`test/interop.test.mjs`).
 
 The config file (`--config <file>`), every key optional:
 

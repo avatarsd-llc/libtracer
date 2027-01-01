@@ -71,6 +71,9 @@ export const DEFAULT_GST_SOURCES: readonly string[] = Object.freeze(['videotests
 /** @brief The default sinks: `fakesink`. */
 export const DEFAULT_GST_SINKS: readonly string[] = Object.freeze(['fakesink']);
 
+/** @brief The server's bridge folder under the workdir, where `unix:` and `fifo:` endpoints live; read-only in the sandbox. */
+export const BRIDGE_DIR = '.bridges';
+
 /** @brief The config-file keys this module reads, added to {@link CONFIG_KEYS} when it loads. */
 export const STREAM_CONFIG_KEYS: readonly string[] = Object.freeze(['programs', 'workdir', 'env', 'sandbox', 'bwrap', 'python', 'gst']);
 for (const k of STREAM_CONFIG_KEYS) CONFIG_KEYS.add(k);
@@ -110,10 +113,27 @@ export function policyFrom(file: string | null, endpoints: Policy, allowRemote: 
   const workdir = raw.workdir === undefined ? null : realpathSync(text(raw.workdir, 'workdir', ''));
   if (workdir !== null && !statSync(workdir).isDirectory()) throw bad('workdir is not a folder');
   if (allowLaunch && workdir === null) throw bad('--allow-launch needs a workdir');
+  const bwrap = text(raw.bwrap, 'bwrap', '/usr/bin/bwrap');
+  const python = text(raw.python, 'python', '/usr/bin/python3');
+  if (workdir !== null) {
+    for (const exe of [...programs.map((r) => r.path), bwrap, python]) {
+      let real = exe;
+      try {
+        real = realpathSync(exe);
+      } catch {
+        // A missing bwrap or python is reported when it is used.
+      }
+      const rel = relative(workdir, real);
+      if (!rel.startsWith('..') && !isAbsolute(rel)) throw bad(`${exe} lies inside the writable workdir; a launched program could replace it`);
+    }
+  }
   const env = (raw.env ?? {}) as Record<string, unknown>;
   if (typeof env !== 'object' || !Object.values(env).every((v) => typeof v === 'string')) throw bad('env values must be strings');
   const sandbox = (raw.sandbox ?? 'auto') as SandboxMode;
   if (!['auto', 'require', 'off'].includes(sandbox)) throw bad('sandbox must be auto, require or off');
+  // A launched program never gets the network; without the sandbox nothing keeps a
+  // non-GStreamer program off it, so remote endpoints and unsandboxed launching do not mix.
+  if (allowLaunch && allowRemote && sandbox === 'off') throw bad('--allow-launch with --allow-remote needs the sandbox (sandbox "auto" or "require"); without it a launched program could reach the network');
   const gst = (raw.gst ?? {}) as Record<string, unknown>;
   for (const k of Object.keys(gst)) if (!['elements', 'sources', 'sinks'].includes(k)) throw bad(`unknown key gst.${k}`);
   return Object.freeze({
@@ -124,8 +144,8 @@ export function policyFrom(file: string | null, endpoints: Policy, allowRemote: 
     workdir,
     env: Object.freeze({ ...(env as Record<string, string>) }),
     sandbox,
-    bwrap: text(raw.bwrap, 'bwrap', '/usr/bin/bwrap'),
-    python: text(raw.python, 'python', '/usr/bin/python3'),
+    bwrap,
+    python,
     gstElements: strings(gst.elements, 'gst.elements', DEFAULT_GST_ELEMENTS),
     gstSources: strings(gst.sources, 'gst.sources', DEFAULT_GST_SOURCES),
     gstSinks: strings(gst.sinks, 'gst.sinks', DEFAULT_GST_SINKS),
@@ -157,36 +177,40 @@ export function checkEndpoint(p: StreamPolicy, host: string, what: string, port?
 /**
  * @brief Resolve @p target against the working folder, following `..` and every symbolic link,
  * and refuse it unless it stays inside. A path that does not exist yet resolves through its
- * nearest existing parent; a dangling symbolic link is refused.
+ * nearest existing parent; a dangling symbolic link is refused. The refusal names only
+ * @p target, never what it resolved to.
  * @returns the resolved path
  * @throws {CapError} naming the path and the rule
  */
 export function insideWorkdir(p: StreamPolicy, target: string, what: string): string {
+  // One refusal for every way out, naming only what the caller gave: never the resolved path or
+  // an errno, which would tell a caller what lies outside.
+  const refuse = () => new CapError(`${what}: ${JSON.stringify(target)} is not inside the workdir`);
   if (p.workdir === null) throw new CapError(`${what}: ${JSON.stringify(target)} is a file path and no workdir is configured`);
-  const real = realOrParent(resolve(p.workdir, target), what);
+  const real = realOrParent(resolve(p.workdir, target));
+  if (real === null) throw refuse();
   const rel = relative(p.workdir, real);
-  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    throw new CapError(`${what}: ${JSON.stringify(target)} resolves to ${real}, outside the workdir ${p.workdir}`);
-  }
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw refuse();
   return real;
 }
 
-/** @brief The real path of @p abs, or of its nearest existing parent joined with the rest. */
-function realOrParent(abs: string, what: string): string {
+/** @brief The real path of @p abs, or of its nearest existing parent joined with the rest; `null` on a dangling link or any other error. */
+function realOrParent(abs: string): string | null {
   try {
     return realpathSync(abs);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw new CapError(`${what}: ${abs}: ${(err as Error).message}`);
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null;
   }
-  let dangling = true;
   try {
     lstatSync(abs);
+    return null; // It exists but does not resolve: a dangling symbolic link.
   } catch {
-    dangling = false;
+    // Nothing there yet: resolve through the parent.
   }
-  if (dangling) throw new CapError(`${what}: ${abs} is a dangling symbolic link`);
   const parent = dirname(abs);
-  return parent === abs ? abs : join(realOrParent(parent, what), basename(abs));
+  if (parent === abs) return abs;
+  const up = realOrParent(parent);
+  return up === null ? null : join(up, basename(abs));
 }
 
 /** @brief Characters a shell would act on. An argument carrying one is refused: arguments are argv, never a shell. */
@@ -194,7 +218,8 @@ export const SHELL_META = /[\x00-\x1f\x7f;&|`$<>*?~\\'"]/;
 
 /**
  * @brief Refuse a launch unless launching is on, @p program is on the allowlist (by absolute
- * path or base name) and every argument passes {@link SHELL_META} and the program's `argPattern`.
+ * path or base name) and every argument passes {@link SHELL_META} and the program's `argPattern`,
+ * which must match the whole argument. A `--gst-*` option is refused for every `gst-*` program.
  * @returns the program's rule
  * @throws {CapError} naming the program or the argument and the rule
  */
@@ -202,9 +227,11 @@ export function checkLaunch(p: StreamPolicy, program: string, args: readonly unk
   if (!p.allowLaunch) throw new CapError('launching is off (start the server with --allow-launch and list the program in its config)');
   const rule = p.programs.find((r) => r.path === program || (!program.includes('/') && basename(r.path) === program));
   if (!rule) throw new CapError(`program ${JSON.stringify(program)} is not on the executable allowlist`);
-  const pattern = rule.argPattern === undefined ? null : new RegExp(rule.argPattern);
+  const pattern = rule.argPattern === undefined ? null : new RegExp(`^(?:${rule.argPattern})$`);
+  const gst = basename(rule.path).startsWith('gst-');
   args.forEach((a, i) => {
     if (typeof a !== 'string') throw new CapError(`argument ${i} is not a string`);
+    if (gst && a.startsWith('--gst-')) throw new CapError(`argument ${i} ${JSON.stringify(a)}: --gst-* options are refused for every GStreamer tool (they load plugins and set paths)`);
     if (SHELL_META.test(a)) throw new CapError(`argument ${i} ${JSON.stringify(a)} carries a shell metacharacter; arguments are argv, never a shell`);
     if (pattern && !pattern.test(a)) throw new CapError(`argument ${i} ${JSON.stringify(a)} does not match ${basename(rule.path)}'s argPattern`);
   });
@@ -219,8 +246,8 @@ export interface GstElement {
   readonly source: boolean;
   /** @brief It has no source pad template: a sink. */
   readonly sink: boolean;
-  /** @brief Every readable property: its value, and whether that is the default. */
-  readonly props: Readonly<Record<string, { readonly v: unknown; readonly d: boolean }>>;
+  /** @brief Every readable property: its value, whether that is the default, and whether it is a string property. */
+  readonly props: Readonly<Record<string, { readonly v: unknown; readonly d: boolean; readonly s?: boolean }>>;
 }
 
 /** @brief Which of a launched process's stdio ends are on a bridge. */
@@ -232,38 +259,64 @@ export interface Wiring {
 }
 
 const CONTAINERS = new Set(['pipeline', 'bin']);
-/** @brief File elements: the properties that are paths, checked against the workdir. */
+/** @brief Factories the checker always lets GStreamer build: the containers, caps filters and the bridge ends. */
+export const ALWAYS_BUILT: readonly string[] = Object.freeze(['pipeline', 'bin', 'capsfilter', 'fdsrc', 'fdsink']);
+
+/**
+ * @brief Network sources and sinks, refused by name: a launched program never gets the network,
+ * and remote streams come in and go out only through bridges, which check `allowedEndpoints`.
+ */
+export const NETWORK_ELEMENT = /^(udp|multiudp|dynudp|tcp|souphttp|curl|rtsp|rtmp|srt|rist|webrtc|whip|whep|ndi|shout2|socket|multisocket|gio|uri|playbin|rtpbin$|rtpsession$|hls|dash|adaptivedemux|icecast)/;
+
+/** @brief The refusal of network element @p factory, with the bridge to use instead. */
+export function networkRefusal(factory: string): string {
+  return `element ${factory} is a network element: a launched pipeline gets no network; put a bridge end there (fdsrc with stdin, fdsink with stdout) and open a udp: or tcp: bridge on an allowedEndpoints host`;
+}
+
+/**
+ * @brief The property table. Every writable string property of an element the server allows is
+ * one of: a path checked against the workdir (`file`), refused when set (`refused`), or harmless
+ * (`safe`); any other property whose name matches {@link OUTWARD} is `outward`. A string property
+ * in none of these, set to other than its default, is refused, so an element an operator adds
+ * is covered by the same table. `gst.test.mjs` audits every default element against it.
+ */
 const FILE_PROPS: Readonly<Record<string, readonly string[]>> = {
   filesrc: ['location'], filesink: ['location'], multifilesrc: ['location'], multifilesink: ['location'],
-  splitmuxsrc: ['location'], splitmuxsink: ['location'],
+  splitmuxsrc: ['location'], splitmuxsink: ['location'], queue2: ['temp-template'], downloadbuffer: ['temp-template'],
 };
-/** @brief Network elements: the properties that are hosts (or `host:port` lists), checked against allowedEndpoints. */
-const HOST_PROPS: Readonly<Record<string, readonly string[]>> = {
-  udpsrc: ['address'], udpsink: ['host'], multiudpsink: ['clients'], tcpclientsrc: ['host'], tcpclientsink: ['host'],
-  tcpserversrc: ['host'], tcpserversink: ['host'],
-};
-/** @brief Elements whose properties are URIs: the scheme's host, or a `file:` path, is checked. */
-const URI_PROPS: Readonly<Record<string, readonly string[]>> = {
-  udpsrc: ['uri'], souphttpsrc: ['location', 'proxy'], rtspsrc: ['location', 'proxy'],
-};
+/** @brief Properties refused whenever set: free-form option strings that can name files (x264enc `dump-yuv`, `stats`, `cqmfile`, `opencl-clbin`). */
+export const REFUSED_PROPS: ReadonlySet<string> = new Set(['option-string', 'bonding-addresses', 'stun-server', 'turn-server']);
+/** @brief String properties known to name nothing outside the process. */
+export const SAFE_STRING_PROPS: ReadonlySet<string> = new Set(['writing-app', 'sprop-parameter-sets', 'doctype', 'application-name', 'muxer-name']);
 /** @brief A property name that reaches outside: on an element not recognised above, set to other than its default, it is refused. */
-export const OUTWARD = /(^|-)(location|uri|host|address|clients|path|file|filename|socket|device|dir|directory|proxy)($|-)/;
+export const OUTWARD = /(^|-)(location|uri|host|address|addresses|clients|path|file|filename|socket|device|dir|directory|proxy|server|template|url)($|-)/;
+
+/** @brief How the server treats property @p name of element @p factory: `file`, `refused`, `outward`, `safe`, or `null` when unclassified. */
+export function propertyClass(factory: string, name: string): 'file' | 'refused' | 'outward' | 'safe' | null {
+  if ((FILE_PROPS[factory] ?? []).includes(name)) return 'file';
+  if (REFUSED_PROPS.has(name)) return 'refused';
+  if (OUTWARD.test(name)) return 'outward';
+  if (SAFE_STRING_PROPS.has(name)) return 'safe';
+  return null;
+}
 
 /**
  * @brief Check a parsed pipeline against the policy, before anything runs.
  *
  * Shape: every end is a bridge end (`fdsrc fd=0` with stdin on a bridge, `fdsink fd=1` with
- * stdout on a bridge) or an allowed source or sink, and at least one end is a bridge. Every
- * other element is on the element allowlist. File, network and URI properties are checked
- * whatever their value. Any other outward property (name matching {@link OUTWARD}) set to other than
- * its default, on an element the server cannot check, is refused; left at its default it is
- * accepted, so an encoder with an unused `stats-file` still runs.
+ * stdout on a bridge) or an allowed source or sink, and at least one end is a bridge. A network
+ * element is refused by name. Every other element is on its allowlist. File properties resolve
+ * inside the workdir whatever their value; a property {@link propertyClass} calls `refused` or
+ * `outward`, or an unclassified string property, set to other than its default is refused.
+ * Left at its default it is accepted, so an encoder with an unused `stats-file` still runs;
+ * the audit test keeps that rule sound for the default elements.
  * @throws {CapError} naming the element and the rule
  */
 export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], wired: Wiring): void {
   let bridgeEnds = 0;
   for (const el of elements) {
     if (CONTAINERS.has(el.factory)) continue;
+    if (NETWORK_ELEMENT.test(el.factory)) throw new CapError(networkRefusal(el.factory));
     const fd = el.props.fd?.v;
     if (el.factory === 'fdsrc' || el.factory === 'fdsink') {
       const ok = el.factory === 'fdsrc' ? fd === 0 && wired.stdin : fd === 1 && wired.stdout;
@@ -273,47 +326,14 @@ export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], 
     }
     const [list, kind] = el.source ? ([p.gstSources, 'source'] as const) : el.sink ? ([p.gstSinks, 'sink'] as const) : ([p.gstElements, 'element'] as const);
     if (!list.includes(el.factory)) throw new CapError(`element ${el.factory} is not on the ${kind} allowlist`);
-    const checked = new Set<string>();
-    for (const name of FILE_PROPS[el.factory] ?? []) {
-      checked.add(name);
-      const v = el.props[name]?.v;
-      if (typeof v === 'string') insideWorkdir(p, v, `${el.factory} ${name}`);
-    }
-    for (const name of HOST_PROPS[el.factory] ?? []) {
-      checked.add(name);
-      const v = el.props[name]?.v;
-      if (typeof v !== 'string') continue;
-      const port = el.props.port?.v;
-      const ends: [string, number | undefined][] =
-        name === 'clients'
-          ? v.split(',').filter((c) => c !== '').map((c) => (c.includes(':') ? [c.slice(0, c.lastIndexOf(':')), Number(c.slice(c.lastIndexOf(':') + 1))] : [c, undefined]))
-          : [[v, typeof port === 'number' ? port : undefined]];
-      for (const [h, pt] of ends) checkEndpoint(p, h, `${el.factory} ${name}`, pt);
-    }
-    for (const name of URI_PROPS[el.factory] ?? []) {
-      checked.add(name);
-      const v = el.props[name]?.v;
-      if (typeof v === 'string') checkUri(p, v, `${el.factory} ${name}`);
-    }
-    for (const [name, { d }] of Object.entries(el.props)) {
-      if (!checked.has(name) && !d && OUTWARD.test(name)) throw new CapError(`element ${el.factory}: property ${name} reaches outside and is not one the server checks`);
+    for (const [name, { v, d, s: isString }] of Object.entries(el.props)) {
+      const cls = propertyClass(el.factory, name);
+      if (cls === 'file') {
+        if (typeof v === 'string') insideWorkdir(p, v, `${el.factory} ${name}`);
+      } else if (!d && (cls === 'refused' || cls === 'outward' || (cls === null && isString === true))) {
+        throw new CapError(`element ${el.factory}: property ${name} is ${cls === 'refused' ? 'refused when set' : cls === 'outward' ? 'outward and not one the server checks' : 'a string the server has not classified'}`);
+      }
     }
   }
   if (bridgeEnds === 0) throw new CapError('a launched pipeline starts or ends at a bridge: fdsrc fd=0 with stdin on a bridge, or fdsink fd=1 with stdout on a bridge');
 }
-
-/** @brief Refuse a URI unless its host is allowed, or it is a `file:` URI inside the workdir. */
-function checkUri(p: StreamPolicy, v: string, what: string): void {
-  let u: URL;
-  try {
-    u = new URL(v);
-  } catch {
-    throw new CapError(`${what}: ${JSON.stringify(v)} is not a URI`);
-  }
-  if (u.protocol === 'file:') insideWorkdir(p, decodeURIComponent(u.pathname), what);
-  else if (u.hostname === '') throw new CapError(`${what}: ${JSON.stringify(v)} names no host`);
-  else checkEndpoint(p, u.hostname, what, u.port !== '' ? Number(u.port) : DEFAULT_PORTS[u.protocol]);
-}
-
-/** @brief The port a URI names when it names none, by scheme; an unknown scheme has none. */
-const DEFAULT_PORTS: Readonly<Record<string, number>> = { 'http:': 80, 'https:': 443, 'rtsp:': 554, 'rtsps:': 322 };

@@ -11,14 +11,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { symlinkSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { ALWAYS_BUILT, DEFAULT_GST_ELEMENTS, DEFAULT_GST_SINKS, DEFAULT_GST_SOURCES, propertyClass } from '../dist/index.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { harness, policy, tempDir, until } from './stream-harness.mjs';
+import { harness, policy, tempDir, until, finished } from './stream-harness.mjs';
 
 const GST = '/usr/bin/gst-launch-1.0';
 const on = process.env.LIBTRACER_TEST_GST === '1';
 
-/** @brief A server that may launch gst-launch-1.0, with file and network elements allowed so their property checks are what refuses. */
+/**
+ * @brief A server that may launch gst-launch-1.0, with file elements allowed so their path checks
+ * are what refuses, and network elements listed too so that their by-name refusal is what refuses.
+ */
 function gstServer() {
   const wd = tempDir('lt-wd');
   const outside = tempDir('lt-outside');
@@ -27,27 +33,30 @@ function gstServer() {
     {
       workdir: wd,
       programs: [{ path: GST }],
-      allowedEndpoints: ['192.0.2.0/24'],
-      gst: { sources: ['videotestsrc', 'filesrc', 'souphttpsrc'], sinks: ['fakesink', 'filesink', 'udpsink'] },
+      gst: { sources: ['videotestsrc', 'filesrc', 'souphttpsrc', 'udpsrc'], sinks: ['fakesink', 'filesink', 'udpsink'] },
     },
-    { remote: true, launch: true },
+    { launch: true },
   );
   return { wd, ...harness({ stream }) };
 }
 
 const pipe = (s) => s.split(' ');
+/** @brief The by-name network refusal of @p factory, with its bridge hint. */
+const NET = (factory) => new RegExp(`^element ${factory} is a network element: a launched pipeline gets no network; put a bridge end there .* open a udp: or tcp: bridge`);
 
 test('pipeline refusals through GStreamer\'s own parser: each by name, before any process starts', { skip: on ? false : 'set LIBTRACER_TEST_GST=1 where GStreamer is installed' }, async () => {
   const { call, server } = gstServer();
   await call('connect', { name: 'a', url: 'ws://node-a' });
   const stdout = { connection: 'a', path: '/frames' };
   const cases = [
-    [`-q filesrc location=${homedir()}/.ssh/id_rsa ! fdsink`, /filesrc location: .* outside the workdir/, 'filesrc in $HOME'],
-    ['-q videotestsrc ! filesink location=../escape.bin', /filesink location: "\.\.\/escape\.bin" resolves to .* outside the workdir/, 'filesink escaping by ..'],
-    ['-q videotestsrc ! filesink location=link/out.bin', /filesink location: "link\/out\.bin" resolves to .* outside the workdir/, 'filesink escaping by a symlink'],
-    ['-q videotestsrc ! udpsink host=198.51.100.9 port=5000', /udpsink host: host "198\.51\.100\.9" port 5000 is not in allowedEndpoints/, 'udpsink to a host not on the list'],
-    ['-q videotestsrc ! identity ! fdsink', /element identity is not on the element allowlist/, 'an element not on the list'],
-    ['-q souphttpsrc location=http://198.51.100.9/feed ! fdsink', /souphttpsrc location: host "198\.51\.100\.9" port 80 is not in allowedEndpoints/, 'souphttpsrc to a host not on the list'],
+    [`-q filesrc location=${homedir()}/.ssh/id_rsa ! fdsink`, /filesrc location: ".*" is not inside the workdir$/, 'filesrc in $HOME'],
+    ['-q videotestsrc ! filesink location=../escape.bin', /^filesink location: "\.\.\/escape\.bin" is not inside the workdir$/, 'filesink escaping by ..'],
+    ['-q videotestsrc ! filesink location=link/out.bin', /^filesink location: "link\/out\.bin" is not inside the workdir$/, 'filesink escaping by a symlink'],
+    ['-q videotestsrc ! udpsink host=198.51.100.9 port=5000', NET('udpsink'), 'udpsink, by name'],
+    ['-q udpsrc port=5004 ! fdsink', NET('udpsrc'), 'udpsrc, by name'],
+    ['-q souphttpsrc location=http://198.51.100.9/feed ! fdsink', NET('souphttpsrc'), 'souphttpsrc, by name'],
+    ['-q videotestsrc ! identity ! fdsink', /^element identity is not on the allowlist$/, 'an element not on the list, never built'],
+    ['-q tcpserversrc port=4000 ! fdsink', NET('tcpserversrc'), 'a network element not on any list, never built'],
     ['-q videotestsrc ! nosuchelement ! fdsink', /the pipeline does not parse/, 'an element GStreamer does not know'],
     ['-q videotestsrc ! fakesink', /starts or ends at a bridge/, 'no bridge end'],
   ];
@@ -72,14 +81,21 @@ test('a checked pipeline runs with its stdout on an in-bridge: N frames arrive a
     stdout: { connection: 'a', path: '/frames', framing: 'raw', frameBytes: 128 },
   });
   assert.equal(r.isError, false, JSON.stringify(r.body));
-  const st = await until(async () => {
-    const s = (await call('run_status', { run: r.body.run })).body;
-    return !s.running && s;
-  }, 20000, 'gst-launch-1.0 to exit');
+  const st = await finished(call, r.body.run);
   assert.equal(st.exit.code, 0, JSON.stringify(st));
   await until(async () => (await call('bridge_stats', { bridge: r.body.bridges.stdout })).body.messages === 5, 5000, '5 values');
   const got = (await call('collect', { connection: 'a', subscription: sub.body.subscription })).body.values;
   assert.equal(got.length, 5);
   assert.ok(got.every((v) => v.value.hex.length === 256));
   await server.close();
+});
+
+test('audit: every writable string property of every element the server allows by default is classified', { skip: on ? false : 'set LIBTRACER_TEST_GST=1 where GStreamer is installed' }, () => {
+  const factories = [...new Set([...DEFAULT_GST_ELEMENTS, ...DEFAULT_GST_SOURCES, ...DEFAULT_GST_SINKS, ...ALWAYS_BUILT, 'queue2', 'downloadbuffer', 'filesrc', 'filesink'])];
+  const out = execFileSync('/usr/bin/python3', ['-I', fileURLToPath(new URL('./fixtures/gst-string-props.py', import.meta.url)), ...factories], { encoding: 'utf8' });
+  const { props, missing } = JSON.parse(out);
+  const unclassified = Object.entries(props).flatMap(([factory, names]) => names.filter((n) => propertyClass(factory, n) === null).map((n) => `${factory}.${n}`));
+  console.log(`audited ${Object.keys(props).length} factories; not installed here: ${missing.join(', ') || 'none'}`);
+  assert.deepEqual(unclassified, [], 'classify each in stream-policy.ts: file, refused, outward or safe');
+  assert.ok(Object.keys(props).length >= 20, 'the audit reached the default elements');
 });

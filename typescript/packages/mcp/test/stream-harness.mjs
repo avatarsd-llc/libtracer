@@ -112,3 +112,11 @@ export function gone(pid) {
     return true;
   }
 }
+
+/** @brief Resolve with run @p run's status once it exited and everything it wrote was read. */
+export function finished(call, run, ms = 10000) {
+  return until(async () => {
+    const s = (await call('run_status', { run })).body;
+    return !s.running && s.drained && s;
+  }, ms, `run ${run} to finish`);
+}

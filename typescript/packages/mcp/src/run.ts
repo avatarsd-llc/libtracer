@@ -15,10 +15,11 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { lstatSync, readlinkSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Caps } from './config.js';
 import { CapError } from './errors.js';
+import { ALWAYS_BUILT, BRIDGE_DIR, NETWORK_ELEMENT, networkRefusal } from './stream-policy.js';
 import type { GstElement, StreamPolicy, Wiring } from './stream-policy.js';
 
 /** @brief Log entries {@link Runs} keeps; the oldest goes first. */
@@ -27,6 +28,8 @@ export const RUN_LOG_ENTRIES = 64;
 export const FINISHED_RUNS = 16;
 /** @brief How long the pipeline check may take, in ms. */
 export const CHECK_DEADLINE_MS = 15000;
+/** @brief How long a run's pipes stay open after it exits, in ms, for what it wrote last. */
+export const STDIO_LINGER_MS = 2000;
 /** @brief The `gst-launch-1.0` options allowed: end on EOS and quiet. Every other option is refused. */
 export const GST_LAUNCH_OPTIONS: readonly string[] = Object.freeze(['-e', '-q']);
 
@@ -104,7 +107,9 @@ export class Run {
   timedOut = false;
   /** @brief It was killed by `run_stop`. */
   stopped = false;
-  /** @brief Resolves once it exited and its stdio closed. */
+  /** @brief Its stdio pipes have closed: everything it wrote has been read. */
+  drained = false;
+  /** @brief Resolves once it exited (the leader was reaped). */
   readonly exited: Promise<void>;
   private readonly startNs = process.hrtime.bigint();
 
@@ -121,24 +126,32 @@ export class Run {
       this.timedOut = true;
       this.kill();
     }, timeoutS * 1000);
-    // Anything the program left in its group goes with it, so its stdio closes too.
-    child.once('exit', () => {
-      clearTimeout(timer);
-      this.kill();
-    });
+    // The run ends when its leader is reaped, not when its stdio closes: a descendant that keeps
+    // a pipe open must not hold the run, its slot or run_stop. Our ends of the pipes are closed
+    // after STDIO_LINGER_MS, so what it wrote before exiting is still read.
+    child.once('close', () => (this.drained = true));
     this.exited = new Promise((resolve) =>
-      child.once('close', (code, signal) => {
+      child.once('exit', (code, signal) => {
+        clearTimeout(timer);
         this.exit = { code, signal, durationMs: Number((process.hrtime.bigint() - this.startNs) / 1_000_000n) };
         onExit(this);
         resolve();
+        setTimeout(() => {
+          for (const s of [child.stdin, child.stdout, child.stderr]) s?.destroy();
+        }, STDIO_LINGER_MS).unref();
       }),
     );
   }
 
-  /** @brief SIGKILL the whole process group. */
+  /**
+   * @brief SIGKILL the whole process group, while its leader is not yet reaped. After that the
+   * group id may be reused, so nothing is signalled; a descendant that left the group (setsid)
+   * is reached only by the sandbox's end.
+   */
   kill(): void {
+    if (this.exit !== null || this.child.pid === undefined) return;
     try {
-      if (this.child.pid !== undefined) process.kill(-this.child.pid, 'SIGKILL');
+      process.kill(-this.child.pid, 'SIGKILL');
     } catch {
       // ESRCH: the group is already gone.
     }
@@ -151,6 +164,7 @@ export class Run {
       argv: this.argv,
       pid: this.child.pid ?? null,
       running: this.exit === null,
+      drained: this.drained,
       exit: this.exit,
       timedOut: this.timedOut,
       stopped: this.stopped,
@@ -194,6 +208,9 @@ export class Runs {
     this.write = write;
     this.sandbox = policy.allowLaunch ? probeSandbox(policy) : 'none: launching is off';
     if (policy.sandbox === 'require' && this.sandbox !== 'bwrap') throw new RangeError(`sandbox is required and ${this.sandbox}`);
+    if (policy.allowLaunch && policy.allowRemote && this.sandbox !== 'bwrap') {
+      throw new RangeError(`--allow-launch with --allow-remote needs a working sandbox (${this.sandbox}); a launched program must not reach the network`);
+    }
     this.orphanGuard = !policy.allowLaunch ? 'none: launching is off' : this.sandbox === 'bwrap' ? 'bwrap --die-with-parent' : probeSetpriv();
     if (policy.allowLaunch) this.write(`libtracer-mcp: launching is on; sandbox: ${this.sandbox}; if the server is killed: ${this.orphanGuard}`);
   }
@@ -235,16 +252,21 @@ export class Runs {
     for (const o of options) if (!GST_LAUNCH_OPTIONS.includes(o)) throw new CapError(`gst-launch-1.0 option ${o} is refused; the options allowed are ${GST_LAUNCH_OPTIONS.join(' ')}`);
     if (wired.stdout && !options.includes('-q')) throw new CapError('gst-launch-1.0 prints progress on stdout; pass -q when stdout is on a bridge');
     const script = fileURLToPath(new URL('../gst-check.py', import.meta.url));
-    const [cmd, argv] = this.wrap(this.policy.python, ['-I', script, ...args.filter((a) => !a.startsWith('-'))], [dirname(script)]);
+    // GStreamer builds only allowed factories while it parses: the checker drops every other
+    // element factory from its registry first, so nothing else is instantiated or configured.
+    const allow = [...new Set([...this.policy.gstElements, ...this.policy.gstSources, ...this.policy.gstSinks, ...ALWAYS_BUILT])].join(',');
+    const [cmd, argv] = this.wrap(this.policy.python, ['-I', script, '--allow', allow, '--', ...args.filter((a) => !a.startsWith('-'))], [script]);
     const out = await new Promise<string>((resolve, reject) =>
       execFile(cmd, argv, { cwd: this.policy.workdir ?? undefined, env: { ...this.policy.env }, timeout: CHECK_DEADLINE_MS, killSignal: 'SIGKILL', maxBuffer: 1 << 20, signal }, (err, stdout, stderr) => {
-        let parsed: { elements?: GstElement[]; error?: string } = {};
+        let parsed: { elements?: GstElement[]; error?: string; refused?: string } = {};
         try {
           parsed = JSON.parse(stdout);
         } catch {
           // Not the checker's JSON: reported below with its stderr.
         }
         if (parsed.elements && !err) resolve(stdout);
+        else if (parsed.refused && NETWORK_ELEMENT.test(parsed.refused)) reject(new CapError(networkRefusal(parsed.refused)));
+        else if (parsed.refused) reject(new CapError(`element ${parsed.refused} is not on the allowlist`));
         else reject(new CapError(parsed.error ? `the pipeline does not parse: ${parsed.error}` : `the pipeline check could not run: ${(err?.message ?? '') + stderr.slice(-500)}`));
       }),
     );
@@ -290,7 +312,8 @@ export class Runs {
   /** @brief The command and argv that run @p program, under the sandbox when it is on. */
   private wrap(program: string, args: readonly string[], extraRo: readonly string[]): [string, string[]] {
     if (this.sandbox !== 'bwrap') return this.orphanGuard.startsWith('setpriv') ? [SETPRIV, ['--pdeathsig', 'KILL', '--', program, ...args]] : [program, [...args]];
-    const ro = [...extraRo, ...(isSystem(program) ? [] : [dirname(program)])];
+    // The program file itself, never its folder: nothing beside it is exposed.
+    const ro = [...extraRo, ...(isSystem(program) ? [] : [program])];
     return [this.policy.bwrap, [...bwrapArgs(this.policy, ro), program, ...args]];
   }
 
@@ -313,13 +336,13 @@ function isSystem(path: string): boolean {
 }
 
 /**
- * @brief bubblewrap's arguments up to `--`: every namespace unshared (the network kept only under
- * `--allow-remote`), the system folders read-only, a fresh /tmp, /proc and /dev, no $HOME, and
- * the workdir the only writable folder and the cwd.
+ * @brief bubblewrap's arguments up to `--`: every namespace unshared, the network too, always;
+ * the system folders read-only, a fresh /tmp, /proc and /dev, no $HOME, the workdir the only
+ * writable folder and the cwd, and its bridge folder read-only.
  */
 export function bwrapArgs(p: StreamPolicy, extraRo: readonly string[]): string[] {
+  // Every namespace unshared, the network included in every mode: remote streams go through bridges.
   const a = ['--die-with-parent', '--new-session', '--unshare-all'];
-  if (p.allowRemote) a.push('--share-net');
   a.push('--ro-bind', '/usr', '/usr');
   for (const d of ['/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32']) {
     try {
@@ -333,7 +356,10 @@ export function bwrapArgs(p: StreamPolicy, extraRo: readonly string[]): string[]
   for (const f of ['/etc/ld.so.cache', '/etc/alternatives', '/etc/localtime']) a.push('--ro-bind-try', f, f);
   for (const r of extraRo) a.push('--ro-bind', r, r);
   a.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp');
-  if (p.workdir !== null) a.push('--bind', p.workdir, p.workdir, '--chdir', p.workdir);
+  if (p.workdir !== null) {
+    const bridges = join(p.workdir, BRIDGE_DIR);
+    a.push('--bind', p.workdir, p.workdir, '--ro-bind-try', bridges, bridges, '--chdir', p.workdir);
+  }
   a.push('--');
   return a;
 }

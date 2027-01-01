@@ -260,6 +260,40 @@ test(
 );
 
 test(
+  'the remote-capture recipe: a remote udpsink feeds a udp: in-bridge here, and a launched pipeline reads it through fdsrc',
+  { skip: skip || !GST_ON ? 'set LIBTRACER_FWD_NODE_SERVER and LIBTRACER_TEST_GST=1' : false },
+  async () => {
+    const node = await startNode();
+    const { call, server } = streamServer();
+    const N = 10;
+    let sender = null;
+    try {
+      await call('connect', { name: 'a', url: node.url });
+      // Here: the local pipeline reads the vertex through its bridge source, with no network.
+      const local = await call('run_open', {
+        program: 'gst-launch-1.0',
+        args: '-q fdsrc ! fakesink'.split(' '),
+        stdin: { connection: 'a', path: '/sensor/temp', framing: 'raw' },
+      });
+      assert.equal(local.isError, false, JSON.stringify(local.body));
+      // Here: the in-bridge the remote node sends to, a udp: endpoint on allowedEndpoints.
+      const inb = await call('bridge_open', { connection: 'a', path: '/sensor/temp', direction: 'in', endpoint: 'udp:127.0.0.1:0', framing: 'raw' });
+      assert.equal(inb.isError, false, JSON.stringify(inb.body));
+      // There: the remote node's pipeline, one 128-byte frame per datagram.
+      sender = spawn('/usr/bin/gst-launch-1.0', ['-q', 'videotestsrc', `num-buffers=${N}`, '!', 'video/x-raw,format=GRAY8,width=16,height=8,framerate=100/1', '!', 'udpsink', 'host=127.0.0.1', `port=${inb.body.bound.port}`], { stdio: 'inherit' });
+      await until(async () => (await call('bridge_stats', { bridge: inb.body.bridge })).body.messages === N, 20000, `${N} datagrams written to the vertex`);
+      await until(async () => (await call('bridge_stats', { bridge: local.body.bridges.stdin })).body.messages === N, 10000, `${N} values into the local pipeline`);
+      assert.equal((await call('run_status', { run: local.body.run })).body.running, true, 'the local pipeline is consuming');
+      await call('run_stop', { run: local.body.run });
+    } finally {
+      sender?.kill('SIGKILL');
+      await server.close();
+      node.child.kill('SIGKILL');
+    }
+  },
+);
+
+test(
   'libtracer-pipe sub piped into gst-launch-1.0 fdsrc ! fakesink carries every message',
   { skip: skip || !GST_ON ? 'set LIBTRACER_FWD_NODE_SERVER and LIBTRACER_TEST_GST=1' : false },
   async () => {

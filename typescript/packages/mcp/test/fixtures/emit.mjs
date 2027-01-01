@@ -7,9 +7,13 @@
  * - `frames <n> <size>`: n length-prefixed frames of size bytes (frame i filled with i) on stdout.
  * - `grandchild`: start a grandchild in the same process group, print its pid, then wait forever.
  * - `count <n>`: read length-prefixed frames from stdin; after n, print n and exit.
+ * - `escape`: start a grandchild in a session of its own that keeps stdout open and writes the
+ *   time to `beat` in the cwd every 100 ms; print its pid, then wait forever.
+ * - `connect <port>`: try a TCP connection to 127.0.0.1:<port>; print `connected` or the error code.
  */
 
 import { spawn } from 'node:child_process';
+import { connect } from 'node:net';
 
 const [mode, a, b] = process.argv.slice(2);
 if (mode === 'flood') {
@@ -25,6 +29,21 @@ if (mode === 'flood') {
   const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   process.stdout.write(`${g.pid}\n`);
   setInterval(() => {}, 1000);
+} else if (mode === 'escape') {
+  const beat = "setInterval(() => require('fs').writeFileSync('beat', String(Date.now())), 100)";
+  const g = spawn(process.execPath, ['-e', beat], { detached: true, stdio: ['ignore', 'inherit', 'ignore'] });
+  process.stdout.write(`${g.pid}\n`);
+  setInterval(() => {}, 1000);
+} else if (mode === 'connect') {
+  const s = connect(Number(a), '127.0.0.1');
+  s.on('connect', () => {
+    process.stdout.write('connected\n');
+    process.exit(0);
+  });
+  s.on('error', (err) => {
+    process.stdout.write(`${err.code}\n`);
+    process.exit(1);
+  });
 } else if (mode === 'count') {
   let buf = Buffer.alloc(0);
   let n = 0;
