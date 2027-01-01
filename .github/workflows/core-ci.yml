@@ -3380,9 +3380,13 @@ jobs:
           persist-credentials: false
       - name: Build bench_failable_census only
         # Its own build tree: bench-compile writes cpp/bench/build, and on the self-hosted
-        # runner the two jobs can share a workspace.
+        # runner the two jobs can share a workspace. The commit is passed in (#3560): git
+        # refuses the container's checkout, and bench_arms' result lines must name it.
+        env:
+          BENCH_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          cmake -S cpp/bench -B cpp/bench/build-census -DCMAKE_BUILD_TYPE=Release
+          cmake -S cpp/bench -B cpp/bench/build-census -DCMAKE_BUILD_TYPE=Release \
+            -DLIBTRACER_BENCH_REV="$(printf %.12s "$BENCH_SHA")"
           cmake --build cpp/bench/build-census --target bench_failable_census bench_arms --parallel "$BUILD_JOBS"
       # Each gate is ONE command, not a pipeline. `container:` has no bash, so every `run:`
       # here is `sh -e {0}` — dash, whose `set` has no `-o pipefail`. A first cut wrote

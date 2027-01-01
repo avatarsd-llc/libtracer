@@ -1942,8 +1942,16 @@ jobs:
               echo "CONFIG_TR_BENCH_LIBTRACER_IRAM=y" > "$b/iram.defaults"
               defaults="$defaults;$b/iram.defaults"
             fi
+            # The commit every result line names, passed in: git refuses this container's
+            # checkout, so the component could not read it (#3560).
+            rev=$(printf %.12s "$SOURCE_SHA")
             idf.py -C "$ex" -B "$b/$placement" -D SDKCONFIG="$b/sdkconfig.$placement" \
-              -D SDKCONFIG_DEFAULTS="$defaults" set-target esp32c6 build
+              -D SDKCONFIG_DEFAULTS="$defaults" -D LIBTRACER_BENCH_REV="$rev" \
+              set-target esp32c6 build
+            # ...and it must be in the image a consumer flashes.
+            grep -q -a -F "$rev" "$b/$placement/delivery_bench.bin" ||
+              { echo "::error::the $placement image does not carry rev $rev"; exit 1; }
+            echo "the $placement image carries rev=$rev"
             # The selection must be the one the artifact's name says: in the config, and in the
             # linked image, where libtracer's tlv_node_t::over (frame.cpp, the object the bench's
             # placement= field reads) sits in IRAM (0x408xxxxx on the C6) or in flash (0x42xxxxxx).

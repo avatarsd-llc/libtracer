@@ -362,11 +362,17 @@ target_compile_options(bench_field_write PRIVATE -Wall -Wextra)
 
 # #3560 — the shared arm sets (tr_bench_arms/, the same sources the ESP32-C6 image runs) through
 # the host shim: the TRB1 result lines and their deterministic limits. Exits 1 on a failed limit.
-execute_process(
-    COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --short=12 HEAD
-    OUTPUT_VARIABLE tr_bench_rev
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET)
+# A preset -DLIBTRACER_BENCH_REV=<sha> wins: CI passes the commit it checked out, because git
+# refuses a checkout another user owns ("dubious ownership") inside the containers.
+set(LIBTRACER_BENCH_REV "" CACHE STRING "libtracer revision the result lines name; empty asks git")
+set(tr_bench_rev "${LIBTRACER_BENCH_REV}")
+if(tr_bench_rev STREQUAL "")
+    execute_process(
+        COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --short=12 HEAD
+        OUTPUT_VARIABLE tr_bench_rev
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+endif()
 if(tr_bench_rev STREQUAL "")
     set(tr_bench_rev "unknown")
 endif()
