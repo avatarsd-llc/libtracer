@@ -26,7 +26,7 @@ def registry(url):
 def lock(**entries):
     """A lockfile with a workspace link plus @p entries."""
     packages = {
-        "": {"name": "root"},
+        "": {"name": "root", "workspaces": ["packages/*"]},
         "packages/y": {"name": "@x/y", "version": "1.0.0"},
         "node_modules/@x/y": {"resolved": "packages/y", "link": True},
     }
@@ -88,6 +88,27 @@ class CheckTest(unittest.TestCase):
             problems = cli.check(lock(**{"node_modules/ws": GOOD, "node_modules/isarray": entry}), registry)
             self.assertEqual(len(problems), 1, target)
             self.assertIn("not a workspace directory", problems[0], target)
+
+    def test_a_link_under_another_name_is_refused(self):
+        """node_modules/ws may not link the workspace published as @x/y."""
+        problems = cli.check(lock(**{"node_modules/ws": {"resolved": "packages/y", "link": True}}), registry)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("whose name is '@x/y', not 'ws'", problems[0])
+
+    def test_a_link_to_a_key_outside_the_workspace_globs_is_refused(self):
+        """A node_modules/-free key that the root's workspaces do not name is no workspace."""
+        extra = {"tools/evil": {"name": "ws", "version": "1.0.0"}, "packages/a/b": {"name": "ws", "version": "1.0.0"}}
+        for target in extra:
+            data = lock(**{"node_modules/ws": {"resolved": target, "link": True}})
+            data["packages"].update(extra)
+            problems = cli.check(data, registry)
+            self.assertEqual(len(problems), 1, target)
+            self.assertIn("not a workspace directory", problems[0], target)
+
+    def test_workspace_globs_match_one_segment_per_star(self):
+        self.assertTrue(cli.matches_workspaces("packages/core", ["packages/*"]))
+        self.assertFalse(cli.matches_workspaces("packages/a/b", ["packages/*"]))
+        self.assertFalse(cli.matches_workspaces("tools/x", ["packages/*"]))
 
     def test_nested_names(self):
         self.assertEqual(cli.package_name("node_modules/a/node_modules/@s/b"), "@s/b")
