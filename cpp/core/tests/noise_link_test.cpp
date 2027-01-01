@@ -20,6 +20,9 @@
  *   - the verified subject reaches every frame, across a rekey, and goes with the last session;
  *   - `revoke` ends every session and handshake bound to a key, a verified one still in a
  *     handshake slot included, and nothing is decrypted after it returns;
+ *   - a handshake step's X25519 and verifier call run with the lock released: a sender, an
+ *     accessor or `revoke` arriving during it does not wait, and a revoked step publishes
+ *     nothing (#3600);
  *   - retransmission, the attempt deadline and the responder's expiry run only on `now`;
  *   - the state is one block at rest and one handshake slot per handshake, from the link's own
  *     `memory.state`;
@@ -379,6 +382,11 @@ struct test_host_t {
     std::mutex mu;             /**< @brief Guards the policy's state. */
     bool installed = false;    /**< @brief The node key installed. */
     noise::timing_t deadlines; /**< @brief What `timing()` answers; set before any link. */
+    /** @brief Run as `verify` begins, before the policy's lock: a test holds a handshake step
+     *         there (#3600). */
+    std::function<void()> on_verify{};
+    /** @brief Run as `ephemeral` begins: a test holds a handshake step there (#3600). */
+    std::function<void()> on_ephemeral{};
 
     /** @brief Present @p c in every handshake that carries this node's key. */
     void set_credential(std::string_view c) {
@@ -414,6 +422,7 @@ struct test_host_t {
     /** @brief The verifier policy: accept with @ref subject, unless refused. */
     std::optional<noise::subject_t> verify(const noise::static_key_t& k,
                                            std::span<const std::byte> cred) {
+        if (on_verify) on_verify();
         const std::lock_guard lock(mu);
         asked.emplace_back(k, std::vector<std::byte>(cred.begin(), cred.end()));
         if (refuse_all || std::find(refused.begin(), refused.end(), k) != refused.end())
@@ -428,6 +437,7 @@ struct test_host_t {
     [[nodiscard]] const noise::timing_t& timing() const { return deadlines; }
     /** @brief The ephemeral source. */
     bool ephemeral(key32_t& out) {
+        if (on_ephemeral) on_ephemeral();
         if (used < fixed.size()) {
             out = fixed[used++];
             return true;
@@ -1344,7 +1354,11 @@ void nonce_limits() {
 
     tr::net::noise_link_test_door_t::set_send_nonce(n.a, noise::kRekeyNonce);
     n.a.send(std::span<const std::byte>(value_frame("late")));
-    check(type_of(n.wire, n.wire.log.size() - 2) == 0x28, "  a send nonce of 2^60 starts a rekey");
+    // The frame leaves first, and the rekey's first message after it: the step runs once the
+    // send has released the link's lock (#3600).
+    check(type_of(n.wire, n.wire.log.size() - 2) == 0x04 &&
+              type_of(n.wire, n.wire.log.size() - 1) == 0x28,
+          "  a send nonce of 2^60 goes out, then starts a rekey");
     n.settle();
     check(n.a.state() == link_state_t::UP && downs == 0, "  which completes with the link up");
 
@@ -2761,6 +2775,137 @@ void rekey_abandoned_at_its_deadline() {
           "  the fresh handshake brings the link up and delivers on the new session");
 }
 
+/** @brief A point a handshake step waits at, inside a host seam (#3600). */
+struct gate_t {
+    std::atomic<bool> arrived{false}; /**< @brief A step is waiting here. */
+    std::atomic<bool> open{false};    /**< @brief The step may go on. */
+    /** @brief The seam's hook: wait here until opened. */
+    void wait() {
+        arrived = true;
+        while (!open) std::this_thread::yield();
+    }
+    /** @brief Whether a step arrived within five seconds. */
+    bool reached() const {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!arrived && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return arrived;
+    }
+};
+
+/**
+ * @brief Run @p f on its own thread and say whether it returned, within five seconds, while
+ *        @p g still held the step; then open @p g and join, so an @p f that waited for the step
+ *        finishes too and the case does not hang.
+ */
+bool returns_while_held(gate_t& g, const std::function<void()>& f) {
+    std::atomic<bool> done{false};
+    std::thread t([&] {
+        f();
+        done = true;
+    });
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!done && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const bool prompt = done && !g.open;
+    g.open = true;
+    t.join();
+    return prompt;
+}
+
+/**
+ * @brief #3600: a handshake step's X25519 and verifier call run with the link's lock released,
+ *        so a sender, an accessor or `revoke` that arrives during the step does not wait for it.
+ *        A sender with no session counts `dropped_tx` and starts no second attempt; one during a
+ *        rekey goes out on the current session; a `revoke` during the step makes it publish
+ *        nothing and return its slot.
+ */
+void steps_run_unlocked() {
+    std::printf("a handshake step runs with the link's lock released (#3600):\n");
+    const key32_t a_pub = key(kDeviceA.x_public);
+    const key32_t b_pub = key(kDeviceB.x_public);
+    const std::vector<std::byte> frame = value_frame("mid");
+    {
+        mem_pair_t n;
+        n.host_a.peer = b_pub;
+        gate_t g;
+        n.host_b.on_verify = [&g] { g.wait(); };
+        n.a.dial();  // IKpsk2: B's first step asks its verifier about A
+        std::thread rx([&n] { n.b.carrier().pump_one(); });
+        check(g.reached(), "  (setup: B's step waits in its verifier)");
+        const std::uint64_t dropped = n.b.drop_stats().dropped_tx;
+        link_state_t state{};
+        check(returns_while_held(g,
+                                 [&] {
+                                     n.b.send(std::span<const std::byte>(frame));
+                                     state = n.b.state();
+                                 }),
+              "  a LISTEN send and an accessor do not wait for the responder's step");
+        rx.join();
+        check(state == link_state_t::LISTENING && n.b.drop_stats().dropped_tx == dropped + 1,
+              "  ... the send, with no session, counts dropped_tx");
+        n.settle();
+        check(n.a.link_up() && n.b.link_up() && n.host_b.asks() == 1,
+              "  the step then completes the link-up, the verifier asked once");
+    }
+    {
+        mem_pair_t n;
+        gate_t g;
+        n.host_a.on_ephemeral = [&g] { g.wait(); };
+        std::thread tx([&n] { n.a.dial(); });
+        check(g.reached(), "  (setup: A's first step waits for its ephemeral key)");
+        const std::uint64_t dropped = n.a.drop_stats().dropped_tx;
+        link_state_t state{};
+        check(returns_while_held(g,
+                                 [&] {
+                                     n.a.send(std::span<const std::byte>(frame));
+                                     state = n.a.state();
+                                 }),
+              "  a DIAL send does not wait for its attempt's first step");
+        tx.join();
+        check(state == link_state_t::DIALING && n.a.drop_stats().dropped_tx == dropped + 1 &&
+                  sent_by(n.wire, 0) == 1,
+              "  ... it counts dropped_tx, the link is DIALING, and one attempt goes out, not two");
+        n.settle();
+        check(n.a.link_up() && n.b.link_up(), "  the attempt then completes");
+    }
+    {
+        mem_pair_t n;
+        bring_up(n);
+        const std::size_t got = n.sink_b.frames.size();
+        const std::size_t asks = n.host_b.asks();
+        gate_t g;
+        n.host_a.on_ephemeral = [&g] { g.wait(); };
+        std::thread tx([&n] { n.a.rekey(); });
+        check(g.reached(), "  (setup: A's rekey waits for its ephemeral key)");
+        check(returns_while_held(g, [&] { n.a.send(std::span<const std::byte>(frame)); }),
+              "  a send during a rekey's first step does not wait for it");
+        tx.join();
+        n.settle();
+        check(n.sink_b.frames.size() == got + 1 && n.a.link_up() && n.b.link_up() &&
+                  n.host_b.asks() == asks && n.b.count(counter_t::HANDSHAKE_FAILED) == 0,
+              "  ... it goes out on the current session, and the rekey completes");
+    }
+    {
+        counting_source_t state_b;
+        noise_config_t cb = mem_config();
+        cb.memory.state = &state_b;
+        mem_pair_t n(mem_config(), cb);
+        n.host_a.peer = b_pub;
+        gate_t g;
+        n.host_b.on_verify = [&g] { g.wait(); };
+        n.a.dial();
+        std::thread rx([&n] { n.b.carrier().pump_one(); });
+        check(g.reached(), "  (setup: B's step waits in its verifier)");
+        check(returns_while_held(g, [&] { n.host_b.link_list().revoke(a_pub); }),
+              "  revoke does not wait for a step in flight");
+        rx.join();
+        check(sent_by(n.wire, 1) == 0 && !n.b.remote_static() && !n.b.link_up() &&
+                  state_b.live == mem_link_t::state_bytes(),
+              "  ... which publishes nothing: no second message, no session, its slot returned");
+    }
+}
+
 int main() {
     if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     first_contact_request_reply();
@@ -2793,6 +2938,7 @@ int main() {
     changed_key_never_falls_back();
     revoke_cases();
     revoke_with_two_keys();
+    steps_run_unlocked();
     mark_across_a_responder_reboot();
     replaced_initiator_is_admitted();
     door_and_terminus_judge_the_same_subject();

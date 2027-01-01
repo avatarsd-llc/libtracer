@@ -402,6 +402,47 @@ cell_t run_handshake_row(std::vector<std::uint32_t>& lat, std::uint32_t bracket,
     return c;
 }
 
+/** @brief The AEAD rows, a seal and an open of the largest frame a Noise link takes
+ *         (`noise::kMaxFrameBytes`): the longest a link holds its lock (#3600). */
+constexpr const char* kAeadRows[2] = {"noise-aead-seal-max", "noise-aead-open-max"};
+/** @brief Timed AEADs per AEAD row per round. */
+constexpr std::size_t kAeads = 20;
+
+/** @brief Both AEAD rows once: @ref kAeads seals of a `kMaxFrameBytes` frame in place, each
+ *         opened back on the peer's keys and checked, the seals and the opens timed apart. */
+void run_aead_rows(cell_t (&c)[2], std::vector<std::uint32_t> (&lat)[2], std::uint32_t bracket) {
+    noise::key32_t k1{}, k2{};
+    k1.fill(0x11);
+    k2.fill(0x22);
+    noise::transport_cipher_t<noise::default_crypto_t> tx, rx;
+    if (!tx.set_keys(k1, k2) || !rx.set_keys(k2, k1)) return;
+    std::vector<std::byte> buf(noise::kMaxFrameBytes + noise::kTransportOverhead);
+    const std::span<std::byte> frame(buf.data() + noise::kTransportHeaderBytes,
+                                     noise::kMaxFrameBytes);
+    for (auto& l : lat) l.clear();
+    for (std::size_t i = 0; i < kAeads; ++i) {
+        std::fill(frame.begin(), frame.end(), std::byte{0xA5});
+        const std::uint32_t t0 = cycles();
+        const auto sealed = tx.seal(0, i, frame, buf);
+        const std::uint32_t t1 = cycles();
+        const auto h = noise::parse_transport_header(buf);
+        if (!sealed || !h) return;
+        const std::uint32_t t2 = cycles();
+        const auto opened = rx.open(*h, buf);
+        const std::uint32_t t3 = cycles();
+        if (!opened || opened->size() != noise::kMaxFrameBytes ||
+            std::any_of(opened->begin(), opened->end(),
+                        [](std::byte b) { return b != std::byte{0xA5}; }))
+            return;
+        lat[0].push_back(t1 - t0 - bracket);
+        lat[1].push_back(t3 - t2 - bracket);
+    }
+    for (int k = 0; k < 2; ++k) {
+        percentiles(lat[k], c[k]);
+        c[k].wire_bytes = buf.size();
+    }
+}
+
 /** @brief What one pattern's handshake holds in `memory.state`, per role, in bytes. */
 struct ram_t {
     bool ran = false;            /**< @brief The pair came up and its handshake completed. */
@@ -444,7 +485,11 @@ void tr::bench::noise_arms(table_t& out) {
     static cell_t hs_best[2];
     static bool hs_refused[2];
     static ram_t ram[2];
+    static cell_t aead_best[2];
+    static bool aead_refused[2];
     std::fill(std::begin(best), std::end(best), cell_t{});
+    std::fill(std::begin(aead_best), std::end(aead_best), cell_t{});
+    std::fill(std::begin(aead_refused), std::end(aead_refused), false);
     std::fill(std::begin(refused), std::end(refused), false);
     std::fill(std::begin(hs_best), std::end(hs_best), cell_t{});
     std::fill(std::begin(hs_refused), std::end(hs_refused), false);
@@ -468,6 +513,11 @@ void tr::bench::noise_arms(table_t& out) {
                 keep_best(hs_best[ik], hs_refused[ik], run_handshake_row(lat, bracket, ik != 0));
                 target::yield();
             }
+            static std::vector<std::uint32_t> aead_lat[2];
+            cell_t aead[2];
+            run_aead_rows(aead, aead_lat, bracket);
+            for (int k = 0; k < 2; ++k) keep_best(aead_best[k], aead_refused[k], aead[k]);
+            vTaskDelay(1);
         }
         for (int ik = 0; ik < 2; ++ik) ram[ik] = run_ram_row(ik != 0);
         why =
@@ -477,6 +527,7 @@ void tr::bench::noise_arms(table_t& out) {
     } else {
         std::fill(std::begin(refused), std::end(refused), true);
         std::fill(std::begin(hs_refused), std::end(hs_refused), true);
+        std::fill(std::begin(aead_refused), std::end(aead_refused), true);
         why = "PSA crypto or the wait module did not start; no figures";
     }
     g_wait->~wait_module_t();
@@ -484,6 +535,7 @@ void tr::bench::noise_arms(table_t& out) {
 #else
     std::fill(std::begin(refused), std::end(refused), true);
     std::fill(std::begin(hs_refused), std::end(hs_refused), true);
+    std::fill(std::begin(aead_refused), std::end(aead_refused), true);
     why = "this image is built without CONFIG_LIBTRACER_NOISE_CRYPTO_PSA; no figures";
 #endif
 
@@ -507,6 +559,18 @@ void tr::bench::noise_arms(table_t& out) {
         out.put("| %s | %u | %u | %" PRIu32 " | %" PRIu32 " | %u | %u |\n", kRows[j].name,
                 static_cast<unsigned>(kRows[j].payload), static_cast<unsigned>(c.wire_bytes), c.p50,
                 c.p99, ns(c.p50), ns(c.p99));
+    }
+    // The longest a link holds its lock (#3600): one AEAD over the largest frame.
+    out.put("\n| AEAD, largest frame | wire B | p50 cyc | p99 cyc | p50 us | p99 us |\n");
+    out.put("|---|--:|--:|--:|--:|--:|\n");
+    for (int k = 0; k < 2; ++k) {
+        if (aead_refused[k]) {
+            out.put("| %s | REFUSED: %s | | | | |\n", kAeadRows[k], why);
+            continue;
+        }
+        out.put("| %s | %u | %" PRIu32 " | %" PRIu32 " | %u | %u |\n", kAeadRows[k],
+                static_cast<unsigned>(aead_best[k].wire_bytes), aead_best[k].p50, aead_best[k].p99,
+                us(aead_best[k].p50), us(aead_best[k].p99));
     }
     out.put("\n| handshake | p50 cyc | p99 cyc | p50 us | p99 us |\n");
     out.put("|---|--:|--:|--:|--:|\n");

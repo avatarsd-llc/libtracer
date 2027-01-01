@@ -63,8 +63,9 @@
  * the remote static key and the subject (RFC-0038 §10.2). The PSK and its MAC key are the key
  * store's (@ref tr::net::noise::psk_t), borrowed by pointer; the static key pair is the node's. A
  * handshake draws a second block, the handshake slot, sized to its own messages: the handshake
- * state, the session it makes until it is promoted, and the messages it keeps for
- * retransmission. The responder draws it only after a
+ * state over its own copy of the PSK (a step runs with the link's lock released, so it never
+ * borrows the key store's), the session it makes until it is promoted, and the messages it
+ * keeps for retransmission. The responder draws it only after a
  * first message's MAC and counter passed, so a first message under a wrong PSK, or a replay, costs
  * two HMACs, no public-key work and no memory (RFC-0038 §7.2). The slot is returned when the
  * session it made is promoted, or when the handshake ends otherwise (RFC-0038 §8, §10.2). A
@@ -83,7 +84,9 @@
  * Every link is on its host's @ref tr::net::noise::link_list_t from construction to
  * destruction. @ref tr::net::noise::link_list_t::revoke walks it and ends, on every link whose
  * held remote static key (or the key a handshake in flight has already proven) is the revoked
- * one, every session and the handshake slot, under that link's lock (RFC-0038 §6.10). The
+ * one, every session and the handshake slot, under that link's lock (RFC-0038 §6.10). A
+ * handshake step whose Diffie-Hellman or verifier call is running, with the lock released,
+ * when `revoke` reaches its link ends whatever its key and publishes nothing. The
  * receive path decrypts under the same lock, so no frame of a revoked key is decrypted after
  * `revoke` returns; a frame decrypted before it may still be delivered, since no lock is held
  * across delivery to the router (maintainer decision 2026-12-25, recorded on #3336). The next
@@ -123,6 +126,7 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -215,7 +219,9 @@ struct timing_t {
  *  - `timing()` is the deadlines every link of this host runs on (@ref tr::net::noise::timing_t):
  *    one set for the module, read where a deadline is armed, never copied into a link.
  *
- * A link calls them under its own lock; a host shared by several links serialises itself.
+ * A link calls `verify`, `ephemeral` and `next_counter` with its own lock released, from a
+ * handshake step that may run on an application thread or on the carrier's receive thread, and
+ * the other seams under its lock (#3600); a host shared by several links serialises itself.
  */
 template <class H, class B>
 concept link_host =
@@ -442,12 +448,16 @@ struct noise_link_test_door_t;
  *       single-executor build (`%tr::kSingleExecutor`, `%tr::inline_sync_t`) it is an empty type
  *       and the link holds no byte of it.
  *
- * @note The lock is held across a handshake step's crypto, for now: up to about three X25519
- *       operations and the verifier's credential check (Ed25519) per step, not only one frame's
- *       AEAD. That hold is temporary; #3600 moves the Diffie-Hellman and the verify out of the
- *       lock. Unlike the FreeRTOS mutex it replaces, `%tr::park_lock_t` has no priority
- *       inheritance: a high-priority sender waiting on a low-priority receive executor in the
- *       middle of a handshake can be delayed by medium-priority tasks until the step ends.
+ * @note The lock has no priority inheritance, so it is held for bounded steps only (#3600). No
+ *       Diffie-Hellman, no ephemeral draw and no verifier call runs under it: a handshake step
+ *       claims the slot under the lock, runs its X25519, its credential check and its split
+ *       with the lock released, and publishes the result under it in one place. The longest
+ *       hold is one AEAD over the largest frame (`%tr::net::noise::kMaxFrameBytes`, 65,519 B), a
+ * send's seal or a receive's open; a handshake message costs the lock only its MAC or hash and the
+ * slot's bookkeeping. The host's mark store (`persist_mark`) and the carrier's `send_to` also run
+ *       under it, at their own cost. A sender that arrives while a handshake step runs does not
+ *       wait for it: with no session its frame is dropped (`dropped_tx`) and counts as a
+ *       demand, and during a rekey it goes out on the current session.
  */
 template <noise::crypto_backend B, class Host, noise::datagram_carrier Carrier>
     requires noise::link_host<Host, B>
@@ -571,8 +581,13 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      *        no session, none is in flight and the link is not held refused. A no-op on LISTEN.
      */
     void dial() {
-        const std::lock_guard lock(mu_);
-        demand();
+        edges_t edges;
+        {
+            const std::lock_guard lock(mu_);
+            demand();
+            edges = take_edges();
+        }
+        fire(edges);  // runs the attempt's first step, with the lock released
     }
 
     /**
@@ -580,8 +595,13 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      *        replace, or while a handshake is in flight.
      */
     void rekey() {
-        const std::lock_guard lock(mu_);
-        if (rekey_startable()) start_attempt();
+        edges_t edges;
+        {
+            const std::lock_guard lock(mu_);
+            if (rekey_startable()) start_attempt();
+            edges = take_edges();
+        }
+        fire(edges);
     }
 
     /**
@@ -632,7 +652,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      * with nothing changed, when the link is inert or the key store has no such key. Also false
      * when a mark store's write of the reset mark fails: the new key is then in place and the mark
      * in RAM is 0, and
-     * @ref clear_mark retries the write.
+     * @ref clear_mark retries the write. A handshake step running when this is called publishes
+     * nothing; it used its own copy of the old key, wiped with its slot.
      * @param ref Borrowed for the call only, unless `Host` is a @ref tr::net::noise::mark_store.
      */
     [[nodiscard]] bool replace_psk(std::string_view ref) {
@@ -670,7 +691,6 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      */
     std::uint64_t sweep(std::uint64_t now, std::uint64_t deadline) override {
         (void)deadline;
-        sweep_t sw;
         edges_t edges;
         {
             const std::lock_guard lock(mu_);
@@ -682,14 +702,17 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
                 for (std::uint64_t* const t : {&retry_at_, &ends_at_}) *t += *t != 0 ? now : 0;
             now_ = now;
             if (st_ != nullptr) run_deadlines();
-            // A due rekey with a handshake in flight waits for that handshake's own deadlines.
-            const std::uint64_t rekey = rekey_startable() ? aged(host_.timing().rekey_after) : 0;
-            for (const std::uint64_t t :
-                 {retry_at_, ends_at_, rekey, aged(host_.timing().reject_after)})
-                sw.due(t);
             edges = take_edges();
         }
-        fire(edges);
+        fire(edges);  // a rekey this sweep started runs its first step here, unlocked
+        // The next deadline is read after that step, so it includes the attempt it armed.
+        sweep_t sw;
+        const std::lock_guard lock(mu_);
+        // A due rekey with a handshake in flight waits for that handshake's own deadlines.
+        const std::uint64_t rekey = rekey_startable() ? aged(host_.timing().rekey_after) : 0;
+        for (const std::uint64_t t :
+             {retry_at_, ends_at_, rekey, aged(host_.timing().reject_after)})
+            sw.due(t);
         return sw.next;
     }
 
@@ -787,55 +810,78 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      *        checks, and returned when its session is promoted or the handshake ends. It keeps
      *        the verified identity until promotion carries it into the session, and the
      *        messages this side resends, in the bytes that follow it.
+     *
+     * While a step runs with the lock released (`busy_`), the slot is that step's alone: no
+     * other path reads or returns it, and one that would end the handshake sets `cancel`
+     * instead (#3600).
      */
     struct hs_block_t {
-        /** @brief Start the handshake; the caps size the bytes after the block. */
+        /** @brief Start the handshake under a copy of @p psk_key; @p caps size each message's
+         *         bytes after the block. */
         hs_block_t(noise::pattern_t p, noise::role_t r, const noise::node_key_t<B>& s,
-                   const noise::key32_t& psk, const noise::key32_t& rs, std::uint16_t first_bytes,
-                   std::uint16_t second_bytes, std::uint16_t third_bytes)
-            : hs(p, r, s, psk, rs),
-              first_cap(first_bytes),
-              second_cap(second_bytes),
-              third_cap(third_bytes) {}
+                   const noise::key32_t& psk_key, const noise::key32_t& rs,
+                   std::array<std::uint16_t, 3> caps)
+            : psk(psk_key), hs(p, r, s, psk, rs), cap(caps) {}
 
-        noise::handshake_t<B> hs;      /**< @brief The handshake state. */
+        /** @brief The link's PSK, copied: a step with the lock released never borrows the key
+         *         store's, which @ref replace_psk may let go of (#3600). */
+        noise::key32_t psk;
+        noise::handshake_t<B> hs;      /**< @brief The handshake state, over @ref psk. */
         noise::session_t<B> next{};    /**< @brief The session it made, until promoted. */
         noise::key32_t third_digest{}; /**< @brief Responder: SHA-256 of the third message it
                                             processed, for the repeat check (§7.4). */
         noise::key32_t remote{};       /**< @brief The verified remote static key. */
         noise::subject_t subject{};    /**< @brief The verified subject. */
         std::uint64_t source = 0;      /**< @brief Responder: the first message's source. */
-        std::uint16_t first_cap;       /**< @brief Bytes kept for the first message. */
-        std::uint16_t second_cap;      /**< @brief Bytes kept for the second message. */
-        std::uint16_t third_cap;       /**< @brief Bytes kept for the third message. */
-        std::uint16_t first = 0;       /**< @brief The stored first message's length. */
-        std::uint16_t second = 0;      /**< @brief The stored second message's length. */
-        std::uint16_t third = 0;       /**< @brief The stored third message's length. */
-        std::uint8_t phase = 0;        /**< @brief Responder: the phase its second message chose. */
-        bool rekey = false;            /**< @brief Initiator: this attempt replaces a session. */
+        /** @brief Each message's exact size, first to third; 0 for one this side neither keeps
+         *         nor sends. A message is kept whole once written or, the first, once read. */
+        std::array<std::uint16_t, 3> cap;
+        /** @brief How much of this node's credential the messages this side writes carry: all
+         *         of it, or none. */
+        std::uint16_t own_cred = 0;
+        /** @brief The second message's flags byte: the phase it chose, and `fresh` when the
+         *         responder held no session. The responder's is fixed when the slot is drawn. */
+        std::uint8_t flags = 0;
+        /** @brief The flags byte of the messages this side writes: the initiator's `fresh` bit
+         *         (none on a rekey), or the responder's `flags`. */
+        std::uint8_t own_flags = 0;
+        bool rekey = false;  /**< @brief The handshake replaces the session the link holds. */
+        bool fresh = false;  /**< @brief The peer started with no session. */
+        bool cancel = false; /**< @brief Ended while its step ran: it publishes nothing. */
 
-        /** @brief The stored first message. */
-        [[nodiscard]] std::span<std::byte> first_buf() noexcept {
-            return {reinterpret_cast<std::byte*>(this + 1), first_cap};
-        }
-        /** @brief The stored second message. */
-        [[nodiscard]] std::span<std::byte> second_buf() noexcept {
-            return {reinterpret_cast<std::byte*>(this + 1) + first_cap, second_cap};
-        }
-        /** @brief The stored third message. */
-        [[nodiscard]] std::span<std::byte> third_buf() noexcept {
-            return {reinterpret_cast<std::byte*>(this + 1) + first_cap + second_cap, third_cap};
+        /** @brief Message @p i's bytes: the first, second or third. */
+        [[nodiscard]] std::span<std::byte> msg(std::size_t i) noexcept {
+            return {reinterpret_cast<std::byte*>(this + 1) +
+                        std::accumulate(cap.begin(), cap.begin() + i, std::size_t{0}),
+                    cap[i]};
         }
         /** @brief Every byte drawn for this slot. */
         [[nodiscard]] std::size_t bytes() const noexcept {
-            return sizeof(hs_block_t) + first_cap + second_cap + third_cap;
+            return std::accumulate(cap.begin(), cap.end(), sizeof(hs_block_t));
         }
+    };
+
+    /** @brief The flag bits each message's payload may carry, first to third (RFC-0038 §6.5). */
+    static constexpr std::array<std::uint8_t, 3> kKnownFlags = {
+        noise::kFlagFresh, noise::kFlagPhase | noise::kFlagSecondFresh, noise::kFlagFresh};
+    /** @brief Which of them says its sender holds no session. */
+    static constexpr std::array<std::uint8_t, 3> kFreshFlag = {
+        noise::kFlagFresh, noise::kFlagSecondFresh, noise::kFlagFresh};
+
+    /** @brief How a handshake step's crypto ended (#3600), counted and acted on when the step
+     *         is published under the lock. */
+    enum class verdict_t : std::uint8_t {
+        PASSED,  /**< @brief Publish the step. */
+        UNREAD,  /**< @brief Refused unread (`noise_handshake_failed`); the handshake stands. */
+        FAILED,  /**< @brief `noise_handshake_failed`: the handshake ends. */
+        REFUSED, /**< @brief `noise_identity_refused`: it ends; a DIAL link is held refused. */
     };
 
     /** @brief The link-state edges one locked step owes its notifier (#2835). */
     struct edges_t {
         bool down = false; /**< @brief The link went down, or a session boundary ended it. */
         bool up = false;   /**< @brief A sending session is in place after it. */
+        bool step = false; /**< @brief It claimed a handshake step, to run unlocked (#3600). */
     };
 
     /**
@@ -852,14 +898,20 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         boundary_ = false;
         const bool was = reported_up_;
         reported_up_ = sending_session() != nullptr;
+        const bool step = owed_;
+        owed_ = false;
         return {.down = was && (boundary || !reported_up_),
-                .up = reported_up_ && (boundary || !was)};
+                .up = reported_up_ && (boundary || !was),
+                .step = step};
     }
 
-    /** @brief Report @p e with the lock released: the notifier re-enters the routing plane. */
-    void fire(edges_t e) const {
+    /** @brief Report @p e with the lock released: the notifier re-enters the routing plane.
+     *         Then run the handshake step the locked section claimed, on @p in, the datagram
+     *         it answers, and report what its publication owes. */
+    void fire(edges_t e, std::span<std::byte> in = {}) {
         if (e.down) notify_down();
         if (e.up) notify_up();
+        if (e.step) fire(step(in));
     }
 
     /** @brief Copy @p iov (@p len bytes) into @p buf after the transport header. */
@@ -896,17 +948,20 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             const std::lock_guard lock(mu_);
             if (st_ == nullptr) return false;
             const bool session = st_->current.live && st_->remote == key;
-            const bool handshake =
-                hs_ != nullptr && (hs_->hs.remote_static() == key || hs_->remote == key);
-            bound = session || handshake;
             // Only what is bound to the key ends: another key's handshake in flight, or another
-            // key's live session, is untouched (identity is bound at promotion).
-            if (handshake) release_hs();
+            // key's live session, is untouched (identity is bound at promotion). A step running
+            // unlocked is writing the key its message proves, so that key is not read: the step
+            // ends whatever its key, and publishes nothing (#3600).
+            const bool handshake =
+                !busy_ && hs_ != nullptr && (hs_->hs.remote_static() == key || hs_->remote == key);
+            bound = session || handshake;
+            if (handshake || busy_) release_hs();
+            // The session's public key and subject stay until a promotion replaces them: a
+            // step running unlocked may be reading them, and nothing reads them without a
+            // live session.
             if (session) {
                 lose_current();
                 boundary_ = true;
-                noise::wipe(st_->remote);
-                st_->subject = noise::subject_t{};
             }
             held_refused_ = held_refused_ || (bound && role_ == conn_role_t::DIAL);
             edges = take_edges();
@@ -931,7 +986,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             if (!frame.empty() && arrived.empty()) frame = bump_none(noise::counter_t::STALE);
             edges = take_edges();
         }
-        fire(edges);  // before any frame of the session it starts
+        fire(edges, datagram);  // before any frame of the session it starts
         if (frame.empty()) return;
         // Saved and restored, so a delivery re-entered on this thread from inside the callback
         // leaves the outer frame's subject in place when it returns.
@@ -960,61 +1015,60 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         return {};
     }
 
-    /** @brief Count a refused handshake message: malformed, or a failed handshake. */
-    void refuse(noise::refusal_t r) noexcept {
-        if (r == noise::refusal_t::MALFORMED) return drops_.count_malformed_rx();
-        bump(noise::counter_t::HANDSHAKE_FAILED);
-    }
-
     /**
-     * @brief Draw a handshake slot from `memory.state` and start @p pattern in it.
+     * @brief Draw a handshake slot from `memory.state` and start @p pattern in it, its
+     *        messages sized @p caps.
      * @return Null when the store is exhausted or the start failed.
      */
-    hs_block_t* draw_hs(noise::pattern_t pattern, const noise::key32_t& rs, std::size_t first,
-                        std::size_t second, std::size_t third) {
-        const std::size_t bytes = sizeof(hs_block_t) + first + second + third;
+    hs_block_t* draw_hs(noise::pattern_t pattern, const noise::key32_t& rs,
+                        std::array<std::uint16_t, 3> caps) {
+        const std::size_t bytes = std::accumulate(caps.begin(), caps.end(), sizeof(hs_block_t));
         void* const p = state_src_->try_alloc(bytes, alignof(hs_block_t));
         if (p == nullptr) return nullptr;
         const noise::role_t r =
             role_ == conn_role_t::DIAL ? noise::role_t::INITIATOR : noise::role_t::RESPONDER;
-        hs_ = new (p) hs_block_t(pattern, r, host_.node_key(), psk_->key, rs, std::uint16_t(first),
-                                 std::uint16_t(second), std::uint16_t(third));
+        hs_ = new (p) hs_block_t(pattern, r, host_.node_key(), psk_->key, rs, caps);
         return hs_;
     }
 
     /** @brief Return the handshake slot, if one is drawn: its keys are wiped by its state's
-     *         destructors, its stored messages here. The handshake ends with it: no stage and
-     *         no handshake deadline outlives the slot. */
+     *         destructors, its PSK and stored messages here. The handshake ends with it: no
+     *         stage and no handshake deadline outlives the slot. A slot whose step is running
+     *         unlocked is only marked cancelled; that step returns it (#3600). */
     void release_hs() noexcept {
+        retry_at_ = ends_at_ = 0;
         if (hs_ == nullptr) return;
+        hs_->cancel = busy_;
+        if (busy_) return;
         const std::size_t bytes = hs_->bytes();
         noise::wipe(std::span<std::byte>(reinterpret_cast<std::byte*>(hs_ + 1),
                                          bytes - sizeof(hs_block_t)));
+        noise::wipe(hs_->psk);
         noise::wipe(hs_->remote);
         hs_->next.discard();
         hs_->~hs_block_t();
         state_src_->release(hs_, bytes, alignof(hs_block_t));
         hs_ = nullptr;
         stage_ = stage_t::IDLE;
-        retry_at_ = ends_at_ = 0;
     }
 
     /**
      * @brief Responder: a first message, in RFC-0038 §7.2's normative order: size and type,
      *        the byte-identical retransmit, the MAC, the counter, the slot, and only then the
-     *        Noise processing and the verifier.
+     *        Noise processing and the verifier, which run as the step this claims (`step`).
      */
     void on_first(std::span<std::byte> datagram, noise::pattern_t pattern) {
         const std::uint64_t source = carrier_->inbound_source();
         const std::span<const std::byte> stored =
-            hs_ != nullptr ? hs_->first_buf().first(hs_->first) : std::span<const std::byte>{};
+            hs_ != nullptr ? hs_->msg(0) : std::span<const std::byte>{};
         if (std::ranges::equal(datagram, stored)) {
             if (source != hs_->source) return bump(noise::counter_t::STALE);
             bump(noise::counter_t::RETRANSMITS);
-            return send_datagram(source, hs_->second_buf().first(hs_->second));
+            return send_datagram(source, hs_->msg(1));
         }
         const auto counter = noise::check_first_mac<B>(psk_->k_mac, datagram);
-        if (!counter) return refuse(counter.error());
+        // Only a wrong MAC or the backend refuses here: dispatch has checked the size.
+        if (!counter) return bump(noise::counter_t::HANDSHAKE_FAILED);
         if (*counter <= mark_) return bump(noise::counter_t::HANDSHAKE_REPLAYED);
         // The mark rises whether or not this handshake completes (§7.2 step 4). A failed write
         // refuses the message: silent, counted, no Diffie-Hellman.
@@ -1023,47 +1077,48 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             bump(noise::counter_t::PENDING_SUPERSEDED);
             release_hs();
         }
+        // The second message carries this node's credential on a first contact only.
         const bool xx = pattern == noise::pattern_t::XXPSK3;
         const std::size_t own = xx ? host_.node_key().credential().size() : 0;
-        if (draw_hs(pattern, noise::key32_t{}, datagram.size(),
-                    noise::describe(pattern).fixed[1] + own, 0) == nullptr)
+        if (draw_hs(pattern, noise::key32_t{},
+                    {std::uint16_t(datagram.size()),
+                     std::uint16_t(noise::describe(pattern).fixed[1] + own), 0}) == nullptr)
             return bump(noise::counter_t::HANDSHAKE_FAILED);
         hs_->source = source;
-        hs_->first = std::uint16_t(datagram.size());
-        std::memcpy(hs_->first_buf().data(), datagram.data(), datagram.size());
-        const auto payload = hs_->hs.read(datagram.first(datagram.size() - noise::kTrailerBytes));
-        if (!payload || (xx && !payload->empty())) {
-            release_hs();
-            return refuse(payload ? noise::refusal_t::PAYLOAD : payload.error());
+        std::memcpy(hs_->msg(0).data(), datagram.data(), datagram.size());
+        // A first contact's first message is only an ephemeral key, with no payload: it is read
+        // here, under the lock, since it takes no Diffie-Hellman.
+        if (xx) {
+            const auto payload =
+                hs_->hs.read(datagram.first(datagram.size() - noise::kTrailerBytes));
+            if (!payload || !payload->empty()) {
+                release_hs();
+                return bump(noise::counter_t::HANDSHAKE_FAILED);
+            }
         }
-        if (xx) return answer_first_contact();
-        answer_link_up(*payload);
-    }
-
-    /** @brief The flags byte of this responder's second message: the new phase, and `fresh`
-     *         when it holds no session. */
-    [[nodiscard]] std::uint8_t second_flags() const noexcept {
+        // What the second message answers is fixed here, from the session held now.
         const bool held = st_->current.live;
-        return static_cast<std::uint8_t>((held ? (st_->current.phase ^ 1U) : 0U) |
-                                         (held ? 0U : noise::kFlagSecondFresh));
+        hs_->flags = hs_->own_flags = static_cast<std::uint8_t>(
+            (held ? (st_->current.phase ^ 1U) : 0U) | (held ? 0U : noise::kFlagSecondFresh));
+        hs_->own_cred = std::uint16_t(own);
+        busy_ = owed_ = true;
     }
 
     /** @brief Write this side's next handshake message into @p out with @p flags and
      *         @p cred as its payload, drawing an ephemeral key when the message needs one.
      *  @return The bytes written, 0 on any failure. */
-    std::size_t write_message(std::uint8_t flags, std::span<const std::byte> cred,
+    std::size_t write_message(hs_block_t& h, std::uint8_t flags, std::span<const std::byte> cred,
                               std::span<std::byte> out, bool payload) {
         // The payload is the flags byte then the credential (RFC-0038 §6.5), assembled after
-        // the message so it is sealed from there into place.
+        // the message so it is sealed from there into place. An @p out too small for the
+        // message is refused by the write itself.
         const std::size_t n = payload ? 1 + cred.size() : 0;
-        const std::size_t msg = hs_->hs.message_bytes(n);
-        if (out.size() < msg) return 0;
         std::array<std::byte, 1 + noise::kMaxCredentialBytes> pt{};
         pt[0] = static_cast<std::byte>(flags);
-        if (!cred.empty()) std::memcpy(pt.data() + 1, cred.data(), cred.size());
+        std::ranges::copy(cred, pt.begin() + 1);
         noise::key32_t e{};
-        const bool drawn = !hs_->hs.next_has_e() || host_.ephemeral(e);
-        const auto w = drawn ? hs_->hs.write(e, std::span<const std::byte>(pt.data(), n), out)
+        const bool drawn = !h.hs.next_has_e() || host_.ephemeral(e);
+        const auto w = drawn ? h.hs.write(e, std::span<const std::byte>(pt.data(), n), out)
                              : std::expected<std::size_t, noise::refusal_t>(
                                    std::unexpected(noise::refusal_t::BACKEND));
         noise::wipe(e);
@@ -1071,82 +1126,140 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         return w ? *w : 0;
     }
 
-    /** @brief Responder: answer an XXpsk3 first message with its second, carrying this node's
-     *         static key and credential (RFC-0038 §6.6 step 2). */
-    void answer_first_contact() {
-        const std::uint8_t flags = second_flags();
-        hs_->phase = flags & noise::kFlagPhase;
-        hs_->second = std::uint16_t(
-            write_message(flags, host_.node_key().credential(), hs_->second_buf(), true));
-        if (hs_->second == 0) {
-            release_hs();
-            return bump(noise::counter_t::HANDSHAKE_FAILED);
+    /**
+     * @brief Read the flags byte of a message that proved the peer, then ask the verifier about
+     *        the remote static key it proved (RFC-0038 §6.6), or, on a rekey, check that it is
+     *        the session's own key and that no credential came with it (§6.7).
+     *
+     * The second message carries the responder's phase and `fresh` bit, a first or third the
+     * initiator's `fresh` bit; any other bit is refused (`kKnownFlags`). A responder's
+     * handshake is a rekey when an IKpsk2 first message from a peer that is not fresh meets a
+     * session held here.
+     */
+    verdict_t accept_peer(hs_block_t& h, std::span<const std::byte> payload) {
+        const std::size_t i = h.hs.index() - 1U;  // the message just read
+        const std::uint8_t flags =
+            payload.empty() ? 0xFF : std::to_integer<std::uint8_t>(payload[0]);
+        if ((flags & ~kKnownFlags[i]) != 0) return verdict_t::FAILED;
+        h.fresh = (flags & kFreshFlag[i]) != 0;
+        h.flags = i == 1 ? flags : h.flags;
+        h.rekey = h.rekey || (i == 0 && !h.fresh && (h.flags & noise::kFlagSecondFresh) == 0);
+        const std::span<const std::byte> cred = payload.subspan(1);
+        if (h.rekey) {
+            // Read unlocked: only a promotion, on the receive thread this step runs on, writes
+            // them.
+            h.remote = st_->remote;
+            h.subject = st_->subject;
+            return cred.empty() && h.hs.remote_static() == h.remote ? verdict_t::PASSED
+                                                                    : verdict_t::FAILED;
         }
-        stage_ = stage_t::AWAIT_THIRD;
-        ends_at_ = deadline(host_.timing().pending_expiry);
-        send_datagram(hs_->source, hs_->second_buf().first(hs_->second));
+        const std::optional<noise::subject_t> subject = host_.verify(h.hs.remote_static(), cred);
+        if (!subject) return verdict_t::REFUSED;
+        h.subject = *subject;
+        h.remote = h.hs.remote_static();
+        return verdict_t::PASSED;
     }
 
     /**
-     * @brief Ask the verifier about the remote static key the handshake just proved
-     *        (RFC-0038 §6.6), or, on a rekey, check that it is the session's own key and that
-     *        no credential came with it (§6.7).
-     * @return False when the handshake is refused (and counted).
+     * @brief The crypto of a claimed step, with the lock released and only the slot touched
+     *        (#3600): read the peer's message and judge it, write this side's next one, and
+     *        split once the pattern is done.
+     *
+     * The initiator's first step only writes, and a first contact's first message is read when
+     * it is claimed (it takes no Diffie-Hellman). Every message read here carries the flags
+     * byte and a credential (`accept_peer`). The message written next carries the flags and
+     * the credential bytes fixed at the claim, and a payload only when its slot bytes leave room
+     * for one (a first contact's first message has none). A first message ends in the trailer:
+     * the responder reads without it, the initiator seals it.
      */
-    bool accept_peer(std::span<const std::byte> cred, bool rekey) {
-        const noise::key32_t& rs = hs_->hs.remote_static();
-        if (rekey) {
-            if (rs != st_->remote || !cred.empty()) {
-                bump(noise::counter_t::HANDSHAKE_FAILED);
-                return false;
+    verdict_t work(hs_block_t& h, std::span<std::byte> in) {
+        const bool opening = h.hs.index() == 0;
+        if (!h.hs.writes_next()) {
+            const auto payload =
+                h.hs.read(opening ? in.first(in.size() - noise::kTrailerBytes) : in);
+            // A refused read leaves the handshake where it was, but a first message's slot
+            // holds nothing to keep.
+            if (!payload) return opening ? verdict_t::FAILED : verdict_t::UNREAD;
+            const verdict_t v = accept_peer(h, *payload);
+            if (v != verdict_t::PASSED) return v;
+        }
+        if (h.hs.writes_next()) {
+            // Written into its kept bytes, exactly: a first message's trailer follows it, sealed
+            // here. A credential the host changed since the claim fails the step, and no byte
+            // the write did not fill is ever sent.
+            const std::size_t i = h.hs.index();
+            const std::span<const std::byte> own = host_.node_key().credential();
+            const std::span<std::byte> out =
+                h.msg(i).first(h.cap[i] - (i == 0 ? noise::kTrailerBytes : 0));
+            const std::size_t n = write_message(
+                h, h.own_flags, own.first(std::min<std::size_t>(h.own_cred, own.size())), out,
+                out.size() > h.hs.message_bytes(0));
+            noise::key32_t k_mac{};
+            const bool sealed =
+                n == out.size() &&
+                (i != 0 || (noise::first_mac_key<B>(h.psk, k_mac) &&
+                            noise::seal_first_mac<B>(k_mac, host_.next_counter(), h.msg(0))));
+            noise::wipe(k_mac);
+            if (!sealed) return verdict_t::FAILED;
+        }
+        if (!h.hs.done()) return verdict_t::PASSED;
+        if (!h.hs.split(h.next.cipher)) return verdict_t::FAILED;
+        h.next.arm(h.flags & noise::kFlagPhase);
+        return verdict_t::PASSED;
+    }
+
+    /**
+     * @brief Run the handshake step this thread claimed (#3600): its crypto with the lock
+     *        released (`work`), then its publication under the lock, in one place. A step
+     *        the link ended meanwhile (a revoke, a new PSK, a deadline) publishes nothing and
+     *        returns its slot; a refused message leaves a handshake in flight where it was.
+     * @param in The datagram the step answers, writable; empty for the initiator's first.
+     * @return The edges the publication owes.
+     */
+    edges_t step(std::span<std::byte> in) {
+        hs_block_t& h = *hs_;
+        const verdict_t v = work(h, in);
+        const std::lock_guard lock(mu_);
+        busy_ = false;
+        const bool dial = role_ == conn_role_t::DIAL;
+        if (v != verdict_t::PASSED)
+            bump(v == verdict_t::REFUSED ? noise::counter_t::IDENTITY_REFUSED
+                                         : noise::counter_t::HANDSHAKE_FAILED);
+        // A refusal holds a DIAL link refused (RFC-0038 §6.6); a LISTEN link is never held.
+        if (v == verdict_t::REFUSED) held_refused_ = dial;
+        if (h.cancel || v != verdict_t::PASSED) {
+            if (h.cancel || v != verdict_t::UNREAD) release_hs();
+            return take_edges();
+        }
+        peer_fresh_ = h.fresh;
+        if (!dial) {
+            if (stage_ == stage_t::IDLE) {
+                ends_at_ = deadline(host_.timing().pending_expiry);
+                send_datagram(h.source, h.msg(1));
             }
-            hs_->remote = st_->remote;
-            hs_->subject = st_->subject;
-            return true;
+            stage_ = h.next.live ? stage_t::PENDING : stage_t::AWAIT_THIRD;
+            return take_edges();
         }
-        const std::optional<noise::subject_t> subject = host_.verify(rs, cred);
-        if (!subject) {
-            bump(noise::counter_t::IDENTITY_REFUSED);
-            return false;
+        if (stage_ == stage_t::AWAIT_SECOND) {
+            // The responder answered in the current session's phase: it no longer holds that one.
+            if (session_for(h.next.phase) == &st_->current) lose_current();
+            stage_ = stage_t::UNACKED;
+            if (h.cap[2] != 0) send_datagram(addr_, h.msg(2));
+            send_empty(h.next);  // the confirmation, at once (§6.6)
+        } else {
+            stage_ = stage_t::AWAIT_SECOND;
+            addr_ = carrier_->peer_address();
+            ends_at_ = deadline(host_.timing().attempt);
+            send_datagram(addr_, h.msg(0));
         }
-        hs_->subject = *subject;
-        hs_->remote = rs;
-        return true;
+        retries_ = 0;
+        retry_at_ = deadline(retry_step());
+        return take_edges();
     }
 
-    /** @brief Split the finished handshake into the slot's session, armed in @p phase, keeping
-     *  its keys there for promotion. False when the split fails. */
-    bool split_into_next(std::uint8_t phase) {
-        if (!hs_->hs.split(hs_->next.cipher)) return false;
-        hs_->next.arm(phase);
-        return true;
-    }
-
-    /** @brief Responder: an IKpsk2 first message read; verify, then answer with the second
-     *         and hold the pending session (RFC-0038 §6.6 IK step 2). */
-    void answer_link_up(std::span<const std::byte> payload) {
-        const std::uint8_t flags =
-            payload.empty() ? 0xFF : std::to_integer<std::uint8_t>(payload[0]);
-        if ((flags & ~noise::kFlagFresh) != 0) {
-            release_hs();
-            return bump(noise::counter_t::HANDSHAKE_FAILED);
-        }
-        const bool fresh = (flags & noise::kFlagFresh) != 0;
-        if (!accept_peer(payload.subspan(1), !fresh && st_->current.live)) return release_hs();
-        const std::uint8_t out = second_flags();
-        hs_->second = std::uint16_t(write_message(out, {}, hs_->second_buf(), true));
-        if (hs_->second == 0 || !split_into_next(out & noise::kFlagPhase)) {
-            release_hs();
-            return bump(noise::counter_t::HANDSHAKE_FAILED);
-        }
-        peer_fresh_ = fresh;
-        stage_ = stage_t::PENDING;
-        ends_at_ = deadline(host_.timing().pending_expiry);
-        send_datagram(hs_->source, hs_->second_buf().first(hs_->second));
-    }
-
-    /** @brief Responder: an XXpsk3 third message (RFC-0038 §6.6 step 4): verify, then hold the
-     *         pending session until its confirmation. */
+    /** @brief Responder: an XXpsk3 third message (RFC-0038 §6.6 step 4). A repeat of the one
+     *         processed is counted; a new one is claimed as the step that verifies the
+     *         initiator and holds the pending session until its confirmation. */
     void on_third(std::span<std::byte> datagram) {
         // A third message identical to the one processed is a repeat: the confirmation that
         // follows it does the work (§7.4). The slot keeps its digest, not its bytes.
@@ -1155,69 +1268,18 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         if (stage_ == stage_t::PENDING && hs_->third_digest == digest)
             return bump(noise::counter_t::RETRANSMITS);
         if (stage_ != stage_t::AWAIT_THIRD) return bump(noise::counter_t::STALE);
-        const auto payload = hs_->hs.read(datagram);
-        if (!payload) return refuse(payload.error());
-        const std::uint8_t flags =
-            payload->empty() ? 0xFF : std::to_integer<std::uint8_t>((*payload)[0]);
-        if ((flags & ~noise::kFlagFresh) != 0) {
-            release_hs();
-            return bump(noise::counter_t::HANDSHAKE_FAILED);
-        }
-        if (!accept_peer(payload->subspan(1), false)) return release_hs();
         hs_->third_digest = digest;
-        if (!split_into_next(hs_->phase)) {
-            release_hs();
-            return bump(noise::counter_t::HANDSHAKE_FAILED);
-        }
-        peer_fresh_ = (flags & noise::kFlagFresh) != 0;
-        stage_ = stage_t::PENDING;
+        busy_ = owed_ = true;
     }
 
-    /**
-     * @brief Initiator: a second message. Verify the responder (or, on a rekey, check its key and
-     *        that no credential came), write a first contact's third message, split, and confirm
-     *        at once (RFC-0038 §6.6).
-     */
+    /** @brief Initiator: a second message, claimed as the step that verifies the responder (or,
+     *         on a rekey, checks its key and that no credential came), writes a first contact's
+     *         third message, splits, and confirms at once (RFC-0038 §6.6). */
     void on_second(std::span<std::byte> datagram) {
         if (stage_ != stage_t::AWAIT_SECOND ||
             datagram[0] != static_cast<std::byte>(hs_->hs.pattern().types[1]))
             return bump(noise::counter_t::STALE);
-        const auto payload = hs_->hs.read(datagram);
-        if (!payload) return refuse(payload.error());
-        const std::uint8_t flags =
-            payload->empty() ? 0xFF : std::to_integer<std::uint8_t>((*payload)[0]);
-        if ((flags & ~(noise::kFlagPhase | noise::kFlagSecondFresh)) != 0) {
-            bump(noise::counter_t::HANDSHAKE_FAILED);
-            return abandon();
-        }
-        if (!accept_peer(payload->subspan(1), hs_->rekey)) {
-            // A verifier refusal holds the link refused; a failed rekey check only ends the
-            // attempt, and the current session stands (§6.7).
-            held_refused_ = !hs_->rekey;
-            return abandon();
-        }
-        const bool xx = hs_->hs.pattern().messages == 3;
-        if (xx) {
-            hs_->third = std::uint16_t(write_message(
-                noise::kFlagFresh, host_.node_key().credential(), hs_->third_buf(), true));
-            if (hs_->third == 0) {
-                bump(noise::counter_t::HANDSHAKE_FAILED);
-                return abandon();
-            }
-        }
-        const auto phase = static_cast<std::uint8_t>(flags & noise::kFlagPhase);
-        // The responder answered in the current session's phase: it no longer holds that one.
-        if (st_->current.live && st_->current.phase == phase) lose_current();
-        if (!split_into_next(phase)) {
-            bump(noise::counter_t::HANDSHAKE_FAILED);
-            return abandon();
-        }
-        peer_fresh_ = (flags & noise::kFlagSecondFresh) != 0;
-        stage_ = stage_t::UNACKED;
-        retries_ = 0;
-        retry_at_ = deadline(retry_step());
-        if (xx) send_datagram(addr_, hs_->third_buf().first(hs_->third));
-        send_empty(hs_->next);  // the confirmation, at once (§6.6)
+        busy_ = owed_ = true;
     }
 
     /**
@@ -1303,10 +1365,10 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         promoted_ = true;
     }
 
-    /** @brief Whether a rekey can start: an initiator's live session, no handshake in flight. */
+    /** @brief Whether a rekey can start: an initiator's live session, no handshake in flight
+     *         (no slot, so none whose first step is still running either). */
     [[nodiscard]] bool rekey_startable() const noexcept {
-        return role_ == conn_role_t::DIAL && st_ != nullptr && stage_ == stage_t::IDLE &&
-               st_->current.live;
+        return role_ == conn_role_t::DIAL && st_ != nullptr && hs_ == nullptr && st_->current.live;
     }
 
     /** @brief The current session is gone; its deadlines go with it (§10 `RECONNECTING`). */
@@ -1391,15 +1453,15 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
 
     /** @brief DIAL with no session, no attempt in flight and not held refused: start one. */
     void demand() {
-        if (role_ == conn_role_t::DIAL && st_ != nullptr && stage_ == stage_t::IDLE &&
-            !st_->current.live && !held_refused_)
+        if (role_ == conn_role_t::DIAL && st_ != nullptr && hs_ == nullptr && !st_->current.live &&
+            !held_refused_)
             start_attempt();
     }
 
     /**
-     * @brief Initiator: pick the pattern (RFC-0038 §7.6), draw the handshake slot, send the
-     *        first message with its trailer, and keep it, byte for byte, for its
-     *        retransmissions (§7.4).
+     * @brief Initiator: pick the pattern (RFC-0038 §7.6) and draw the handshake slot, then
+     *        claim the step that writes the first message with its trailer (`step`), which
+     *        sends it and keeps it, byte for byte, for its retransmissions (§7.4).
      *
      * A rekey is IKpsk2 with the session's own remote key and no credential; otherwise IKpsk2
      * when the host holds the peer's key, else an XXpsk3 first contact.
@@ -1409,29 +1471,19 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         noise::key32_t rs = st_->remote;
         const bool ik = rekey || host_.peer_key(carrier_->peer_address(), rs);
         const auto pattern = ik ? noise::pattern_t::IKPSK2 : noise::pattern_t::XXPSK3;
-        const std::span<const std::byte> own = host_.node_key().credential();
-        const std::span<const std::byte> cred = rekey ? std::span<const std::byte>{} : own;
-        const std::size_t first = noise::describe(pattern).fixed[0] + (ik ? cred.size() : 0);
-        const std::size_t third = ik ? 0 : noise::describe(pattern).fixed[2] + own.size();
+        const std::size_t own = host_.node_key().credential().size();
+        const std::size_t cred = rekey ? 0 : own;  // a rekey presents no credential (§6.7)
+        const auto& fixed = noise::describe(pattern).fixed;
         // An attempt that cannot draw its slot or take its keys (a full PSA key-slot table) is
         // refused here and counted, as the responder's is; a rekey's link keeps its session.
-        if (draw_hs(pattern, rs, first, 0, third) == nullptr)
+        if (draw_hs(pattern, rs,
+                    {std::uint16_t(fixed[0] + (ik ? cred : 0)), 0,
+                     std::uint16_t(ik ? 0 : fixed[2] + own)}) == nullptr)
             return bump(noise::counter_t::HANDSHAKE_FAILED);
         hs_->rekey = rekey;
-        const std::size_t n =
-            write_message(rekey ? 0 : noise::kFlagFresh, cred, hs_->first_buf(), ik);
-        if (n == 0 || n + noise::kTrailerBytes != first ||
-            !noise::seal_first_mac<B>(psk_->k_mac, host_.next_counter(), hs_->first_buf())) {
-            release_hs();
-            return bump(noise::counter_t::HANDSHAKE_FAILED);
-        }
-        hs_->first = std::uint16_t(first);
-        stage_ = stage_t::AWAIT_SECOND;
-        addr_ = carrier_->peer_address();
-        retries_ = 0;
-        retry_at_ = deadline(retry_step());
-        ends_at_ = deadline(host_.timing().attempt);
-        send_datagram(addr_, hs_->first_buf());
+        hs_->own_flags = rekey ? 0 : noise::kFlagFresh;
+        hs_->own_cred = std::uint16_t(cred);
+        busy_ = owed_ = true;
     }
 
     /**
@@ -1450,11 +1502,11 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         retry_at_ = deadline(retry_step());
         if (stage_ == stage_t::AWAIT_SECOND) {
             bump(noise::counter_t::RETRANSMITS);
-            return send_datagram(addr_, hs_->first_buf().first(hs_->first));
+            return send_datagram(addr_, hs_->msg(0));
         }
-        if (hs_->third != 0) {
+        if (hs_->cap[2] != 0) {
             bump(noise::counter_t::RETRANSMITS);
-            send_datagram(addr_, hs_->third_buf().first(hs_->third));
+            send_datagram(addr_, hs_->msg(2));
         }
         send_empty(hs_->next);  // §4 step 7
     }
@@ -1501,7 +1553,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         if (st_ == nullptr) return link_state_t::BIND_FAILED;
         if (role_ == conn_role_t::LISTEN) return link_state_t::LISTENING;
         if (st_->current.live) return link_state_t::UP;
-        if (stage_ == stage_t::IDLE) return link_state_t::DORMANT;
+        if (hs_ == nullptr) return link_state_t::DORMANT;
         return lost_ ? link_state_t::RECONNECTING : link_state_t::DIALING;
     }
 
@@ -1580,6 +1632,10 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     bool swept_ : 1 = false;        /**< @brief A sweep has given `now_` a value. */
     bool held_refused_ : 1 =
         false; /**< @brief DIAL: refused or revoked; no attempt until released. */
+    /** @brief A handshake step has claimed the slot and runs, or is owed, with the lock
+     *         released; no other path touches the slot until it publishes (#3600). */
+    bool busy_ : 1 = false;
+    bool owed_ : 1 = false; /**< @brief A step claimed in this locked section, for its caller. */
     /** @brief DIAL: the retries this handshake stage has run, which give the next interval
      *         (`retry_step()`); saturates at `kMaxDoublings`. */
     std::uint8_t retries_ : 6 = 0;
@@ -1669,8 +1725,9 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
  *                 longer than the raw config lives, so it is refused at compile time: build
  *                 such a link directly.
  * @tparam Config  The carrier's config type.
- * @param host    Shared by every link built here; must outlive them. A link calls it under its
- *                own lock, so a host shared by several links serialises itself.
+ * @param host    Shared by every link built here; must outlive them. A link calls `verify`,
+ *                `ephemeral` and `next_counter` with its own lock released, and its other seams
+ *                under it, so a host shared by several links serialises itself.
  * @param carrier The carrier config every link starts from: its `memory` is also the Noise
  *                link's (the session block from `state`, a send block from `io`: the receiving
  *                link pays), and its wait module, if any, carries every link built here. Must

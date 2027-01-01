@@ -130,8 +130,8 @@ call, can arm something sooner, so an application caps its sleep at about one de
 **Memory.** At rest a link holds one block from its `memory.state`, drawn when it is built: one
 session, the remote static key and the subject (`noise_link_t::state_bytes()`). The PSK and
 `K_mac` are the key store's `psk_t`, borrowed. A handshake draws a second block, the handshake
-slot, sized to its own messages: the handshake state, the new session until it is promoted, the
-verified identity, and the messages this side resends. A responder draws it only after a first
+slot, sized to its own messages: the handshake state over its own copy of the PSK, the new
+session until it is promoted, the verified identity, and the messages this side resends. A responder draws it only after a first
 message's MAC and counter passed, and every slot is returned when its session is promoted or its
 handshake ends, so a NARROW link holds only its rest block between handshakes (RFC-0038 §10.2).
 On an ESP32-C6 with the PSA backend that block is 104 B, and the link object's own Noise fields
@@ -142,14 +142,30 @@ executor decrypts, so a blocking build locks the link. Its lock is one 4-byte wo
 `tr::park_lock_t`: a contended locker sleeps on the park table the library already reserves,
 and the link holds no RTOS semaphore of its own. On a single-executor build the lock is an
 empty type, and the 4 bytes are padding. Unlike the FreeRTOS mutex it replaces, the lock has no
-priority inheritance. For now it is also held across a handshake step's crypto, up to about
-three X25519 operations and the credential's Ed25519 verify, not only one frame's AEAD; that
-hold is temporary, and #3600 moves the Diffie-Hellman and the verify out of the lock.
+priority inheritance, so it is held only for bounded steps (see **Bounded hold** below).
 A transport message, and a handshake payload with its credential, is decrypted in place in the
 carrier's receive buffer, and a send seals into one block of `frame + 25` bytes from
 `memory.io`, returned after the send. A credential above the compile-time receive cap
 `LIBTRACER_NOISE_CREDENTIAL_CAP` (256 by default, at most 512) is refused at the size check. The
 ESP32-C6 figures per pattern and role are the `delivery_bench` Noise arm's.
+
+**Bounded hold.** No Diffie-Hellman, no ephemeral draw and no verifier call runs under the
+link's lock (#3600). A handshake step is claimed under the lock: the responder's MAC, counter and
+mark checks, the slot's draw, and the read of a first contact's first message, which carries
+only an ephemeral key. The step's X25519 operations, the verifier's credential check and the
+split then run with the lock released, on the thread that claimed it (the carrier's receive
+thread, or the application thread whose send, `dial()`, `rekey()` or `sweep` started an
+attempt). Its result is published under the lock in one place. While it runs, the slot is the
+step's alone. A `revoke`, a `replace_psk` or an expired deadline that reaches the link meanwhile
+ends the step, whatever its key: it publishes nothing, sends nothing, and returns its slot. A
+sender that arrives during a step does not wait for it. With no session its frame is dropped,
+counted in `dropped_tx`, and counts as a demand, as it would between handshakes; during a rekey
+it goes out on the current session. The longest hold is one AEAD over the largest frame,
+`kMaxFrameBytes` (65,519 B), as a send's seal or a receive's open. A handshake message costs the
+lock only its MAC or hash and the slot's bookkeeping. The host's mark store (`persist_mark`) and
+the carrier's `send_to` also run under the lock, at their own cost. The ESP32-C6 cycle count of
+that AEAD is the `delivery_bench` Noise arm's `noise-aead-seal-max` and `noise-aead-open-max`
+rows.
 
 **Counters.** Reference/23 §11's ten `noise_*` nouns, and RFC-0038's `noise_identity_refused`,
 follow the universal three in the link's `:stats.link.<child>` block (`transport_t::kind_stats`).
