@@ -1365,7 +1365,7 @@ arrive.
 
 | Field | Value |
 | ---- | ---- |
-| **Status** | **accepted** 2027-01-01 (maintainer ruling, recorded on [#3668](https://github.com/avatarsd-llc/libtracer/issues/3668)). The comment window is waived by default and not invoked. |
+| **Status** | **accepted** 2027-01-01 (maintainer ruling, recorded on [#3668](https://github.com/avatarsd-llc/libtracer/issues/3668); the subprotocol, the prologue binding and the nonce derivation by maintainer rulings of the same day on the text's review). The comment window is waived by default and not invoked. |
 | **Instrument** | **Amendment.** It changes the wire surface of the WebSocket carrier of [reference/23](../../reference/23-noise-link-binding.md) §13, a normative annex of v1 §3: a new datagram type and a new input to the first-message MAC. The UDP binding is unchanged. |
 | **Tracking issue** | [#3668](https://github.com/avatarsd-llc/libtracer/issues/3668), implemented in the same pull request. |
 | **Amends** | This RFC's §7.2 (the mark on a WebSocket), §7.5 and §8, and reference/23 §2, §3, §4, §12 and §13, including §13.3's subprotocol. |
@@ -1398,14 +1398,33 @@ only, so no state has to outlive the connection to refuse a replay.
    **challenge nonce** (17 bytes). On an accepted connection it goes after the server's 101; on a
    dial-out responder, once the upgrade completes. It sends one challenge per connection and never
    another.
-2. **The nonce is unique.** A challenge nonce MUST NOT repeat under one PSK, across connections,
-   endpoints and the responder's reboots. Uniqueness is the requirement; the nonce SHOULD also be
-   unpredictable to a party without the PSK (Am2.3, pre-play). The library has no clock and no
-   entropy source of its own, so the nonce comes from the cryptographic random source of the
-   crypto seam: either drawn per connection, or derived from a **seed** and a per-connection value.
-   A seed MUST be drawn from that source each time the endpoint starts, and MUST NOT be restored
-   from storage or taken from a stored counter. Before the per-connection value would wrap or
-   repeat, the responder MUST draw a new seed; it never issues a nonce twice.
+2. **The nonce is unique.** A challenge nonce MUST NOT repeat for one responder identity: under one
+   PSK, and, for IK, which has no PSK, under one responder static key, across connections, endpoints
+   and the responder's reboots. Uniqueness is the requirement. The library has no clock and no
+   entropy source of its own.
+   - The nonce is derived with a PRF keyed by a secret **endpoint seed** that is independent of the
+     PSK: `nonce = first 16 bytes of HMAC-SHA-256(key = seed, message = "Tracer over Noise v1
+     challenge" ‖ id)`, where the label is 30 ASCII bytes and separates this use of HMAC-SHA-256
+     from every other in the binding, and `id` is a value the responder never repeats for two
+     connections under one seed (in the reference implementation, the connection's slot index and
+     that slot's tenancy generation, each u32 LE).
+   - The seed is at least 32 bytes (256 bits), drawn from the crypto seam's cryptographic random
+     source each time the endpoint starts. It MUST NOT be stored, restored or taken from a counter,
+     and MUST stay secret: no frame, record, read or report carries it.
+   - The endpoint keeps two seeds, the current and the previous, and each connection carries a 1-bit
+     **epoch** that names the seed its challenge was derived with. When `id` would repeat under the
+     current seed (in the reference implementation, when a slot's generation would wrap), the
+     responder makes the current seed the previous, draws a new current one, and derives later
+     challenges with it; an open connection keeps its challenge, and its rekeys still verify.
+     Dropping the previous seed closes, first, any connection whose epoch names it (§13.6).
+   - The seed does not depend on the PSK, so replacing the PSK changes no challenge already sent: a
+     handshake on an open connection after the replacement is made under the same challenge and the
+     new PSK.
+   - Under one seed no `id` repeats. The nonce is a 128-bit truncation, so the birthday bound
+     applies to it: among `N` nonces issued under one PSK or one responder static key, under one
+     seed or several, two are equal with probability at most `N(N − 1) / 2^129`, about 2^-49 for
+     2^40 connections. Two seeds are equal with probability at most `n(n − 1) / 2^257` among `n`
+     endpoint starts.
 3. **The challenge is in the prologue, for every pattern.** On this carrier the Noise prologue is
    the 20 prologue bytes followed by the 17-byte challenge datagram as sent (`0x08` ‖ nonce), 37
    bytes, for every handshake on the connection, rekeys included, and for every pattern: XXpsk3,
@@ -1476,14 +1495,12 @@ differs from the UDP binding's for the same inputs, because the prologue does.
   Diffie-Hellman.
 - **Pre-play.** A party on the path between an initiator and the responder can hand the initiator a
   nonce of its choosing and keep the first message the initiator makes under it. That message is
-  useful only on a responder connection that issues the same nonce. Uniqueness already makes each
-  recording good for one connection at most. If the nonce is also unpredictable, which Am2.2
-  item 2 recommends and Am2.5's derivation gives, a recording is a guess of 128 bits and is worth
-  nothing. If it is predictable, such a party can collect one first message per future nonce; each
-  spends, once, what a fresh first message from a PSK holder spends (the Diffie-Hellmans and a slot
-  until expiry), and none can complete without the initiator's secrets.
+  useful only on a responder connection that issues the same nonce. Uniqueness makes each recording
+  good for one connection at most, and the derivation of Am2.2 item 2, a PRF under a secret seed,
+  makes the nonce unpredictable, so a recording is a guess of 128 bits and is worth nothing.
 - **Sending to a connection that has proven nothing.** The responder now writes to every connection
-  that completes an upgrade, before any proof. On TCP that costs one nonce, one 19-byte write and no
+  that completes an upgrade, before any proof. On TCP that costs one nonce, one 19-byte write (23
+  bytes from a dial-out responder, which masks) and no
   state before the MAC. It is no amplification: the sender has completed a TCP handshake and an
   HTTP upgrade request, both larger than the challenge, from an address it can receive at, so it
   cannot reflect the challenge at a third party. The challenge discloses only what the subprotocol
@@ -1498,7 +1515,9 @@ differs from the UDP binding's for the same inputs, because the prologue does.
   initiator silent until its attempt deadline. One that forwards a first message without the
   challenge in its MAC makes it fail at the MAC. A party that moves a first message between a UDP
   link and a WebSocket endpoint under one PSK makes it fail at the MAC (Am2.2 item 4), so
-  reference/23 §13.8's advice against sharing a PSK between the two is withdrawn.
+  reference/23 §13.8's advice against sharing a PSK between the two is withdrawn. This holds only
+  for a PSK that no initiator on the earlier form (`tracer-noise-v1`) still holds, because that
+  form's first messages are not separated by carrier.
 - **The old form does not interoperate. This is a clean break.** A WebSocket peer that follows
   reference/23 §13 as it stood before this amendment, such as a v0.25.1 build of the reference
   implementation, offers or selects `tracer-noise-v1`. A peer on this amendment offers and selects
@@ -1511,28 +1530,26 @@ differs from the UDP binding's for the same inputs, because the prologue does.
 
 ### Am2.4 Cost
 
-- **Wire:** one 17-byte challenge per connection, 19 bytes with its WebSocket header. No handshake
-  message changes size.
+- **Wire:** one 17-byte challenge per connection: 19 bytes with a server's WebSocket header, 23 from
+  a dial-out responder, whose frames are masked. No handshake message changes size.
 - **Latency:** none on an accepted connection: the server writes the challenge with its 101, and
   the initiator sent its first message after the 101 before. On a dial-out responder, whose peer
   initiates, the initiator now waits for the challenge after the upgrade: one one-way trip more.
-- **RAM:** no byte per connection is required by the wire. A responder needs the challenge again
-  when it checks a first message; it can keep it in the connection or recompute it (Am2.5). The
-  endpoint's 8-byte mark is gone.
-- **CPU:** one nonce per connection, 17 more bytes under the MAC, and 17 more bytes into the
-  prologue's hash once per handshake.
+- **RAM:** per connection, the 1-bit epoch and nothing else; the challenge is derived again when
+  needed (Am2.5). Per endpoint, the current and the previous seed take the place of the 8-byte
+  mark.
+- **CPU:** one nonce per connection. The 17 more bytes add at most one SHA-256 compression to the
+  prologue's hash (52 bytes fit one block with padding, 69 need two), once per handshake, and at
+  most one to the first-message MAC.
 
 ### Am2.5 Implementation notes (informative)
 
-The reference implementation keeps no byte per connection for the challenge. It draws an 8-byte
-seed from the crypto seam's random source when the endpoint starts, in the 8 bytes the mark took,
-and computes a connection's nonce from the seed and a value the connection already holds (its
-slot's tenancy generation), with HMAC-SHA-256 under `K_mac` and a label of its own. The seed makes
-the nonce unique across reboots, and the HMAC makes it unpredictable without the PSK. Before the
-generation would wrap, the endpoint draws a new seed. It computes the nonce again when the first
-message arrives and when it builds the prologue. The
-per-connection counter is the one the connection's state already held for its duplicate check. The
-mark's restore, persist and clear paths are deleted on the WebSocket carrier, and UDP keeps them.
+The reference implementation keeps no byte per connection for the challenge beyond the epoch bit,
+which an existing flags field of the slot holds. It derives a connection's nonce by Am2.2 item 2
+from the slot index and the slot's tenancy generation, and again when the first message arrives and
+when it builds the prologue. The per-connection counter is the one the connection's state already
+held for its duplicate check. The mark's restore, persist and clear paths are deleted on the
+WebSocket carrier, and UDP keeps them.
 
 ### Am2.6 Normative pages, vectors and tests
 
@@ -1543,7 +1560,8 @@ mark's restore, persist and clear paths are deleted on the WebSocket carrier, an
   transcript begins with the server's challenge, with the fixed nonce `60 61 … 6F`, its handshake
   has the challenge in its prologue, and its first message carries the MAC over it. The Noise bytes
   come from `ikpsk2-link-up`'s inputs through the same two derivations, so they differ from that
-  case's. New cases: `ws-ik-transcript` (`ik-browser-session`'s inputs on this carrier);
+  case's. New cases: `ws-xxpsk3-claim-transcript` (`xxpsk3-browser-claim`'s inputs on this
+  carrier), `ws-ik-transcript` (`ik-browser-session`'s inputs on this carrier);
   `ws-challenge-replay`, an IKpsk2 first message made under one challenge and refused at the MAC,
   with no X25519, on a connection with another; and `ws-challenge-replay-ik`, the IK first message
   refused at its static key's tag after one X25519.
@@ -1552,6 +1570,7 @@ mark's restore, persist and clear paths are deleted on the WebSocket carrier, an
   one PSK, with unrelated counters, connect and rekey on one endpoint; a first message recorded on
   one connection and replayed on another fails at the MAC and runs no Diffie-Hellman, and an IK one
   fails at its first tag after exactly one; no first message is sent before the challenge; a
+  reseed leaves an open connection's rekeys verifying; a
   connection offering only `tracer-noise-v1` is refused at the upgrade; a rekey with a counter not
   above the connection's last is refused before any Diffie-Hellman.
 
