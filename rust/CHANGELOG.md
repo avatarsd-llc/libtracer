@@ -8,6 +8,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.25.1] — 2027-01-01
+
+### Added
+
+- **`DeliveryPolicy::PERMANENT` and `permanent()` (#3460, RFC-0021 Amendment 3).** `delivery_policy`
+  bit 10 (`0x0400`) asks the producer to keep the entry when the connection its target routes
+  through closes. A producer refuses it with `tr::path::invalid` for a target that is a peer with no
+  name lasting beyond its connection.
+- **`structured::subscriber_to_writer(policy)` builds a `SUBSCRIBER` with no target (#3517, RFC-0021
+  Amendment 2).** A consumer that subscribes for itself sends it, and the producer composes the
+  target from the request's return address. The `PATH` that `subscriber` and
+  `subscriber_with_policy` write is now always a place on the producer, so a consumer that put its
+  own endpoint there is refused `tr::path::not_found` and calls `subscriber_to_writer` instead.
+
+### Changed (breaking)
+
+- **`DeliveryPolicy::reserved()` is bits 11–15, `bits >> 11` (#3460, RFC-0021 Amendment 3).** It was
+  bits 8–15. Bit 8 is `one_shot` (RFC-0030 §10.4), bit 9 is `suspended` (RFC-0035 §3) and bit 10 is
+  `permanent`. `bits` still carries the whole word verbatim.
+
 ## [0.25.0] — 2026-12-30
 
 The crate moved from `bindings/rust/` to `rust/` in the repository (#3250). No API or behaviour changes. The Rust crate is a native implementation and does not link the C++ core. Released in lockstep with core 0.25.0.

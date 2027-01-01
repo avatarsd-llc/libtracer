@@ -7,6 +7,36 @@ versioning/publish strategy.
 
 ## [Unreleased]
 
+## [0.25.1] — 2027-01-01
+
+### Added
+
+- **`DELIVERY_PERMANENT`, `delivery_policy` bit 10 (#3460, RFC-0021 Amendment 3).** Set in
+  `deliveryPolicy`, it asks the producer to keep the entry when the connection its target routes
+  through closes. A producer refuses it for a peer with no name lasting beyond its connection, which
+  is every client that dialled a listener, a browser included: `subscribe` then rejects with a
+  `FwdError` whose `codeName` is `INVALID_PATH`. Bits 11–15 are what stays reserved.
+
+### Changed (breaking)
+
+- **A producer keeps one entry per target (#3460, RFC-0021 Amendment 3).** A second append to the
+  same target with another `deliveryPolicy` replaces the first entry, whoever wrote it, and the first
+  writer's guarded clear then answers `NOT_FOUND`. Two `subscribe` calls of one client are never
+  folded: each sends from a return path of its own. Code that appends two records to one target with
+  `writeField` holds one entry.
+- **An entry whose target is a vertex on the producer stays when its writer leaves (#3460,
+  RFC-0021 Amendment 3).** Code that wires two vertices of one node with `writeField` clears the
+  entry when it is done; closing the connection no longer does.
+- **`subscribe` sends no target path (#3517, RFC-0021 Amendment 2).** The `PATH` of a `SUBSCRIBER`
+  is now always a place on the producer. The client used to send its own reply endpoint there; it
+  now omits the `PATH`, which means the writer, and the producer composes the target from the
+  write's return address. The method's signature is unchanged. It needs a node that implements the
+  amendment's omitted form, which every routed append already did. An older client is refused
+  `tr::path::not_found` by a node that implements the amendment.
+- **`encodeSubscriber(target)` names a place on the producer, and `null` omits it (#3517).** Code
+  that built a record around its own endpoint for `writeField(path, ':subscribers[]', …)` passes
+  `null` instead.
+
 ## [0.25.0] — 2026-12-30
 
 ### Changed (breaking)
