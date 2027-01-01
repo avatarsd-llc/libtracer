@@ -60,6 +60,25 @@
 #include "libtracer/core/transport.hpp"
 #include "libtracer/platform/sync.hpp"
 
+namespace tr::detail {
+
+/**
+ * @brief Test seam: called by `fwd_router_t::bound_egress` after its gate and just before it
+ *        loads the door's egress word, so a test can remove and re-add the connection at
+ *        exactly that point (#3683).
+ *
+ * Both callers, a PAIR hop and a remote delivery's first element, reach it after they have
+ * checked the element's generation. Install it before the frame and clear it before the test
+ * returns. Consulted only when the build binds `%tr::graph::default_config_t::kFaultInjection`
+ * (#1719): a default build carries no branch for it.
+ */
+struct pair_egress_load_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() noexcept = nullptr;
+};
+
+}  // namespace tr::detail
+
 namespace tr::net {
 
 /** @brief Offsets a `dst` peek recorded for the head rebuild (defined in fwd_frame_view.hpp).
