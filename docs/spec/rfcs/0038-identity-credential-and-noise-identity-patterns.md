@@ -1385,9 +1385,9 @@ On UDP the mark is right: a UDP link is one peer, and a challenge would mean ans
 that has proven nothing, from any source address (reference/23 §9).
 
 A WebSocket connection is what UDP lacks: a live, ordered exchange between two ends, opened before
-any Noise message. The responder can speak first on it. A nonce it sends there and the initiator's
-MAC covers makes a first message valid on that connection only, so no state has to outlive the
-connection to refuse a replay.
+any Noise message. The responder can speak first on it. A nonce it sends there, carried by
+the handshake's prologue and the initiator's MAC, makes a first message valid on that connection
+only, so no state has to outlive the connection to refuse a replay.
 
 ### Am2.2 The change
 
