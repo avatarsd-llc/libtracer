@@ -12,6 +12,7 @@
  */
 
 import { basename } from 'node:path';
+import { CAP_ENV } from './config.js';
 import type { Caps, ServerConfig } from './config.js';
 import { Bridge, FRAMINGS, openEndpoint } from './bridge.js';
 import type { Framing } from './bridge.js';
@@ -43,6 +44,12 @@ export class StreamHub {
   constructor(config: ServerConfig, write: (line: string) => void) {
     this.policy = config.stream ?? CLOSED_POLICY;
     this.caps = config.caps;
+    // A byte cap is a bound only from 1 to 2^31 - 1: below, nothing fits; at 2^31 and above, a
+    // stream's own limits (the ws package's among them) read it as unlimited.
+    for (const k of ['bridgeQueueBytes', 'maxBridgeBytes', 'maxFrameBytes', 'captureBytes'] as const) {
+      const v = config.caps[k];
+      if (!Number.isInteger(v) || v < 1 || v >= 2 ** 31) throw new RangeError(`${CAP_ENV[k]}=${v}: a byte cap is from 1 to ${2 ** 31 - 1}`);
+    }
     this.runs = new Runs(this.policy, config.caps, write);
   }
 

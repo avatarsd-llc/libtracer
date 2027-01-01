@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { FwdError, FWD_ERROR, encodeValue } from '@avatarsd-llc/libtracer-client';
-import { Bridge, checkEndpoint, checkPipeline, configFrom, SETPRIV, TIMESTAMPED_HEADER_BYTES } from '../dist/index.js';
+import { Bridge, retained, checkEndpoint, checkPipeline, configFrom, SETPRIV, TIMESTAMPED_HEADER_BYTES } from '../dist/index.js';
 import { frame, gone, harness, lengthFrames, policy, tempDir, until } from './stream-harness.mjs';
 
 const EMIT = fileURLToPath(new URL('./fixtures/emit.mjs', import.meta.url));
@@ -301,6 +301,15 @@ test('the server-wide bridge caps: a count over every connection, and a byte bud
   }
 });
 
+test('a queued value is charged the buffer it keeps alive, and a byte cap must be a real bound', () => {
+  const big = new Uint8Array(1 << 16);
+  assert.equal(retained(big.subarray(0, 10)), 1 << 16, 'a view into a WebSocket message keeps the message');
+  assert.equal(retained(Buffer.from('abc')), 3, 'a view into the shared pool is charged its length');
+  for (const v of [0, 2 ** 31]) {
+    assert.throws(() => harness({ caps: { bridgeQueueBytes: v } }), /LIBTRACER_MCP_BRIDGE_QUEUE_BYTES=.*a byte cap is from 1 to 2147483647/, String(v));
+  }
+});
+
 test('a bridge holds a byte bound too: an out-bridge drops the oldest past it, an in-bridge pauses at it', async () => {
   const client = fakeClient();
   const out = new Bridge({ id: 'b', client, path: '/p', direction: 'out', framing: 'raw', queue: 100, queueBytes: 2, maxFrameBytes: 1024, endpoint: 'test' });
@@ -311,12 +320,13 @@ test('a bridge holds a byte bound too: an out-bridge drops the oldest past it, a
   assert.deepEqual([out.stats().messages, out.stats().held, out.stats().drops], [1, 2, 8], 'two bytes held; the 3-byte value is dropped whole');
   await out.close('test over');
   const inc = fakeClient(() => new Promise(() => undefined));
-  const inb = new Bridge({ id: 'b', client: inc, path: '/p', direction: 'in', framing: 'length', queue: 100, queueBytes: 2, maxFrameBytes: 1024, endpoint: 'test' });
+  // Each 1-byte frame is charged its payload (1, a view into the shared pool) and its encoded VALUE (5).
+  const inb = new Bridge({ id: 'b', client: inc, path: '/p', direction: 'in', framing: 'length', queue: 100, queueBytes: 12, maxFrameBytes: 1024, endpoint: 'test' });
   const src = new PassThrough();
   inb.attachStream(src);
   for (let i = 0; i < 5; i++) src.write(frame(Buffer.from([i])));
   await new Promise((r) => setTimeout(r, 50));
-  assert.equal(inb.stats().held, 2, 'two bytes in flight, the rest held back in the paused source');
+  assert.equal(inb.stats().held, 2, 'twelve bytes in flight, the rest held back in the paused source');
   await inb.close('test over');
 });
 

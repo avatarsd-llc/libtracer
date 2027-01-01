@@ -23,7 +23,7 @@ export type { ToolDef, ToolContext } from './tools.js';
 export { dialWs, DIAL_DEADLINE_MS } from './dial.js';
 export { CLOCK, SPAN, percentiles, probe, burst, MeasureBudget } from './measure.js';
 export type { Percentiles, SplitLatency, ProbeArgs, BurstArgs } from './measure.js';
-export { Bridge, openEndpoint, FRAMINGS, TIMESTAMPED_HEADER_BYTES, MAX_DATAGRAM_BYTES, CONNECT_DEADLINE_MS } from './bridge.js';
+export { Bridge, retained, openEndpoint, FRAMINGS, TIMESTAMPED_HEADER_BYTES, MAX_DATAGRAM_BYTES, CONNECT_DEADLINE_MS } from './bridge.js';
 export type { Framing, BridgeOptions, BridgeStats } from './bridge.js';
 export {
   policyFrom,

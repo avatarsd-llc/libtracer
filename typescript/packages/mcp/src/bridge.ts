@@ -40,6 +40,15 @@ export const MAX_DATAGRAM_BYTES = 65507;
 /** @brief How long a `connect` endpoint waits for its peer, in ms. */
 export const CONNECT_DEADLINE_MS = 5000;
 
+/**
+ * @brief The bytes @p v keeps alive: the whole buffer under it when that is its own (a WebSocket
+ * message, a socket read), else its length (a view into Node's shared small-buffer pool, which
+ * many values share). Queued and in-flight values are charged this, not their payload length.
+ */
+export function retained(v: Uint8Array): number {
+  return v.buffer.byteLength > Buffer.poolSize ? Math.max(v.buffer.byteLength, v.length) : v.length;
+}
+
 /** @brief What a bridge is built from. */
 export interface BridgeOptions {
   /** @brief Its id. */
@@ -122,7 +131,7 @@ export class Bridge {
   private refusals = 0;
   private lastError: string | null = null;
   private peer = false;
-  private queue: Uint8Array[][] = [];
+  private queue: { parts: Uint8Array[]; charge: number }[] = [];
   private queuedBytes = 0;
   private inFlightBytes = 0;
   private sink: Sink | null = null;
@@ -303,25 +312,25 @@ export class Bridge {
       parts = [h, value];
     }
     const bytesCap = this.opts.queueBytes ?? Infinity;
-    if (value.length > bytesCap) {
+    const charge = retained(value) + (parts.length > 1 ? parts[0].length : 0);
+    if (charge > bytesCap) {
       this.drops++;
       return;
     }
-    while (this.queue.length >= Math.max(1, this.opts.queue) || (this.queue.length > 0 && this.queuedBytes + value.length > bytesCap)) {
-      const old = this.queue.shift() as Uint8Array[];
-      this.queuedBytes -= old[old.length - 1].length;
+    while (this.queue.length >= Math.max(1, this.opts.queue) || (this.queue.length > 0 && this.queuedBytes + charge > bytesCap)) {
+      this.queuedBytes -= (this.queue.shift() as { charge: number }).charge;
       this.drops++;
     }
-    this.queue.push(parts);
-    this.queuedBytes += value.length;
+    this.queue.push({ parts, charge });
+    this.queuedBytes += charge;
     this.pump();
   }
 
   /** @brief Out: write queued values until the reader pushes back. */
   private pump(): void {
     while (this.sink && !this.blocked && this.queue.length > 0 && this.closed === null) {
-      const parts = this.queue.shift() as Uint8Array[];
-      this.queuedBytes -= parts[parts.length - 1].length;
+      const { parts, charge } = this.queue.shift() as { parts: Uint8Array[]; charge: number };
+      this.queuedBytes -= charge;
       const ok = this.sink.write(parts);
       this.messages++;
       this.bytes += parts[parts.length - 1].length;
@@ -403,9 +412,11 @@ export class Bridge {
       this.drops++;
       return;
     }
-    this.inFlight++;
-    this.inFlightBytes += payload.length;
     const value = encodeValue(payload, { longLength: payload.length > 0xff00, timestampNs: ts });
+    // The payload view keeps its read buffer alive until the write settles, and the encoded copy too.
+    const charge = retained(payload) + value.length;
+    this.inFlight++;
+    this.inFlightBytes += charge;
     this.opts.client.write(this.opts.path, value).then(
       () => {
         this.messages++;
@@ -417,7 +428,7 @@ export class Bridge {
       },
     ).finally(() => {
       this.inFlight--;
-      this.inFlightBytes -= payload.length;
+      this.inFlightBytes -= charge;
       if (this.paused && !full()) {
         this.paused = false;
         this.pauseSource?.(false);
