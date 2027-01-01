@@ -1,13 +1,14 @@
 # noise/ws-fragmented
 
 A WebSocket-carrier case of [reference/23](../../../../../docs/reference/23-noise-link-binding.md)
-§13.12 (RFC-0033 Amendment 2, A2.12, re-based on IKpsk2 by RFC-0038 §12). The same transcript, every message split into continuation frames.
+§13.12 (RFC-0033 Amendment 2, A2.12, re-based on IKpsk2 by RFC-0038 §12, with RFC-0038 Amendment 2's challenge). The same transcript, every message split into continuation frames.
 
-The same transcript with every message split into continuation frames at the offsets in `inputs.cuts`. Expected: the reassembled messages are `ikpsk2-link-up`'s datagrams, and the session keys are the same.
+The same transcript, the challenge included, with every message split into continuation frames at the offsets in `inputs.cuts`. Expected: the reassembled messages are `ikpsk2-link-up`'s datagrams, and the session keys are the same.
 
 Every Noise byte is from [`ikpsk2-link-up`](../ikpsk2-link-up/), so the two derivations that
 gate that case gate them. `ws.json` is written by [`gen_ws_vectors.py`](../gen_ws_vectors.py), which adds
-only RFC 6455 framing; `--check` fails if the file differs. Every frame is also parsed by the
+the server's challenge, the first message's MAC over it (HMAC-SHA-256, stdlib) and RFC 6455
+framing; `--check` fails if the file differs. Every frame is also parsed by the
 third-party `websockets` library ([`independent_check_websockets.py`](../independent_check_websockets.py),
 result in `independent_check_websockets.txt`). The case has no `identity.json` and no `input.bin`,
 so neither the codec harnesses nor the Noise vector replay walk it; the WebSocket carrier's

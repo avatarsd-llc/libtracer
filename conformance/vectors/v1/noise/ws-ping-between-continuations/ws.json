@@ -1,11 +1,21 @@
 {
   "case": "noise/ws-ping-between-continuations",
-  "source": "RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 \u00a712; reference/23 \u00a713.12",
+  "source": "RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 \u00a712, with RFC-0038 Amendment 2's challenge; reference/23 \u00a713.12",
   "based_on": "noise/ikpsk2-link-up",
   "summary": "a Ping between the two frames of a first message does not disturb its reassembly",
   "subprotocol": "tracer-noise-v1",
-  "inputs": {},
+  "inputs": {
+    "challenge": "08606162636465666768696a6b6c6d6e6f"
+  },
   "frames": [
+    {
+      "dir": "s2c",
+      "fin": true,
+      "opcode": 2,
+      "mask": "",
+      "payload": "08606162636465666768696a6b6c6d6e6f",
+      "bytes": "821108606162636465666768696a6b6c6d6e6f"
+    },
     {
       "dir": "c2s",
       "fin": false,
@@ -27,8 +37,8 @@
       "fin": true,
       "opcode": 0,
       "mask": "a2b2c2d2",
-      "payload": "cd166254ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c79dece8a46608bef22af4f9a24798c5990229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb44bf3f0ee34a8e2364aded00a5f690b002000000010000002900002b89d43e106b7e23d94ce2ca92",
-      "bytes": "80faa2b2c2d26fa4a0865d0ecbdf69e4c606977b833bc7d7936995deebe118b3fa34d207fd32fba5a6153f5e2a76c4ba7c2088463b70e52a074ba09b1489ca71a77ef785c1a32a710e57291b6aee60b7eb4aff13a908b909866d9dbc21982c91a67f4fb267243202c0d2a2b2c3d2a2b2ebd2a2994b069ca2a9ac816b8e306820"
+      "payload": "cd166254ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c79dece8a46608bef22af4f9a24798c5990229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb44bf3f0ee34a8e2364aded00a5f690b00200000001000000fd80b778afea689f9186ad5e72e430bf",
+      "bytes": "80faa2b2c2d26fa4a0865d0ecbdf69e4c606977b833bc7d7936995deebe118b3fa34d207fd32fba5a6153f5e2a76c4ba7c2088463b70e52a074ba09b1489ca71a77ef785c1a32a710e57291b6aee60b7eb4aff13a908b909866d9dbc21982c91a67f4fb267243202c0d2a2b2c3d2a2b23f5215ca6d38ca2d53540fecb036920d"
     },
     {
       "dir": "s2c",
@@ -49,9 +59,10 @@
   ],
   "expected": {
     "c2s_messages": [
-      "28358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c79dece8a46608bef22af4f9a24798c5990229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb44bf3f0ee34a8e2364aded00a5f690b002000000010000002900002b89d43e106b7e23d94ce2ca92"
+      "28358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c79dece8a46608bef22af4f9a24798c5990229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb44bf3f0ee34a8e2364aded00a5f690b00200000001000000fd80b778afea689f9186ad5e72e430bf"
     ],
     "s2c_messages": [
+      "08606162636465666768696a6b6c6d6e6f",
       "2979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a912c7a2a029be0b616af2c9bf4dd280e8b"
     ],
     "pong": "8a00"
