@@ -137,30 +137,32 @@ graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
     // The caller's return route, which must TERMINATE here: one whose head names a mount would
     // be forwarded on by this node's own ingress instead of reaching the record. Any mount at all
     // refuses it, routable or not, a lasting name no session holds among them (its split names
-    // the mount and is unroutable too): only the local answer, no link and routable, passes.
+    // the mount and is unroutable too).
     graph::pending_t* const slot = req.pending;
     const std::span<const std::byte> back =
         slot != nullptr && slot->reply_to_ != nullptr ? slot->reply_to_->key() : req.key.first(0);
     if (const graph::wire_target_split_t at = split_subscriber_target(back);
-        std::pair{at.link.empty(), at.unroutable} != std::pair{true, false})
+        !at.link.empty() || at.unroutable)
         return std::unexpected(graph::status_t::INVALID_PATH);
-    // A record with no return route of its own gets a minted one-record route (below). With no
-    // record `src` is the empty `PATH`: no reply is asked for.
+    // A record with no return route of its own gets a minted one-record route. With no record
+    // `src` is the empty `PATH`: no reply is asked for. The span is chosen here, so the frame is
+    // sized by it; the token's bytes are written under the lock below.
     const bool mint = slot != nullptr && back.empty();
-    const std::size_t route_len = mint ? kTokenBytes : back.size();
+    const std::span<const std::byte> route =
+        mint ? std::span<const std::byte>(slot->token_.data(), kTokenBytes) : back;
 
     // FWD{ VALUE op, PATH dst, FIELD?, PATH src, payload? } — sized exactly and drawn before
     // the record is armed, so a refused segment leaves nothing to disarm.
     const std::size_t field_body = put_field_body(nullptr, req.field);
     const std::size_t body = 5 + tlv_head_bytes(req.key.size()) + req.key.size() +
                              (field_body != 0) * tlv_head_bytes(field_body) + field_body +
-                             tlv_head_bytes(route_len) + route_len + req.payload.total_length();
+                             tlv_head_bytes(route.size()) + route.size() +
+                             req.payload.total_length();
     view::segment_ptr_t seg = view::segment_alloc(*egress_, tlv_head_bytes(body) + body);
     if (!seg) return std::unexpected(graph::status_t::BACKPRESSURE);
 
     // Arm before the send: the reply can arrive before the send returns (a synchronous link),
     // and it must find the record.
-    std::span<const std::byte> route = back;
     if (slot != nullptr) {
         const std::lock_guard lock(origin_m_);
         if (slot->owner_.load(std::memory_order_relaxed) != nullptr)
@@ -176,7 +178,6 @@ graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
             origin_seq_.fetch_add(1, std::memory_order_relaxed) | (std::uint64_t{1} << 32);
         (void)std::to_chars(reinterpret_cast<char*>(t.data() + 3),
                             reinterpret_cast<char*>(t.data() + kTokenBytes), seq, 16);
-        route = mint ? std::span<const std::byte>(t.data(), kTokenBytes) : back;
         slot->route_ = route;
         slot->next_ = origins_.load(std::memory_order_relaxed);
         slot->owner_.store(this, std::memory_order_release);
