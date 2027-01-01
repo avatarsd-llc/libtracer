@@ -20,7 +20,7 @@ entries:
     path_object:_ZN2tr5graph7graph_t5writeERKNS0_13path_object_tENS_4view6rope_tESt17basic_string_viewIcSt11char_traitsIcEE (noflash_text)
     # Admission and the store.
     graph:_ZNK2tr5graph7graph_t5admitEPNS0_8vertex_tERKNS0_7value_tESt17basic_string_viewIcSt11char_traitsIcEEPKNS_3net11link_kind_tE (noflash_text)
-    graph:_ZN2tr5graph7graph_t10write_implEPNS0_8vertex_tENS_4view6rope_tESt17basic_string_viewIcSt11char_traitsIcEEPKNS_3net11link_kind_tE (noflash_text)
+    graph:_ZN2tr5graph7graph_t10write_implEPNS0_8vertex_tEmONS_4view6rope_tESt17basic_string_viewIcSt11char_traitsIcEEPKNS_3net11link_kind_tE (noflash_text)
     graph:_ZN2tr5graph7graph_t11store_valueEPNS0_8vertex_tENS0_6role_tEmONS_4view6rope_tERNS2_13store_drops_tESt17basic_string_viewIcSt11char_traitsIcEEPKNS_3net11link_kind_tEPNS2_11ring_take_tE (noflash_text)
     graph:_ZN2tr5graph7graph_t11store_valueEPNS0_8vertex_tEmRKNS0_7value_tERNS2_13store_drops_tESt17basic_string_viewIcSt11char_traitsIcEEPKNS_3net11link_kind_tE (noflash_text)
     graph:_ZN2tr5graph7graph_t13publish_valueEPNS0_8vertex_tENS0_6role_tEmNS0_11value_ref_tERNS2_13store_drops_tEPNS2_11ring_take_tE (noflash_text)
@@ -39,7 +39,7 @@ entries:
     # The vertex lookups a write and a target edge call, which the router group's terminus
     # calls too; that group depends on this one.
     graph:_ZNK2tr5graph7graph_t8find_ptrESt4spanIKSt4byteLj4294967295EE (noflash_text)
-    graph:_ZNK2tr5graph7graph_t17deref_vertex_slotEmm (noflash_text)
+    graph:_ZNK2tr5graph7graph_t11slot_vertexEmm (noflash_text)
     # Retiring a delivered vertex's pending mark, after every eager write.
     graph:_ZN2tr5graph7graph_t13clear_pendingEPNS0_8vertex_tEPKNS0_7value_tE (noflash_text)
     # The read-side entry every bracket calls (kHotPathIram, #3283).
