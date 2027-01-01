@@ -102,9 +102,8 @@ enum class selector_ref_state_t : std::uint8_t {
  * The default `<8, 4>` is 248 B on LP64 and 136 B on ILP32 (rv32); `<64, 16>` is 1,584 B and
  * 936 B. The static_asserts after the class pin all four. A ref is not a `subscription_t`; the
  * selector keeps the producer's handle and the slot as 16 bits and rebuilds the handle with
- * `%graph_t::subscription_at` for each toggle, which costs nothing. 16 bits are exact on
- * ILP32, where a vertex holds at most 65,536 slots; on LP64 @ref add refuses a slot past
- * 65,535 for good, with `INVALID_PATH`: the selector cannot spell that address.
+ * `%graph_t::subscription_at` for each toggle, which costs nothing. 16 bits are exact:
+ * a vertex holds at most 65,536 slots on every target (`%pub_edge_t::kMaxSlot`).
  *
  * **A switch from A to B** suspends every ref that is live and not in B, then resumes every
  * ref of B that is suspended. A ref in both is not touched. Suspending first is what rules out
@@ -218,8 +217,7 @@ class subscription_selector_t {
      *          `options` puts them on the wire. A temporary owning string does not compile (the
      *          deleted overload below). A name already created keeps its first view.
      * @retval INVALID_PATH @p option is not one NAME segment (1 to 64 bytes, no reserved
-     *                      character), or @p ref's slot is past 65,535 (permanent: the
-     *                      selector cannot spell that address).
+     *                      character).
      * @retval NOT_FOUND    @p ref names no live subscription.
      * @retval BACKPRESSURE A new ref past @p kRefs, a new option past @p kOptions, or another
      *                      operation on this selector is running.
@@ -411,10 +409,11 @@ class subscription_selector_t {
         return static_cast<mask_t>((m & low) | ((m >> 1) & static_cast<mask_t>(~low)));
     }
 
-    /** @brief @p ref's address as a ref; empty for a default handle or a slot past 16 bits. */
+    /** @brief @p ref's address as a ref; empty for a default handle. A slot fits 16 bits
+     * (`pub_edge_t::kMaxSlot`). */
     [[nodiscard]] std::optional<ref_t> pack(const subscription_t& ref) const noexcept {
         const result_t<subscription_address_t> at = g_->subscription_address(ref);
-        if (!at || at->slot > UINT16_MAX) return std::nullopt;
+        if (!at) return std::nullopt;
         return ref_t{std::bit_cast<handle_bytes_t>(at->producer),
                      static_cast<std::uint16_t>(at->slot)};
     }
