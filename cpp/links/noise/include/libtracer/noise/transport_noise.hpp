@@ -824,9 +824,9 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             : psk(psk_key), hs(p, r, s, psk, rs), cap(caps) {}
 
         /** @brief The link's PSK, copied: a step with the lock released never borrows the key
-         *         store's, which @ref replace_psk may let go of (#3600). */
+         *         store's, which `replace_psk` may let go of (#3600). */
         noise::key32_t psk;
-        noise::handshake_t<B> hs;      /**< @brief The handshake state, over @ref psk. */
+        noise::handshake_t<B> hs;      /**< @brief The handshake state, over `psk`. */
         noise::session_t<B> next{};    /**< @brief The session it made, until promoted. */
         noise::key32_t third_digest{}; /**< @brief Responder: SHA-256 of the third message it
                                             processed, for the repeat check (§7.4). */
