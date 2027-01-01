@@ -122,8 +122,8 @@ at least 1 and under 2^31, and every count cap at least 1.
 | `LIBTRACER_MCP_BRIDGE_QUEUE_BYTES` | 4194304 | payload bytes a bridge holds the same way |
 | `LIBTRACER_MCP_MAX_BRIDGE_BYTES` | 16777216 | the server's bridge byte budget; each bridge reserves its queue bytes |
 | `LIBTRACER_MCP_MAX_FRAME_BYTES` | 1048576 | bytes in one bridged value (an out-bridge's values are also bounded by the link's `LIBTRACER_MCP_MAX_INBOUND_FRAME_BYTES`) |
-| `LIBTRACER_MCP_MAX_RUNS` | 2 | launched processes at once |
-| `LIBTRACER_MCP_RUN_TIMEOUT_S` | 60 | longest run, seconds; then its process group is killed |
+| `LIBTRACER_MCP_MAX_LAUNCHES` | 2 | launched processes at once |
+| `LIBTRACER_MCP_LAUNCH_TIMEOUT_S` | 60 | longest run, seconds; then its process group is killed |
 | `LIBTRACER_MCP_CAPTURE_BYTES` | 16384 | stdout and stderr tail kept per run, each |
 
 ## Stream bridges and launched processes
@@ -137,8 +137,10 @@ the bytes never pass through the agent: `bridge_open` / `bridge_close` / `bridge
   applies.
 - **Endpoints:** `unix:<path>` and `fifo:<path>` inside the config's `workdir`,
   `tcp:<host>:<port>` and `udp:<host>:<port>`, with `mode` `listen` (one peer) or `connect`.
-  The host must be on `allowedEndpoints`, loopback included, as for `connect` (a listed host
-  allows any of its ports); a non-loopback host also needs `--allow-remote`.
+  The host and port must be on `allowedEndpoints`, loopback included, as for `connect`: a
+  `host:port` entry opens that port only (list `127.0.0.1:5000`, not `127.0.0.1`, to open one
+  local port), a bare host or CIDR every port. A non-loopback host also needs `--allow-remote`.
+  Pipeline hosts are checked the same way, with the element's `port` (or the URI's).
 - **Framing:** `raw` (payloads back to back; `frameBytes` cuts an in-stream into fixed-size
   values), `length` (u32 LE length, then the payload; the default) or `timestamped` (u32 LE
   length, u64 LE capture time from the value's absolute timestamp or 0, u64 LE host receive
@@ -160,7 +162,7 @@ guard rails:
   argv, never a shell; one carrying a shell metacharacter (any of `;` `&` `|` `` ` `` `$` `<` `>` `*` `?` `~` `\` `'` `"`, or a control character) is refused, and a program's `argPattern` can restrict them further.
 - The working folder and the whole environment come from the config. Nothing of the server's
   own environment is passed on.
-- A timeout (at most `LIBTRACER_MCP_RUN_TIMEOUT_S`), a cap on concurrent runs, and a bounded
+- A timeout (at most `LIBTRACER_MCP_LAUNCH_TIMEOUT_S`), a cap on concurrent runs, and a bounded
   stdout/stderr tail with the dropped bytes counted. On stop, timeout or exit the whole process
   group is killed, and so is every run's group on each server exit path (its input ending,
   SIGINT, SIGTERM, SIGHUP, process exit).

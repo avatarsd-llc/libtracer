@@ -74,9 +74,9 @@ export interface Caps {
   /** @brief Largest value a bridge moves, in bytes; a longer length-prefixed frame closes the bridge. */
   readonly maxFrameBytes: number;
   /** @brief Launched processes running at once. */
-  readonly maxRuns: number;
+  readonly maxLaunches: number;
   /** @brief Longest a launched process runs before its process group is killed, in seconds. */
-  readonly runTimeoutS: number;
+  readonly launchTimeoutS: number;
   /** @brief Bytes of a launched process's stdout and stderr kept, each; the tail is kept. */
   readonly captureBytes: number;
 }
@@ -125,8 +125,8 @@ export const DEFAULT_CAPS: Caps = Object.freeze({
   bridgeQueueBytes: 4 << 20,
   maxBridgeBytes: 16 << 20,
   maxFrameBytes: 1 << 20,
-  maxRuns: 2,
-  runTimeoutS: 60,
+  maxLaunches: 2,
+  launchTimeoutS: 60,
   captureBytes: 16384,
 });
 
@@ -155,8 +155,8 @@ export const CAP_ENV: Readonly<Record<keyof Caps, string>> = Object.freeze({
   bridgeQueueBytes: 'LIBTRACER_MCP_BRIDGE_QUEUE_BYTES',
   maxBridgeBytes: 'LIBTRACER_MCP_MAX_BRIDGE_BYTES',
   maxFrameBytes: 'LIBTRACER_MCP_MAX_FRAME_BYTES',
-  maxRuns: 'LIBTRACER_MCP_MAX_RUNS',
-  runTimeoutS: 'LIBTRACER_MCP_RUN_TIMEOUT_S',
+  maxLaunches: 'LIBTRACER_MCP_MAX_LAUNCHES',
+  launchTimeoutS: 'LIBTRACER_MCP_LAUNCH_TIMEOUT_S',
   captureBytes: 'LIBTRACER_MCP_CAPTURE_BYTES',
 });
 
@@ -168,6 +168,10 @@ export const BYTE_CAPS: readonly (keyof Caps)[] = Object.freeze([
   'maxInboundFrameBytes',
   'maxSize',
   'maxInFlightBytes',
+  'bridgeQueueBytes',
+  'maxBridgeBytes',
+  'maxFrameBytes',
+  'captureBytes',
 ]);
 
 /** @brief Highest nesting a rendering may be set to descend; the walk recurses once per level. */

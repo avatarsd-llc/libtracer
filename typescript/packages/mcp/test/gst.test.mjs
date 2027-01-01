@@ -45,9 +45,9 @@ test('pipeline refusals through GStreamer\'s own parser: each by name, before an
     [`-q filesrc location=${homedir()}/.ssh/id_rsa ! fdsink`, /filesrc location: .* outside the workdir/, 'filesrc in $HOME'],
     ['-q videotestsrc ! filesink location=../escape.bin', /filesink location: "\.\.\/escape\.bin" resolves to .* outside the workdir/, 'filesink escaping by ..'],
     ['-q videotestsrc ! filesink location=link/out.bin', /filesink location: "link\/out\.bin" resolves to .* outside the workdir/, 'filesink escaping by a symlink'],
-    ['-q videotestsrc ! udpsink host=198.51.100.9 port=5000', /udpsink host: host "198\.51\.100\.9" is not in allowedEndpoints/, 'udpsink to a host not on the list'],
+    ['-q videotestsrc ! udpsink host=198.51.100.9 port=5000', /udpsink host: host "198\.51\.100\.9" port 5000 is not in allowedEndpoints/, 'udpsink to a host not on the list'],
     ['-q videotestsrc ! identity ! fdsink', /element identity is not on the element allowlist/, 'an element not on the list'],
-    ['-q souphttpsrc location=http://198.51.100.9/feed ! fdsink', /souphttpsrc location: host "198\.51\.100\.9" is not in allowedEndpoints/, 'souphttpsrc to a host not on the list'],
+    ['-q souphttpsrc location=http://198.51.100.9/feed ! fdsink', /souphttpsrc location: host "198\.51\.100\.9" port 80 is not in allowedEndpoints/, 'souphttpsrc to a host not on the list'],
     ['-q videotestsrc ! nosuchelement ! fdsink', /the pipeline does not parse/, 'an element GStreamer does not know'],
     ['-q videotestsrc ! fakesink', /starts or ends at a bridge/, 'no bridge end'],
   ];

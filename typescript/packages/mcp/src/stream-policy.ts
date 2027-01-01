@@ -143,14 +143,15 @@ function isLoopback(host: string): boolean {
 }
 
 /**
- * @brief Refuse @p host unless a bridge or a launched pipeline may use it: it must be on
- * `allowedEndpoints` (loopback too, as for `connect`; a listed host allows any of its ports), and a non-loopback
+ * @brief Refuse @p host on @p port unless a bridge or a launched pipeline may use it: it must be
+ * on `allowedEndpoints` (loopback too, as for `connect`; a bare host allows any of its ports, a
+ * `host:port` entry that port only, and an unknown port matches no `host:port` entry), and a non-loopback
  * host also needs `--allow-remote`. A host name matches only as written; it is never resolved here.
  * @throws {CapError} naming the host and the rule
  */
-export function checkEndpoint(p: StreamPolicy, host: string, what: string): void {
+export function checkEndpoint(p: StreamPolicy, host: string, what: string, port?: number): void {
   if (!p.allowRemote && !isLoopback(host)) throw new CapError(`${what}: host ${JSON.stringify(host)} is not loopback and remote endpoints are off (start with --allow-remote and list it in allowedEndpoints)`);
-  checkHost(p.endpoints, host, false, what);
+  checkHost(p.endpoints, host, false, what, port);
 }
 
 /**
@@ -282,9 +283,12 @@ export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], 
       checked.add(name);
       const v = el.props[name]?.v;
       if (typeof v !== 'string') continue;
-      for (const h of name === 'clients' ? v.split(',').filter((c) => c !== '').map((c) => (c.includes(':') ? c.slice(0, c.lastIndexOf(':')) : c)) : [v]) {
-        checkEndpoint(p, h, `${el.factory} ${name}`);
-      }
+      const port = el.props.port?.v;
+      const ends: [string, number | undefined][] =
+        name === 'clients'
+          ? v.split(',').filter((c) => c !== '').map((c) => (c.includes(':') ? [c.slice(0, c.lastIndexOf(':')), Number(c.slice(c.lastIndexOf(':') + 1))] : [c, undefined]))
+          : [[v, typeof port === 'number' ? port : undefined]];
+      for (const [h, pt] of ends) checkEndpoint(p, h, `${el.factory} ${name}`, pt);
     }
     for (const name of URI_PROPS[el.factory] ?? []) {
       checked.add(name);
@@ -308,5 +312,8 @@ function checkUri(p: StreamPolicy, v: string, what: string): void {
   }
   if (u.protocol === 'file:') insideWorkdir(p, decodeURIComponent(u.pathname), what);
   else if (u.hostname === '') throw new CapError(`${what}: ${JSON.stringify(v)} names no host`);
-  else checkEndpoint(p, u.hostname, what);
+  else checkEndpoint(p, u.hostname, what, u.port !== '' ? Number(u.port) : DEFAULT_PORTS[u.protocol]);
 }
+
+/** @brief The port a URI names when it names none, by scheme; an unknown scheme has none. */
+const DEFAULT_PORTS: Readonly<Record<string, number>> = { 'http:': 80, 'https:': 443, 'rtsp:': 554, 'rtsps:': 322 };

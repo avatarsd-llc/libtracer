@@ -537,7 +537,7 @@ export async function openEndpoint(b: Bridge, spec: string, mode: 'listen' | 'co
     }
     case 'tcp': {
       const { host, port } = hostPort(rest, 'tcp endpoint');
-      checkEndpoint(p, host, 'tcp endpoint');
+      checkEndpoint(p, host, 'tcp endpoint', port);
       if (mode === 'connect') {
         b.attachStream(await connected(connect(port, host), signal));
         return { host, port };
@@ -549,7 +549,7 @@ export async function openEndpoint(b: Bridge, spec: string, mode: 'listen' | 'co
     }
     case 'udp': {
       const { host, port } = hostPort(rest, 'udp endpoint');
-      checkEndpoint(p, host, 'udp endpoint');
+      checkEndpoint(p, host, 'udp endpoint', port);
       const sock = createSocket(isIP(host) === 6 ? 'udp6' : 'udp4');
       if (out) {
         b.attachDatagram(sock, { host, port });

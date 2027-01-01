@@ -13,7 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { connect } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { once } from 'node:events';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -231,11 +231,11 @@ test('endpoint refusals: each named, before anything is bound or subscribed', as
   const open = (h, endpoint, direction = 'out', mode) => h.call('bridge_open', { connection: 'a', path: '/p', direction, endpoint, mode });
   refused(await open(local, 'tcp:198.51.100.7:5000'), /host "198\.51\.100\.7" is not loopback and remote endpoints are off/, 'remote tcp without --allow-remote');
   refused(await open(local, 'udp:198.51.100.7:5000'), /remote endpoints are off/, 'remote udp without --allow-remote');
-  refused(await open(remote, 'tcp:198.51.100.7:5000', 'out', 'connect'), /host "198\.51\.100\.7" is not in allowedEndpoints/, 'remote tcp not on the list');
-  refused(await open(local, 'tcp:127.0.0.1:6379', 'out', 'connect'), /host "127\.0\.0\.1" is not in allowedEndpoints/, 'a loopback port not on the list');
-  refused(await open(local, 'udp:127.0.0.1:5004', 'in'), /host "127\.0\.0\.1" is not in allowedEndpoints/, 'a loopback bind not on the list');
-  refused(await open(local, 'tcp:localhost:5000'), /host "localhost" is not in allowedEndpoints/, 'localhost not on the list');
-  refused(await open(remote, 'udp:0.0.0.0:5004', 'in'), /host "0\.0\.0\.0" is not in allowedEndpoints/, 'a wildcard bind not on the list');
+  refused(await open(remote, 'tcp:198.51.100.7:5000', 'out', 'connect'), /host "198\.51\.100\.7" port 5000 is not in allowedEndpoints/, 'remote tcp not on the list');
+  refused(await open(local, 'tcp:127.0.0.1:6379', 'out', 'connect'), /host "127\.0\.0\.1" port 6379 is not in allowedEndpoints/, 'a loopback port not on the list');
+  refused(await open(local, 'udp:127.0.0.1:5004', 'in'), /host "127\.0\.0\.1" port 5004 is not in allowedEndpoints/, 'a loopback bind not on the list');
+  refused(await open(local, 'tcp:localhost:5000'), /host "localhost" port 5000 is not in allowedEndpoints/, 'localhost not on the list');
+  refused(await open(remote, 'udp:0.0.0.0:5004', 'in'), /host "0\.0\.0\.0" port 5004 is not in allowedEndpoints/, 'a wildcard bind not on the list');
   refused(await open(local, 'unix:../escape.sock'), /outside the workdir/, 'a unix path escaping by ..');
   refused(await open(local, `unix:${homedir()}/x.sock`), /outside the workdir/, 'a unix path in $HOME');
   refused(await open(noWorkdir, 'unix:x.sock'), /no workdir is configured/, 'a unix path with no workdir');
@@ -253,17 +253,36 @@ test('checkEndpoint: every host on allowedEndpoints, loopback too; a non-loopbac
   const list = { allowedEndpoints: ['10.0.0.0/8', 'cam.local', '2001:db8::/32', '127.0.0.1'] };
   const p = policy(list, { remote: true });
   for (const h of ['10.1.2.3', 'cam.local', 'CAM.local', '2001:db8::1', '[2001:db8::1]', '127.0.0.1']) checkEndpoint(p, h, 'test');
+  const ported = policy({ allowedEndpoints: ['127.0.0.1:5000'] });
+  checkEndpoint(ported, '127.0.0.1', 'test', 5000);
+  for (const port of [5001, undefined]) assert.throws(() => checkEndpoint(ported, '127.0.0.1', 'test', port), /is not in allowedEndpoints/, String(port));
   for (const h of ['11.0.0.1', 'cam.local.evil', 'localhost', '127.0.0.2', '::1']) assert.throws(() => checkEndpoint(p, h, 'test'), /is not in allowedEndpoints/, h);
   const off = policy(list);
   checkEndpoint(off, '127.0.0.1', 'test');
   for (const h of ['10.1.2.3', 'cam.local']) assert.throws(() => checkEndpoint(off, h, 'test'), /remote endpoints are off/, h);
 });
 
-test('a listed loopback endpoint is bridged: tcp listen on 127.0.0.1 takes a peer', async () => {
-  const { call, server } = harness({ stream: policy({ allowedEndpoints: ['127.0.0.1'] }) });
+/** @brief A loopback TCP port free right now. */
+async function freePort() {
+  const s = createServer();
+  await new Promise((r) => s.listen(0, '127.0.0.1', r));
+  const { port } = s.address();
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+test('a listed loopback host:port is bridged; another port on the same host is refused', async () => {
+  const port = await freePort();
+  const { call, server } = harness({ stream: policy({ allowedEndpoints: [`127.0.0.1:${port}`] }) });
   await call('connect', { name: 'a', url: 'ws://node-a' });
+  refused(
+    await call('bridge_open', { connection: 'a', path: '/tcp', direction: 'in', endpoint: `tcp:127.0.0.1:${port + 1}` }),
+    new RegExp(`host "127\\.0\\.0\\.1" port ${port + 1} is not in allowedEndpoints`),
+    'the next port on a listed host:port',
+  );
+  refused(await call('bridge_open', { connection: 'a', path: '/tcp', direction: 'in', endpoint: 'tcp:127.0.0.1:0' }), /port 0 is not in allowedEndpoints/, 'an ephemeral port');
   const sub = await call('subscribe', { connection: 'a', path: '/tcp' });
-  const open = await call('bridge_open', { connection: 'a', path: '/tcp', direction: 'in', endpoint: 'tcp:127.0.0.1:0' });
+  const open = await call('bridge_open', { connection: 'a', path: '/tcp', direction: 'in', endpoint: `tcp:127.0.0.1:${port}` });
   assert.equal(open.isError, false, JSON.stringify(open.body));
   const w = connect(open.body.bound.port, '127.0.0.1');
   await once(w, 'connect');
@@ -306,7 +325,7 @@ test('a queued value is charged the buffer it keeps alive, and a byte cap must b
   assert.equal(retained(big.subarray(0, 10)), 1 << 16, 'a view into a WebSocket message keeps the message');
   assert.equal(retained(Buffer.from('abc')), 3, 'a view into the shared pool is charged its length');
   for (const v of [0, 2 ** 31]) {
-    assert.throws(() => harness({ caps: { bridgeQueueBytes: v } }), /LIBTRACER_MCP_BRIDGE_QUEUE_BYTES=.*a byte cap is from 1 to 2147483647/, String(v));
+    assert.throws(() => harness({ caps: { bridgeQueueBytes: v } }), /LIBTRACER_MCP_BRIDGE_QUEUE_BYTES=[0-9]+ is outside 1\.\.2147483647/, String(v));
   }
 });
 
@@ -345,7 +364,7 @@ test('launch refusals: each named and logged, and nothing starts', async () => {
   const fakeGst = join(tempDir('lt-bin'), 'gst-launch-1.0');
   writeFileSync(fakeGst, '');
   const { stream } = launchPolicy({ programs: [{ path: process.execPath, argPattern: '^[A-Za-z0-9_./=-]+$' }, { path: fakeGst }] });
-  const h = harness({ stream, caps: { runTimeoutS: 5 } });
+  const h = harness({ stream, caps: { launchTimeoutS: 5 } });
   await h.call('connect', { name: 'a', url: 'ws://node-a' });
   const cases = [
     [{ program: 'sh', args: ['-c', 'id'] }, /program "sh" is not on the executable allowlist/, 'a program not on the list'],
@@ -380,10 +399,10 @@ test('launch refusals: each named and logged, and nothing starts', async () => {
 
 test('the run cap: one at a time, and the next is refused until it exits', async () => {
   const { stream } = launchPolicy();
-  const h = harness({ stream, caps: { maxRuns: 1 } });
+  const h = harness({ stream, caps: { maxLaunches: 1 } });
   const first = await h.call('run_open', { program: 'node', args: [EMIT, 'grandchild'] });
   assert.equal(first.isError, false, JSON.stringify(first.body));
-  refused(await h.call('run_open', { program: 'node', args: [EMIT, 'flood', '1'] }), /at most 1 runs at once \(LIBTRACER_MCP_MAX_RUNS\)/);
+  refused(await h.call('run_open', { program: 'node', args: [EMIT, 'flood', '1'] }), /at most 1 runs at once \(LIBTRACER_MCP_MAX_LAUNCHES\)/);
   await h.call('run_stop', { run: first.body.run });
   assert.equal((await h.call('run_open', { program: 'node', args: [EMIT, 'flood', '1'] })).isError, false);
   await h.server.close();
@@ -528,7 +547,7 @@ test('pipeline refusals: each named, on the elements GStreamer parsed', () => {
     [[el('videotestsrc', {}, 'source'), el('udpsink', { host: ['localhost', true] }, 'sink'), fdsink], /udpsink host: host "localhost" is not in allowedEndpoints/, 'udpsink to its default host'],
     [[el('videotestsrc', {}, 'source'), el('multiudpsink', { clients: ['192.0.2.1:5000,198.51.100.9:5000', false] }, 'sink'), fdsink], /multiudpsink clients: host "198\.51\.100\.9"/, 'multiudpsink with one client not on the list'],
     [[el('udpsrc', { address: ['0.0.0.0', true], uri: ['udp://0.0.0.0:5004', true] }, 'source'), fdsink], /udpsrc address: host "0\.0\.0\.0" is not in allowedEndpoints/, 'udpsrc on its default wildcard'],
-    [[el('souphttpsrc', { location: ['http://198.51.100.9/feed', false] }, 'source'), fdsink], /souphttpsrc location: host "198\.51\.100\.9" is not in allowedEndpoints/, 'souphttpsrc to a host not on the list'],
+    [[el('souphttpsrc', { location: ['http://198.51.100.9/feed', false] }, 'source'), fdsink], /souphttpsrc location: host "198\.51\.100\.9" port 80 is not in allowedEndpoints/, 'souphttpsrc to a host not on the list'],
     [[el('souphttpsrc', { location: ['http://192.0.2.5/feed', false], proxy: ['http://198.51.100.9:3128', false] }, 'source'), fdsink], /souphttpsrc proxy/, 'souphttpsrc through a proxy not on the list'],
     [[el('videotestsrc', {}, 'source'), el('identity'), fdsink], /element identity is not on the element allowlist/, 'an element not on the list'],
     [[el('v4l2src', {}, 'source'), fdsink], /element v4l2src is not on the source allowlist/, 'a source not on the list'],

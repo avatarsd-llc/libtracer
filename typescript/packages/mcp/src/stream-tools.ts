@@ -12,7 +12,7 @@
  */
 
 import { basename } from 'node:path';
-import { CAP_ENV } from './config.js';
+import { checkCaps } from './config.js';
 import type { Caps, ServerConfig } from './config.js';
 import { Bridge, FRAMINGS, openEndpoint } from './bridge.js';
 import type { Framing } from './bridge.js';
@@ -44,12 +44,8 @@ export class StreamHub {
   constructor(config: ServerConfig, write: (line: string) => void) {
     this.policy = config.stream ?? CLOSED_POLICY;
     this.caps = config.caps;
-    // A byte cap is a bound only from 1 to 2^31 - 1: below, nothing fits; at 2^31 and above, a
-    // stream's own limits (the ws package's among them) read it as unlimited.
-    for (const k of ['bridgeQueueBytes', 'maxBridgeBytes', 'maxFrameBytes', 'captureBytes'] as const) {
-      const v = config.caps[k];
-      if (!Number.isInteger(v) || v < 1 || v >= 2 ** 31) throw new RangeError(`${CAP_ENV[k]}=${v}: a byte cap is from 1 to ${2 ** 31 - 1}`);
-    }
+    // configFrom checks the caps; an embedder that builds its own config gets the same check.
+    checkCaps(config.caps);
     this.runs = new Runs(this.policy, config.caps, write);
   }
 
@@ -246,11 +242,11 @@ export function streamTools(hub: StreamHub): ToolDef[] {
         try {
           if (!Array.isArray(list)) throw new CapError('args must be an array of strings');
           const rule = checkLaunch(hub.policy, program, list);
-          const timeoutS = args.timeoutS ?? caps.runTimeoutS;
-          if (!Number.isInteger(timeoutS) || (timeoutS as number) < 1 || (timeoutS as number) > caps.runTimeoutS) {
-            throw new CapError(`timeoutS must be a whole number from 1 to ${caps.runTimeoutS} (LIBTRACER_MCP_RUN_TIMEOUT_S)`);
+          const timeoutS = args.timeoutS ?? caps.launchTimeoutS;
+          if (!Number.isInteger(timeoutS) || (timeoutS as number) < 1 || (timeoutS as number) > caps.launchTimeoutS) {
+            throw new CapError(`timeoutS must be a whole number from 1 to ${caps.launchTimeoutS} (LIBTRACER_MCP_LAUNCH_TIMEOUT_S)`);
           }
-          if (hub.runs.running() >= caps.maxRuns) throw new CapError(`at most ${caps.maxRuns} runs at once (LIBTRACER_MCP_MAX_RUNS)`);
+          if (hub.runs.running() >= caps.maxLaunches) throw new CapError(`at most ${caps.maxLaunches} runs at once (LIBTRACER_MCP_MAX_LAUNCHES)`);
           // Every slot (the run and its bridges) is taken before the first await, so concurrent
           // calls cannot all pass the caps.
           hub.runs.reserved++;
