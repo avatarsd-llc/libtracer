@@ -60,6 +60,26 @@
 #include "libtracer/core/transport.hpp"
 #include "libtracer/platform/sync.hpp"
 
+namespace tr::detail {
+
+/**
+ * @brief Test seam: called by `fwd_router_t::bound_egress` after its gate and just before it
+ *        loads the door's egress word, so a test can remove and re-add the connection at
+ *        exactly that point (#3683).
+ *
+ * Both callers, a PAIR hop and a remote delivery's first element, reach it between the door's
+ * gate and the load; the element's generation is checked after the load. Install it before
+ * the frame and clear it before the test returns. Consulted only when the build binds
+ * `%tr::graph::default_config_t::kFaultInjection` (#1719): a default build carries no branch
+ * for it.
+ */
+struct pair_egress_load_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() noexcept = nullptr;
+};
+
+}  // namespace tr::detail
+
 namespace tr::net {
 
 /** @brief Offsets a `dst` peek recorded for the head rebuild (defined in fwd_frame_view.hpp).
@@ -1140,17 +1160,17 @@ class fwd_router_t {
     struct child_rx_ctx_t;  // defined below; the gate takes the arrival context (#3347)
 
     /**
-     * @brief The egress link the connection vertex at @p slot leaves on, after its gate.
+     * @brief The egress link the connection vertex @p element names leaves on, after its gate.
      *
      * A forwarder's hop and a stored chain's first element are the same act — consume the
      * element, dereference it, egress — so they share this last step. It evaluates the ACL at
-     * the dereferenced vertex for @p right (§6.2: a generation match authorizes nothing).
+     * the door's vertex for @p right (§6.2: a generation match authorizes nothing), loads the
+     * door's egress word, and only then checks @p element against the vertex
+     * (`graph_t::deref_vertex_slot`), the order `anchor_tenant` reads in (#2234). A re-add
+     * publishes its link after the vertex revived one generation up, so a link loaded for
+     * a connection removed and re-added since the element was minted fails that check (#3683).
      *
-     * @pre The caller dereferenced the element (`graph_t::deref_vertex_slot`: bounds,
-     *      generation, saturation, registration) for this operation. It is not repeated here, so
-     *      a hop checks its element's generation once.
-     *
-     * @param slot   The index of the element that dereference honoured.
+     * @param element The element naming the connection vertex: its slot and generation.
      * @param caller      The inbound link's name at a forwarder, the subscription's stored
      *                    caller on a remote delivery.
      * @param caller_ctx  The receive context the frame arrived through, or null (a delivery).
@@ -1158,18 +1178,18 @@ class fwd_router_t {
      *                    what `door_allows` derives the subject from.
      * @param right  The right the operation carries; `nullopt` for an opcode this build names
      *               no right for, which the gate refuses on a graph that enforces an ACL.
-     * @retval nullptr The gate refused, or the vertex is not a connection vertex
-     *         of a live point-to-point child of this node. The gate is `door_allows`, the
-     *         one every spelling runs. The caller MUST then drop —
-     *         never repair, never fall through to a different route (§5.3). A bus PEER is
-     *         among the refusals and not by omission: a peer has no vertex, so no element
+     * @retval nullptr The gate refused, the element's generation no longer matches, or the
+     *         vertex is not a connection vertex of a live point-to-point child of this node.
+     *         The gate is `door_allows`, the one every spelling runs. The caller MUST then
+     *         drop — never repair, never fall through to a different route (§5.3). A bus PEER
+     *         is among the refusals and not by omission: a peer has no vertex, so no element
      *         can name one, and egressing over the bus link itself would BROADCAST a
      *         directed operation (ADR-0073 §3 / RFC-0020).
      *
      * Private because the link it answers is valid only inside the frame bracket its caller
      * holds (`frame_scope_t`).
      */
-    [[nodiscard]] transport_t* bound_egress(std::uint32_t slot, std::string_view caller,
+    [[nodiscard]] transport_t* bound_egress(wire::path_pair_t element, std::string_view caller,
                                             const child_rx_ctx_t* caller_ctx,
                                             peer_handle_t caller_peer,
                                             std::optional<graph::acl_right_t> right) const;
