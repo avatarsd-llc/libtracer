@@ -757,7 +757,9 @@ void test_replay_and_duplicate() {
 }
 
 /** @brief Three initiators under one PSK, whose counters have nothing in common, share one
- *         endpoint: each connects and rekeys (#3668). */
+ *         endpoint: all three connect at once, and each rekeys while another whose counter is
+ *         higher is connected, which a counter mark shared by the endpoint refused (#3668). Two
+ *         links at a time rekey, within the 17 key slots of the CI's PSA leg. */
 void test_shared_psk() {
     std::printf("three initiators under one PSK:\n");
     pair_t p;
@@ -765,36 +767,34 @@ void test_shared_psk() {
     const std::array<std::uint64_t, 3> counters{1'000'000'000'000, 1, 4294967298};
     std::array<std::unique_ptr<own_counter_t>, 3> hosts;
     std::array<std::unique_ptr<own_client_t>, 3> dialers;
-    for (std::size_t i = 0; i < 3; ++i) {
-        hosts[i] = std::make_unique<own_counter_t>(p.a, counters[i]);
+    const auto dial = [&](std::size_t i) {
         dialers[i] =
             std::make_unique<own_client_t>(*hosts[i], "psk", "127.0.0.1", p.server.local_port());
-        check(dialers[i]->start_receiving() && tr::testing::wait_until_up(*dialers[i]),
-              "an initiator comes up");
-    }
-    // One rekey at a time: three links at rest and one handshake fill the CI PSA leg's 17
-    // key slots, so each rekey is given time to finish before the next starts.
+        return dialers[i]->start_receiving() && tr::testing::wait_until_up(*dialers[i]);
+    };
+    const auto rekeyed = [&](std::size_t i) {
+        const std::uint64_t before = hosts[i]->counter;
+        return eventually([&] {
+            dialers[i]->rekey();
+            return hosts[i]->counter > before;
+        });
+    };
     for (std::size_t i = 0; i < 3; ++i) {
-        check(eventually([&] {
-                  dialers[i]->rekey();
-                  return hosts[i]->counter >= counters[i] + 2;
-              }),
-              "and rekeys");
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        std::printf(
-            "    initiator %zu: counter +%llu, failed %llu/%llu, superseded %llu, stale %llu\n", i,
-            static_cast<unsigned long long>(hosts[i]->counter - counters[i]),
-            static_cast<unsigned long long>(dialers[i]->count(counter_t::HANDSHAKE_FAILED)),
-            static_cast<unsigned long long>(p.server.count(counter_t::HANDSHAKE_FAILED)),
-            static_cast<unsigned long long>(p.server.count(counter_t::PENDING_SUPERSEDED)),
-            static_cast<unsigned long long>(p.server.count(counter_t::STALE)));
+        hosts[i] = std::make_unique<own_counter_t>(p.a, counters[i]);
+        check(dial(i), "an initiator comes up");
     }
+    check(p.peers() == 3, "all three at once");
+    dialers[2].reset();
+    check(rekeyed(0) && rekeyed(1), "the highest counter rekeys, then the lowest");
+    dialers[0].reset();
+    check(dial(2) && rekeyed(2) && rekeyed(1), "the third again, and the lowest after it");
     const bytes_t one = value_frame("one");
-    for (auto& d : dialers) d->send(one);
-    check(eventually([&] { return p.at_b.size() == 3; }), "each one's frame arrives after it");
+    dialers[1]->send(one);
+    dialers[2]->send(one);
+    check(eventually([&] { return p.at_b.size() == 2; }), "and their frames arrive");
     check(p.server.count(counter_t::HANDSHAKE_REPLAYED) == 0 &&
               p.server.count(counter_t::HANDSHAKE_FAILED) == 0,
-          "and the server refused none");
+          "the server refused none");
     for (auto& d : dialers) d.reset();
 }
 
