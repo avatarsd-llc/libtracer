@@ -1,7 +1,8 @@
 {
   "name": "@avatarsd-llc/libtracer-mcp",
   "version": "0.25.1",
-  "description": "An MCP server (stdio) over the libtracer TypeScript client: list, read, write, subscribe and measure any libtracer graph from an MCP-capable tool. Read-only unless started with --allow-write; bounded subscription buffers; credentials never travel in tool arguments. Ships an agent skill (SKILL.md).",
+  "private": true,
+  "description": "MCP server and agent skill for libtracer graphs: connect to nodes, list, read, write and subscribe to vertices, measure latency and throughput with bounded probes and bursts, and bridge vertex streams to GStreamer or other local processes.",
   "author": "avatarsd LLC",
   "license": "Apache-2.0",
   "repository": {
@@ -13,7 +14,7 @@
   "bugs": {
     "url": "https://github.com/avatarsd-llc/libtracer/issues"
   },
-  "keywords": ["protocol", "iot", "graph", "mcp", "model-context-protocol", "websocket"],
+  "keywords": ["libtracer", "mcp", "model-context-protocol", "agent", "robotics", "pubsub", "gstreamer", "benchmark"],
   "type": "module",
   "engines": {
     "node": ">=18"

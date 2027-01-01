@@ -49,7 +49,8 @@ function startNode() {
 
 /** @brief A server with the given flag; `call` returns `{ isError, body }`. */
 function mcp(allowWrite, caps = {}) {
-  const server = new LibtracerMcpServer({ allowWrite, requestTimeoutMs: 3000, caps: { ...DEFAULT_CAPS, ...caps }, dial: dialWs });
+  const policy = { allowedEndpoints: ['127.0.0.1'] };
+  const server = new LibtracerMcpServer({ allowWrite, requestTimeoutMs: 3000, caps: { ...DEFAULT_CAPS, ...caps }, policy, dial: dialWs });
   let id = 0;
   const call = async (name, args = {}) => {
     const r = await server.handle({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } });
@@ -86,7 +87,8 @@ test(
       assert.equal((await call('connect', { name: 'b', url: nb.url })).isError, false);
 
       // list, read of the value and each field, describe, stats.
-      answered(await call('list', { connection: 'a', path: '/sensor' }), 'list /sensor');
+      const listed = await call('list', { connection: 'a', path: '/sensor' });
+      assert.equal(listed.isError, false, JSON.stringify(listed.body));
       const schema = await call('read', { connection: 'a', path: '/sensor/temp', field: ':schema' });
       assert.equal(schema.isError, false, JSON.stringify(schema.body));
       for (const field of [':acl', ':settings', ':subscribers[]', ':identity', ':children[]']) {
@@ -96,7 +98,8 @@ test(
       assert.equal(described.isError, false);
       assert.ok('ok' in described.body.schema, 'describe carries the :schema');
       assert.ok('ok' in described.body.acl, 'the fixture subject may READ /locked, so its :acl is readable');
-      answered(await call('stats', { connection: 'a', path: '/sensor/temp', seam: 'router.drops' }), 'stats router.drops');
+      const stats = await call('stats', { connection: 'a', path: '/sensor/temp', seam: 'router.drops' });
+      assert.equal(stats.isError, false, JSON.stringify(stats.body));
 
       // write accepted with the flag; the ACL refusal comes back as the node sent it.
       assert.equal((await call('write', { connection: 'a', path: '/sensor/temp', type: 'u32', value: 0xc0ffee })).isError, false);
@@ -126,6 +129,7 @@ test(
       const b = await call('burst', { connection: 'a', path: '/sensor/temp', count: 50, sizes: [16, 64, 1024], rate: 1000, returnPath: '/sensor/temp' });
       assert.equal(b.isError, false, JSON.stringify(b.body));
       assert.equal(b.body.rows.length, 3);
+      assert.deepEqual(b.body.returnPathClear, { ok: true }, 'the return-path subscription was cleared');
       for (const r of b.body.rows) {
         assert.equal(r.failed, 0, JSON.stringify(r));
         assert.equal(r.sent, r.acknowledged + r.refused, JSON.stringify(r));

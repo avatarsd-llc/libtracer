@@ -8,6 +8,8 @@
  */
 
 import type { ClientTransport } from '@avatarsd-llc/libtracer-client';
+import { EMPTY_POLICY, loadPolicy } from './policy.js';
+import type { Policy } from './policy.js';
 
 /** @brief A link the server dialled: the client's transport seam plus a way to close it. */
 export interface DialedLink extends ClientTransport {
@@ -16,10 +18,10 @@ export interface DialedLink extends ClientTransport {
 }
 
 /**
- * @brief Open a link to the node at `url`. The default dials WebSocket with the `ws` package;
- * a test injects its own.
+ * @brief Open a link to the node at `url`, holding inbound frames to `caps.maxInboundFrameBytes`.
+ * The default dials WebSocket with the `ws` package; a test injects its own.
  */
-export type DialFn = (url: string) => Promise<DialedLink>;
+export type DialFn = (url: string, caps: Caps) => Promise<DialedLink>;
 
 /** @brief Every bound the server enforces. */
 export interface Caps {
@@ -29,19 +31,25 @@ export interface Caps {
   readonly maxSubscriptionsPerConnection: number;
   /** @brief Values one subscription buffers between `collect` calls; the oldest is dropped past it. */
   readonly subscriptionBuffer: number;
+  /** @brief Payload bytes one subscription buffers; the oldest is dropped past it. */
+  readonly subscriptionBufferBytes: number;
   /** @brief Bytes of one value's payload a result renders; the rest is cut and marked. */
   readonly maxRenderBytes: number;
+  /** @brief Bytes of one tool result's JSON; a larger result is cut and marked `truncated`. */
+  readonly maxResultBytes: number;
+  /** @brief Largest inbound WebSocket message a link accepts; a larger one closes the link. */
+  readonly maxInboundFrameBytes: number;
   /** @brief `probe` / `burst`: most operations in one run (per size, for `burst`). */
   readonly maxCount: number;
   /** @brief `probe` / `burst`: largest payload in bytes. */
   readonly maxSize: number;
   /** @brief `burst`: most sizes in one sweep. */
   readonly maxSizes: number;
-  /** @brief `burst`: highest target rate, in messages per second. */
+  /** @brief `burst`: highest total rate, in messages per second, summed over every run in progress. */
   readonly maxRate: number;
   /** @brief `probe` / `burst`: longest window per run (per size, for `burst`), in seconds. */
   readonly maxDurationS: number;
-  /** @brief `burst`: most payload bytes written and not yet answered. */
+  /** @brief `probe` / `burst`: most payload bytes written and not yet answered, over every run in progress. */
   readonly maxInFlightBytes: number;
   /** @brief `probe` / `burst`: the first K samples of a run, reported apart from the rest. */
   readonly warmupSamples: number;
@@ -55,6 +63,8 @@ export interface ServerConfig {
   readonly requestTimeoutMs: number;
   /** @brief The bounds. */
   readonly caps: Caps;
+  /** @brief The operator's policy from the `--config` file: the endpoint allowlist. */
+  readonly policy: Policy;
   /** @brief How a `connect` opens its link. */
   readonly dial: DialFn;
 }
@@ -64,7 +74,10 @@ export const DEFAULT_CAPS: Caps = Object.freeze({
   maxConnections: 4,
   maxSubscriptionsPerConnection: 8,
   subscriptionBuffer: 256,
+  subscriptionBufferBytes: 1 << 20,
   maxRenderBytes: 4096,
+  maxResultBytes: 1 << 18,
+  maxInboundFrameBytes: 1 << 18,
   maxCount: 1000,
   maxSize: 16384,
   maxSizes: 8,
@@ -79,7 +92,10 @@ export const CAP_ENV: Readonly<Record<keyof Caps, string>> = Object.freeze({
   maxConnections: 'LIBTRACER_MCP_MAX_CONNECTIONS',
   maxSubscriptionsPerConnection: 'LIBTRACER_MCP_MAX_SUBSCRIPTIONS',
   subscriptionBuffer: 'LIBTRACER_MCP_SUBSCRIPTION_BUFFER',
+  subscriptionBufferBytes: 'LIBTRACER_MCP_SUBSCRIPTION_BUFFER_BYTES',
   maxRenderBytes: 'LIBTRACER_MCP_MAX_RENDER_BYTES',
+  maxResultBytes: 'LIBTRACER_MCP_MAX_RESULT_BYTES',
+  maxInboundFrameBytes: 'LIBTRACER_MCP_MAX_INBOUND_FRAME_BYTES',
   maxCount: 'LIBTRACER_MCP_MAX_COUNT',
   maxSize: 'LIBTRACER_MCP_MAX_SIZE',
   maxSizes: 'LIBTRACER_MCP_MAX_SIZES',
@@ -92,19 +108,23 @@ export const CAP_ENV: Readonly<Record<keyof Caps, string>> = Object.freeze({
 /**
  * @brief Read the configuration from the command line and the environment.
  *
- * `--allow-write` (or `LIBTRACER_MCP_ALLOW_WRITE=1`) enables the writing tools. Each cap reads
+ * `--allow-write` (or `LIBTRACER_MCP_ALLOW_WRITE=1`) enables the writing tools. `--config <file>`
+ * names the JSON policy file ({@link loadPolicy}); without it nothing is reachable. Each cap reads
  * its {@link CAP_ENV} variable, a non-negative integer; a malformed one is an error, not a default.
  *
  * @param argv the arguments after the program name
  * @param env  the environment
  * @param dial how a `connect` opens its link
- * @throws {RangeError} on an unknown argument or a malformed number
+ * @throws {RangeError} on an unknown argument, a malformed number or a bad config file
  */
 export function configFrom(argv: readonly string[], env: NodeJS.ProcessEnv, dial: DialFn): ServerConfig {
   let allowWrite = env.LIBTRACER_MCP_ALLOW_WRITE === '1';
-  for (const arg of argv) {
+  let policy: Policy = EMPTY_POLICY;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
     if (arg === '--allow-write') allowWrite = true;
-    else throw new RangeError(`unknown argument ${JSON.stringify(arg)}; the only flag is --allow-write`);
+    else if (arg === '--config' && i + 1 < argv.length) policy = loadPolicy(argv[++i]);
+    else throw new RangeError(`unknown argument ${JSON.stringify(arg)}; the flags are --allow-write and --config <file>`);
   }
   const caps: Record<string, number> = { ...DEFAULT_CAPS };
   for (const [key, name] of Object.entries(CAP_ENV)) {
@@ -116,6 +136,7 @@ export function configFrom(argv: readonly string[], env: NodeJS.ProcessEnv, dial
     allowWrite,
     requestTimeoutMs: timeout === undefined ? 10_000 : whole('LIBTRACER_MCP_REQUEST_TIMEOUT_MS', timeout),
     caps: caps as unknown as Caps,
+    policy,
     dial,
   };
 }

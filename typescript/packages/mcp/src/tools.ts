@@ -9,12 +9,13 @@
  * `:subscribers[]`), the frozen v1 field set, and a closed TLV registry.
  */
 
-import { DELIVERY_DURABILITY_REQUEST, encodeValue } from '@avatarsd-llc/libtracer-client';
+import { DELIVERY_DURABILITY_REQUEST, encodeValue, FwdError } from '@avatarsd-llc/libtracer-client';
 import type { ServerConfig } from './config.js';
-import { CapError } from './connections.js';
+import { CapError } from './errors.js';
 import type { Connection, ConnectionRegistry } from './connections.js';
 import { burst, probe } from './measure.js';
-import type { BurstArgs, ProbeArgs } from './measure.js';
+import type { BurstArgs, MeasureBudget, ProbeArgs } from './measure.js';
+import { checkHost } from './policy.js';
 import { encodeLeaf, LEAF_TYPES, renderError, renderTlv, schemaWriteType } from './render.js';
 import type { LeafType } from './render.js';
 
@@ -24,6 +25,8 @@ export interface ToolContext {
   readonly config: ServerConfig;
   /** @brief The named connections. */
   readonly connections: ConnectionRegistry;
+  /** @brief The server-wide probe/burst budget. */
+  readonly budget: MeasureBudget;
   /**
    * @brief The open connection named by the call's `connection` argument.
    * @throws {CapError} when none is open under that name
@@ -41,8 +44,11 @@ export interface ToolDef {
   readonly inputSchema: Record<string, unknown>;
   /** @brief Whether it writes to a graph: refused unless the server runs with `--allow-write`. */
   readonly writes: boolean;
-  /** @brief Run it; the resolved object is the result. A throw is the error result. */
-  run(ctx: ToolContext, args: Record<string, unknown>): Promise<object>;
+  /**
+   * @brief Run it; the resolved object is the result. A throw is the error result. @p signal
+   * aborts when the call is cancelled or the server stops; a long-running tool stops on it.
+   */
+  run(ctx: ToolContext, args: Record<string, unknown>, signal: AbortSignal): Promise<object>;
 }
 
 const connection = { type: 'string', description: 'The connection name given at connect.' };
@@ -77,7 +83,7 @@ export const TOOLS: readonly ToolDef[] = [
   {
     name: 'connect',
     description:
-      'Open a named connection to a libtracer node over WebSocket (ws:// or wss://). Connecting under a name already open replaces that connection and clears its subscriptions. Credentials never go in arguments; a URL carrying a user or password is refused.',
+      'Open a named connection to a libtracer node over WebSocket (ws:// or wss://). Only hosts the operator listed in allowedEndpoints (the --config file) can be dialled, loopback included. Connecting under a name already open replaces that connection and clears its subscriptions. A URL carrying a user or password is refused.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -98,6 +104,7 @@ export const TOOLS: readonly ToolDef[] = [
       }
       if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') throw new CapError('url must be ws:// or wss://');
       if (parsed.username || parsed.password) throw new CapError('url must not carry credentials');
+      checkHost(ctx.config.policy, parsed.hostname, false, 'connect');
       const conn = await ctx.connections.open(name, url);
       return { connection: conn.name, url: conn.url, open: ctx.connections.list().map((c) => c.name) };
     },
@@ -195,19 +202,24 @@ export const TOOLS: readonly ToolDef[] = [
     async run(ctx, args) {
       const conn = ctx.connection(args);
       const p = str(args, 'path');
-      if (!conn.hasRoomForSubscription()) {
-        throw new CapError(`connection ${conn.name} holds at most ${ctx.config.caps.maxSubscriptionsPerConnection} subscriptions (LIBTRACER_MCP_MAX_SUBSCRIPTIONS)`);
+      const release = conn.reserveSubscription(); // before the first await
+      try {
+        const id = conn.mintId();
+        const buffer = conn.newBuffer();
+        const handle = await conn.client.subscribe(
+          p,
+          (value, tlv) => buffer.push({ value, tlv, atNs: process.hrtime.bigint() }),
+          args.latch === true ? { deliveryPolicy: DELIVERY_DURABILITY_REQUEST } : {},
+        );
+        if (conn.closed !== null) {
+          buffer.release();
+          throw new CapError(`connection ${conn.name} closed: ${conn.closed}`);
+        }
+        conn.subscriptions.set(id, { id, path: p, handle, buffer });
+        return { subscription: id, path: p, entry: handle.entry, buffer: ctx.config.caps.subscriptionBuffer, bufferBytes: ctx.config.caps.subscriptionBufferBytes };
+      } finally {
+        release();
       }
-      const id = conn.mintId();
-      const buffer = conn.newBuffer();
-      const handle = await conn.client.subscribe(
-        p,
-        (value, tlv) => buffer.push({ value, tlv, atNs: process.hrtime.bigint() }),
-        args.latch === true ? { deliveryPolicy: DELIVERY_DURABILITY_REQUEST } : {},
-      );
-      if (conn.closed !== null) throw new CapError(`connection ${conn.name} closed: ${conn.closed}`);
-      conn.subscriptions.set(id, { id, path: p, handle, buffer });
-      return { subscription: id, path: p, entry: handle.entry, buffer: ctx.config.caps.subscriptionBuffer };
     },
   },
   {
@@ -224,9 +236,20 @@ export const TOOLS: readonly ToolDef[] = [
       const id = str(args, 'subscription');
       const sub = conn.subscriptions.get(id);
       if (!sub) throw new CapError(`no subscription ${id} on connection ${conn.name}`);
-      conn.subscriptions.delete(id);
-      await sub.handle.unsubscribe();
-      return { subscription: id, cleared: true, uncollected: sub.buffer.take().length };
+      const uncollected = sub.buffer.take().values.length;
+      // Nothing more is buffered from here on, whatever the node answers.
+      sub.buffer.release();
+      try {
+        await sub.handle.unsubscribe();
+      } catch (err) {
+        // The node answered: the client has detached, so the id goes. With no answer (a deadline,
+        // the link down) the entry may still be live, so the id stays for a retry; it holds no
+        // buffer and still counts against the subscription cap.
+        if (err instanceof FwdError && conn.subscriptions.get(id) === sub) conn.subscriptions.delete(id);
+        throw err;
+      }
+      if (conn.subscriptions.get(id) === sub) conn.subscriptions.delete(id);
+      return { subscription: id, cleared: true, uncollected };
     },
   },
   {
@@ -244,11 +267,15 @@ export const TOOLS: readonly ToolDef[] = [
       const sub = conn.subscriptions.get(id);
       if (!sub) throw new CapError(`no subscription ${id} on connection ${conn.name}`);
       const dropped = sub.buffer.dropped;
-      const values = sub.buffer.take().map((r) => ({ atNs: r.atNs.toString(), value: renderTlv(r.tlv, ctx.config.caps.maxRenderBytes) }));
+      // A rendered payload is hex (two characters a byte) and maybe text: a third of the result
+      // cap in payload bytes keeps the result under it. The rest stays buffered for the next call.
+      const taken = sub.buffer.take(Math.floor(ctx.config.caps.maxResultBytes / 3));
+      const values = taken.values.map((r) => ({ atNs: r.atNs.toString(), value: renderTlv(r.tlv, ctx.config.caps.maxRenderBytes) }));
       return {
         subscription: id,
         path: sub.path,
         values,
+        more: taken.more,
         dropped,
         droppedTotal: sub.buffer.droppedTotal,
         receivedTotal: sub.buffer.receivedTotal,
@@ -297,14 +324,14 @@ export const TOOLS: readonly ToolDef[] = [
         connection,
         path,
         count: { type: 'integer', minimum: 1 },
-        size: { type: 'integer', minimum: 1, description: 'Payload bytes per write.' },
+        size: { type: 'integer', minimum: 1, description: 'Payload bytes per write; for reads, the bytes reserved against the in-flight cap.' },
         mode: { type: 'string', enum: ['write', 'read'] },
       },
       required: ['connection', 'path', 'count', 'size'],
     },
     writes: true,
-    async run(ctx, args) {
-      return probe(ctx.connection(args).client, ctx.config.caps, args as unknown as ProbeArgs);
+    async run(ctx, args, signal) {
+      return probe(ctx.connection(args), ctx.budget, ctx.config.caps, args as unknown as ProbeArgs, signal);
     },
   },
   {
@@ -325,8 +352,8 @@ export const TOOLS: readonly ToolDef[] = [
       required: ['connection', 'path', 'count', 'sizes', 'rate'],
     },
     writes: true,
-    async run(ctx, args) {
-      return burst(ctx.connection(args).client, ctx.config.caps, args as unknown as BurstArgs);
+    async run(ctx, args, signal) {
+      return burst(ctx.connection(args), ctx.budget, ctx.config.caps, args as unknown as BurstArgs, signal);
     },
   },
 ];

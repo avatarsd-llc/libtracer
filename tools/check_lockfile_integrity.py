@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+"""Verify every registry entry of an npm lockfile against the registry itself (#3687).
+
+`npm ci` checks a downloaded tarball against the lockfile's `integrity`, but it trusts the
+lockfile: a change that rewrites an entry's `resolved` and `integrity` together installs
+whatever they name, and regenerating the lockfile keeps the rewritten values. This gate trusts
+nothing in the lockfile. For each entry that names a tarball it checks:
+
+1. `resolved` is the registry's canonical tarball URL for that entry's own name and version:
+   `https://registry.npmjs.org/<name>/-/<basename>-<version>.tgz`, where the name is the one the
+   entry's `node_modules/...` key installs it under. An entry that carries its own `name` (an
+   aliased install, which would let the key and the tarball name differ) is refused: this tree
+   uses no aliases, and allowing one would let an entry install another package's tarball.
+2. `integrity` is a `sha512-` digest.
+3. The tarball fetched from that URL hashes to exactly that digest.
+
+Workspace links and entries with no `resolved` are skipped. Any failure is printed with its key
+and the script exits 1. The ts-lockfile workflow runs it on every pull request that touches a
+workspace manifest or the lockfile.
+
+Usage:  python3 tools/check_lockfile_integrity.py [typescript/package-lock.json]
+Unit tests in `tools/tests/test_check_lockfile_integrity.py`. Standard library only.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import pathlib
+import sys
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+REGISTRY = "https://registry.npmjs.org/"
+DEFAULT_LOCKFILE = pathlib.Path(__file__).resolve().parent.parent / "typescript" / "package-lock.json"
+FETCH_TIMEOUT_S = 60
+FETCH_LIMIT_BYTES = 64 << 20
+
+
+def fetch(url: str) -> bytes:
+    """GET @p url, refusing a redirect off the registry and a body over FETCH_LIMIT_BYTES."""
+    req = urllib.request.Request(url, headers={"User-Agent": "libtracer-lockfile-check"})
+    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
+        if not resp.geturl().startswith(REGISTRY):
+            raise OSError(f"redirected off the registry to {resp.geturl()}")
+        body = resp.read(FETCH_LIMIT_BYTES + 1)
+    if len(body) > FETCH_LIMIT_BYTES:
+        raise OSError(f"tarball over {FETCH_LIMIT_BYTES} bytes")
+    return body
+
+
+def package_name(key: str) -> str:
+    """The registry name an entry's key installs: its last `node_modules/` segment."""
+    return key.rsplit("node_modules/", 1)[-1]
+
+
+def expected_url(name: str, version: str) -> str:
+    """The registry's canonical tarball URL for @p name at @p version."""
+    basename = name.rsplit("/", 1)[-1]
+    return f"{REGISTRY}{name}/-/{basename}-{version}.tgz"
+
+
+def sha512_sri(data: bytes) -> str:
+    """The SRI spelling of @p data's SHA-512."""
+    return "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode("ascii")
+
+
+def check_entry(key: str, entry: dict, fetcher=fetch) -> list[str]:
+    """Every problem with one lockfile entry; empty when it verifies."""
+    resolved = entry.get("resolved")
+    if not resolved or entry.get("link"):
+        return []
+    problems = []
+    if "name" in entry:
+        problems.append(f"{key}: carries its own name {entry['name']!r} (an aliased install); refused")
+    name, version = package_name(key), entry.get("version", "")
+    want = expected_url(name, version)
+    if resolved != want:
+        problems.append(f"{key}: resolved {resolved!r} is not the registry tarball {want!r}")
+    integrity = entry.get("integrity", "")
+    if not integrity.startswith("sha512-"):
+        problems.append(f"{key}: integrity {integrity!r} is not a sha512 digest")
+    if problems:
+        return problems
+    try:
+        got = sha512_sri(fetcher(resolved))
+    except OSError as err:
+        return [f"{key}: fetching {resolved} failed: {err}"]
+    if got != integrity:
+        problems.append(f"{key}: the registry tarball hashes to {got}, the lockfile says {integrity}")
+    return problems
+
+
+def check(lock: dict, fetcher=fetch, workers: int = 8) -> list[str]:
+    """Every problem in a parsed lockfile, in key order."""
+    entries = sorted(lock.get("packages", {}).items())
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(lambda kv: check_entry(kv[0], kv[1], fetcher), entries))
+    return [p for r in results for p in r]
+
+
+def main(argv: list[str]) -> int:
+    path = pathlib.Path(argv[0]) if argv else DEFAULT_LOCKFILE
+    lock = json.loads(path.read_text(encoding="utf-8"))
+    problems = check(lock)
+    checked = sum(1 for _k, e in lock.get("packages", {}).items() if e.get("resolved") and not e.get("link"))
+    for p in problems:
+        print(f"error: {p}")
+    if problems:
+        print(f"{len(problems)} problem(s) in {path}")
+        return 1
+    print(f"ok: {checked} registry entries in {path} match the registry tarballs")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

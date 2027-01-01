@@ -8,6 +8,12 @@
 # and uploads the regenerated `package-lock.json` as the `package-lock` artifact, which the
 # author commits as it is. An unchanged lockfile passes.
 #
+# Regeneration keeps what the lockfile already says, so it cannot see an entry whose `resolved`
+# and `integrity` were rewritten together. The first step therefore trusts nothing in the
+# committed lockfile: tools/check_lockfile_integrity.py checks that every entry names the
+# registry's canonical tarball for its own name and version, refuses aliased entries, fetches
+# each tarball and compares its SHA-512 with the lockfile's digest.
+#
 # Standalone and path-filtered, like ts.yml, so it is never a required check that fails to queue.
 name: ts-lockfile
 
@@ -18,6 +24,7 @@ on:
       - "typescript/packages/*/package.json"
       - "typescript/package-lock.json"
       - ".github/workflows/ts-lockfile.yml"
+      - "tools/check_lockfile_integrity.py"
   workflow_dispatch:
 
 permissions:
@@ -39,6 +46,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: Every committed entry is the registry's own tarball (re-fetched, SHA-512 compared)
+        # About a hundred tarball fetches, in parallel. 8 = the install-step floor.
+        timeout-minutes: 8
+        working-directory: ${{ github.workspace }}
+        run: python3 tools/check_lockfile_integrity.py typescript/package-lock.json
       - name: Resolve the lockfile from the manifests (no scripts, no node_modules)
         timeout-minutes: 8
         run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund

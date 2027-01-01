@@ -204,7 +204,7 @@ also ships whatever `[Unreleased]` already holds. If the `[Unreleased]` section 
      contributes that instead, so a binding that missed the consolidation PR is
      still published. Needs `ANTHROPIC_API_KEY`; without it, the CHANGELOG sections
      alone are the body.
-   - **npm** — the four `@avatarsd-llc/*` packages at `X.Y.Z`. No secret: each package names `release.yml` as its npm Trusted Publisher (OIDC). After a registry-side failure, dispatch `release.yml` with the tag and `only: npm`.
+   - **npm** — the five `@avatarsd-llc/*` packages at `X.Y.Z`: core, client, ws, webtransport and mcp. `@avatarsd-llc/libtracer-mcp` is `"private": true`, and so skipped, until its npm Trusted Publisher is configured (a one-time registry step by the package owner). No secret: each package names `release.yml` as its npm Trusted Publisher (OIDC). After a registry-side failure, dispatch `release.yml` with the tag and `only: npm`.
    - **crates.io** — `libtracer` at `X.Y.Z`. Needs `CARGO_REGISTRY_TOKEN`.
    - **PlatformIO** — `pio package publish`. Needs `PLATFORMIO_AUTH_TOKEN`.
    - **ESP Component Registry** — `compote component upload`. Needs
