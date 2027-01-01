@@ -124,8 +124,9 @@ Releases follow a train, not a fixed list of features.
 - **When:** a release is cut after about 25 pull requests have landed on `main` since the
   last tag, or 7 days after it, whichever comes first.
 - **Which number:** a minor bump (`0.26.0`, `0.27.0`, …) when anything in the release is
-  breaking; a patch (`0.26.1`) only when nothing is. The changelog's `(breaking)` headings
-  decide it.
+  breaking; a patch (`0.26.1`) only when nothing is. A release is breaking when the `[Unreleased]`
+  section of any package changelog holds a breaking heading, `### Breaking` or
+  `### Changed (breaking)` / `### Removed (breaking)`.
 - **Milestones are a priority, not a promise.** The next version's milestone is "the next
   release": its issues are worked in priority order, and whatever is still open at the cut
   moves to the following version's milestone. A release never waits for a milestone to
@@ -134,14 +135,17 @@ Releases follow a train, not a fixed list of features.
 - **Linked pairs:** never cut between two changes that must ship together. When one
   half of such a pair has landed, the cut waits for the other; the issues name the pair.
 
-The cut itself is the steps below.
+The train says when a cut is due; tagging stays the maintainer's decision, as above. When a
+cut is due, the changelog-cut PR below is prepared and the tag-ready commit is handed to the
+maintainer. After the tag, the still-open issues of the released milestone move to the next
+version's milestone.
 
 ## Steps
 
 **Every release is a tag on `main`; there are no release branches.** A patch
 release is a fix PR to `main` followed by the same cut-and-tag steps below, so it
-also ships whatever `[Unreleased]` already holds. If that includes `### Breaking`
-entries, the release is a minor bump, never a patch. Re-publishing one registry after a failure is a
+also ships whatever `[Unreleased]` already holds. If the `[Unreleased]` section of any package changelog holds a breaking heading
+(`### Breaking`, or `### Changed (breaking)` / `### Removed (breaking)`), the release is a minor bump, never a patch. Re-publishing one registry after a failure is a
 `release.yml` dispatch with the tag and `only`, never a new branch.
 
 1. **Changelog-cut PR (+ recommended version reconcile) — the LAST pre-tag
