@@ -2332,7 +2332,7 @@ class fwd_router_t {
      */
     template <class Cursor>
     void note_origin_egress(std::string_view inbound_name, const peer_route_t& egress) noexcept;
-    /** @brief @ref note_origin_egress's body, out of line and cold: the span tier's call. */
+    /** @brief `note_origin_egress`'s body, out of line and cold: the span tier's call. */
     [[gnu::cold, gnu::noinline]] void arm_origin_egress(std::string_view inbound_name,
                                                         const peer_route_t& egress) noexcept;
 
