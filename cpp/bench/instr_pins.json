@@ -1,4 +1,13 @@
 {
  "about": "Accepted instruction costs (#3559). The PR that intentionally adds instructions to a row raises its pin here in the same diff, with the reason in the PR body; the reviewer judges it. A pin multiplies the row's threshold (gate-pr and the ratchet). Once main carries the cost the pin is unspent and is deleted. tools/check_instr_pins.py refuses a pin added or raised without measured code.",
- "rows": {}
+ "rows": {
+  "chain-forward/64/1/1": {
+   "ratio": 1.03,
+   "reason": "#3683: a correctness re-check on the forward hop. The PAIR hop checks the connection vertex's generation again after the egress load (a second deref_vertex_slot); soft count 1,169 -> 1,203 (+2.91 %)."
+  },
+  "chain-forward/16384/1/1": {
+   "ratio": 1.03,
+   "reason": "#3683: a correctness re-check on the forward hop. The PAIR hop checks the connection vertex's generation again after the egress load (a second deref_vertex_slot); soft count 1,169 -> 1,203 (+2.91 %)."
+  }
+ }
 }

@@ -30,6 +30,10 @@
  *   - `const char* heap_name() noexcept`: the platform heap behind `malloc`, e.g. `multi_heap`.
  *   - `void yield() noexcept`: let the rest of the system run between arms (an RTOS delay of one
  *     tick, `sched_yield`).
+ *   - `bool heap_counted() noexcept`, `std::uint64_t heap_draws() noexcept`: whether the target
+ *     counts platform-heap draws, and how many it has counted so far (the host replaces the
+ *     global `operator new`; ESP-IDF uses its allocation hook under `CONFIG_HEAP_USE_HOOKS`).
+ *     The control set's `no-heap` limit reads it.
  *   - `std::size_t heap_free() noexcept`, `heap_min_free()`: the platform heap's free bytes now
  *     and at its lowest; 0 where the target cannot say.
  *   - `const char* placement() noexcept`: where libtracer's code runs: `iram` or `flash` on an

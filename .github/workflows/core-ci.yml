@@ -3387,7 +3387,8 @@ jobs:
         run: |
           cmake -S cpp/bench -B cpp/bench/build-census -DCMAKE_BUILD_TYPE=Release \
             -DLIBTRACER_BENCH_REV="$(printf %.12s "$BENCH_SHA")"
-          cmake --build cpp/bench/build-census --target bench_failable_census bench_arms --parallel "$BUILD_JOBS"
+          cmake --build cpp/bench/build-census --target bench_failable_census bench_arms \
+            test_result_line --parallel "$BUILD_JOBS"
       # Each gate is ONE command, not a pipeline. `container:` has no bash, so every `run:`
       # here is `sh -e {0}` — dash, whose `set` has no `-o pipefail`. A first cut wrote
       # `set -o pipefail && … | tee …` and the step died on `Illegal option -o pipefail`
@@ -3402,6 +3403,8 @@ jobs:
       # #3560: the shared arm sets the ESP32-C6 image runs, on the host shim. Its gate is the
       # deterministic limits the rows ship with (zero-alloc, zero-copy, no refused row), judged
       # in the binary itself; its cycle figures are printed, never gated, on a shared runner.
+      - name: "Result-line limits self-test (one draw fails) — #3562"
+        run: ./cpp/bench/build-census/test_result_line
       - name: "Shared arm limits (bench_arms) — #3560"
         run: ./cpp/bench/build-census/bench_arms
       - name: Save the compiler cache (hosted)

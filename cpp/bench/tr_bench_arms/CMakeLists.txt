@@ -17,7 +17,7 @@ endif()
 
 idf_component_register(
     SRCS "sets.cpp" "delivery_arms.cpp" "spelling_arms.cpp" "field_write_arms.cpp"
-         "plain_value_arms.cpp" "esp-idf/run.cpp" "esp-idf/noise_arms.cpp"
+         "plain_value_arms.cpp" "control_arms.cpp" "esp-idf/run.cpp" "esp-idf/noise_arms.cpp"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "." "esp-idf"
     # `libtracer` is the name the libtracer component directory (cpp/platform/esp-idf/libtracer)
