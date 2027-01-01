@@ -1518,6 +1518,7 @@ transport_t* fwd_router_t::bound_egress(std::uint32_t slot, std::string_view cal
     const child_registry_t::child_t* const door = registry_.by_conn_slot(slot);
     if (door == nullptr || !door_allows(door, caller, caller_ctx, caller_peer, right))
         return nullptr;
+    ::tr::detail::fire_fault_hook<::tr::detail::pair_egress_load_hook_t>();  // #3683
     // The link and its shape from ONE word (#882). A bus mount's door is never an egress:
     // its `send()` broadcasts (§10, ADR-0073 §3).
     const child_registry_t::egress_t eg = door->egress();
