@@ -19,7 +19,9 @@ nothing in the lockfile. For each entry that names a tarball it checks:
 Only two kinds of entry are not fetched: an entry whose key has no `node_modules/` segment (the
 root `""` and the workspace directories such as `packages/core`), and a `link: true` entry whose
 `resolved` is a workspace directory: a key present in the same lockfile that matches one of the
-root's `workspaces` globs, whose entry's `name` is the package name the link installs. Every
+`workspaces` globs of the `package.json` beside the lockfile (never the lockfile's own root
+entry, which the same edit could widen), with no `.` or `..` segment, and whose entry's `name` is
+the package name the link installs. Every
 other entry without a `resolved`, and every other link, is refused, since npm would install it
 unchecked. Any failure is printed with its key and the script exits 1. The ts-lockfile workflow runs it on every pull request that touches a
 workspace manifest or the lockfile.
@@ -78,23 +80,35 @@ def is_workspace_key(key: str) -> bool:
 
 
 def matches_workspaces(path: str, globs: list) -> bool:
-    """Whether @p path matches one of the root's `workspaces` globs, segment by segment (`*` never spans `/`)."""
+    """Whether @p path matches one of the `workspaces` globs, segment by segment (`*` never spans `/`).
+
+    A path or glob with an empty, `.` or `..` segment never matches: either could name a directory
+    outside the workspaces while still looking like one.
+    """
+    bad = ("", ".", "..")
     parts = path.split("/")
+    if any(p in bad for p in parts):
+        return False
     for glob in globs:
         gparts = str(glob).rstrip("/").split("/")
+        if any(g in bad for g in gparts):
+            continue
         if len(gparts) == len(parts) and all(fnmatch.fnmatchcase(p, g) for p, g in zip(parts, gparts)):
             return True
     return False
 
 
-def check_entry(key: str, entry: dict, fetcher=fetch, packages: dict | None = None) -> list[str]:
-    """Every problem with one lockfile entry; empty when it verifies. @p packages is the whole `packages` map."""
+def check_entry(key: str, entry: dict, fetcher=fetch, packages: dict | None = None, globs: list | None = None) -> list[str]:
+    """Every problem with one lockfile entry; empty when it verifies.
+
+    @p packages is the whole `packages` map; @p globs the manifest's `workspaces`.
+    """
     packages = packages or {}
+    globs = globs or []
     if is_workspace_key(key):
         return []
     resolved = entry.get("resolved")
     if entry.get("link"):
-        globs = packages.get("", {}).get("workspaces", [])
         target = packages.get(resolved) if isinstance(resolved, str) else None
         if not (isinstance(resolved, str) and is_workspace_key(resolved) and target is not None and matches_workspaces(resolved, globs)):
             return [f"{key}: a link to {resolved!r}, which is not a workspace directory in this lockfile; refused"]
@@ -124,19 +138,20 @@ def check_entry(key: str, entry: dict, fetcher=fetch, packages: dict | None = No
     return problems
 
 
-def check(lock: dict, fetcher=fetch, workers: int = 8) -> list[str]:
-    """Every problem in a parsed lockfile, in key order."""
+def check(lock: dict, fetcher=fetch, workers: int = 8, globs: list | None = None) -> list[str]:
+    """Every problem in a parsed lockfile, in key order. @p globs are the manifest's `workspaces`."""
     packages = lock.get("packages", {})
     entries = sorted(packages.items())
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(lambda kv: check_entry(kv[0], kv[1], fetcher, packages), entries))
+        results = list(pool.map(lambda kv: check_entry(kv[0], kv[1], fetcher, packages, globs), entries))
     return [p for r in results for p in r]
 
 
 def main(argv: list[str]) -> int:
     path = pathlib.Path(argv[0]) if argv else DEFAULT_LOCKFILE
     lock = json.loads(path.read_text(encoding="utf-8"))
-    problems = check(lock)
+    manifest = json.loads((path.parent / "package.json").read_text(encoding="utf-8"))
+    problems = check(lock, globs=manifest.get("workspaces", []))
     checked = sum(1 for _k, e in lock.get("packages", {}).items() if e.get("resolved") and not e.get("link"))
     for p in problems:
         print(f"error: {p}")
