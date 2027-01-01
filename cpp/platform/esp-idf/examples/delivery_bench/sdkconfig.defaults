@@ -15,6 +15,11 @@ CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 # times; a non-zero readout means a delivery re-resolved its target.
 CONFIG_LIBTRACER_INSTRUMENT_COUNTERS=y
 
+# ESP-IDF's allocation hook, so the control set (#3562) counts every platform-heap draw: over
+# the pool and the arena its rows ship the limit that none happens. Without it those rows read
+# `inconclusive` on that limit.
+CONFIG_HEAP_USE_HOOKS=y
+
 # The stack tr_bench_delivery_run's header asks a caller's task for. The wrapper calls it from
 # the main task and prints how much of these 8 KiB the call used.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
