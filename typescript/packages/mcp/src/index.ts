@@ -13,7 +13,7 @@ export { LibtracerMcpServer, serveStdio, PROTOCOL_VERSIONS, MAX_LINE_BYTES } fro
 export type { JsonRpcMessage } from './server.js';
 export { configFrom, checkCaps, DEFAULT_CAPS, CAP_ENV, BYTE_CAPS, MAX_RENDER_DEPTH_LIMIT } from './config.js';
 export type { Caps, ServerConfig, DialFn, DialedLink } from './config.js';
-export { Connection, ConnectionRegistry, DropOldest, CapError, retain } from './connections.js';
+export { Connection, ConnectionRegistry, DropOldest, CapError, retain, collectElement } from './connections.js';
 export type { Received, OpenSubscription, CloseListener, Release } from './connections.js';
 export { checkHost, parsePolicy, loadPolicy, EMPTY_POLICY, CONFIG_KEYS } from './policy.js';
 export type { Policy } from './policy.js';
