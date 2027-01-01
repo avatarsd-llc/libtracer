@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <new>
+#include <numeric>
 #include <span>
 #include <type_traits>
 
@@ -63,17 +64,12 @@ static_assert(kLinkIoBytes == 0 || kLinkIoBytes + graph::config_t::kSizeClasses[
               "(CONFIG_LIBTRACER_ARENA_BYTES) or lower kLinkIoBytes "
               "(CONFIG_LIBTRACER_LINK_IO_BYTES)");
 
-/** @brief The link I/O pool's classes (#3093): powers of two from 64 B, so a frame of any
- *         length finds a block it can reuse and the region is not split into a class per
- *         length. */
-constexpr std::array<std::size_t, 11> kIoClassTable = {64,   128,  256,   512,   1024, 2048,
-                                                       4096, 8192, 16384, 32768, 65536};
-
-/** @brief The rows of @ref kIoClassTable the link I/O region can carve, at least one. */
-constexpr std::size_t kIoClasses = std::max<std::size_t>(
-    1, static_cast<std::size_t>(
-           std::upper_bound(kIoClassTable.begin(), kIoClassTable.end(), kLinkIoBytes) -
-           kIoClassTable.begin()));
+static_assert(std::inner_product(kLinkIoCounts.begin(), kLinkIoCounts.end(), kLinkIoClasses.begin(),
+                                 std::size_t{0}) == kLinkIoBytes,
+              "kLinkIoCounts, blocks per class times the class size, adds up to kLinkIoBytes");
+static_assert(std::ranges::max(kLinkIoCounts) <=
+                  split_pool_t<graph::guard_t, kLinkIoClasses.size()>::kMaxCount,
+              "a class of the link I/O pool holds at most 65535 blocks");
 
 /** @brief The thread-stack region (#2288), in `.bss` like the default root's. */
 alignas(
@@ -162,9 +158,9 @@ constinit detail::host_storage_t<kSlabPool> g_host{};
 /** @brief The MCU arena root, where the build has one (#1783). */
 constinit detail::mcu_storage_t<kMcuArena> g_mcu{};
 
-/** @brief A pool of its own over a static region (the thread stacks, #2288; the link I/O
- *         pool, #3093): constant-initialized and never destroyed, for the reason the roots are
- *         not. Empty where the build has no such region. */
+/** @brief A pool of its own over a static region (the thread stacks, #2288):
+ *         constant-initialized and never destroyed, for the reason the roots are not. Empty
+ *         where the build has no such region. */
 template <bool, std::size_t N>
 struct region_pool_t {
     /** @brief Nothing to build on this build. */
@@ -199,11 +195,35 @@ struct region_pool_t<true, N> {
 constinit region_pool_t<kStackArena, 1> g_stack{"stack", std::span<std::byte>(g_stack_region),
                                                 std::span<const std::size_t, 1>(kStackClasses)};
 
-/** @brief The link I/O pool over the front @ref kLinkIoBytes of the MCU arena's region, where
- *         the build sets one aside (#3093). */
-constinit region_pool_t<kLinkIoBytes != 0, kIoClasses> g_io{
-    "io", std::span<std::byte>(detail::g_mcu_region).first(kLinkIoBytes),
-    std::span<const std::size_t, kIoClasses>(kIoClassTable.data(), kIoClasses)};
+/** @brief The link I/O pool's storage (#3093), as @ref region_pool_t : never destroyed, and
+ *         empty where the build sets no bytes aside. */
+template <bool>
+struct io_pool_t {
+    /** @brief Unreachable on this build. */
+    [[noreturn]] block_source_t& pool() noexcept { std::abort(); }
+};
+
+/** @brief The build with the pool: the front @ref kLinkIoBytes of the MCU arena's region, split
+ *         into its classes at build time (#3505). */
+template <>
+struct io_pool_t<true> {
+    union {
+        split_pool_t<graph::guard_t, kLinkIoClasses.size()> pool_; /**< @brief The pool. */
+    };
+    /** @brief Constant-initializes the pool. */
+    constexpr io_pool_t() noexcept
+        : pool_("io", kLinkIoClasses, kLinkIoCounts,
+                std::span<std::byte>(detail::g_mcu_region).first(kLinkIoBytes)) {}
+    /** @brief Deliberately does not destroy the pool. */
+    ~io_pool_t() {}
+    io_pool_t(const io_pool_t&) = delete;
+    io_pool_t& operator=(const io_pool_t&) = delete;
+    /** @brief The pool. */
+    block_source_t& pool() noexcept { return pool_; }
+};
+
+/** @brief The link I/O pool, where the build has one. */
+constinit io_pool_t<kLinkIoBytes != 0> g_io{};
 
 /** @brief Rows of the host size-class table. */
 constexpr std::size_t kClasses = host_pool_t::classes();
