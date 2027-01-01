@@ -412,8 +412,8 @@ constexpr std::size_t kAeads = 20;
  *         opened back on the peer's keys and checked, the seals and the opens timed apart. */
 void run_aead_rows(cell_t (&c)[2], std::vector<std::uint32_t> (&lat)[2], std::uint32_t bracket) {
     noise::key32_t k1{}, k2{};
-    k1.fill(0x11);
-    k2.fill(0x22);
+    k1.fill(std::byte{0x11});
+    k2.fill(std::byte{0x22});
     noise::transport_cipher_t<noise::default_crypto_t> tx, rx;
     if (!tx.set_keys(k1, k2) || !rx.set_keys(k2, k1)) return;
     std::vector<std::byte> buf(noise::kMaxFrameBytes + noise::kTransportOverhead);
