@@ -345,6 +345,13 @@ POINTS = [
     ("main", "inproc-mt4", 64, 1, 4),
     ("main", "acl-inherit-d4-mt4", 64, 1, 4),
     ("main", "poolalloc-mt4", 64, 1, 1),
+    # The thread-safe pool's alloc/free at one and two workers (#3674), beside the four-worker
+    # row above. Recorded from the start, judged by nothing: `poolalloc-mt1` went from 516 to
+    # ~3,270 instructions a sample between two banked points and no gate said so (#3675).
+    # One worker counts the same every run (160.400 in 48 of 48 runs, A/A 0.000%), so it is judged;
+    # two contend for the lock as four do, and are report-only (INSTR_REPORT_ONLY).
+    ("main", "poolalloc-mt1", 64, 1, 1),
+    ("main", "poolalloc-mt2", 64, 1, 1),
     # The store-latency rows (#1869): bench_store_sweep's four workload legs, single-threaded,
     # on the NARROW and the WIDE store profile. They were banked and charted but never gated,
     # so a slower store read or write merged without the gate saying anything. The workload's
@@ -363,11 +370,16 @@ POINTS = [
     ("store", "store-lat-wide-full", 32, 1, 1),
 ]
 # The only POINTS a correct candidate may legitimately not emit: the MULTI rows above run
-# only on a host with at least four usable CPUs (`bench::usable_cpus() >= 4`). Every other
+# only on a host with at least four usable CPUs (`bench::usable_cpus() >= 4`), two for
+# `poolalloc-mt2`. Every other
 # gated key the candidate does not emit is a FAIL (#1847) — a renamed mode, a changed frame
 # size or a sibling binary that was not built must never read as "not gated" again.
 MAY_BE_ABSENT = frozenset({"inproc-mt4/64/1/4", "acl-inherit-d4-mt4/64/1/4",
-                           "poolalloc-mt4/64/1/1"})
+                           "poolalloc-mt4/64/1/1", "poolalloc-mt2/64/1/1"})
+# Every gated row a MULTI family emits: the rows above, and `poolalloc-mt1`, which runs on any
+# host but is still a worker thread's row. soft_count.py leaves all of them to the bench host
+# (callgrind runs one thread at a time, #3674).
+MULTI_THREADED = MAY_BE_ABSENT | {"poolalloc-mt1/64/1/1"}
 
 
 def missing_point(k: str) -> str:
@@ -783,9 +795,71 @@ INSTR_CAP = 0.02
 # run instead of judged. poolalloc-mt4's four workers contend for one pool lock, so how many
 # times each retries varies from run to run: 7.0% between the arms of an A/A run, where every
 # single-threaded row stays under 0.11%. Its timed rows are no steadier (p50 12.5%).
+# A listed row is reported whether or not the bank carries it yet: poolalloc-mt2's spread was
+# measured by the A/B bench (perf-local run 53159778853, 8 rounds, worst A/A pair) before any
+# gate A/A run banked it, and an unbanked row would otherwise be judged at INSTR_UNBANKED.
 INSTR_REPORT_ONLY = {
     "poolalloc-mt4/64/1/1": "lock contention: its retry count spreads 7.0% A/A, past the cap",
+    "poolalloc-mt2/64/1/1": "lock contention: its retry count spreads 14.6% A/A, past the cap",
 }
+# EVERY COUNTED ROW IS ACCOUNTED FOR (#3674). A row the gate's binaries print a count for
+# (RESULT_PMU) is one of: a gated key (POINTS, or an allocator-cliff row); a LADDER SIBLING,
+# a row whose mode has a gated point at another size, fan-out or endpoint count, charted on
+# the Performance page beside it; or a mode matched below, charted and not judged, with why.
+# Anything else fails the gate by name (@ref unaccounted), so a new bench row is either gated
+# or listed here in the PR that adds it; it is never skipped in silence, as `poolalloc-mt1`
+# and `poolalloc-mt2` were until #3674. Matched with re.fullmatch against the mode. "No
+# ruling gates it" is the status quo, not a ruling that it must stay ungated.
+REPORT_ONLY_MODES = {
+    r".+-batch": "the window-calibrated twin of a per-sample row; the same code, timed again",
+    r"inproc-deliver": "the store-free counterpart of the gated inproc fan-out rows",
+    r"eptype-lean(-cached)?": "the same code as the gated inproc and inproc-borrow 64/1/1 rows",
+    r"acl-inherit-d4": "the one-thread twin of the gated acl-inherit-d4-mt4 row",
+    r"inproc-mt[0-9]+": "the thread-count ladder of the gated inproc-mt4 row",
+    r"acl-inherit-d4-mt[0-9]+": "the thread-count ladder of the gated acl-inherit-d4-mt4 row",
+    r"poolalloc-mt[0-9]+": "the thread-count ladder past the gated poolalloc-mt1/2/4 rows",
+    r"heapalloc-mt[0-9]+": "glibc malloc's contention baseline for the pool rows (ADR-0060 §2): "
+                           "it prices the C library, not libtracer",
+    r"fold-b[0-9]+": "the fold-width ladder of the gated fold-b4 row",
+    r"dce-canary": "a proof that the timed work survives the optimizer (it exits 2), not a cost",
+    r"topics-(bound|addr)": "the Zenoh topic-count chart's libtracer arm (#1809)",
+    r"path-parse": "charted; no ruling gates it",
+    r"inproc-pool(-borrow)?": "charted; no ruling gates it",
+    r"lkv-alloc-pool": "charted; the pool/heap ratio it feeds is report-only",
+    r"lkv-(alloc|store)-heap-aged": "the aged-heap variant of the gated lkv-*-heap rows (#1803)",
+    r"stream-(spill|defer|w[0-9]+)": "charted (#1808); no ruling gates it",
+    r"seam-.+": "the alloc-seam class selection and fallback rows (#1808), charted",
+    r"fwd-demux-.+": "a variant of the gated fwd-demux rows (ACL, pair, rebuild, resolve), "
+                     "charted; no ruling gates it",
+    r"store-lat-(h-baseline|mid)-.+": "a store profile other than the gated NARROW and WIDE "
+                                      "(#1869), charted",
+}
+
+
+def unaccounted(rows: list[tuple]) -> set[str]:
+    """@brief The counted rows of one transcript (@ref parse_rows) that are neither gated, a
+    ladder sibling of a gated row, INSTR_REPORT_ONLY nor matched by REPORT_ONLY_MODES."""
+    gated = {f"{m}/{s}/{f}/{e}" for (_b, m, s, f, e) in POINTS}
+    gated_modes = {m for (_b, m, _s, _f, _e) in POINTS} | set(CLIFF_MODES)
+    out = set()
+    for r in rows:
+        if len(r) != 8:
+            continue
+        k = f"{r[1]}/{r[2]}/{r[3]}/{r[4]}"
+        if (k in gated or k in INSTR_REPORT_ONLY or r[1] in gated_modes
+                or any(re.fullmatch(p, r[1]) for p in REPORT_ONLY_MODES)):
+            continue
+        out.add(k)
+    return out
+
+
+def unaccounted_fail(k: str) -> str:
+    """@brief The fail line for a counted row nothing accounts for (#3674)."""
+    print(f"::error::perf gate: row {k} is counted but neither gated nor listed report-only")
+    return (f"{k}: counted by the candidate but neither gated (POINTS) nor listed in "
+            f"REPORT_ONLY_MODES; gate it or list it with why (#3674)")
+
+
 # The legs the bank and the A/A table read, and their labels: instructions decide, the rest
 # are reported.
 AA_LEGS = (("instr", "instr:u"), ("cycles", "cycles:u"), ("p50_ns", "p50 ns"),
@@ -942,7 +1016,7 @@ def pair_step(step: Step, arms: dict[str, tuple[int, dict[str, pathlib.Path]]],
     sharding, which also clears copies a killed job left behind; a sharded step removes only
     its own runs' directories, since other CPUs' steps share that parent.
     """
-    got_all: dict = {"cand": {}, "base": {}, "clean": 0, "gated": False}
+    got_all: dict = {"cand": {}, "base": {}, "clean": 0, "gated": False, "unaccounted": set()}
     copied: set[pathlib.Path] = set()
     n = 0
     try:
@@ -959,6 +1033,8 @@ def pair_step(step: Step, arms: dict[str, tuple[int, dict[str, pathlib.Path]]],
                         # step on another CPU may be using the same `.pair-copies`
                     rows, clean = run_step(exe, step, idx)
                     got[arm] = step_metrics(step.key, rows)
+                    if arm == "cand":
+                        got_all["unaccounted"] |= unaccounted(rows)
                     ok = ok and clean
                     got_all["gated"] = got_all["gated"] or bool(got[arm])
             if not ok:
@@ -1076,7 +1152,7 @@ def paired_samples(cand: dict[str, pathlib.Path], base: dict[str, pathlib.Path],
     so the lists can be compared element-wise. The single-threaded steps are sharded across
     @p shard (default @ref shard_cpus) when it names more than one CPU.
     """
-    out: dict = {"cand": {}, "base": {}, "dropped": {}, "inconclusive": []}
+    out: dict = {"cand": {}, "base": {}, "dropped": {}, "inconclusive": [], "unaccounted": set()}
     plan = gate_plan(cand, base) if plan is None else plan
     shard = shard_cpus() if shard is None else shard
     n_multi = sum(not s.score_pressure for s in plan)
@@ -1097,6 +1173,7 @@ def paired_samples(cand: dict[str, pathlib.Path], base: dict[str, pathlib.Path],
         got = done.get(id(step)) or pair_step(step, arms, pairs, tag)
         for arm in ("cand", "base"):
             out[arm].update(got[arm])
+        out["unaccounted"] |= got["unaccounted"]
         lost = max(1, pairs) - got["clean"]
         if lost:
             out["dropped"][step.label] = lost
@@ -1192,8 +1269,8 @@ def instr_verdict(k: str, cs: list[dict], bs: list[dict],
       cost, #1847's rule for a missing figure);
     - either arm's counter could not be opened or read (`unavailable`): INCONCLUSIVE, never a
       fall-back to time;
-    - the row's banked A/A spread is past INSTR_CAP: INCONCLUSIVE (UNJUDGEABLE), or not gated
-      and named when INSTR_REPORT_ONLY lists it;
+    - INSTR_REPORT_ONLY lists the row: not gated, named with its measured spread;
+    - the row's banked A/A spread is past INSTR_CAP: INCONCLUSIVE (UNJUDGEABLE);
     - the baseline printed no count, or counted a different span (a baseline that predates
       this row's counter): not gated, said so;
     - otherwise judged by @ref paired_verdict against @ref instr_factor.
@@ -1217,12 +1294,11 @@ def instr_verdict(k: str, cs: list[dict], bs: list[dict],
         return "skip", None, (f"the arms counted different spans (candidate "
                               f"{'/'.join(sorted(cscope))}, baseline {'/'.join(sorted(bscope))}): "
                               f"the baseline predates this row's counter")
+    if k in INSTR_REPORT_ONLY:
+        return "skip", None, f"reported only: {INSTR_REPORT_ONLY[k]} (cap {INSTR_CAP:.0%})"
     factor, source = instr_factor(k, null)
     if factor is None:
         spread = float(null[k]["instr"])
-        if k in INSTR_REPORT_ONLY:
-            return "skip", None, (f"reported only: {INSTR_REPORT_ONLY[k]} "
-                                  f"({spread:.1%} > {INSTR_CAP:.0%})")
         return "inconclusive", None, (f"{k}: UNJUDGEABLE, its banked instruction A/A spread "
                                       f"{spread:.1%} is past the {INSTR_CAP:.0%} cap, so no "
                                       f"threshold can both hold its noise and catch a "
@@ -1261,6 +1337,7 @@ def gate_paired(cand: dict[str, pathlib.Path], base: dict[str, pathlib.Path],
         print(f"  WARNING: {pairs} pair(s) — the bootstrap interval cannot discriminate "
               f"below 3. Treat a FAIL here as a prompt to re-run at the default.")
     judged = skipped = 0
+    fails.extend(unaccounted_fail(k) for k in sorted(samples.get("unaccounted", ())))
     for k in gated_keys(samples):
         cs, bs = samples["cand"].get(k), samples["base"].get(k)
         if not cs and (k not in MAY_BE_ABSENT or bs):

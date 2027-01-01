@@ -1838,8 +1838,8 @@ bench-slice pressure, then every `--family-set multi` run, judged on foreign CPU
 MULTI family (`inproc-mt*`, `acl-inherit-d4-mt4`, `*alloc-mt*`) queues the bench's own
 threads on the pinned CPUs, and the bench-slice pressure that raised turned gates INCONCLUSIVE
 with 0% foreign load. A real intruder still shows as foreign CPU time on either set. The
-gated MULTI points are `inproc-mt4/64/1/4`, `acl-inherit-d4-mt4/64/1/4` and
-`poolalloc-mt4/64/1/1`.
+gated MULTI points are `inproc-mt4/64/1/4`, `acl-inherit-d4-mt4/64/1/4`,
+`poolalloc-mt1/64/1/1`, `poolalloc-mt2/64/1/1` and `poolalloc-mt4/64/1/1`.
 
 The set also places the process (#1906). A SINGLE family narrows itself to one logical CPU,
 the lowest of the mask it was started with (`bench::pin_to_one_cpu`), however it was started.

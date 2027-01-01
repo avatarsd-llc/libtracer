@@ -42,8 +42,20 @@ class SoftCount(unittest.TestCase):
 
     def test_the_multi_threaded_rows_are_left_to_the_bench(self):
         rows = sc.gated_rows()
-        self.assertEqual(len(rows), len(pg.POINTS) - len(pg.MAY_BE_ABSENT))
-        self.assertFalse(pg.MAY_BE_ABSENT & set(rows))
+        self.assertEqual(len(rows), len(pg.POINTS) - len(pg.MULTI_THREADED))
+        self.assertFalse(pg.MULTI_THREADED & set(rows))
+        self.assertLessEqual(pg.MAY_BE_ABSENT, pg.MULTI_THREADED)
+
+    def test_a_one_worker_row_is_not_wanted_nor_reported_uncounted(self):
+        """poolalloc-mt1 is a worker thread's row that every host emits (#3674): callgrind
+        cannot count it, so neither a missing nor a one-armed count of it is NOT COUNTED."""
+        key = "poolalloc-mt1/64/1/1"
+        self.assertIn(key, {f"{m}/{s}/{f}/{e}" for (_b, m, s, f, e) in pg.POINTS})
+        self.assertNotIn(key, sc.gated_rows())
+        rows, uncounted = sc.compare({key: 160.4}, {}, sc.gated_rows())
+        self.assertNotIn(key, uncounted)
+        self.assertNotIn(key, [r[0] for r in rows])
+        self.assertEqual(sc.history({key: 160.4}, {}), [])
 
 
 if __name__ == "__main__":

@@ -340,11 +340,13 @@ struct tsc_scale_t {
  * Two hardware events, opened once per process when it starts (`perf_event_open`, user mode
  * only, so `perf_event_paranoid` 2 allows them), count the whole process: `inherit` folds in
  * every thread the process starts after that, so a multi-threaded row's workers are counted
- * as well as its main thread. Both events are pinned, so they are never multiplexed: an event
- * the PMU cannot hold reads nothing, and the figure is then reported unavailable rather than
- * as a partial count. A host that refuses the events (no virtual PMU, or a higher
- * `perf_event_paranoid`) has every figure unavailable, and the gate is INCONCLUSIVE there; it
- * never falls back to time.
+ * as well as its main thread. Threads only (`inherit_thread`): a family's child process opens
+ * its own pair, and the sweep's pair inherited into it as well held PMU counters for nothing
+ * (every `bench_libtracer` sweep row read 0 cycles, #3675). Both events are pinned, so they are
+ * never multiplexed: an event the PMU cannot hold reads nothing, and the figure is then reported
+ * unavailable rather than as a partial count. A host that refuses the events (no virtual PMU, or a
+ * higher `perf_event_paranoid`) has every figure unavailable, and the gate is INCONCLUSIVE there;
+ * it never falls back to time.
  *
  * Every row that publishes a time also publishes a `RESULT_PMU` line (@ref emit_pmu) with the
  * counts over the same work, divided by the operations that work held:
@@ -382,8 +384,9 @@ namespace detail {
     attr.type = PERF_TYPE_HARDWARE;
     attr.size = sizeof(attr);
     attr.config = config;
-    attr.inherit = 1;  // threads started later count into this event
-    attr.pinned = 1;   // never multiplexed: an event the PMU cannot hold reads nothing
+    attr.inherit = 1;         // threads started later count into this event,
+    attr.inherit_thread = 1;  // but not a child process: each family's opens its own (#3675)
+    attr.pinned = 1;          // never multiplexed: an event the PMU cannot hold reads nothing
     attr.exclude_kernel = 1;
     attr.exclude_hv = 1;
     return static_cast<int>(syscall(__NR_perf_event_open, &attr, 0, -1, -1, PERF_FLAG_FD_CLOEXEC));
@@ -499,7 +502,8 @@ inline constexpr std::uint64_t kSoftMinOps = 256;
 
 /** @brief Counts from construction to @ref per_op: a row's own span (scope `threads`). */
 struct pmu_span_t {
-    pmu_count_t start = pmu_read(); /**< @brief The counters when the span began. */
+    /** @brief The counters when the span began, after the timer's one-time calibration (#3675). */
+    pmu_count_t start = (static_cast<void>(now_ns()), pmu_read());
 
     /** @brief The counts since @ref start, per operation of the @p ops the span held. */
     [[nodiscard]] pmu_per_op_t per_op(std::size_t ops, const char* scope = "threads") const {
@@ -1018,7 +1022,12 @@ class Latency {
         samples_.reserve(had + n);
         samples_.resize(had + n);
         samples_.resize(had);
-        // The sample loop starts here (#3559): its counts run to summarize(), per sample.
+        // The sample loop starts here (#3559): its counts run to summarize(), per sample. The
+        // timer calibrates on its first read (TSC checks and three 40 ms windows, ~600 M
+        // user-mode instructions); a loop whose first read came after this point counted all
+        // of it, 3,100 instructions a sample over 200,000 samples on `poolalloc-mt1` (#3675).
+        // So the timer is read first, and the count holds only the loop.
+        (void)now_ns();
         pmu_start_ = pmu_read();
         counting_ = true;
     }
