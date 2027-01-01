@@ -2326,9 +2326,15 @@ class fwd_router_t {
      * @brief Record @p egress on the request @ref originate is sending on this thread, once.
      *        The forward hop calls it before the send, on its arm for a frame with no mount
      *        run; a frame with an @p inbound_name is a hop and records nothing.
+     *
+     * Nothing on the rope tier: @ref originate enters through the span tier, so its
+     * `Cursor` instantiation compiles to no code and the rope hop is unchanged.
      */
-    [[gnu::cold]] void note_origin_egress(std::string_view inbound_name,
-                                          const peer_route_t& egress) noexcept;
+    template <class Cursor>
+    void note_origin_egress(std::string_view inbound_name, const peer_route_t& egress) noexcept;
+    /** @brief @ref note_origin_egress's body, out of line and cold: the span tier's call. */
+    [[gnu::cold, gnu::noinline]] void arm_origin_egress(std::string_view inbound_name,
+                                                        const peer_route_t& egress) noexcept;
 
     /** @brief The record whose request this thread is sending through @ref originate, or null.
      *         Per thread, so concurrent originates and a re-originate from a reply sink each

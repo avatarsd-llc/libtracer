@@ -191,8 +191,8 @@ graph::result_t<void> fwd_router_t::originate(origin_t& slot, fwd_op_t op, const
     return {};
 }
 
-void fwd_router_t::note_origin_egress(std::string_view inbound_name,
-                                      const peer_route_t& egress) noexcept {
+void fwd_router_t::arm_origin_egress(std::string_view inbound_name,
+                                     const peer_route_t& egress) noexcept {
     // A frame with an inbound link is a hop, not this node's request: a link the request's own
     // terminus write wakes may forward one on this thread before any originated hop runs.
     if (!inbound_name.empty()) return;

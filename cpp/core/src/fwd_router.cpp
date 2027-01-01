@@ -2328,6 +2328,13 @@ void fwd_router_t::refuse_unrouted(std::byte type, std::string_view inbound_name
 }
 
 template <class Cursor>
+inline void fwd_router_t::note_origin_egress(std::string_view inbound_name,
+                                             const peer_route_t& egress) noexcept {
+    if constexpr (std::is_same_v<Cursor, wire::grammar::span_cursor_t>)
+        arm_origin_egress(inbound_name, egress);
+}
+
+template <class Cursor>
 void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
                                      const child_rx_ctx_t* inbound_ctx,
                                      const child_registry_t::child_t* door, peer_handle_t peer,
@@ -2383,7 +2390,7 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
         peer_seg = name_in_effect(inbound_ctx, peer, inbound_name, scratch);
         // With no inbound link this node originated the frame, and its record keeps this
         // egress as the one its reply is accepted by (#3698).
-        note_origin_egress(inbound_name, child);
+        note_origin_egress<Cursor>(inbound_name, child);
     }
     // This hop's PAIR on a relayed REPLY (RFC-0029 §6.2): this node's own reference to the
     // connection vertex for the link the reply came back over. Handed to the rebuild as a
