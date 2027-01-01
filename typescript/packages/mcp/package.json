@@ -1,7 +1,6 @@
 {
   "name": "@avatarsd-llc/libtracer-mcp",
   "version": "0.25.1",
-  "private": true,
   "description": "MCP server and agent skill for libtracer graphs: connect to nodes, list, read, write and subscribe to vertices, measure latency and throughput with bounded probes and bursts, and bridge vertex streams to GStreamer or other local processes.",
   "author": "avatarsd LLC",
   "license": "Apache-2.0",

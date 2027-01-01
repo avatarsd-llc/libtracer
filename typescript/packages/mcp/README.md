@@ -6,11 +6,6 @@ reaches nodes through `@avatarsd-llc/libtracer-client` over WebSocket
 (`@avatarsd-llc/libtracer-ws`). It has no protocol code of its own: each tool is one client
 call, or a counted run of them for `probe` and `burst`.
 
-**Not published yet.** The package is built and tested in this repository but is
-`"private": true` until its npm Trusted Publisher is configured, a one-time registry step by
-the package owner; until then run it from a checkout (`node typescript/packages/mcp/dist/cli.js`).
-Once published:
-
 ```sh
 npx @avatarsd-llc/libtracer-mcp --config mcp.json                 # read-only
 npx @avatarsd-llc/libtracer-mcp --config mcp.json --allow-write   # also write, subscribe, probe and burst

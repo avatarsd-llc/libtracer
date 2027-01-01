@@ -224,11 +224,6 @@ jobs:
       - name: Publish to npm
         # No token: npm exchanges this job's OIDC identity for a short-lived publish
         # credential, and the registry accepts it only from this workflow file.
-        # NOT PUBLISHED YET: @avatarsd-llc/libtracer-mcp is `"private": true` until its npm
-        # Trusted Publisher (this workflow, release.yml) is configured on the registry, a one-time
-        # step by the package owner. `npm publish --workspaces` skips a private workspace, so a
-        # tag publishes the other packages whole and never half of this one. Remove the flag in
-        # the same PR that records the registry step.
         run: npm publish --workspaces --access public --provenance
 
   crates:
