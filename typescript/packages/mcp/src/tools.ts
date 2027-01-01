@@ -114,7 +114,9 @@ export const TOOLS: readonly ToolDef[] = [
       }
       if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') throw new CapError('url must be ws:// or wss://');
       if (parsed.username || parsed.password) throw new CapError('url must not carry credentials');
-      checkHost(ctx.config.policy, parsed.hostname, false, 'connect');
+      // The port dialled: the URL's own, or the scheme's default (ws 80, wss 443).
+      const port = parsed.port === '' ? (parsed.protocol === 'wss:' ? 443 : 80) : Number(parsed.port);
+      checkHost(ctx.config.policy, parsed.hostname, false, 'connect', port);
       const conn = await ctx.connections.open(name, url);
       return { connection: conn.name, url: conn.url, open: ctx.connections.list().map((c) => c.name) };
     },
