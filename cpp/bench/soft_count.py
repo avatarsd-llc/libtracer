@@ -64,7 +64,7 @@ PS_PER_INSTR = pathlib.Path(__file__).resolve().parent / "soft_count_ps.json"
 def gated_rows() -> list[str]:
     """@brief The gated keys this can count: every POINT but the multi-threaded ones."""
     return [k for k in (f"{m}/{s}/{f}/{e}" for (_b, m, s, f, e) in pg.POINTS)
-            if k not in pg.MAY_BE_ABSENT]
+            if k not in pg.MULTI_THREADED]
 
 
 def count(build: pathlib.Path, key: str, args: tuple[str, ...],
@@ -102,7 +102,7 @@ def compare(base: dict[str, float], cand: dict[str, float],
             wanted: list[str]) -> tuple[list[tuple[str, float, float, float]], list[str]]:
     """@brief (rows, uncounted): each row as (key, base, cand, change), and every wanted or
     one-armed key an arm has no count for."""
-    keys = wanted + sorted((set(base) | set(cand)) - set(wanted) - pg.MAY_BE_ABSENT)
+    keys = wanted + sorted((set(base) | set(cand)) - set(wanted) - pg.MULTI_THREADED)
     rows = [(k, base[k], cand[k], cand[k] / base[k] - 1)
             for k in keys if base.get(k, 0) > 0 and cand.get(k, 0) > 0]
     counted = {r[0] for r in rows}
@@ -129,7 +129,7 @@ def history(counts: dict[str, float], ps: dict[str, list[float]]) -> list[dict]:
     """@brief One benchmark-action point: each row's raw count, and its estimated time as text."""
     out = []
     for k, n in sorted(counts.items()):
-        if k in pg.MAY_BE_ABSENT:
+        if k in pg.MULTI_THREADED:
             continue
         note = "counted in software (callgrind)"
         if k in ps:
