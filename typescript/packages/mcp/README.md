@@ -14,7 +14,7 @@ npx @avatarsd-llc/libtracer-mcp --config mcp.json --allow-write   # also write, 
 `mcp.json` is the operator's policy: the hosts `connect` may dial.
 
 ```json
-{ "allowedEndpoints": ["192.168.1.40", "10.42.0.0/16", "bench.local", "127.0.0.1"] }
+{ "allowedEndpoints": ["192.168.1.40:9000", "10.42.0.0/16", "bench.local", "127.0.0.1:9000"] }
 ```
 
 An MCP client configuration, for example:
@@ -67,12 +67,20 @@ Every tool but `connect` takes `connection`, the name given at `connect`.
 - **Faithful.** A node's refusal is returned with its code, name and `tr::` path, as the node
   sent it; nothing is retried or hidden. Each error names its source: `node`, `server` (a cap
   or the write flag) or `client` (a local deadline or a closed link).
-- **Allowlisted endpoints.** `connect` dials only hosts listed under `allowedEndpoints` in the
-  `--config` file: exact host names (case-insensitive, never resolved), IPv4 and IPv6 addresses,
-  and CIDR blocks. The check is on the URL's literal host: a listed name is trusted with
-  whatever address its resolver returns, and an address or block admits only URLs spelled with
-  an address. Loopback is not free: list `127.0.0.1` to reach a local node. Any port on a listed
-  host is allowed. With no `--config`, nothing is reachable. The file is read strictly:
+- **Allowlisted endpoints.** `connect` dials only endpoints listed under `allowedEndpoints` in
+  the `--config` file. Each entry is one of:
+  - a bare host: a name (case-insensitive, never resolved), an IPv4 address, or an IPv6 address
+    (`::1` or `[::1]`). It allows **every port** on that host;
+  - `host:port`, or `[v6]:port` for IPv6 (`127.0.0.1:9000`, `[::1]:9000`): that host on that one
+    port only. A URL with no port is checked on its scheme's default, 80 for `ws://` and 443 for
+    `wss://`;
+  - a CIDR block (`10.42.0.0/16`, `fd00::/8`): every address in it, on every port. A block takes
+    no port.
+
+  The check is on the URL's literal host: a listed name is trusted with whatever address its
+  resolver returns, and an address or block admits only URLs spelled with an address. Loopback
+  is not free: list `127.0.0.1:<port>` to reach a local node. With no `--config`, nothing is
+  reachable. The file is read strictly:
   an unknown key stops the server at start, so a misspelt setting never goes unnoticed.
 - **No secrets in arguments.** The server reads no credentials; a URL carrying a user or
   password is refused.

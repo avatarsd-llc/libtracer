@@ -457,3 +457,24 @@ test('probes pay rate too, and the number of runs in progress is capped', async 
   assert.equal(paced.body.succeeded, 5);
   assert.ok(Date.now() - t0 >= 70, 'five operations at 50/s take at least 80 ms, less timer slack');
 });
+
+test('port-qualified entries allow only that port; a bare host allows every port', async () => {
+  const policy = parsePolicy(JSON.stringify({ allowedEndpoints: ['127.0.0.1:9000', '[::1]:9001', 'bench.local', 'node-a:80'] }), 't');
+  checkHost(policy, '127.0.0.1', false, 't', 9000);
+  assert.throws(() => checkHost(policy, '127.0.0.1', false, 't', 9002), /port 9002 is not in allowedEndpoints/);
+  assert.throws(() => checkHost(policy, '127.0.0.1', false, 't'), /not in allowedEndpoints/, 'a port entry never matches a call with no port');
+  checkHost(policy, '[::1]', false, 't', 9001);
+  assert.throws(() => checkHost(policy, '::1', false, 't', 9000), /not in allowedEndpoints/);
+  for (const port of [1, 80, 65535, undefined]) checkHost(policy, 'bench.local', false, 't', port);
+  for (const bad of ['127.0.0.1:', '127.0.0.1:0', '127.0.0.1:65536', '127.0.0.1:80a', '[::1', '[::1]x', '10.0.0.0/8:80', ':80']) {
+    assert.throws(() => parsePolicy(JSON.stringify({ allowedEndpoints: [bad] }), 't'), RangeError, bad);
+  }
+  const { call, dialled } = harness({ allowed: ['node-a:9000', 'node-b', 'node-c:80'] });
+  assert.equal((await call('connect', { name: 'a', url: 'ws://node-a:9000' })).isError, false, 'the listed port');
+  const other = await call('connect', { name: 'x', url: 'ws://node-a:9001' });
+  assert.match(other.body.error.message, /port 9001 is not in allowedEndpoints/, 'another port on the listed host');
+  assert.equal((await call('connect', { name: 'b', url: 'ws://node-b:12345' })).isError, false, 'a bare host, any port');
+  assert.equal((await call('connect', { name: 'c', url: 'ws://node-c' })).isError, false, 'no port in the URL is the scheme default, 80');
+  assert.match((await call('connect', { name: 'y', url: 'wss://node-c' })).body.error.message, /port 443/);
+  assert.equal(dialled.length, 3);
+});
