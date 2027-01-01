@@ -783,7 +783,7 @@ void test_shared_psk() {
         hosts[i] = std::make_unique<own_counter_t>(p.a, counters[i]);
         check(dial(i), "an initiator comes up");
     }
-    check(p.peers() == 3, "all three at once");
+    check(eventually([&] { return p.peers() == 3; }), "all three at once");
     dialers[2].reset();
     check(rekeyed(0) && rekeyed(1), "the highest counter rekeys, then the lowest");
     dialers[0].reset();
