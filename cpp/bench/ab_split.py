@@ -15,6 +15,10 @@ runs the same. Everything else goes to the multi-threaded job, on CPUs 3-6 as be
 default sweep (it runs both sets), a MULTI family or mode, an unknown word, and every other
 bench binary, whose threading this tool does not know.
 
+Both arms are placed by the HEAD tree's tables. An A/B across a retag (a family the base tags
+MULTI and the head tags SINGLE) therefore runs the base arm on CPU 3 alone, with fewer threads
+than it had on CPUs 3-6; read such a row as a placement change, not a code change.
+
   ab_split.py plan --source bench_libtracer.cpp --commands FILE   # the plan, one JSON line
   ab_split.py lines --phase single|multi --plan JSON              # "<index>\\t<command>" lines
 
