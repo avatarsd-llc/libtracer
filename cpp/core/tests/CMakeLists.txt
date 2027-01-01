@@ -2182,10 +2182,11 @@ add_test(NAME instrument_counters COMMAND instrument_counters_test)
 # test on this instrumented build: every expectation (the store rule as the one pin/copy site
 # included) is a CALIBRATE line in the log, and any FAIL exits 2. The bench's own build runs the
 # same binary for numbers; this one only proves the instrument's line. It resolves FWD frames,
-# so it needs the net plane.
-if(LIBTRACER_NET_PLANE)
-    add_executable(pin_ratio_calibrate_test
-                   ${CMAKE_CURRENT_SOURCE_DIR}/../../bench/bench_pin_ratio.cpp)
+# so it needs the net plane. Its source lives in cpp/bench, which a tree that copies only
+# cpp/core (the mesh node image) does not have: there the test is left out.
+set(LIBTRACER_PIN_RATIO_SRC ${CMAKE_CURRENT_SOURCE_DIR}/../../bench/bench_pin_ratio.cpp)
+if(LIBTRACER_NET_PLANE AND EXISTS ${LIBTRACER_PIN_RATIO_SRC})
+    add_executable(pin_ratio_calibrate_test ${LIBTRACER_PIN_RATIO_SRC})
     target_include_directories(pin_ratio_calibrate_test
                                PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../bench)
     target_link_libraries(pin_ratio_calibrate_test PRIVATE libtracer)
