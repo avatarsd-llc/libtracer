@@ -42,7 +42,7 @@ gate check_instr_pins python3 tools/check_instr_pins.py --base "$base" --head HE
 gate check_no_binaries python3 tools/check_no_binaries.py --base "$base" --head HEAD
 gate changelog_assemble python3 tools/changelog_assemble.py --check
 for t in check_ci_image_tag check_ci_workspace_cleanup check_config_keys \
-         check_diagram_contrast check_doc_citations check_private_rulings check_public_std \
+         check_diagram_contrast check_doc_citations check_iram_fragment check_private_rulings check_public_std \
          check_source_list check_test_deps check_type_names; do
     gate "$t" python3 "tools/$t.py"
 done

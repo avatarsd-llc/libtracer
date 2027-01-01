@@ -107,6 +107,9 @@ jobs:
       - name: No owning std type in the installed headers (ratchet toward zero)
         if: ${{ !cancelled() }}
         run: python3 tools/check_public_std.py
+      - name: The IRAM linker fragments name functions the sources have, and cover the symbol ratchet
+        if: ${{ !cancelled() }}
+        run: python3 tools/check_iram_fragment.py
       - name: Doc-citation gate (symbol citations resolve; no line-number citations)
         if: ${{ !cancelled() }}
         run: python3 tools/check_doc_citations.py
