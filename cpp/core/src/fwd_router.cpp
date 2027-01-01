@@ -1063,6 +1063,7 @@ bool fwd_router_t::remove_child(std::string_view name) {
     // races `add_child(name)` against this call can see the departing eviction reach the
     // re-added child's edges. `transport_vertex_t` serializes both under its `ops_m_`.
     graph::link_pair_t gone;  // the departing slot's pair, off its receive ctx (#1941)
+    std::uint32_t p2p_door = graph::link_pair_t::kNoConn;  // a point-to-point child's door slot
     child_rx_ctx_t* ctx = nullptr;
     {
         const std::lock_guard ctl(ctl_m_);  // pairs with add_child (ADR-0063 §3)
@@ -1079,12 +1080,21 @@ bool fwd_router_t::remove_child(std::string_view name) {
         if (ctx != nullptr) {
             ctx->retired.store(true, std::memory_order_release);
             gone.conn = ctx->entry->conn_slot;
+            if (!ctx->entry->egress().multi_peer) p2p_door = gone.conn;
             // The interned link token goes with the tenancy too (#1417): `link_down` below
             // releases the index slot it names, so a copy left here would outlive its stamp.
             ctx->link_token.store(0, std::memory_order_relaxed);
             if (ctx->peer_tokens_own != nullptr) ctx->peer_tokens_own->clear();
         }
     }
+    // The tenancy changed, so the connection vertex's generation moves (RFC-0029 §8.2 rule
+    // 1): a PAIR minted for it before this call is refused NOT_FOUND, and the origin falls
+    // back to the canonical route, even when a same-named `add_child` keeps the vertex. After
+    // the tombstone, which `hop_mint` tests again once it has the generation, so a mint that
+    // straddles this call issues the old generation or nothing. A bus mount's door is no
+    // egress and mints nothing (§10); its sessions' anchors are retired below.
+    if (const std::optional<graph::vertex_handle_t> door = graph_.registered_vertex_at(p2p_door))
+        graph_.restamp(*door);
     // A bus mount's sessions leave with it. Each one still holding a slot's tenancy word gets
     // its own departure, the one its link would have announced: its edges, deferred AWAITs,
     // index entry and anchor go, as at a session's hangup. The mount-level eviction below
@@ -1450,16 +1460,18 @@ std::optional<wire::path_ref_element_t> fwd_router_t::hop_mint(
     // read from the frame's own arrival, never from a per-flow table (there is none).
     const child_rx_ctx_t* const ctx =
         inbound_ctx != nullptr ? inbound_ctx : ctx_by_name(inbound_name);
+    // A bus mount's door is no egress (§10), so it mints nothing and the hop contributes its
+    // NAME run instead (§6.2).
+    if (ctx == nullptr || ctx->entry->egress().multi_peer) return std::nullopt;
+    const std::optional<graph::vertex_slot_t> slot = graph_.vertex_slot_at(ctx->entry->conn_slot);
     // The tombstone is tested HERE as well as inside the walk, because a frame can still
     // arrive through the ctx a removed child left behind — the transport holds its address
     // and may not have been torn down yet. Minting for it would answer the origin with a
-    // route through a link this node no longer has (#884). A bus mount's door is no egress
-    // (§10), so it mints nothing and the hop contributes its NAME run instead (§6.2).
-    if (ctx == nullptr || ctx->retired.load(std::memory_order_acquire) ||
-        ctx->entry->egress().multi_peer)
-        return std::nullopt;
-    const std::optional<graph::vertex_slot_t> slot = graph_.vertex_slot_at(ctx->entry->conn_slot);
-    if (!slot) return std::nullopt;
+    // route through a link this node no longer has (#884). It is tested AFTER the generation
+    // was read: `remove_child` tombstones the ctx before it restamps the vertex (RFC-0029
+    // §8.2), so a mint that read the new generation sees the tombstone too, and never issues
+    // the next tenancy's number for this one's frame.
+    if (!slot || ctx->retired.load(std::memory_order_acquire)) return std::nullopt;
     return wire::path_ref_element_t{.index = slot->index, .generation = slot->generation};
 }
 

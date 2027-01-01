@@ -1171,6 +1171,14 @@ std::optional<vertex_handle_t> graph_t::registered_vertex_at(std::uint32_t index
     return handle_of(v);
 }
 
+void graph_t::restamp(vertex_handle_t v) {
+    // Unique, as a retire's bump is: a mint holds the lock shared (`vertex_slot_at`), so it
+    // issues the generation from before this call or the one after it, never a mix with a
+    // tenancy change its caller made first. A stale handle names a vertex already bumped.
+    const auto lock = lock_map_exclusive();
+    if (vertex_t* const vx = v.get()) vx->restamp();
+}
+
 bool graph_t::allows(vertex_handle_t v, std::string_view caller, acl_right_t right) const {
     vertex_t* const vx = v.get();
     return vx != nullptr && acl_allows(vx, caller, right);
@@ -1224,9 +1232,10 @@ vertex_t* graph_t::slot_vertex(std::uint32_t index, std::uint32_t generation) co
 
 result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved, retire_room_t* room) {
     vertex_t* root = vh.get();
-    // A handle from an earlier registration names one already retired: retiring it again is
-    // the idempotent no-op RFC-0009 §B makes it, and the vertex's new tenant, if any, is not
-    // touched (#3428). The graph root has no parent and is not a retirable vertex.
+    // A handle from an earlier registration (the vertex retired, or restamped by
+    // `fwd_router_t::remove_child`) is a no-op that succeeds, as RFC-0009 §B makes a second
+    // retire, and the vertex it names now is not touched (#3428). The graph root has no
+    // parent and is not a retirable vertex.
     if (root == nullptr) return {};
     if (root->parent() == nullptr) return std::unexpected(status_t::INVALID_PATH);
 
