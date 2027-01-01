@@ -110,10 +110,11 @@ the node does not publish answers `SCHEMA_NOT_FOUND`.
 {"connection": "bench", "path": "/sensor/temp", "seam": "router.drops"}
 ```
 
-**probe**: round-trip latency, one operation at a time.
+**probe**: round-trip latency, one operation at a time, never faster than `rate` (required,
+shared with every run in progress under the server's rate cap).
 
 ```json
-{"connection": "bench", "path": "/bench/sink", "count": 200, "size": 64}
+{"connection": "bench", "path": "/bench/sink", "count": 200, "size": 64, "rate": 100}
 ```
 
 Quote `latencyNs.steady` (min, p50, p99, max in ns) and say that the span includes the host,

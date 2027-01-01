@@ -16,8 +16,11 @@ nothing in the lockfile. For each entry that names a tarball it checks:
 2. `integrity` is a `sha512-` digest.
 3. The tarball fetched from that URL hashes to exactly that digest.
 
-Workspace links and entries with no `resolved` are skipped. Any failure is printed with its key
-and the script exits 1. The ts-lockfile workflow runs it on every pull request that touches a
+Only two kinds of entry are not fetched: an entry whose key has no `node_modules/` segment (the
+root `""` and the workspace directories such as `packages/core`), and a `link: true` entry whose
+`resolved` is exactly such a key present in the same lockfile (an installed workspace). Every
+other entry without a `resolved`, and every other link, is refused, since npm would install it
+unchecked. Any failure is printed with its key and the script exits 1. The ts-lockfile workflow runs it on every pull request that touches a
 workspace manifest or the lockfile.
 
 Usage:  python3 tools/check_lockfile_integrity.py [typescript/package-lock.json]
@@ -67,11 +70,22 @@ def sha512_sri(data: bytes) -> str:
     return "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode("ascii")
 
 
-def check_entry(key: str, entry: dict, fetcher=fetch) -> list[str]:
-    """Every problem with one lockfile entry; empty when it verifies."""
-    resolved = entry.get("resolved")
-    if not resolved or entry.get("link"):
+def is_workspace_key(key: str) -> bool:
+    """A key that names the root or a workspace directory, not an installed package."""
+    return "node_modules/" not in key and not key.startswith("node_modules")
+
+
+def check_entry(key: str, entry: dict, fetcher=fetch, keys: frozenset = frozenset()) -> list[str]:
+    """Every problem with one lockfile entry; empty when it verifies. @p keys are the lockfile's keys."""
+    if is_workspace_key(key):
         return []
+    resolved = entry.get("resolved")
+    if entry.get("link"):
+        if isinstance(resolved, str) and is_workspace_key(resolved) and resolved in keys:
+            return []
+        return [f"{key}: a link to {resolved!r}, which is not a workspace directory in this lockfile; refused"]
+    if not resolved:
+        return [f"{key}: no resolved tarball, so npm would install it unchecked; refused"]
     problems = []
     if "name" in entry:
         problems.append(f"{key}: carries its own name {entry['name']!r} (an aliased install); refused")
@@ -95,9 +109,11 @@ def check_entry(key: str, entry: dict, fetcher=fetch) -> list[str]:
 
 def check(lock: dict, fetcher=fetch, workers: int = 8) -> list[str]:
     """Every problem in a parsed lockfile, in key order."""
-    entries = sorted(lock.get("packages", {}).items())
+    packages = lock.get("packages", {})
+    keys = frozenset(packages)
+    entries = sorted(packages.items())
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(lambda kv: check_entry(kv[0], kv[1], fetcher), entries))
+        results = list(pool.map(lambda kv: check_entry(kv[0], kv[1], fetcher, keys), entries))
     return [p for r in results for p in r]
 
 

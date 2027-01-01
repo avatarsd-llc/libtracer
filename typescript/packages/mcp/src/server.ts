@@ -9,6 +9,7 @@
  */
 
 import type { Readable, Writable } from 'node:stream';
+import { checkCaps } from './config.js';
 import type { ServerConfig } from './config.js';
 import { CapError, ConnectionRegistry } from './connections.js';
 import type { Connection } from './connections.js';
@@ -49,10 +50,12 @@ export class LibtracerMcpServer {
 
   /**
    * @brief A server with the built-in tools and no connections.
+   * @throws {RangeError} when a cap would switch its bound off (see {@link checkCaps})
    * @param config  the configuration
    * @param version the version reported in `initialize`
    */
   constructor(config: ServerConfig, version = '0.0.0') {
+    checkCaps(config.caps);
     this.config = config;
     this.version = version;
     this.connections = new ConnectionRegistry(config);

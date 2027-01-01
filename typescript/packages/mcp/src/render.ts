@@ -24,28 +24,63 @@ export interface RenderedTlv {
   bytes?: number;
   /** @brief Whether `hex` was cut at the render cap. */
   truncated?: boolean;
-  /** @brief A structured TLV's children. */
+  /** @brief A structured TLV's children, as far as the render bounds reach. */
   children?: RenderedTlv[];
+  /** @brief Children of a structured TLV left unrendered by the node or depth bound. */
+  childrenOmitted?: number;
 }
 
 const TYPE_NAME: Record<number, string> = Object.fromEntries(Object.entries(TYPE).map(([k, v]) => [v, k]));
 const UTF8 = new TextDecoder('utf-8', { fatal: true });
 
+/** @brief Nodes one rendering holds when the caller names no bound. */
+export const DEFAULT_RENDER_NODES = 4096;
+
+/** @brief Nesting depth one rendering descends to when the caller names no bound. */
+export const DEFAULT_RENDER_DEPTH = 32;
+
 /**
  * @brief Render @p tlv for a result: type name, payload (hex, and text when printable) or children.
+ *
+ * Bounded three ways, so a hostile reply costs at most a fixed amount to render and to keep: each
+ * payload is cut at @p maxBytes, the whole rendering holds at most @p maxNodes TLVs, and it
+ * descends at most @p maxDepth levels (so the walk's own recursion is bounded too). What is cut
+ * is marked `truncated`, and an unrendered subtree reports its child count in `childrenOmitted`.
+ * The rendering copies what it shows, so it keeps no reference to the frame.
+ *
  * @param tlv      the decoded TLV
  * @param maxBytes payload bytes rendered per TLV; the rest is cut and marked
+ * @param maxNodes TLVs rendered in all
+ * @param maxDepth structured levels descended below @p tlv
  */
-export function renderTlv(tlv: Tlv, maxBytes: number): RenderedTlv {
-  const type = TYPE_NAME[tlv.type] ?? `0x${tlv.type.toString(16).padStart(2, '0')}`;
-  if (tlv.opt.pl) return { type, children: tlv.children.map((c) => renderTlv(c, maxBytes)) };
-  const out: RenderedTlv = { type, bytes: tlv.payload.length };
-  const shown = tlv.payload.subarray(0, maxBytes);
-  out.hex = hex(shown);
-  if (shown.length < tlv.payload.length) out.truncated = true;
-  const text = printable(tlv.payload.length <= maxBytes ? tlv.payload : shown);
-  if (text !== null && tlv.payload.length > 0) out.text = text;
-  return out;
+export function renderTlv(tlv: Tlv, maxBytes: number, maxNodes = DEFAULT_RENDER_NODES, maxDepth = DEFAULT_RENDER_DEPTH): RenderedTlv {
+  const budget = { nodes: Math.max(1, maxNodes) };
+  const walk = (t: Tlv, depth: number): RenderedTlv => {
+    budget.nodes--;
+    const type = TYPE_NAME[t.type] ?? `0x${t.type.toString(16).padStart(2, '0')}`;
+    if (t.opt.pl) {
+      if (depth >= maxDepth) return { type, truncated: true, childrenOmitted: t.children.length };
+      const children: RenderedTlv[] = [];
+      const out: RenderedTlv = { type, children };
+      for (const c of t.children) {
+        if (budget.nodes <= 0) {
+          out.truncated = true;
+          out.childrenOmitted = t.children.length - children.length;
+          break;
+        }
+        children.push(walk(c, depth + 1));
+      }
+      return out;
+    }
+    const out: RenderedTlv = { type, bytes: t.payload.length };
+    const shown = t.payload.subarray(0, maxBytes);
+    out.hex = hex(shown);
+    if (shown.length < t.payload.length) out.truncated = true;
+    const text = printable(shown);
+    if (text !== null && shown.length > 0) out.text = text;
+    return out;
+  };
+  return walk(tlv, 0);
 }
 
 /** @brief Lowercase hex of @p bytes. */

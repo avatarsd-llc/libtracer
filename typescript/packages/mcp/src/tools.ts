@@ -10,6 +10,7 @@
  */
 
 import { DELIVERY_DURABILITY_REQUEST, encodeValue, FwdError } from '@avatarsd-llc/libtracer-client';
+import type { Tlv } from '@avatarsd-llc/libtracer';
 import type { ServerConfig } from './config.js';
 import { CapError } from './errors.js';
 import type { Connection, ConnectionRegistry } from './connections.js';
@@ -52,6 +53,9 @@ export interface ToolDef {
 }
 
 const connection = { type: 'string', description: 'The connection name given at connect.' };
+
+/** @brief Room a `collect` result keeps for its own fields and the JSON around each value. */
+const COLLECT_ENVELOPE_BYTES = 1024;
 const path = { type: 'string', description: 'A vertex path, such as /sensor/temp.' };
 
 /** @brief A string argument, or a thrown refusal naming it. */
@@ -69,10 +73,16 @@ function field(args: Record<string, unknown>): string {
   return f;
 }
 
+/** @brief @p tlv rendered within every render cap. */
+function render(ctx: ToolContext, tlv: Tlv) {
+  const c = ctx.config.caps;
+  return renderTlv(tlv, c.maxRenderBytes, c.maxRenderNodes, c.maxRenderDepth);
+}
+
 /** @brief A read of @p sel on @p p, or its error, as a result member. */
 async function readOrError(conn: Connection, ctx: ToolContext, p: string, sel: string): Promise<object> {
   try {
-    return { ok: renderTlv(await conn.client.readField(p, sel), ctx.config.caps.maxRenderBytes) };
+    return { ok: render(ctx, await conn.client.readField(p, sel)) };
   } catch (err) {
     return { error: renderError(err, false) };
   }
@@ -118,7 +128,7 @@ export const TOOLS: readonly ToolDef[] = [
       const p = str(args, 'path');
       // The root is no segments; the client's string form needs at least one.
       const tlv = await ctx.connection(args).client.readField(p === '/' ? [] : p, ':children[]');
-      return { children: renderTlv(tlv, ctx.config.caps.maxRenderBytes) };
+      return { children: render(ctx, tlv) };
     },
   },
   {
@@ -136,7 +146,7 @@ export const TOOLS: readonly ToolDef[] = [
       const p = str(args, 'path');
       const f = field(args);
       const tlv = f === '' ? await conn.client.read(p) : await conn.client.readField(p, f);
-      return { path: p, field: f || null, value: renderTlv(tlv, ctx.config.caps.maxRenderBytes) };
+      return { path: p, field: f || null, value: render(ctx, tlv) };
     },
   },
   {
@@ -185,7 +195,7 @@ export const TOOLS: readonly ToolDef[] = [
         typeFrom,
         bytes: bytes.length,
         acknowledged: true,
-        answer: answer ? renderTlv(answer, ctx.config.caps.maxRenderBytes) : null,
+        answer: answer ? render(ctx, answer) : null,
       };
     },
   },
@@ -208,7 +218,7 @@ export const TOOLS: readonly ToolDef[] = [
         const buffer = conn.newBuffer();
         const handle = await conn.client.subscribe(
           p,
-          (value, tlv) => buffer.push({ value, tlv, atNs: process.hrtime.bigint() }),
+          (_value, tlv) => buffer.push(conn.retain(tlv, process.hrtime.bigint())),
           args.latch === true ? { deliveryPolicy: DELIVERY_DURABILITY_REQUEST } : {},
         );
         if (conn.closed !== null) {
@@ -267,10 +277,14 @@ export const TOOLS: readonly ToolDef[] = [
       const sub = conn.subscriptions.get(id);
       if (!sub) throw new CapError(`no subscription ${id} on connection ${conn.name}`);
       const dropped = sub.buffer.dropped;
-      // A rendered payload is hex (two characters a byte) and maybe text: a third of the result
-      // cap in payload bytes keeps the result under it. The rest stays buffered for the next call.
-      const taken = sub.buffer.take(Math.floor(ctx.config.caps.maxResultBytes / 3));
-      const values = taken.values.map((r) => ({ atNs: r.atNs.toString(), value: renderTlv(r.tlv, ctx.config.caps.maxRenderBytes) }));
+      // Each value is charged at its rendering's size, so taking what fits the result cap (less a
+      // margin for the envelope) keeps the result under it; the rest stays queued, with `more`. A
+      // single value over the cap is returned by size alone rather than lost in a cut result.
+      const budget = Math.max(1, ctx.config.caps.maxResultBytes - COLLECT_ENVELOPE_BYTES);
+      const taken = sub.buffer.take(budget);
+      const values = taken.values.map((r) =>
+        r.bytes > budget ? { atNs: r.atNs.toString(), truncated: true, bytes: r.bytes } : { atNs: r.atNs.toString(), value: r.rendered },
+      );
       return {
         subscription: id,
         path: sub.path,
@@ -311,13 +325,13 @@ export const TOOLS: readonly ToolDef[] = [
       const p = str(args, 'path');
       const seam = str(args, 'seam');
       const tlv = await conn.client.readField(p, `:stats.${seam}`);
-      return { seam, value: renderTlv(tlv, ctx.config.caps.maxRenderBytes) };
+      return { seam, value: render(ctx, tlv) };
     },
   },
   {
     name: 'probe',
     description:
-      'Round-trip latency to a path: N acknowledged writes (or reads) of S bytes, one at a time. Returns min/p50/p99/max in ns (warm-up samples apart), failures by code, the clock and what the span includes. Caps are server settings; over a cap is refused.',
+      'Round-trip latency to a path: N acknowledged writes (or reads) of S bytes, one at a time and never faster than the required rate. Returns min/p50/p99/max in ns (warm-up samples apart), failures by code, the clock and what the span includes. Caps are server settings; over a cap is refused.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -326,8 +340,9 @@ export const TOOLS: readonly ToolDef[] = [
         count: { type: 'integer', minimum: 1 },
         size: { type: 'integer', minimum: 1, description: 'Payload bytes per write; for reads, the bytes reserved against the in-flight cap.' },
         mode: { type: 'string', enum: ['write', 'read'] },
+        rate: { type: 'integer', minimum: 1, description: 'Most operations per second, at most the server rate cap (shared with every run in progress). Required.' },
       },
-      required: ['connection', 'path', 'count', 'size'],
+      required: ['connection', 'path', 'count', 'size', 'rate'],
     },
     writes: true,
     async run(ctx, args, signal) {

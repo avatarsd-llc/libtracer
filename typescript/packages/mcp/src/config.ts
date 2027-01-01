@@ -35,6 +35,10 @@ export interface Caps {
   readonly subscriptionBufferBytes: number;
   /** @brief Bytes of one value's payload a result renders; the rest is cut and marked. */
   readonly maxRenderBytes: number;
+  /** @brief TLVs one rendered value holds; the rest is cut and marked. */
+  readonly maxRenderNodes: number;
+  /** @brief Structured levels one rendered value descends; deeper ones are cut and marked. */
+  readonly maxRenderDepth: number;
   /** @brief Bytes of one tool result's JSON; a larger result is cut and marked `truncated`. */
   readonly maxResultBytes: number;
   /** @brief Largest inbound WebSocket message a link accepts; a larger one closes the link. */
@@ -51,6 +55,8 @@ export interface Caps {
   readonly maxDurationS: number;
   /** @brief `probe` / `burst`: most payload bytes written and not yet answered, over every run in progress. */
   readonly maxInFlightBytes: number;
+  /** @brief `probe` / `burst` runs in progress at once, over every connection. */
+  readonly maxConcurrentRuns: number;
   /** @brief `probe` / `burst`: the first K samples of a run, reported apart from the rest. */
   readonly warmupSamples: number;
 }
@@ -76,6 +82,8 @@ export const DEFAULT_CAPS: Caps = Object.freeze({
   subscriptionBuffer: 256,
   subscriptionBufferBytes: 1 << 20,
   maxRenderBytes: 4096,
+  maxRenderNodes: 4096,
+  maxRenderDepth: 32,
   maxResultBytes: 1 << 18,
   maxInboundFrameBytes: 1 << 18,
   maxCount: 1000,
@@ -84,6 +92,7 @@ export const DEFAULT_CAPS: Caps = Object.freeze({
   maxRate: 1000,
   maxDurationS: 10,
   maxInFlightBytes: 65536,
+  maxConcurrentRuns: 4,
   warmupSamples: 5,
 });
 
@@ -94,6 +103,8 @@ export const CAP_ENV: Readonly<Record<keyof Caps, string>> = Object.freeze({
   subscriptionBuffer: 'LIBTRACER_MCP_SUBSCRIPTION_BUFFER',
   subscriptionBufferBytes: 'LIBTRACER_MCP_SUBSCRIPTION_BUFFER_BYTES',
   maxRenderBytes: 'LIBTRACER_MCP_MAX_RENDER_BYTES',
+  maxRenderNodes: 'LIBTRACER_MCP_MAX_RENDER_NODES',
+  maxRenderDepth: 'LIBTRACER_MCP_MAX_RENDER_DEPTH',
   maxResultBytes: 'LIBTRACER_MCP_MAX_RESULT_BYTES',
   maxInboundFrameBytes: 'LIBTRACER_MCP_MAX_INBOUND_FRAME_BYTES',
   maxCount: 'LIBTRACER_MCP_MAX_COUNT',
@@ -102,8 +113,36 @@ export const CAP_ENV: Readonly<Record<keyof Caps, string>> = Object.freeze({
   maxRate: 'LIBTRACER_MCP_MAX_RATE',
   maxDurationS: 'LIBTRACER_MCP_MAX_DURATION_S',
   maxInFlightBytes: 'LIBTRACER_MCP_MAX_IN_FLIGHT_BYTES',
+  maxConcurrentRuns: 'LIBTRACER_MCP_MAX_CONCURRENT_RUNS',
   warmupSamples: 'LIBTRACER_MCP_WARMUP_SAMPLES',
 });
+
+/** @brief The caps counted in bytes: each must be at least 1 and under 2^31 (ws reads 0 as no limit). */
+export const BYTE_CAPS: readonly (keyof Caps)[] = Object.freeze([
+  'subscriptionBufferBytes',
+  'maxRenderBytes',
+  'maxResultBytes',
+  'maxInboundFrameBytes',
+  'maxSize',
+  'maxInFlightBytes',
+]);
+
+/** @brief Highest nesting a rendering may be set to descend; the walk recurses once per level. */
+export const MAX_RENDER_DEPTH_LIMIT = 256;
+
+/**
+ * @brief Refuse caps that would switch a bound off: a byte cap outside 1 ≤ value < 2^31, any other
+ * count cap below 1 (`warmupSamples` may be 0), or a render depth over {@link MAX_RENDER_DEPTH_LIMIT}.
+ * @throws {RangeError} naming the cap and its variable
+ */
+export function checkCaps(caps: Caps): void {
+  for (const [key, name] of Object.entries(CAP_ENV) as [keyof Caps, string][]) {
+    const v = caps[key];
+    const low = key === 'warmupSamples' ? 0 : 1;
+    const high = (BYTE_CAPS as readonly string[]).includes(key) ? 2 ** 31 - 1 : key === 'maxRenderDepth' ? MAX_RENDER_DEPTH_LIMIT : Number.MAX_SAFE_INTEGER;
+    if (!Number.isInteger(v) || v < low || v > high) throw new RangeError(`${name}=${v} is outside ${low}..${high}`);
+  }
+}
 
 /**
  * @brief Read the configuration from the command line and the environment.
@@ -131,6 +170,7 @@ export function configFrom(argv: readonly string[], env: NodeJS.ProcessEnv, dial
     const raw = env[name];
     if (raw !== undefined) caps[key] = whole(name, raw);
   }
+  checkCaps(caps as unknown as Caps);
   const timeout = env.LIBTRACER_MCP_REQUEST_TIMEOUT_MS;
   return {
     allowWrite,

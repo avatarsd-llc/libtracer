@@ -14,7 +14,7 @@ import { standInNode } from '../../../examples/stand-in-node.mjs';
 import { writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LibtracerMcpServer, DEFAULT_CAPS, DropOldest, configFrom, checkHost, parsePolicy } from '../dist/index.js';
+import { LibtracerMcpServer, DEFAULT_CAPS, DropOldest, configFrom, checkHost, parsePolicy, retain, renderTlv } from '../dist/index.js';
 
 const TOOL_NAMES = ['connect', 'list', 'read', 'write', 'subscribe', 'unsubscribe', 'collect', 'describe', 'stats', 'probe', 'burst'];
 
@@ -80,7 +80,7 @@ test('read-only by default: every writing tool is refused by the server, reads s
     ['write', { path: '/sensor/temp', type: 'u8', value: 1 }],
     ['subscribe', { path: '/sensor/temp' }],
     ['unsubscribe', { subscription: 's1' }],
-    ['probe', { path: '/sensor/temp', count: 1, size: 1 }],
+    ['probe', { path: '/sensor/temp', count: 1, size: 1, rate: 10 }],
     ['burst', { path: '/sensor/temp', count: 1, sizes: [16], rate: 10 }],
   ]) {
     const r = await call(tool, { connection: 'a', ...args });
@@ -146,7 +146,7 @@ test('caps refuse, never clip', async () => {
     assert.equal(r.isError, true, JSON.stringify(args));
     assert.equal(r.body.error.source, 'server', JSON.stringify(args));
   }
-  assert.equal((await call('probe', { connection: 'a', path: '/sensor/temp', count: 11, size: 1 })).isError, true);
+  assert.equal((await call('probe', { connection: 'a', path: '/sensor/temp', count: 11, size: 1, rate: 10 })).isError, true);
   assert.equal((await call('connect', { name: 'c', url: 'ws://u:p@node-c' })).body.error.message, 'url must not carry credentials');
 });
 
@@ -168,7 +168,7 @@ test('burst without a rate is refused by the server, and nothing is written', as
 test('probe and a three-size burst: counts add up, warm-up reported apart', async () => {
   const { call } = harness({ allowWrite: true });
   await call('connect', { name: 'a', url: 'ws://node-a' });
-  const p = await call('probe', { connection: 'a', path: '/sensor/temp', count: 12, size: 16 });
+  const p = await call('probe', { connection: 'a', path: '/sensor/temp', count: 12, size: 16, rate: 1000 });
   assert.equal(p.isError, false);
   assert.equal(p.body.succeeded, 12);
   assert.equal(p.body.latencyNs.warmup.n, DEFAULT_CAPS.warmupSamples);
@@ -204,8 +204,8 @@ test('named connections are independent: dropping one leaves the other working',
 
 test('DropOldest keeps the newest values and counts what it dropped', () => {
   const buf = new DropOldest(3, 1024);
-  for (let i = 0; i < 5; i++) buf.push({ value: Uint8Array.of(i), tlv: null, atNs: 0n });
-  assert.deepEqual(buf.take().values.map((r) => r.value[0]), [2, 3, 4]);
+  for (let i = 0; i < 5; i++) buf.push({ rendered: { type: 'VALUE', hex: String(i) }, bytes: 10, atNs: 0n });
+  assert.deepEqual(buf.take().values.map((r) => r.rendered.hex), ['2', '3', '4']);
   assert.equal(buf.droppedTotal, 2);
   assert.equal(buf.dropped, 0);
 });
@@ -286,11 +286,12 @@ test('checkHost: exact names, CIDR, and loopback only when the caller frees it',
 });
 
 test('a subscription buffer is bounded by bytes too, and collect returns what fits the result cap', async () => {
+  const item = (bytes) => ({ rendered: { type: 'VALUE' }, bytes, atNs: 0n });
   const buf = new DropOldest(100, 10);
-  for (let i = 0; i < 4; i++) buf.push({ value: new Uint8Array(4).fill(i), tlv: null, atNs: 0n });
+  for (let i = 0; i < 4; i++) buf.push(item(4));
   assert.equal(buf.bytes, 8, 'two 4-byte values fit in 10 bytes');
   assert.equal(buf.droppedTotal, 2);
-  buf.push({ value: new Uint8Array(11), tlv: null, atNs: 0n });
+  buf.push(item(11));
   assert.equal(buf.droppedTotal, 3, 'a value over the byte bound alone is dropped');
   const part = buf.take(4);
   assert.deepEqual([part.values.length, part.more], [1, true]);
@@ -307,6 +308,16 @@ test('a subscription buffer is bounded by bytes too, and collect returns what fi
   const big = await call('read', { connection: 'a', path: '/huge' });
   assert.equal(big.body.truncated, true, 'a result over the cap is replaced by a marker');
   assert.ok(big.body.resultBytes > 3000);
+  // A buffered value whose rendering alone is over the cap comes back by size, not lost.
+  await call('collect', { connection: 'a', subscription: sub.body.subscription });
+  await call('collect', { connection: 'a', subscription: sub.body.subscription });
+  await call('collect', { connection: 'a', subscription: sub.body.subscription });
+  await call('write', { connection: 'a', path: '/big', type: 'bytes', value: 'ab'.repeat(2000) });
+  const lone = await call('collect', { connection: 'a', subscription: sub.body.subscription });
+  assert.equal(lone.isError, false);
+  assert.equal(lone.body.truncated, undefined, 'the collect result itself was not cut');
+  assert.deepEqual([lone.body.values.length, lone.body.values[0].truncated, lone.body.more], [1, true, false]);
+  assert.ok(lone.body.values[0].bytes > 3000);
 });
 
 test('caps hold under parallel calls: connections, subscriptions, rate and the return path', async () => {
@@ -343,10 +354,10 @@ test('a cancelled burst or probe stops writing at once', async () => {
   assert.ok(r.body.rows[0].sent <= 5, `sent ${r.body.rows[0].sent}`);
   const ac2 = new AbortController();
   ac2.abort();
-  const p = await call('probe', { connection: 'a', path: '/p', count: 100, size: 16 }, ac2.signal);
+  const p = await call('probe', { connection: 'a', path: '/p', count: 100, size: 16, rate: 10 }, ac2.signal);
   assert.deepEqual([p.body.attempted, p.body.stopped], [0, 'cancelled']);
-  assert.equal((await call('probe', { connection: 'a', path: 'relative', count: 1, size: 1 })).body.error.source, 'server', 'path is validated');
-  assert.equal((await call('probe', { connection: 'a', path: '/p', count: 1, size: 1, mode: 'erase' })).body.error.source, 'server', 'mode is validated');
+  assert.equal((await call('probe', { connection: 'a', path: 'relative', count: 1, size: 1, rate: 10 })).body.error.source, 'server', 'path is validated');
+  assert.equal((await call('probe', { connection: 'a', path: '/p', count: 1, size: 1, rate: 10, mode: 'erase' })).body.error.source, 'server', 'mode is validated');
 });
 
 test('a notification is never answered and runs no tool', async () => {
@@ -377,4 +388,72 @@ test('an unanswered unsubscribe frees the buffer and keeps the id for a retry', 
   assert.deepEqual(after.body.values, [], 'its buffer was freed');
   l.send = realSend;
   assert.equal((await call('unsubscribe', { connection: 'a', subscription: sub.body.subscription })).isError, false, 'a retry clears it');
+});
+
+/** @brief A decoded-TLV literal for render tests. */
+const tlvNode = (type, payload, children = []) => ({
+  type,
+  opt: { pl: children.length > 0 || payload === null, ts: false, cr: false, ll: false, cw: false, tf: false },
+  payload: payload ?? new Uint8Array(0),
+  children,
+  trailer: null,
+});
+
+test('retained bytes are charged at the rendering: a structured-value flood stays within the byte cap', () => {
+  const caps = { ...DEFAULT_CAPS, maxRenderNodes: 256 };
+  // A structured VALUE: zero payload bytes of its own, a thousand children.
+  const wide = tlvNode(0x01, null, Array.from({ length: 1000 }, () => tlvNode(0x02, new Uint8Array(0))));
+  const one = retain(wide, 0n, caps);
+  assert.ok(one.bytes > 1000, `a zero-payload structured value is charged ${one.bytes} bytes`);
+  assert.ok(one.rendered.childrenOmitted > 0, 'the node bound cut it');
+  assert.equal(one.rendered.tlv, undefined);
+  const cap = 64 * 1024;
+  const buf = new DropOldest(1_000_000, cap);
+  for (let i = 0; i < 500; i++) buf.push(retain(wide, 0n, caps));
+  assert.ok(buf.bytes <= cap, `${buf.bytes} retained bytes under a ${cap}-byte cap`);
+  assert.ok(buf.droppedTotal > 0);
+});
+
+test('a deep or wide tree renders within the depth and node bounds', () => {
+  let deep = tlvNode(0x01, Uint8Array.of(1));
+  for (let i = 0; i < 40000; i++) deep = tlvNode(0x07, null, [deep]);
+  const r = renderTlv(deep, 64);
+  let depth = 0;
+  for (let n = r; n.children; n = n.children[0]) depth++;
+  assert.ok(depth <= 32, `rendered ${depth} levels`);
+  const wide = tlvNode(0x07, null, Array.from({ length: 10000 }, () => tlvNode(0x01, Uint8Array.of(0))));
+  const w = renderTlv(wide, 64, 100, 32);
+  assert.ok(w.children.length < 100);
+  assert.equal(w.truncated, true);
+  assert.equal(w.children.length + w.childrenOmitted, 10000);
+});
+
+test('CIDR prefixes are digits within range; caps that switch a bound off are refused', () => {
+  for (const bad of ['10.0.0.0/', '10.0.0.0/+8', '10.0.0.0/8.0', '10.0.0.0/33', '::/129', '10.0.0.0/ 8']) {
+    assert.throws(() => parsePolicy(JSON.stringify({ allowedEndpoints: [bad] }), 't'), /not a CIDR block/, bad);
+  }
+  parsePolicy(JSON.stringify({ allowedEndpoints: ['10.0.0.0/0', '10.0.0.0/32', '::/128'] }), 't');
+  const dial = async () => {
+    throw new Error('unused');
+  };
+  for (const [k, v] of [['LIBTRACER_MCP_MAX_INBOUND_FRAME_BYTES', '0'], ['LIBTRACER_MCP_MAX_INBOUND_FRAME_BYTES', '2147483648'], ['LIBTRACER_MCP_MAX_RESULT_BYTES', '0'], ['LIBTRACER_MCP_MAX_RENDER_DEPTH', '100000']]) {
+    assert.throws(() => configFrom([], { [k]: v }, dial), RangeError, `${k}=${v}`);
+  }
+  assert.throws(() => new LibtracerMcpServer({ allowWrite: false, requestTimeoutMs: 1, caps: { ...DEFAULT_CAPS, subscriptionBufferBytes: 0 }, policy: { allowedEndpoints: [] }, dial }), RangeError);
+});
+
+test('probes pay rate too, and the number of runs in progress is capped', async () => {
+  const { call } = harness({ allowWrite: true, caps: { maxRate: 100, maxConcurrentRuns: 2 } });
+  await call('connect', { name: 'a', url: 'ws://node-a' });
+  const two = await Promise.all([1, 2].map(() => call('probe', { connection: 'a', path: '/p', count: 3, size: 1, rate: 60 })));
+  assert.equal(two.filter((r) => !r.isError).length, 1);
+  assert.match(two.find((r) => r.isError).body.error.message, /LIBTRACER_MCP_MAX_RATE/);
+  assert.match((await call('probe', { connection: 'a', path: '/p', count: 1, size: 1 })).body.error.message, /rate is required/);
+  const three = await Promise.all([1, 2, 3].map(() => call('probe', { connection: 'a', path: '/p', count: 3, size: 1, rate: 10 })));
+  assert.equal(three.filter((r) => !r.isError).length, 2);
+  assert.match(three.find((r) => r.isError).body.error.message, /LIBTRACER_MCP_MAX_CONCURRENT_RUNS/);
+  const t0 = Date.now();
+  const paced = await call('probe', { connection: 'a', path: '/p', count: 5, size: 1, rate: 50 });
+  assert.equal(paced.body.succeeded, 5);
+  assert.ok(Date.now() - t0 >= 70, 'five operations at 50/s take at least 80 ms, less timer slack');
 });
