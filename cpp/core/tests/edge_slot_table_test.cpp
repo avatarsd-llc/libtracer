@@ -132,10 +132,10 @@ void test_census() {
     check(tr::graph::pub_edge_t::kMaxSlot == 65535,
           "a vertex holds 65,536 subscriber slots on every target (#3509)");
     if constexpr (sizeof(void*) == 8) {
-        check(entry == 48, "a published entry is 48 B on LP64 (16-bit slot index, #3509)");
+        check(entry == 32, "a published entry is 32 B on LP64 (one bound call, #3564)");
         check(block == 32, "the edge block is 32 B on LP64 (it carried a slot table)");
     } else {
-        check(entry == 32, "a published entry stays 32 B on ILP32 (generation in the key's word)");
+        check(entry == 20, "a published entry is 20 B on ILP32 (one bound call, #3564)");
         check(block == 20, "the edge block is 20 B on ILP32 (it carried a slot table)");
     }
 }
@@ -235,18 +235,18 @@ void test_retire_gives_each_hold_back_once() {
     const vertex_handle_t v = g.register_vertex(path_t("/r"), role_t::STORED_VALUE);
     const std::vector<std::byte> sub{std::byte{0x04}, std::byte{0x40}, {}, {}};  // SUBSCRIBER{}
     check(g.subscribe_wire(v, make_value(sub), route_to("a"), "a", {}, {}, {},
-                           tr::testing::test_link("a"))
+                           tr::testing::test_link(g, "a"))
                   .has_value() &&
               g.subscribe_wire(v, make_value(sub), route_to("b"), "b", {}, {}, {},
-                               tr::testing::test_link("b"))
+                               tr::testing::test_link(g, "b"))
                   .has_value() &&
               g.subscribe_wire(v, make_value(sub), route_to("c"), "c", {}, {}, {},
-                               tr::testing::test_link("c"))
+                               tr::testing::test_link(g, "c"))
                   .has_value(),
           "three routed edges over links a, b and c");
-    check(holds.held[tr::testing::test_link("a").conn] == 1 &&
-              holds.held[tr::testing::test_link("b").conn] == 1 &&
-              holds.held[tr::testing::test_link("c").conn] == 1,
+    check(holds.held[tr::testing::test_link(g, "a").conn] == 1 &&
+              holds.held[tr::testing::test_link(g, "b").conn] == 1 &&
+              holds.held[tr::testing::test_link(g, "c").conn] == 1,
           "each holds its link once");
 
     // Slot 0 cleared with the compaction refused: its dead entry stays published.
@@ -258,7 +258,7 @@ void test_retire_gives_each_hold_back_once() {
     check(g.write(v, slot0->field(), make_value(evict)).has_value(),
           "slot 0 is cleared with no room to compact");
     gate.disarm();
-    check(published(v) == 3 && holds.held[tr::testing::test_link("a").conn] == 0,
+    check(published(v) == 3 && holds.held[tr::testing::test_link(g, "a").conn] == 0,
           "... its entry lingers, its hold is back");
 
     // Slot 1 suspended: still an edge, still holding its link.
@@ -269,9 +269,9 @@ void test_retire_gives_each_hold_back_once() {
 
     check(g.retire(v).has_value(), "the vertex retires");
     check(!holds.negative, "no link was released more often than it was held");
-    check(holds.held[tr::testing::test_link("a").conn] == 0 &&
-              holds.held[tr::testing::test_link("b").conn] == 0 &&
-              holds.held[tr::testing::test_link("c").conn] == 0,
+    check(holds.held[tr::testing::test_link(g, "a").conn] == 0 &&
+              holds.held[tr::testing::test_link(g, "b").conn] == 0 &&
+              holds.held[tr::testing::test_link(g, "c").conn] == 0,
           "the suspended edge and the live one gave their holds back, the cleared one not again");
 }
 

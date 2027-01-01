@@ -75,13 +75,12 @@ class lent_bytes_t {
  * #3297) and replaces the retain with its own copy before the edge is stored; a new door that
  * keeps the retain must own its record the same way.
  *
- * @param src The graph's table source: the cold half draws from it (#1885).
+ * The parse draws nothing: the target key stays borrowed from @p record, and the admission copies
+ * it into the edge's record (#3564).
  * @return TYPE_MISMATCH iff @p record is not one valid SUBSCRIBER TLV — the doors' one shared
- *         refusal of the record — and BACKPRESSURE when what the record needs could not be
- *         held.
+ *         refusal of the record.
  */
-[[nodiscard]] result_t<void> parse_wire_subscriber(const view::view_t& record, subscriber_t& s,
-                                                   mem::block_source_t& src);
+[[nodiscard]] result_t<void> parse_wire_subscriber(const view::view_t& record, subscriber_t& s);
 
 /**
  * @brief Whether two SUBSCRIBER records name the same target and the same delivery policy

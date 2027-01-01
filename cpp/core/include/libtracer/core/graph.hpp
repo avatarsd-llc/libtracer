@@ -101,10 +101,9 @@ class graph_t;
  * @brief What the producer fan-out hands a remote subscriber's delivery sink (#136).
  *
  * A pure description of one remote subscription edge: the consumer's accumulated
- * return route and the pair of the link it delivers over, both opaque to L4. The injected
- * sink (a `tr::net` concern — @ref graph_hooks_t::remote_delivery) interprets these: it
- * dereferences @ref link to a transport child (#1941: a pair deref, no name scan) and emits
- * a `FWD{WRITE}` (RFC-0004 §D). @ref return_route is a refcount clone of the stored route segment
+ * return route and the pair of the link it delivers over, both opaque to L4. The connection
+ * link's send (a `tr::net` concern — @ref link_send_t) interprets these and emits a
+ * `FWD{WRITE}` (RFC-0004 §D). @ref return_route is a refcount clone of the stored route segment
  * (ADR-0041 §2) — the sink may rope it into an egress frame, and it stays alive across a concurrent
  * unsubscribe.
  */
@@ -123,19 +122,36 @@ struct remote_delivery_t {
     delivery_lane_t lane;
 };
 
+struct link_send_t;
+
 /**
- * @brief The remote-delivery sink itself — what @ref graph_hooks_t::remote_delivery
- *        installs and the producer fan-out calls per remote subscription edge.
+ * @brief The function half of a link's send (@ref link_send_t): it is handed the send itself,
+ *        so the party that installed it reaches its own state from it.
  *
- * @note The ADR-0047 `{fn, ctx}` shape, NOT a `std::function` (#1049) — see
- *       @ref subject_lookup_fn_t for why. This is the one of the three on the WRITE hot
- *       path, so it is also the one where the `std::function` indirect call and its
- *       destroy-on-assign were most expensive; @p ctx is caller-owned (the
- *       `tr::net::fwd_router_t`) and must outlive every dispatch the graph can still make,
- *       exactly as `receiver_slot_t`'s context must.
+ * @note On the WRITE hot path: a routed edge's delivery is this one call.
  */
-using remote_delivery_fn_t = void (*)(void* ctx, const remote_delivery_t& sub,
+using remote_delivery_fn_t = void (*)(const link_send_t& self, const remote_delivery_t& sub,
                                       const value_t& value);
+
+/**
+ * @brief A link's send (RFC-0029 §6, #3564): what a routed edge's delivery calls.
+ *
+ * A routed edge and an edge into a vertex of this node are one edge on one delivery path
+ * (#3564). A routed edge's record names the send of the link its connection vertex is, learned
+ * once at admission (@ref graph_hooks_t::link_send), so a delivery finds its link with no lookup.
+ * One word: the transport plane embeds it in its own per-link record and recovers the record
+ * from the reference @ref fn is handed. The send must outlive every routed edge that names it;
+ * `tr::net::fwd_router_t` evicts its routed edges before it goes.
+ */
+struct link_send_t {
+    remote_delivery_fn_t fn = nullptr; /**< @brief The send. */
+};
+
+/**
+ * @brief The send of the link @p link names, or null when no link of the transport plane is
+ *        that pair (@ref graph_hooks_t::link_send). Asked at admission only, never on delivery.
+ */
+using link_send_of_fn_t = const link_send_t* (*)(void* ctx, link_pair_t link);
 
 /**
  * @brief Announce that THIS thread holds no `%edge_view_t` snapshot and drain whatever that
@@ -425,7 +441,7 @@ struct sub_event_t {
  *          simpler ground that an observer which mutates the graph while a `:subscribers[]`
  *          write is mid-flight makes the event stream depend on its own side effects.
  *          Deferral — queueing the event and acting on it from the app's own task — is the
- *          APP's job, exactly as it is for @ref graph_hooks_t::remote_delivery.
+ *          APP's job.
  *
  * @note The ADR-0047 `{fn, ctx}` shape, NOT a `std::function` (#1049) — see
  *       @ref subject_lookup_fn_t for why. @p ctx is caller-owned and must outlive every
@@ -557,8 +573,8 @@ struct stats_block_t {
  * Amendment 1 §D.4 drew the census boundary at the graph, because L4 cannot reach DOWN into
  * the net plane to sample a router or a link. This seam inverts the direction instead of the
  * dependency: the router, which already knows the graph, registers a sampler UP — the same
- * shape as `graph_hooks_t::remote_delivery` and the four resolver seams its constructor
- * installs — so L4 still names nothing below it.
+ * shape as the four resolver seams its constructor installs — so L4 still names nothing
+ * below it.
  *
  * @param ctx        The caller-owned context installed beside the function.
  * @param seam_class The seam CLASS — `router` or `link` (Amendment 2 §D.4).
@@ -605,7 +621,7 @@ using link_hold_fn_t = void (*)(void* ctx, link_pair_t link, bool held);
  * @brief The LINK-NAME seam (#1941): `(ctx, a link's pair, scratch) → this node's NAME for
  *        that link`, asked of the transport plane, which owns the link object.
  *
- * A remote edge stores its link as a pair (`%subscriber_remote_t::link`), not as the name
+ * A remote edge stores its link as a pair (`%edge_record_t::link`), not as the name
  * it used to store, so the one consumer that still keys by name and holds only the edge asks
  * here: the session seam's per-edge `RELEASE` (#1841). Asked on unsubscribe, replace,
  * retirement and a refused admission only, never on the delivery path. A bus peer's name may
@@ -771,7 +787,7 @@ using creation_hook_t =
  * @endcode
  *
  * After construction each seam is installed on its own (#2239, which reverses D12's one
- * replace-everything verb): `g.set_hook(&graph_hooks_t::remote_delivery, {fn, ctx})` touches
+ * replace-everything verb): `g.set_hook(&graph_hooks_t::wire_target, {fn, ctx})` touches
  * that slot and no other.
  *
  * CONFIGURATION, not runtime knobs (#1049): install at wiring time, from one thread, before
@@ -788,16 +804,6 @@ struct graph_hooks_t {
      * subscribe path.
      */
     graph_hook_t<sub_observer_fn_t> subscription_observer{};
-
-    /**
-     * @brief The sink the producer fan-out hands each REMOTE subscriber's delivery to (#136,
-     *        RFC-0004 §D/§E.1) — the transport plane's seam; `tr::net::fwd_router_t`'s
-     *        constructor installs it.
-     *
-     * Fires on whatever thread calls `write` (outside the vertex lock), and on `subscribe`
-     * for a transient-local latch. Null ⇒ remote slots are stored but never deliver.
-     */
-    graph_hook_t<remote_delivery_fn_t> remote_delivery{};
 
     /**
      * @brief The SUBSCRIBER target resolver (RFC-0021) — the transport plane's mount
@@ -828,6 +834,14 @@ struct graph_hooks_t {
      * `%link_hold_fn_t` for when it fires.
      */
     graph_hook_t<link_hold_fn_t> link_hold{};
+
+    /**
+     * @brief The routed edge's send (RFC-0029 §6, #3564) — asked once at admission for the
+     *        link the edge delivers over; `tr::net::fwd_router_t` installs it.
+     *
+     * Null, or a null answer, ⇒ the routed edge is stored and never delivers.
+     */
+    graph_hook_t<link_send_of_fn_t> link_send{};
 
     /**
      * @brief The ACL enforcement switch (ADR-0018, @ref subject_lookup_fn_t): maps a non-empty
@@ -2568,6 +2582,19 @@ class graph_t {
      *         judged or cleared, and a later call may succeed.
      */
     [[nodiscard]] result_t<std::size_t> expire_subscriptions();
+
+    /**
+     * @brief Clear every routed edge that names @p send (#3564) — the teardown of the transport
+     *        plane that owns it, wherever the edges are indexed.
+     *
+     * A routed edge names its link's send from its admission on, so the send's owner calls this
+     * for each of its sends before the send goes: `fwd_router_t`'s destructor does. Each edge is
+     * cleared as the owner's `:subscribers[N]` clear clears it, and silently, as a departure
+     * evicts. A walk of every vertex with edges: teardown only, never a data path.
+     * @return The number of edges cleared.
+     * @retval status_t::BACKPRESSURE The walk could not list the vertices; nothing was cleared.
+     */
+    [[nodiscard]] result_t<std::size_t> evict_link_send(const link_send_t& send);
     /**
      * @brief The non-blocking form of @ref await (ADR-0084): gate @p caller for READ, then arm
      *        the one-shot waiter @p w on @p v and return at once.
@@ -3132,10 +3159,10 @@ class graph_t {
      * @brief Install ONE wiring seam (#2239), leaving every other seam as it was.
      *
      * @p seam names the slot by its @ref graph_hooks_t member; @p hook is what goes in it, and
-     * a null `fn` clears it. The application, `tr::net::fwd_router_t` (`remote_delivery`,
-     * `wire_target`, `stats_sampler`, `link_name`) and `tr::net::transport_vertex_t` (`link_hold`)
-     * each install their own seams through this verb, and none can unplug another's: an application
-     * that installs its subject seam after building a router keeps remote delivery.
+     * a null `fn` clears it. The application, `tr::net::fwd_router_t` (`wire_target`,
+     * `stats_sampler`, `link_name`) and `tr::net::transport_vertex_t` (`link_hold`) each install
+     * their own seams through this verb, and none can unplug another's: an application that
+     * installs its subject seam after building a router keeps the router's seams.
      *
      * @code
      * g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {&lookup, &my_acl});
@@ -3220,9 +3247,8 @@ class graph_t {
      * @p return_route and @p link MUST both be non-empty — either empty is `INVALID_PATH`
      * (#1055, #2135). This door is the only one that binds a route for delivery, so it is where
      * the two fields are held to ONE meaning: an edge that carries a route carries the link to
-     * deliver it over. The fan-out body (`dispatch_edge`) therefore tests the route alone and
-     * hands the sink the link unchecked, which is what keeps that deliberately-inlinable
-     * per-edge test at one comparison. Admitting a routeless
+     * deliver it over, and the delivery step (`deliver_pair`) hands the send the link
+     * unchecked. Admitting a routeless
      * edge here once bought a `FWD{WRITE}` with a zero-byte `dst` on every publish. The in-tree
      * caller already satisfies this (the resolver rejects a failed route copy as
      * `BACKPRESSURE`), so the door narrowed to what the wire already produced. A target under a
@@ -3241,7 +3267,7 @@ class graph_t {
      * EMPTY means "the same as @p link", which is every pre-split caller and is byte for byte
      * what this door did before: a FLAT listener's peers all subscribed as their shared link
      * name. A terminus that derived a per-writer subject from the frame's `peer_handle_t`
-     * passes it here, and then the subscribe (READ) gate, the stored `subscriber_remote_t::caller`
+     * passes it here, and then the subscribe (READ) gate, the stored `edge_record_t::caller`
      * and each delivery's WRITE re-gate all name the writer rather than the wire it used.
      * The delivery link is unaffected, which is the point of splitting them: the edge still
      * routes back over @p link (or, for a mount-routed target, over the mount).
@@ -3626,7 +3652,7 @@ class graph_t {
     // Update the vertex value (LKV/history/handler), then fan out to subscribers.
     // `caller` is the ACL caller context gating the WRITE right (the API caller's
     // for a direct write; a delivered subscription's stored context terminates at
-    // its target instead — see dispatch_edge_target, ADR-0051).
+    // its target instead — see deliver_pair, ADR-0051).
     // `link` is the arrival link's catalog identity (#1650), null for a write no link carried;
     // it travels beside `caller` to the one place it is read — the `write_ctx_t` the admission
     // filter and the handler receive. REQUIRED on every internal leg, for `caller`'s reason:
@@ -3778,19 +3804,14 @@ class graph_t {
     // writer's subject: a HANDLER site registered `deliver_written = false` delivers a slice
     // only its local owner wrote (RFC-0008 Amendment 3, #2208).
     void fan_out_slice(vertex_t* v, const view::view_t& slice, std::string_view caller);
-    // The ONE dispatch of a subscription edge's three legs (in-process callback, local
-    // target re-dispatch, remote sink) — shared by fan_out and the admission durability
-    // latch (ADR-0049), always called OUTSIDE the vertex lock. The target/remote legs
-    // are split out so the per-edge body stays small enough to inline into the fan-out
-    // loop (the wide-fan-out hot loop; the callback leg is the in-process hot case).
-    void dispatch_edge(const edge_view_t& e, const value_t& value);
-    // A SUBSCRIBER delivery TERMINATES at its target (ADR-0051 / RFC-0007): apply the
-    // target-local effects of a write — store (LKV/history per role) + await wake + the
-    // target's own handler reaction — gated by the TARGET's WRITE :acl, and NEVER
-    // re-dispatch to the target's own :subscribers[]. Propagation past a target is the
-    // target's own logic; a dispatch cycle is impossible by construction (no depth cap).
-    void dispatch_edge_target(const edge_view_t& e, const value_t& value);
-    void dispatch_edge_remote(const edge_view_t& e, const value_t& value);
+    // The ONE delivery step of every edge that is not an in-process callback (#3564, RFC-0029
+    // §6): the bound call such an edge's admission chose, with its `edge_record_t` as `ctx`.
+    // It dereferences the record's element 0. A connection vertex sends with the rest of the
+    // chain (its `link_send_t`). Any other vertex takes the target-local effects of a write —
+    // store (LKV/history per role) + await wake + the target's own handler reaction — gated by
+    // the TARGET's WRITE :acl, and the delivery TERMINATES there (ADR-0051 / RFC-0007): never a
+    // re-dispatch to the target's own :subscribers[]. Always called OUTSIDE the vertex lock.
+    static void deliver_pair(void* ctx, const value_t& value);
     // The cause a delivery was declined for — the argument of the ONE counting door
     // below. Kept private: the enum names the internal drop sites, while the public
     // surface is delivery_drops_t, whose fields are what an operator reads.
@@ -3910,9 +3931,10 @@ class graph_t {
     // both run (#1711). False iff the slot was not active, or held another edge than the one
     // of generation `expect` (#3429). `retired_ctx` and `expect` as for vertex_t::clear_edge.
     // `link` is the name the event reports the op arrived over (@ref sub_event_t::link).
+    // `report` false clears silently, as a departure evicts (a transport plane's teardown).
     [[nodiscard]] bool clear_subscriber_slot(vertex_t* v, std::size_t slot, std::uint32_t expect,
                                              std::string_view caller, std::string_view link,
-                                             void** retired_ctx = nullptr);
+                                             void** retired_ctx = nullptr, bool report = true);
     // The one SUBSCRIBER door's tail (#3447), shared by `subscribe_wire` and the
     // `:subscribers[]` field write (append and `[N]` replace), so a record means one edge
     // whichever door carried it (RFC-0021 Amendment 2). With a route in `back` the target is the
@@ -3968,14 +3990,14 @@ class graph_t {
     // event's target key is decoded from its PATH child. Called with NO graph lock held, after
     // the mutation has landed — see sub_observer_fn_t's re-entrancy warning.
     void notify_subscription(sub_event_t::kind_t kind, const vertex_t* v, std::string_view caller,
-                             std::string_view link, const remote_ptr_t& edge,
+                             std::string_view link, const edge_record_ptr_t& edge,
                              const view::view_t& sub_tlv, std::size_t slot,
                              std::uint32_t generation) const;
     // The session an edge is charged to, the name its RELEASE and its session's END carry: what
     // the link object names @p remote's stored pair (`graph_hooks_t::link_name`, #1941), spelled
     // in @p scratch, or its caller in a graph no transport plane serves; empty for an edge into a
     // vertex of this node. Shared by @ref release_admission and @ref notify_subscription.
-    [[nodiscard]] std::string_view edge_session(const remote_ptr_t& remote,
+    [[nodiscard]] std::string_view edge_session(const edge_record_ptr_t& record,
                                                 std::span<char> scratch) const;
     // Report @p n routed edges over `link` established or torn down through the
     // `link_hold` seam (#1816). A `link` that is not valid — a local edge,
@@ -4006,11 +4028,12 @@ class graph_t {
     // Its listener count is not here: that goes back with the slot change, under the same map
     // hold (`note_subscribers`), so this gives back the hold and the session charge. The record
     // stores nothing: the session's NAME is asked of the link object (`graph_hooks_t::link_name`,
-    // #1941) for the pair the cold half @p remote stores, and only in a build that has the
+    // #1941) for the pair the record @p record stores, and only in a build that has the
     // session seam to tell. @p v is context for the session event and may be null. Called with
     // NO graph lock held. Out of line for `hold_link`'s reason, but not cold: every unsubscribe
     // runs it, and a cold callee moves its caller's path into a `.cold` clone.
-    [[gnu::noinline]] void release_admission(const remote_ptr_t& remote, const vertex_t* v) const;
+    [[gnu::noinline]] void release_admission(const edge_record_ptr_t& record,
+                                             const vertex_t* v) const;
     // Offer one event to the session-admission seam (#1841); true = admitted, which is also the
     // answer with nothing installed and for every RELEASE / END. In a
     // build without `config_t::kSessionAdmission` this folds to `true` at compile time, so the
@@ -4108,6 +4131,11 @@ class graph_t {
     // is handed the generation and lands only on that edge, so a slot cleared and reused after
     // the check is not written, whatever reused it. Runs on the `:subscribers[N]` control path
     // only, never on delivery.
+    // Clear, as the owner, every edge `doomed` names, reported to the subscription observer iff
+    // `report`: the one walk `expire_subscriptions` and `evict_link_send` share. BACKPRESSURE
+    // when the vertices could not be listed.
+    [[nodiscard]] result_t<std::size_t> clear_edges_where(
+        function_ref_t<bool(vertex_t*, const edge_view_t&)> doomed, bool report);
     [[nodiscard]] bool may_write_slot(vertex_t* v, std::size_t slot, std::string_view caller,
                                       edge_view_t& edge, std::uint32_t& generation) const;
     // The subscription gate (RFC-0036 Amendment 1), one for every party and every
@@ -4115,12 +4143,12 @@ class graph_t {
     // passes. Anyone else needs READ on `v` when `read` (a replace's admission was judged at its
     // `[N]` door), recorded in `reg`, then the target's right: an in-process `callback` is the
     // owner's alone; with no resolver every caller passes; otherwise WRITE on the local target
-    // vertex `key` names or, for an edge with no local target, READ on the connection vertex its
-    // `remote` cold half delivers through (RFC-0014 Amendment 6; refused when that vertex
-    // retired). A local target that does not exist yet passes here; the admission then refuses
-    // it NOT_FOUND to anyone but the owner.
-    [[nodiscard]] bool may_subscribe(vertex_t* v, bool read, bool callback, const target_key_t& key,
-                                     const subscriber_remote_t* remote, std::string_view caller,
+    // vertex the edge's `record` names by key or, for a routed edge, READ on the connection
+    // vertex it delivers through (RFC-0014 Amendment 6; refused when that vertex retired). A
+    // local target that does not exist yet passes here; the admission then refuses it NOT_FOUND
+    // to anyone but the owner.
+    [[nodiscard]] bool may_subscribe(vertex_t* v, bool read, bool callback,
+                                     const edge_record_t* record, std::string_view caller,
                                      reg_read_t& reg) const;
     /** @brief The `tr::sink_slot_t` behind the seam whose function type is @p Fn — one slot per
      *         type, so naming a seam names its slot (#2239). A build without
@@ -4129,10 +4157,10 @@ class graph_t {
     [[nodiscard]] static auto& seam_slot(Self& self) noexcept {
         using slot_t =
             std::conditional_t<std::is_const_v<Self>, const seam_slot_t<Fn>, seam_slot_t<Fn>>;
-        return std::get<slot_t&>(
-            std::tie(self.remote_sink_, self.subject_lookup_, self.subscription_observer_,
-                     self.wire_target_, self.stats_sampler_, self.link_hold_,
-                     self.session_admission_, self.link_name_, self.peer_names_));
+        return std::get<slot_t&>(std::tie(self.subject_lookup_, self.subscription_observer_,
+                                          self.wire_target_, self.stats_sampler_, self.link_hold_,
+                                          self.link_send_, self.session_admission_, self.link_name_,
+                                          self.peer_names_));
     }
     // Subtree-precise ADR-0050 cache invalidation: mark `v` and every descendant's
     // cached effective-ACE merge stale (release stores) after a :acl write on `v`,
@@ -4576,7 +4604,6 @@ class graph_t {
     // std::function predecessors had, since assigning a std::function destroys the old
     // target — freeing its captures while a reader is inside the call. An unset slot reads as
     // one relaxed load, which is what the null check on the plain member cost.
-    tr::sink_slot_t<remote_delivery_fn_t> remote_sink_;  // read on the write hot path
     // The ACL gate reads `subject_lookup_` (#1781), so the disabled gate is one relaxed load.
     tr::sink_slot_t<subject_lookup_fn_t> subject_lookup_;       // read by the ACL gate
     tr::sink_slot_t<sub_observer_fn_t> subscription_observer_;  // read on subscribe/clear
@@ -4589,6 +4616,8 @@ class graph_t {
     // The routed-subscription hold (#1816): read only where a remote edge is admitted or
     // reclaimed, never on the write or delivery path.
     tr::sink_slot_t<link_hold_fn_t> link_hold_;
+    // A routed edge's send (#3564): read where a routed edge is admitted, never on delivery.
+    tr::sink_slot_t<link_send_of_fn_t> link_send_;
     /** @brief The slot of a seam this build closed out (`config_t::kSessionAdmission`,
      *         `config_t::kLastingNames`): it stores nothing and reads back as the uninstalled
      *         seam. */
@@ -4825,7 +4854,7 @@ class graph_t {
      *
      * Owning through its own destructor is what keeps `graph_t` without a user-provided one.
      * (It measured: an out-of-line `~graph_t` re-partitioned GCC's inline budget in this TU and
-     * grew `dispatch_edge_remote` by 32 B — the #1223/#1250 hazard, caught by the symbol
+     * grew the remote delivery leg by 32 B — the #1223/#1250 hazard, caught by the symbol
      * ratchet.)
      */
     template <class N>

@@ -145,7 +145,7 @@ field_path_t subscribers(std::optional<std::uint16_t> slot) {
 tr::graph::result_t<void> wire_sub(graph_t& g, vertex_handle_t v, std::string_view link,
                                    std::string_view subject) {
     return g.subscribe_wire(v, make_value({0x04, 0x40, 0x00, 0x00}), make_value(b_route(link)),
-                            link, {}, subject, {}, test_link(link));
+                            link, {}, subject, {}, test_link(g, link));
 }
 
 /**
@@ -228,7 +228,7 @@ struct ledger_t {
                              std::uint32_t subs, int held, std::string_view session = "s1",
                              int owed = 0) const {
         bool ok = !negative && g.own_subs(p) == subs && g.has_subscribers(c) == (subs != 0);
-        for (const auto& [link, n] : holds) ok &= n == (link == test_link("s1").conn ? held : 0);
+        for (const auto& [link, n] : holds) ok &= n == (link == test_link(g, "s1").conn ? held : 0);
         for (const auto& [name, n] : charged) ok &= n == (name == session ? owed : 0);
         return ok;
     }
@@ -268,6 +268,7 @@ void test_refused_at_every_table_draw() {
         const vertex_handle_t p = g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
         const vertex_handle_t c = g.register_vertex(path_t("/p/c"), role_t::STORED_VALUE);
         std::uint32_t at_refusal = 0;
+        (void)test_link(g, "s1");  // its connection vertex, before the gate is armed
         gate.on_refuse = [&] { at_refusal = g.own_subs(p); };  // a relaxed load, no lock
         gate.arm(allow);
         const auto r = wire_sub(g, p, "s1", "alice");

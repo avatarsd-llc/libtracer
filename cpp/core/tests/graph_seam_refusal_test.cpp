@@ -745,6 +745,7 @@ void test_subscribe_target() {
 void test_subscribe_wire() {
     std::printf("subscribe_wire — cold half, link and caller names:\n");
     const auto setup = [](graph_t& g) {
+        (void)tr::testing::test_link(g, std::string(64, 'l'));  // its connection vertex, unarmed
         return g.register_vertex(*path_t::parse("/w"), role_t::STORED_VALUE);
     };
     const auto op = [](graph_t& g, vertex_handle_t& v) {
@@ -752,7 +753,7 @@ void test_subscribe_wire() {
         const std::string link(64, 'l');  // names longer than any inline buffer
         const std::string caller(64, 'c');
         return verdict(g.subscribe_wire(v, make_value(rec), make_value({0x06, 0x00, 0x00, 0x00}),
-                                        link, {}, caller, {}, tr::testing::test_link(link)));
+                                        link, {}, caller, {}, tr::testing::test_link(g, link)));
     };
     const auto untouched = [](graph_t& g, vertex_handle_t& v) { return g.own_subs(v) == 0; };
     report(drive<vertex_handle_t>(setup, op, untouched), "subscribe_wire");

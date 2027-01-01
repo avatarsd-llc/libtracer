@@ -1430,7 +1430,11 @@ fwd_router_t::child_rx_ctx_t* fwd_router_t::acquire_ctx(std::string_view name) {
             link_src_->release(raw, sizeof(child_rx_ctx_t), alignof(child_rx_ctx_t));
         return nullptr;
     }
-    child_rx_ctx_t& fresh = *::new (raw) child_rx_ctx_t(this, entry->name, entry->mount_tlv);
+    // The link's send is the ctx's own first word (#3564): every routed edge through the link
+    // names it, and a re-add keeps it.
+    child_rx_ctx_t& fresh =
+        *::new (raw) child_rx_ctx_t(graph::link_send_t{.fn = &fwd_router_t::deliver_thunk}, this,
+                                    entry->name, entry->mount_tlv);
     fresh.entry = entry;
     // Linked NOW, still retired: a reader that reaches it skips it, and `publish_ctx`'s
     // release-clear is its publication edge — the same one a revived tombstone takes.
@@ -2838,23 +2842,41 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
             .peer = peer_handle_t::from_bits(hit.session.bits() | hit.link->link_epoch().bits())}};
 }
 
-void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const graph::value_t& val) {
+void fwd_router_t::deliver_thunk(const graph::link_send_t& self,
+                                 const graph::remote_delivery_t& sub, const graph::value_t& val) {
+    const auto& ctx = static_cast<const child_rx_ctx_t&>(self);
+    ctx.self->deliver_remote(ctx, sub, val);
+}
+
+const graph::link_send_t* fwd_router_t::link_send_of(void* ctx, graph::link_pair_t link) noexcept {
+    // Admission only: one walk of the receive contexts for the live one whose connection vertex
+    // the pair names. A pair no live link has gets no send, and its edge never delivers.
+    for (const child_rx_ctx_t* c =
+             static_cast<fwd_router_t*>(ctx)->rx_head_.load(std::memory_order_acquire);
+         c != nullptr; c = c->next.load(std::memory_order_acquire))
+        if (!c->retired.load(std::memory_order_acquire) && c->entry->conn_slot == link.conn)
+            return c;
+    return nullptr;
+}
+
+void fwd_router_t::deliver_remote(const child_rx_ctx_t& ctx, const graph::remote_delivery_t& sub,
+                                  const graph::value_t& val) {
     const frame_scope_t scope;
-    // The edge names its link by PAIR (#1941): one `u32` compare per registry slot, and for a
-    // bus peer the slot index the handle carries — no name compare on either.
-    const child_registry_t::child_t* const door = registry_.by_conn_slot(sub.link.conn);
+    // The edge's connection vertex carried this link's send (#3564), so the door is the one its
+    // context names: no registry scan. A removed link's door is a tombstone, which resolves no
+    // link below.
+    const child_registry_t::child_t& door = *ctx.entry;
     peer_handle_t peer = sub.link.peer;
     if constexpr (kNames) {
         // An edge through a lasting name goes to the session that has it now; with none it is
         // paused, and the delivery is lost as one to a link that is down is.
-        if (sub.link.named() && door != nullptr) {
-            const peer_names_t* const names = names_of(*door);
+        if (sub.link.named()) {
+            const peer_names_t* const names = names_of(door);
             peer = names != nullptr ? names->session_of(peer) : peer_handle_t{};
             if (!peer.valid()) return count_drop(delivery_iov_dropped_);
         }
     }
-    transport_t* const link =
-        door != nullptr ? child_registry_t::resolve_peer(*door, peer) : nullptr;
+    transport_t* const link = child_registry_t::resolve_peer(door, peer);
     // The link or its session is gone: an edge its departure has not reached yet. Counted, as
     // every delivery this router loses is.
     if (link == nullptr) {
@@ -3002,13 +3024,22 @@ struct fwd_router_t::pending_await_t {
 
 fwd_router_t::~fwd_router_t() {
     // First, the graph seams this router installed (#2239), each only if it is still this
-    // router's: from here on a write that reaches a remote edge, a wire subscribe and a `:stats`
-    // read find no sink rather than calling into a router that is going away.
-    graph_.clear_hook(&graph::graph_hooks_t::remote_delivery, this);
+    // router's: from here on no routed edge can be admitted with this router's send, and a wire
+    // subscribe and a `:stats` read find no seam rather than calling into a router that is
+    // going away.
+    graph_.clear_hook(&graph::graph_hooks_t::link_send, this);
     graph_.clear_hook(&graph::graph_hooks_t::wire_target, this);
     graph_.clear_hook(&graph::graph_hooks_t::stats_sampler, this);
     graph_.clear_hook(&graph::graph_hooks_t::link_name, this);
     graph_.clear_hook(&graph::graph_hooks_t::peer_names, this);
+    // Then every routed edge that names one of this router's sends goes (#3564): an edge names
+    // its link's send, which lives in this router's receive context, so none may outlive it.
+    // This is a behaviour of its own: until #3564 the edges stayed, and delivered nothing. The
+    // graph clears them with the seams above already gone, so nothing calls into this router or
+    // touches a link, which may be gone already.
+    for (const child_rx_ctx_t* c = rx_head_.load(std::memory_order_acquire); c != nullptr;
+         c = c->next.load(std::memory_order_acquire))
+        (void)graph_.evict_link_send(*c);
     std::unique_lock lock(awaits_.m);
     awaits_.stop = true;
     cancel_awaits_locked({}, {}, false);

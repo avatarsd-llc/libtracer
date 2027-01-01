@@ -342,10 +342,10 @@ void test_identical_appends_racing_land_once() {
         tr::graph::subscriber_entry_t e2;
         tr::graph::result_t<void> r1;
         tr::graph::result_t<void> r2;
+        const tr::graph::link_pair_t a = tr::testing::test_link(g, "a");  // made before the race
         const auto append_once = [&](tr::graph::result_t<void>& r,
                                      tr::graph::subscriber_entry_t& e) {
-            r = g.subscribe_wire(p, make_value(sub), make_value(route), "a", {}, "a", {},
-                                 tr::testing::test_link("a"), &e);
+            r = g.subscribe_wire(p, make_value(sub), make_value(route), "a", {}, "a", {}, a, &e);
         };
         {
             std::thread t1([&] { append_once(r1, e1); });

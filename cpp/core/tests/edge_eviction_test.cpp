@@ -189,7 +189,7 @@ using tr::testing::b_fwd;
 bool wire_sub(graph_t& g, vertex_handle_t v, std::string_view link, std::string_view marker) {
     return g
         .subscribe_wire(v, make_value(b_subscriber(marker)), make_value(b_path({link, marker})),
-                        std::string(link), {}, {}, {}, tr::testing::test_link(std::string(link)))
+                        std::string(link), {}, {}, {}, tr::testing::test_link(g, std::string(link)))
         .has_value();
 }
 
@@ -420,7 +420,7 @@ void test_evict_scoped_to_link() {
     std::size_t cli = 0, other = 0;
     const tr::testing::remote_sink_guard_t sink_guard(
         g, [&](const tr::graph::remote_delivery_t& d, const tr::graph::value_t&) {
-            (d.link == tr::testing::test_link("cli") ? cli : other) += 1;
+            (d.link == tr::testing::test_link(g, "cli") ? cli : other) += 1;
         });
     std::size_t local = 0;
     auto on_local = [&](const tr::graph::value_t&) { ++local; };
@@ -434,11 +434,11 @@ void test_evict_scoped_to_link() {
     check(cli == 2 && other == 1 && local == 1, "pre-evict fan-out reaches every edge");
 
     cli = other = local = 0;
-    check(g.evict_link_edges("cli", tr::testing::test_link("cli")) == 3,
+    check(g.evict_link_edges("cli", tr::testing::test_link(g, "cli")) == 3,
           "evict('cli') reports exactly its 3 edges");
-    check(g.evict_link_edges("cli", tr::testing::test_link("cli")) == 0,
+    check(g.evict_link_edges("cli", tr::testing::test_link(g, "cli")) == 0,
           "second evict is a no-op (idempotent)");
-    check(g.evict_link_edges("ghost", tr::testing::test_link("ghost")) == 0,
+    check(g.evict_link_edges("ghost", tr::testing::test_link(g, "ghost")) == 0,
           "evicting an unknown link is a no-op");
 
     check(g.write(a, make_value({0x02})).has_value(), "write /a post-evict");
@@ -514,7 +514,7 @@ void test_departure_cost_is_scoped_to_the_peer() {
           "a repeat subscription on the same vertex does not grow the cost (dedup)");
 
     // The eviction itself is still exact — cheapness must not have cost correctness.
-    check(g.evict_link_edges("cli", tr::testing::test_link("cli")) == 3,
+    check(g.evict_link_edges("cli", tr::testing::test_link(g, "cli")) == 3,
           "evict('cli') still reclaims all three of its edges");
     check(g.link_edge_candidates("cli") == 0, "and its index entry is gone with them");
     check(g.link_edge_candidates("peer0") == 1, "a bystander's own cost is untouched");
@@ -536,12 +536,12 @@ void test_index_recreated_after_a_full_eviction() {
     std::size_t cli = 0;
     const tr::testing::remote_sink_guard_t sink_guard3(
         g, [&](const tr::graph::remote_delivery_t& d, const tr::graph::value_t&) {
-            if (d.link == tr::testing::test_link("cli")) ++cli;
+            if (d.link == tr::testing::test_link(g, "cli")) ++cli;
         });
     vertex_handle_t v = g.register_vertex(path_t("/v"), role_t::STORED_VALUE);
 
     check(wire_sub(g, v, "cli", "first"), "the first session subscribes");
-    check(g.evict_link_edges("cli", tr::testing::test_link("cli")) == 1,
+    check(g.evict_link_edges("cli", tr::testing::test_link(g, "cli")) == 1,
           "it departs and its edge is reclaimed");
     check(g.link_edge_candidates("cli") == 0, "the index entry went with it");
 
@@ -551,7 +551,7 @@ void test_index_recreated_after_a_full_eviction() {
     check(g.write(v, make_value({0x01})).has_value(), "write reaches the redialed session");
     check(cli == 1, "the redialed edge delivers");
 
-    check(g.evict_link_edges("cli", tr::testing::test_link("cli")) == 1,
+    check(g.evict_link_edges("cli", tr::testing::test_link(g, "cli")) == 1,
           "the SECOND departure reclaims the redial's edge too");
     cli = 0;
     check(g.write(v, make_value({0x02})).has_value(), "write after the second departure");
@@ -617,7 +617,7 @@ void test_index_insert_is_idempotent() {
 
     // A departure in the middle of the live set disturbs exactly one peer.
     const int mid = kLinks / 2;
-    check(g.evict_link_edges(peers[mid], tr::testing::test_link(peers[mid])) == 2,
+    check(g.evict_link_edges(peers[mid], tr::testing::test_link(g, peers[mid])) == 2,
           "a middle peer departs, taking both its edges");
     check(g.link_edge_candidates(peers[mid]) == 0, "its index entry is gone");
     bool rest_intact = true;
@@ -645,7 +645,7 @@ void test_stale_index_entries_are_harmless() {
     std::size_t cli = 0;
     const tr::testing::remote_sink_guard_t sink_guard4(
         g, [&](const tr::graph::remote_delivery_t& d, const tr::graph::value_t&) {
-            if (d.link == tr::testing::test_link("cli")) ++cli;
+            if (d.link == tr::testing::test_link(g, "cli")) ++cli;
         });
     vertex_handle_t v = g.register_vertex(path_t("/v"), role_t::STORED_VALUE);
     vertex_handle_t w = g.register_vertex(path_t("/w"), role_t::STORED_VALUE);
@@ -657,7 +657,7 @@ void test_stale_index_entries_are_harmless() {
     // The route-scoped reclaim takes BOTH edges: they were made from one route. That leaves the
     // link with no edges at all — and, by design, with both of its index entries still standing.
     const std::vector<std::byte> route = b_path({"cli", "a"});
-    check(g.evict_route_edges("cli", tr::testing::test_link("cli"), route) == 2,
+    check(g.evict_route_edges("cli", tr::testing::test_link(g, "cli"), route) == 2,
           "the narrow route-scoped reclaim takes both edges");
     check(g.link_edge_candidates("cli") == 2,
           "both index entries are now STALE — the narrow path does not un-index");
@@ -669,7 +669,7 @@ void test_stale_index_entries_are_harmless() {
 
     // The whole-link eviction now runs against two vertices that hold nothing. The contract
     // is that this is a NO-OP reporting zero, not a miscount and not a fault.
-    check(g.evict_link_edges("cli", tr::testing::test_link("cli")) == 0,
+    check(g.evict_link_edges("cli", tr::testing::test_link(g, "cli")) == 0,
           "the whole-link eviction over stale entries reports 0");
     check(g.link_edge_candidates("cli") == 0, "and clears them, so the staleness is not immortal");
 }
@@ -729,6 +729,13 @@ void test_slot_reuse_and_index_stability() {
     std::printf("slot reuse and index stability:\n");
     graph_t g;
     vertex_handle_t v = g.register_vertex(path_t("/v"), role_t::STORED_VALUE);
+    // The sink first: a routed edge names its send from its admission on (#3564).
+    std::size_t hits = 0;
+    const tr::graph::link_pair_t cli2 = tr::testing::test_link(g, "cli:2");
+    const tr::testing::remote_sink_guard_t sink_guard5(
+        g, [&](const tr::graph::remote_delivery_t& d, const tr::graph::value_t&) {
+            hits += d.link == cli2;
+        });
 
     check(wire_sub(g, v, "cli", "A") && wire_sub(g, v, "keep", "B") && wire_sub(g, v, "cli", "C"),
           "slots 0/1/2 = A(cli), B(keep), C(cli)");
@@ -738,7 +745,7 @@ void test_slot_reuse_and_index_stability() {
         const auto r = g.read(path_t(("/v:subscribers[" + std::to_string(idx) + "]").c_str()));
         return r ? rope_bytes(**r) : std::vector<std::byte>{};
     };
-    check(g.evict_link_edges("cli", tr::testing::test_link("cli")) == 2,
+    check(g.evict_link_edges("cli", tr::testing::test_link(g, "cli")) == 2,
           "evict('cli') frees slots 0 and 2");
     check(slot(1) == b_subscriber("B"), "survivor B still reads at index 1 (no renumber)");
     check(slot(0).empty() && slot(2).empty(), "freed slots read as cleared");
@@ -755,11 +762,7 @@ void test_slot_reuse_and_index_stability() {
     check(subs.has_value() && subs->size() == 4, ":subscribers[] lists exactly the 4 active");
 
     // The reused slots DELIVER (the reclaimed shell became a real edge again).
-    std::size_t hits = 0;
-    const tr::testing::remote_sink_guard_t sink_guard5(
-        g, [&](const tr::graph::remote_delivery_t& d, const tr::graph::value_t&) {
-            hits += d.link == tr::testing::test_link("cli:2");
-        });
+    hits = 0;
     check(g.write(v, make_value({0x11})).has_value(), "write /v");
     check(hits == 3, "D, E and F (two reused slots + one appended) all deliver");
 }
@@ -1025,7 +1028,7 @@ void test_local_edge_outlives_its_writer() {
           "write /p after the session departed");
     check(value_of("/p") == b_value_u8(0x52), "the producer itself still took the write");
     check(value_of("/t") == b_value_u8(0x52), "and so did /t: the edge stayed");
-    check(g.evict_link_edges("cli", tr::testing::test_link("cli")) == 0,
+    check(g.evict_link_edges("cli", tr::testing::test_link(g, "cli")) == 0,
           "an eviction for 'cli' finds nothing of its");
 }
 
@@ -1075,7 +1078,7 @@ void test_empty_link_name_evicts_nothing() {
           "the retired-member local edge IS delivering (the test is not vacuous)");
     check(value_of("/tp") == b_value_u8(0x61), "the plain local edge IS delivering");
 
-    check(g.evict_link_edges("", tr::testing::test_link("")) == 0,
+    check(g.evict_link_edges("", tr::testing::test_link(g, "")) == 0,
           "evict('') reclaims nothing and reports 0");
 
     check(g.write(path_t("/p"), rope_t{make_value(b_value_u8(0x62))}).has_value(),
@@ -1113,14 +1116,14 @@ void test_concurrent_evict_vs_writes() {
     });
     std::thread evictor([&] {
         for (int i = 0; i < 100; ++i) {
-            (void)g.evict_link_edges("cli", tr::testing::test_link("cli"));
+            (void)g.evict_link_edges("cli", tr::testing::test_link(g, "cli"));
             (void)wire_sub(g, v, "cli", "sx");
         }
     });
     writer.join();
     evictor.join();
 
-    (void)g.evict_link_edges("cli", tr::testing::test_link("cli"));
+    (void)g.evict_link_edges("cli", tr::testing::test_link(g, "cli"));
     check(true, "no crash/deadlock under eviction x write");
     // Coherent end state: exactly the surviving 'keep' edge fires.
     delivered.store(0);
@@ -1159,7 +1162,7 @@ void test_clear_edge_releases_the_slot_pin() {
 
     check(g.subscribe_wire(a, view_t::over(tr::view::segment_ptr_t(seg)),
                            make_value(b_path({"cli:9"})), "cli:9", {}, {}, {},
-                           tr::testing::test_link("cli:9"))
+                           tr::testing::test_link(g, "cli:9"))
               .has_value(),
           "wire subscriber bound");
     const std::uint_least32_t pinned = refs();
@@ -1522,14 +1525,38 @@ void test_reverse_mint_closes_the_disclosure() {
 }
 
 /**
- * @brief A delivery whose stored element 0 went stale leaves on the canonical route (#3629).
- *
- * The producer checks its own element once, before it asks for the egress. The connection vertex
- * is retired and registered again, so the element's slot names a live door under a newer
- * generation: only the generation test can refuse it.
+ * @brief SUBSCRIBER{ NAME @p marker, SETTINGS{ NAME "delivery_policy" VALUE u16 @p policy } }.
  */
-void test_stale_first_element_takes_the_canonical_route() {
-    std::printf("a stale stored element 0 delivers by the canonical route:\n");
+std::vector<std::byte> b_subscriber_policy(std::string_view marker, std::uint16_t policy) {
+    std::vector<std::byte> body = b_name(marker);
+    std::vector<std::byte> qos;
+    append(qos, b_name("delivery_policy"));
+    const std::array<std::byte, 2> word{std::byte(policy & 0xFF), std::byte(policy >> 8)};
+    std::vector<std::byte> value;
+    tr::wire::emit_tlv(value, type_t::VALUE, opt_t{}, word);
+    append(qos, value);
+    std::vector<std::byte> settings;
+    tr::wire::emit_tlv(settings, type_t::SETTINGS, opt_t{.pl = true}, qos);
+    append(body, settings);
+    std::vector<std::byte> out;
+    tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, body);
+    return out;
+}
+
+/** @brief What a write on B did after B's connection vertex was retired and registered again. */
+struct stale_conn_t {
+    bool admitted = false;     /**< @brief B held the remote edge. */
+    bool live_by_pair = false; /**< @brief Before the retire, the delivery took the PAIR chain. */
+    std::size_t sent = 0;      /**< @brief Deliveries that left after the re-register. */
+    bool by_pair = false;      /**< @brief The last of them took the PAIR chain. */
+    std::uint64_t dropped = 0; /**< @brief `no_target` drops the write counted. */
+};
+
+/**
+ * @brief Subscribe A's client to B's `/sensor` with @p policy, retire B's connection vertex for
+ *        the link and register it again, then publish once.
+ */
+stale_conn_t stale_connection_write(std::uint16_t policy) {
     graph_t ga, gb;
     fwd_router_t ra(ga), rb(gb);
     pipe_link_t a_to_b, b_to_a, client;
@@ -1542,9 +1569,10 @@ void test_stale_first_element_takes_the_canonical_route() {
     (void)rb.attach_link("a", b_to_a);
     const vertex_handle_t sensor = gb.register_vertex(path_t("/sensor"), role_t::STORED_VALUE);
     ra.on_frame("cli", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({}),
-                             b_field_subscribers_append(), b_subscriber("s1")));
+                             b_field_subscribers_append(), b_subscriber_policy("s1", policy)));
+    stale_conn_t out;
     const auto subs = tr::testing::read_subscribers(gb, sensor);
-    check(subs.has_value() && subs->size() == 1, "B holds the remote edge");
+    out.admitted = subs.has_value() && subs->size() == 1;
     // Is the last delivery B sent spelled with a PAIR at its head?
     const auto by_pair = [&] {
         const auto dec = tr::wire::decode(b_to_a.log().back());
@@ -1552,14 +1580,44 @@ void test_stale_first_element_takes_the_canonical_route() {
                tr::wire::path_pair_at(dec->children[1].payload, 0).has_value();
     };
     std::size_t sent = b_to_a.log().size();
-    check(gb.write(sensor, make_value(b_value_u8(0x11))).has_value(), "publish 1");
-    check(b_to_a.log().size() == sent + 1 && by_pair(), "a live element 0 takes the PAIR chain");
-    check(gb.retire(conn).has_value(), "B's connection vertex retires");
+    (void)gb.write(sensor, make_value(b_value_u8(0x11)));
+    out.live_by_pair = b_to_a.log().size() == sent + 1 && by_pair();
+    (void)gb.retire(conn);
     (void)gb.register_vertex(path_t("/a"), role_t::STORED_VALUE);
     sent = b_to_a.log().size();
-    check(gb.write(sensor, make_value(b_value_u8(0x22))).has_value(), "publish 2");
-    check(b_to_a.log().size() == sent + 1, "the delivery still leaves");
-    check(b_to_a.log().size() == sent + 1 && !by_pair(), "and by the canonical route");
+    const std::uint64_t dropped = gb.delivery_drops().no_target;
+    (void)gb.write(sensor, make_value(b_value_u8(0x22)));
+    out.sent = b_to_a.log().size() - sent;
+    out.by_pair = out.sent != 0 && by_pair();
+    out.dropped = gb.delivery_drops().no_target - dropped;
+    return out;
+}
+
+/**
+ * @brief A TEMPORARY edge ends with the connection its target routes through (RFC-0021 Amendment
+ *        3, #3564): once that connection vertex is retired and registered again, a delivery finds
+ *        the generation it was admitted under gone, sends nothing, and is counted as `no_target`.
+ */
+void test_stale_connection_ends_a_temporary_edge() {
+    std::printf("a temporary edge through a stale connection sends nothing and counts it:\n");
+    const stale_conn_t r = stale_connection_write(0);
+    check(r.admitted, "B holds the remote edge");
+    check(r.live_by_pair, "a live connection takes the PAIR chain");
+    check(r.sent == 0, "a stale connection sends nothing for a temporary edge");
+    check(r.dropped == 1, "and the lost delivery is counted once as no_target");
+}
+
+/**
+ * @brief A PERMANENT edge resumes on the link's next connection (RFC-0021 Amendment 3, #3564): it
+ *        keeps no reverse chain, so through a connection vertex retired and registered again it
+ *        is still carried on the same link, by its canonical route.
+ */
+void test_stale_connection_keeps_a_permanent_edge_on_the_canonical_route() {
+    std::printf("a permanent edge through a stale connection leaves on the canonical route:\n");
+    const stale_conn_t r = stale_connection_write(tr::graph::delivery_policy_t::kPermanent);
+    check(r.admitted, "B holds the permanent remote edge");
+    check(r.sent == 1, "the delivery still leaves");
+    check(!r.by_pair && r.dropped == 0, "by the canonical route, with nothing dropped");
 }
 
 /**
@@ -1877,7 +1935,8 @@ int main() {
     test_default_route_bus_peer_hop_is_refused();
     test_refused_route_reclaims_the_edge();
     test_reverse_mint_closes_the_disclosure();
-    test_stale_first_element_takes_the_canonical_route();
+    test_stale_connection_ends_a_temporary_edge();
+    test_stale_connection_keeps_a_permanent_edge_on_the_canonical_route();
     test_chain_delivery_carries_the_edges_token();
     test_two_hop_subscribe_learns_its_chain();
     test_arrival_retenants_a_recycled_name();

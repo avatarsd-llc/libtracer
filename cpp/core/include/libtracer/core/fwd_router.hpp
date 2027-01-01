@@ -433,28 +433,20 @@ class fwd_router_t {
         // node is a mount question — the transport plane's, which L4 cannot name. Installed
         // here, through the same captureless {fn, ctx} pair, so a node that HAS a transport
         // plane resolves mount-path targets and one that does not cannot.
-        // The graph's four TRANSPORT-PLANE seams, each installed in its own slot (#2239), so
+        // The graph's TRANSPORT-PLANE seams, each installed in its own slot (#2239), so
         // the application's seams (subject, subscription observer) are never touched and an
         // application that installs one later never unplugs these. Each is the captureless
         // {fn, ctx} pair the ADR-0047 doctrine prescribes (#1049), published through a
-        // `sink_slot_t`; `~fwd_router_t` clears all four if they are still this router's, so
-        // a write after the router is gone finds no sink. `this` must still outlive every
-        // dispatch already in flight; constructing a router against a graph that is ALREADY
-        // serving frames is unsupported.
-        //  - remote_delivery (#136): a write to a vertex with a remote subscriber fans out
-        //    over the subscriber's link.
+        // `sink_slot_t`; `~fwd_router_t` clears them if they are still this router's. `this`
+        // must still outlive every dispatch already in flight; constructing a router against a
+        // graph that is ALREADY serving frames is unsupported. A routed edge's delivery is not
+        // one of them: each link's connection vertex carries its send (`add_child`, #3564).
         //  - wire_target (RFC-0021, #491): a SUBSCRIBER's PATH child is an address in THIS
         //    node's frame, so deciding whether it leaves the node is a mount question — the
         //    transport plane's, which L4 cannot name.
         //  - stats_sampler (RFC-0010 Amendment 2, #1503): the router / per-link
         //    counters live on this side of the L4<->net-plane seam, so the router registers a
         //    sampler UP rather than L4 reaching DOWN.
-        graph_.set_hook(
-            &graph::graph_hooks_t::remote_delivery,
-            {[](void* ctx, const graph::remote_delivery_t& sub, const graph::value_t& value) {
-                 static_cast<fwd_router_t*>(ctx)->deliver_remote(sub, value);
-             },
-             this});
         graph_.set_hook(
             &graph::graph_hooks_t::wire_target,
             {[](void* ctx, std::span<const std::byte> key) -> graph::wire_target_split_t {
@@ -463,6 +455,8 @@ class fwd_router_t {
              this});
         graph_.set_hook(&graph::graph_hooks_t::stats_sampler,
                         {&fwd_router_t::stats_sampler_thunk, this});
+        //  - link_send (#3564): a routed edge names its link's send, asked once at admission.
+        graph_.set_hook(&graph::graph_hooks_t::link_send, {&fwd_router_t::link_send_of, this});
         //  - link_name (#1941): an edge stores its link as a pair, and the session seam
         //    (#1841) still names a session. A build without that seam stores nothing for it.
         graph_.set_hook(&graph::graph_hooks_t::link_name,
@@ -1395,8 +1389,13 @@ class fwd_router_t {
      * flat-carry load is on the frame path, so it stays a known per-frame cost on the ESP32-C6
      * until the pair is split or seqlocked. `rmw_counter_t` does not apply to a value that is
      * stored, not bumped.
+     *
+     * **It IS the link's send (#3564).** Its one-word `graph::link_send_t` base is what every
+     * routed edge through the link names, learned at admission (`link_send_of`), so a delivery
+     * reaches this context, and so the link's door, with no registry scan. That word replaces
+     * the graph-wide remote-delivery sink and the scan by connection slot the delivery made.
      */
-    struct child_rx_ctx_t {
+    struct child_rx_ctx_t : graph::link_send_t {
         fwd_router_t* self;
         /** @brief The child's registered NAME — a view of its registry slot's text, which is
          *         immutable after publish and lives as long as the router (#1779). */
@@ -1543,9 +1542,10 @@ class fwd_router_t {
         std::atomic<child_rx_ctx_t*> next{nullptr};
     };
     // A point-to-point child pays for no bus state beyond the two cache pointers (#2413): the
-    // tenancy words live on `bus_token_cache_t`. Pinned at its pre-#2282 size on LP64, and with
-    // the READ budget on, one word more: there the tally's refusal count (#2890) finds no padding.
-    static_assert(sizeof(void*) != 8 || sizeof(child_rx_ctx_t) == (kReadBudgetOn ? 112 : 104),
+    // tenancy words live on `bus_token_cache_t`. Pinned on LP64, and with the READ budget on,
+    // one word more: there the tally's refusal count (#2890) finds no padding. #3564 added the
+    // link's send, one word.
+    static_assert(sizeof(void*) != 8 || sizeof(child_rx_ctx_t) == (kReadBudgetOn ? 120 : 112),
                   "child_rx_ctx_t grew: bus-only state belongs on bus_token_cache_t");
 
     /**
@@ -2128,14 +2128,23 @@ class fwd_router_t {
     [[nodiscard]] std::optional<wire::path_ref_element_t> hop_mint(
         std::string_view inbound_name, const child_rx_ctx_t* inbound_ctx) const;
     /**
-     * @brief The graph remote-delivery sink (#136): emit one producer delivery to @p sub.
+     * @brief A connection vertex's send (#136, #3564): emit one producer delivery to @p sub
+     *        over the link @p ctx is the receive context of.
      *
      * Sends `FWD{WRITE, dst, src=<empty PATH>, payload}` over the stored PAIR chain when its
      * first element still validates, else over the canonical full route (RFC-0004 §D, RFC-0024
      * §7.1). No hop holds state for the flow (#1951). Fires on the writer thread, outside the
      * vertex lock.
      */
-    void deliver_remote(const graph::remote_delivery_t& sub, const graph::value_t& val);
+    void deliver_remote(const child_rx_ctx_t& ctx, const graph::remote_delivery_t& sub,
+                        const graph::value_t& val);
+    /** @brief The `graph::link_send_t` function of every link: @p self is the link's receive
+     *         context (`child_rx_ctx_t`). */
+    static void deliver_thunk(const graph::link_send_t& self, const graph::remote_delivery_t& sub,
+                              const graph::value_t& val);
+    /** @brief `graph_hooks_t::link_send`: the send of the live link whose connection vertex is
+     *         @p link's, or null. Asked at admission only. */
+    static const graph::link_send_t* link_send_of(void* ctx, graph::link_pair_t link) noexcept;
 
     // The {fn, ctx} context a point-to-point child's receiver is bound with: the
     // router plus the child's inbound NAME (a bus link tags frames with the peer

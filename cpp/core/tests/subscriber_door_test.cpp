@@ -196,7 +196,7 @@ void test_rejections() {
     const auto wire =
         p ? g.subscribe_wire(*p, owned_bytes(b_subscriber_toward({"net", "ws-client", "b"})),
                              owned_bytes(b_path({"reply"})), "net/ws-client/b", view_t{}, {}, {},
-                             tr::testing::test_link("net/ws-client/b"))
+                             tr::testing::test_link(g, "net/ws-client/b"))
           : tr::graph::result_t<void>{};
     check(p && !wire && wire.error() == status_t::INVALID_PATH,
           "a wire subscribe naming the mount exactly => INVALID_PATH, not the arrival session");
@@ -266,7 +266,7 @@ void test_mount_carry_never_scans() {
             b_subscriber_toward({"net", "ws-client", "p" + std::to_string(i), "d", "v"});
         admitted =
             admitted && g.subscribe_wire(*prod, owned_bytes(sub), owned_bytes(route), names[0],
-                                         view_t{}, {}, arrival, tr::testing::test_link(names[0]))
+                                         view_t{}, {}, arrival, tr::testing::test_link(g, names[0]))
                             .has_value();
     }
     check(admitted, "every mount-routed wire subscribe is admitted");
@@ -336,7 +336,7 @@ struct node_t {
                                           std::string_view subject, subscriber_entry_t* entry) {
         return g.subscribe_wire(p[i], owned_bytes(record), owned_bytes(b_path({"reply-ep"})),
                                 "net/ws-client/a", view_t{}, subject, {},
-                                tr::testing::test_link("net/ws-client/a"), entry);
+                                tr::testing::test_link(g, "net/ws-client/a"), entry);
     }
     /** @brief A `:subscribers[N]` clear of producer @p i under @p subject, named by @p gen. */
     tr::graph::result_t<void> clear(std::size_t i, std::uint32_t slot, std::uint32_t gen,
@@ -595,12 +595,15 @@ void test_owner_edge_bytes() {
     // and 299 B on the same tree (this fixture measured 176 B and 316 B after #3447, core-ci run
     // 52618638581, the mount row 8 B under its 324 B before the rebase). The maintainer's budget
     // on #3447: a local-target edge unchanged, a mount-routed one at most 48 B more. The 48 B
-    // published entry (#3509) takes 8 B off each edge: 168 B and 291 B on the same tree.
+    // published entry (#3509) takes 8 B off each edge: 168 B and 291 B on the same tree. One
+    // edge record (#3564) puts the local target's graph, element 0 and caller length beside its
+    // key, +24 B, and takes 16 B off its published entry: 176 B.
     if constexpr (sizeof(void*) == 8) {
-        constexpr std::ptrdiff_t kBeforeLocal = 168;
+        constexpr std::ptrdiff_t kBeforeLocal = 176;
         constexpr std::ptrdiff_t kBeforeMount = 291;
         check(local_bytes == kBeforeLocal, "a local-target edge costs exactly what it did (" +
-                                               std::to_string(local_bytes) + " B, was 168 B)");
+                                               std::to_string(local_bytes) +
+                                               " B, pinned at 176 B)");
         check(mount_bytes <= kBeforeMount + 48, "a mount-routed edge costs at most 48 B more (" +
                                                     std::to_string(mount_bytes) + " B, was 291 B)");
     }

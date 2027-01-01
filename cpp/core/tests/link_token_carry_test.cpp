@@ -173,7 +173,7 @@ bool wire_sub(graph_t& g, vertex_handle_t v, std::string_view link, std::string_
         .subscribe_wire(v, make_value(b_subscriber()),
                         make_value(b_path_of({std::string(link), std::string(marker)})),
                         std::string(link), view_t{}, std::string{}, token,
-                        tr::testing::test_link(std::string(link)))
+                        tr::testing::test_link(g, std::string(link)))
         .has_value();
 }
 
@@ -340,7 +340,7 @@ void test_same_name_redial_reuses_its_slot() {
     check(wire_sub(g, w, "p3", "b", again), "a redial subscribes on a second vertex");
     check(g.link_edge_candidates("p3") == 2,
           "both vertices are on ONE list — nothing was stranded behind a second slot");
-    check(g.evict_link_edges("p3", tr::testing::test_link("p3")) == 2,
+    check(g.evict_link_edges("p3", tr::testing::test_link(g, "p3")) == 2,
           "and one departure reclaims both edges");
 }
 
@@ -407,9 +407,9 @@ void test_a_wrong_token_cannot_mis_index() {
     check(wire_sub(g, v, "link-b", "m", a), "the subscribe is admitted");
     check(g.link_edge_candidates("link-b") == 1, "it is indexed under the key, `link-b`");
     check(g.link_edge_candidates("link-a") == 0, "and NOT under the token's link");
-    check(g.evict_link_edges("link-a", tr::testing::test_link("link-a")) == 0,
+    check(g.evict_link_edges("link-a", tr::testing::test_link(g, "link-a")) == 0,
           "link-a's departure reclaims nothing of it");
-    check(g.evict_link_edges("link-b", tr::testing::test_link("link-b")) == 1,
+    check(g.evict_link_edges("link-b", tr::testing::test_link(g, "link-b")) == 1,
           "link-b's departure reclaims it — reachable");
 }
 
@@ -440,7 +440,7 @@ void test_the_token_seam_is_asked_only_at_a_subscribe() {
             auto* const cc = static_cast<counter_t*>(c);
             ++cc->asks;
             return {.token = cc->g->intern_link(inbound.link),
-                    .link = tr::testing::test_link(inbound.link)};
+                    .link = tr::testing::test_link(*cc->g, inbound.link)};
         },
         &counter);
 
@@ -696,17 +696,15 @@ void test_a_slot_write_for_a_session_the_bus_let_go_stores_nothing() {
                                 b_field_subscribers_append(), b_subscriber()));
     check(g.link_edge_candidates("n7") == 1, "the session's subscribe holds slot 0");
     bus.peer_forget("n7");
+    // The slot's edge delivers by the router's own send now (#3564), so what is watched is the
+    // slot itself: a replace that landed would report its REMOVED and ADDED.
+    std::size_t events = 0;
+    const tr::testing::sub_observer_guard_t observer(
+        g, [&](const tr::graph::sub_event_t&) { ++events; });
     bus.inject_unresolved("n7", b_fwd(fwd_op_t::WRITE, b_path_of({"s"}), b_path_of({"n7", "new"}),
                                       b_field_subscribers_at(0), b_subscriber()));
-    std::size_t tried = 0;
-    const std::vector<std::byte> kept = b_path_of({"n7"});
-    const tr::testing::remote_sink_guard_t sink(
-        g, [&](const tr::graph::remote_delivery_t& d, const tr::graph::value_t&) {
-            tried += std::ranges::equal(d.return_route.bytes(), kept) ? 1 : 100;
-        });
-    check(g.write(path_t("/s"), tr::view::rope_t{make_value(b_value_u8(0x07))}).has_value(),
-          "write the vertex");
-    check(tried == 1, "slot 0 still holds the session's own edge: the replace was refused");
+    check(events == 0 && g.link_edge_candidates("n7") == 1,
+          "slot 0 still holds the session's own edge: the replace was refused");
 }
 
 /**
@@ -1039,7 +1037,7 @@ void test_a_long_link_name_overflows_and_still_resolves() {
     check(wire_sub(g, v, longer, "m", a), "a subscribe over the long-named link");
     check(g.link_edge_candidates(longer) == 1, "the NAME door finds it");
     check(g.link_edge_candidates(shorter) == 0, "and does not confuse it with its prefix-sharer");
-    check(g.evict_link_edges(longer, tr::testing::test_link(longer)) == 1,
+    check(g.evict_link_edges(longer, tr::testing::test_link(g, longer)) == 1,
           "and its departure reclaims it");
 
     // Release must forget the overflow entry too, or the freed slot would keep answering to

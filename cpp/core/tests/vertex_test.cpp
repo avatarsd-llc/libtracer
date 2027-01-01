@@ -170,8 +170,8 @@ void test_edges_snapshot_clear_latch() {
     // subscriber_t is move-only (#380 §3 cold-half unique_ptr): mint a fresh edge per add.
     const auto mk_edge = [&hits](std::uint16_t policy_bits = 0) {
         subscriber_t s;
-        s.callback = [](void* ctx, const tr::graph::value_t&) { ++*static_cast<int*>(ctx); };
-        s.callback_ctx = &hits;
+        s.deliver = [](void* ctx, const tr::graph::value_t&) { ++*static_cast<int*>(ctx); };
+        s.ctx = &hits;
         s.policy.bits = policy_bits;
         return s;
     };
@@ -195,7 +195,7 @@ void test_edges_snapshot_clear_latch() {
     // The dispatch view stands on its own: the value handed to a snapshotted edge is the
     // caller's, never something the vertex had to be holding.
     const tr::graph::value_storage_t<1> dispatched{make_value(0x11)};
-    buf[0].callback(buf[0].callback_ctx, dispatched.get());
+    buf[0].deliver(buf[0].ctx, dispatched.get());
     check(hits == 1, "a snapshotted edge dispatches through its {fn, ctx} pair");
 
     check(v.clear_edge(0, 0), "clearing an active slot reports true");
@@ -224,13 +224,13 @@ void test_slot_write_checked_against_its_edge() {
     std::uint32_t next = 1;  // the admission's mint, which this vertex-level test stands in for
     const auto mk_edge = [&next](std::string_view caller) {
         subscriber_t s;
-        (void)s.make_remote(tr::mem::heap_source(), caller);
+        (void)s.make_record(tr::mem::heap_source(), nullptr, caller, false, {});
         s.generation = next++;
         return s;
     };
     check(v.add_edge(mk_edge("a")) == 0, "a's edge lands in slot 0");
     std::uint32_t seen = 0;
-    check(v.edge_at(0, seen).remote->caller() == "a" && seen == 1, "the check sees a's edge");
+    check(v.edge_at(0, seen).record->caller() == "a" && seen == 1, "the check sees a's edge");
     check(v.clear_edge(0, seen), "a clears its own slot");
     check(v.add_edge(mk_edge("b")) == 0, "b's append reuses the cleared slot 0");
 
@@ -238,7 +238,7 @@ void test_slot_write_checked_against_its_edge() {
           "a replace checked against a's edge does not land on b's");
     check(!v.clear_edge(0, seen), "…and neither does a clear");
     std::uint32_t now = 0;
-    check(v.edge_at(0, now).remote->caller() == "b" && now != seen, "b's edge still holds slot 0");
+    check(v.edge_at(0, now).record->caller() == "b" && now != seen, "b's edge still holds slot 0");
 
     check(v.replace_edge(0, mk_edge("b"), now) == vertex_t::edge_replace_t::REPLACED_ACTIVE,
           "a replace checked against the edge it lands on proceeds");
@@ -253,17 +253,17 @@ void test_slot_write_checked_against_its_edge() {
     // a local target the owner made) reusing the slot is not the edge seen, and neither is a
     // slot the check saw cleared.
     subscriber_t cb;
-    cb.callback = [](void*, const tr::graph::value_t&) {};
+    cb.deliver = [](void*, const tr::graph::value_t&) {};
     cb.generation = next++;
     check(v.add_edge(std::move(cb)) == 0, "an in-process callback reuses slot 0");
     check(v.replace_edge(0, mk_edge("c"), 0) == vertex_t::edge_replace_t::EDGE_CHANGED,
           "a replace checked against a cleared slot does not land on the callback");
     check(!v.clear_edge(0, seen), "a clear checked against a remote edge does not land on it");
     std::uint32_t cb_seen = 0;
-    check(v.edge_at(0, cb_seen).callback != nullptr, "the callback still holds slot 0");
+    check(v.edge_at(0, cb_seen).callback(), "the callback still holds slot 0");
     check(v.clear_edge(0, cb_seen), "the callback, seen, clears");
     subscriber_t local;
-    local.target_key = tr::graph::try_make_target_key(tr::mem::heap_source(), key_of({0x07}));
+    (void)local.make_record(tr::mem::heap_source(), nullptr, {}, false, key_of({0x07}));
     local.generation = next++;
     check(v.add_edge(std::move(local)) == 0, "a local-target edge reuses slot 0");
     check(!v.clear_edge(0, cb_seen),
@@ -281,10 +281,10 @@ void test_snapshot_under_concurrent_add() {
     std::atomic<int> dummy{0};
     const auto mk_proto = [&dummy] {
         subscriber_t s;
-        s.callback = [](void* ctx, const tr::graph::value_t&) {
+        s.deliver = [](void* ctx, const tr::graph::value_t&) {
             static_cast<std::atomic<int>*>(ctx)->fetch_add(1, std::memory_order_relaxed);
         };
-        s.callback_ctx = &dummy;
+        s.ctx = &dummy;
         return s;
     };
 

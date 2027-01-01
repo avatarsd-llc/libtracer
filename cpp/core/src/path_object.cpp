@@ -226,8 +226,8 @@ result_t<subscription_t> graph_t::subscribe(const path_object_t& src, subscriber
     const std::optional<vertex_handle_t> vh = resolve(src);
     if (!vh) return std::unexpected(status_t::NOT_FOUND);
     subscriber_t s;
-    s.callback = fn;
-    s.callback_ctx = ctx;
+    s.deliver = fn;
+    s.ctx = ctx;
     s.policy = policy;
     return admit_subscriber(vh->ptr_, vh->gen(), std::move(s), {});
 }

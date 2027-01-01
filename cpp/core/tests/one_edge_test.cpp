@@ -1,0 +1,112 @@
+/**
+ * @file
+ * @brief One edge, one delivery call (#3564): a callback, a local target vertex
+ *        and a target below a mount are the same published entry, delivered by the same loop.
+ *
+ * The same subscription is made three ways on one producer: an in-process callback, a local
+ * HANDLER target, and a target below a point-to-point mount. Each is one `edge_view_t`, a bound
+ * call and its context, so the record edges (local target and mount) bind the same delivery
+ * step and differ only in the pair their element 0 names. One write reaches all three, in slot
+ * order, in the one fan-out loop, and nothing is dropped.
+ */
+
+#include <cstddef>
+#include <cstdio>
+#include <mutex>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "libtracer/core/fwd_router.hpp"
+#include "libtracer/tracer.hpp"
+#include "test_support.hpp"
+#include "test_values.hpp"
+
+namespace {
+
+using tr::graph::edge_view_t;
+using tr::graph::graph_t;
+using tr::graph::handlers_t;
+using tr::graph::path_t;
+using tr::graph::pub_edge_t;
+using tr::graph::role_t;
+using tr::graph::subscriber_fn_t;
+using tr::graph::value_t;
+using tr::graph::write_ctx_t;
+using tr::net::fwd_router_t;
+using tr::net::transport_t;
+using tr::testing::check;
+using tr::testing::make_value;
+
+/** @brief The order the three deliveries of a write arrive in: `c`, `t` and `m`. */
+std::string g_order;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
+/** @brief The mount's link: it records an `m` per frame it is handed. */
+class order_link_t : public transport_t {
+   public:
+    /** @brief Record one contiguous frame. */
+    void send(std::span<const std::byte> /*frame*/) override { note(); }
+    /** @brief Record one gathered frame. */
+    void send(std::span<const std::span<const std::byte>> /*iov*/) override { note(); }
+
+   private:
+    /** @brief One `m`, under the lock a link's send may be called under from any thread. */
+    void note() {
+        const std::lock_guard lock(m_);
+        g_order += 'm';
+    }
+    std::mutex m_; /**< @brief Guards @ref g_order from this side. */
+};
+
+/** @brief The one entry type: a bound call, its context and the record that keeps it alive. */
+static_assert(sizeof(edge_view_t) == 3 * sizeof(void*),
+              "an edge is one bound call and its record, whatever it delivers to");
+static_assert(sizeof(pub_edge_t) == 3 * sizeof(void*) + 8,
+              "a published entry is the same bound call plus its slot flags and generation");
+
+/** @brief The three ways, one producer, one write. */
+void test_three_ways_one_loop() {
+    std::printf("a callback, a local target and a mount target are one edge:\n");
+    graph_t g;
+    fwd_router_t router{g};
+    order_link_t link;
+    check(router.attach_link("net/tcp/x", link), "the point-to-point mount is attached");
+    const auto src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
+    handlers_t h;
+    h.on_write = {[](void*, const value_t&, const write_ctx_t&) -> tr::graph::result_t<void> {
+                      g_order += 't';
+                      return {};
+                  },
+                  nullptr};
+    (void)g.register_vertex(path_t("/local"), role_t::HANDLER, h);
+
+    // Slot 0: the in-process callback.
+    const subscriber_fn_t callback = [](void*, const value_t&) { g_order += 'c'; };
+    check(g.subscribe(path_t("/src"), callback, nullptr).has_value(), "way 1: a callback");
+    // Slot 1: a local target vertex.
+    check(g.subscribe(path_t("/src"), path_t("/local")).has_value(), "way 2: a local target");
+    // Slot 2: a target below the mount, which the router's descent makes a routed edge.
+    check(g.subscribe(path_t("/src"), path_t("/net/tcp/x/far")).has_value(),
+          "way 3: a target below a mount");
+
+    g_order.clear();
+    check(g.write(src, make_value({0x01})).has_value(), "the producer writes once");
+    check(g_order == "ctm", "one fan-out reaches all three, one call each, in slot order");
+    check(g.delivery_drops().no_target == 0 && g.delivery_drops().denied == 0,
+          "nothing is dropped on any of the three");
+
+    // The routed edge sends by its connection vertex: with the link gone, nothing is sent and
+    // the other two still deliver.
+    check(router.remove_child("net/tcp/x"), "the mount is removed");
+    g_order.clear();
+    check(g.write(src, make_value({0x02})).has_value(), "the producer writes again");
+    check(g_order == "ct", "the callback and the local target still deliver; the link does not");
+}
+
+}  // namespace
+
+int main() {
+    test_three_ways_one_loop();
+    return tr::testing::summary("one_edge");
+}
