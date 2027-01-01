@@ -63,12 +63,14 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <utility>
 
 namespace tr::net::noise {
 
@@ -113,33 +115,48 @@ inline void wipe(std::span<std::byte> bytes) noexcept {
     return acc == std::byte{0};
 }
 
+/** @brief The longest @p prefix `hmac_sha256` takes before its message. */
+inline constexpr std::size_t kHmacPrefixMax = 32;
+
 /**
- * @brief HMAC-SHA-256 (RFC 2104) with a key of at most one block, over the backend's two-part
- *        SHA-256: `H((K ^ opad) || H((K ^ ipad) || m))`, on the stack, any message length.
+ * @brief HMAC-SHA-256 (RFC 2104) of @p prefix followed by @p data, with a key of at most one
+ *        block, over the backend's two-part SHA-256: `H((K ^ opad) || H((K ^ ipad) || m))`, on
+ *        the stack, any message length.
  *
- * @param hash `bool(std::span<const std::byte> a, std::span<const std::byte> b, key32_t& out)`,
- *             SHA-256 of `a || b`.
- * @param key  The key, at most 64 bytes.
- * @param data The message.
- * @param out  The MAC.
- * @return False if @p key is longer than one block or a hash call failed.
+ * @param hash   `bool(std::span<const std::byte> a, std::span<const std::byte> b, key32_t& out)`,
+ *               SHA-256 of `a || b`.
+ * @param key    The key, at most 64 bytes.
+ * @param prefix Bytes the message starts with, at most `kHmacPrefixMax`, the WebSocket
+ *               carrier's challenge before a first message (reference/23 §2); empty otherwise.
+ * @param data   The rest of the message.
+ * @param out    The MAC.
+ * @return False if @p key is longer than one block, @p prefix is too long, or a hash call failed.
  */
 template <class Hash>
 [[nodiscard]] bool hmac_sha256(Hash&& hash, std::span<const std::byte> key,
-                               std::span<const std::byte> data, key32_t& out) {
+                               std::span<const std::byte> prefix, std::span<const std::byte> data,
+                               key32_t& out) {
     constexpr std::size_t kBlock = 64;
-    std::array<std::byte, kBlock> pad{};
+    std::array<std::byte, kBlock + kHmacPrefixMax> pad{};
     key32_t inner{};
-    bool ok = key.size() <= kBlock;
+    bool ok = key.size() <= kBlock && prefix.size() <= kHmacPrefixMax;
     for (std::size_t i = 0; ok && i < kBlock; ++i)
         pad[i] = (i < key.size() ? key[i] : std::byte{0}) ^ std::byte{0x36};
-    ok = ok && hash(pad, data, inner);
+    std::copy_n(prefix.begin(), std::min(prefix.size(), kHmacPrefixMax), pad.begin() + kBlock);
+    ok = ok && hash(std::span(pad).first(kBlock + prefix.size()), data, inner);
     for (std::size_t i = 0; ok && i < kBlock; ++i)
         pad[i] = (i < key.size() ? key[i] : std::byte{0}) ^ std::byte{0x5c};
-    ok = ok && hash(pad, inner, out);
+    ok = ok && hash(std::span(pad).first(kBlock), inner, out);
     wipe(pad);
     wipe(inner);
     return ok;
+}
+
+/** @brief HMAC-SHA-256 of @p data alone: `hmac_sha256` with no prefix. */
+template <class Hash>
+[[nodiscard]] bool hmac_sha256(Hash&& hash, std::span<const std::byte> key,
+                               std::span<const std::byte> data, key32_t& out) {
+    return hmac_sha256(std::forward<Hash>(hash), key, {}, data, out);
 }
 
 /**

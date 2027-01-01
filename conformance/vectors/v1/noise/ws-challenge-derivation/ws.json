@@ -1,0 +1,55 @@
+{
+  "case": "noise/ws-challenge-derivation",
+  "source": "RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 \u00a712, with RFC-0038 Amendment 2's challenge; reference/23 \u00a713.12",
+  "summary": "the challenge nonce derived from the endpoint seed and the connection's id",
+  "subprotocol": "tracer-noise-v2",
+  "frames": [],
+  "inputs": {
+    "label": "547261636572206f766572204e6f697365207631206368616c6c656e6765",
+    "label_ascii": "Tracer over Noise v1 challenge"
+  },
+  "expected": {
+    "rows": [
+      {
+        "seed": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slot_decimal": "0",
+        "gen_decimal": "1",
+        "id": "0000000001000000",
+        "nonce": "51a7866684fff74880399c9a70f14faf",
+        "challenge": "0851a7866684fff74880399c9a70f14faf"
+      },
+      {
+        "seed": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slot_decimal": "0",
+        "gen_decimal": "2",
+        "id": "0000000002000000",
+        "nonce": "9163b65e0371c66b8f13447ecda35ce4",
+        "challenge": "089163b65e0371c66b8f13447ecda35ce4"
+      },
+      {
+        "seed": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slot_decimal": "7",
+        "gen_decimal": "1",
+        "id": "0700000001000000",
+        "nonce": "804677d426776697546c7397fba4ac64",
+        "challenge": "08804677d426776697546c7397fba4ac64"
+      },
+      {
+        "seed": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+        "slot_decimal": "4294967295",
+        "gen_decimal": "4294967295",
+        "id": "ffffffffffffffff",
+        "nonce": "8dbc05e2dbfed981a364b70b2b04614a",
+        "challenge": "088dbc05e2dbfed981a364b70b2b04614a"
+      },
+      {
+        "seed": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+        "slot_decimal": "0",
+        "gen_decimal": "1",
+        "id": "0000000001000000",
+        "nonce": "f08c54593828ceff16bc96755f8e381f",
+        "challenge": "08f08c54593828ceff16bc96755f8e381f"
+      }
+    ]
+  }
+}

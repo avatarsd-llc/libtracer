@@ -1,0 +1,76 @@
+{
+  "case": "noise/ws-xxpsk3-claim-transcript",
+  "source": "RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 \u00a712, with RFC-0038 Amendment 2's challenge; reference/23 \u00a713.12",
+  "based_on": "noise/xxpsk3-browser-claim",
+  "summary": "xxpsk3-browser-claim's handshake over WebSocket: the challenge in the prologue and the MAC",
+  "subprotocol": "tracer-noise-v2",
+  "inputs": {
+    "challenge": "08606162636465666768696a6b6c6d6e6f",
+    "prologue": "547261636572206f766572204e6f69736520763108606162636465666768696a6b6c6d6e6f"
+  },
+  "frames": [
+    {
+      "dir": "s2c",
+      "fin": true,
+      "opcode": 2,
+      "mask": "",
+      "payload": "08606162636465666768696a6b6c6d6e6f",
+      "bytes": "821108606162636465666768696a6b6c6d6e6f"
+    },
+    {
+      "dir": "c2s",
+      "fin": true,
+      "opcode": 2,
+      "mask": "a1b1c1d1",
+      "payload": "18358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd1662549ac37f5bde44e14e031871ff3c75cf9001000000010000000c419f6e1bdb019e0662bb0cd505850f",
+      "bytes": "82c9a1b1c1d1b98441a377879951701f2be33b6e50f09989903c80134fead458a401737cd7b3f52b02aefa6f8530efb2d9a05e8db41e31b0c1d1a1b0c1d1a1bd804ecfaa1ad03fb7a36aad64c454ae"
+    },
+    {
+      "dir": "s2c",
+      "fin": true,
+      "opcode": 2,
+      "mask": "",
+      "payload": "1979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a5119447922ea2e4eed4a777d5745ac79296b121c05c356969a7a72432d70d751a25d200ccf97a048f22f23f8af11719da691435db33d286e70655c8b531732e01808b8625404bc40deb32cea007353feac5620d45dc29f509b3635151b4073b5e1f2aa89c9971b7de4a34cd10f58430a5ea454daa95244071f3c382a0196",
+      "bytes": "827e009f1979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a5119447922ea2e4eed4a777d5745ac79296b121c05c356969a7a72432d70d751a25d200ccf97a048f22f23f8af11719da691435db33d286e70655c8b531732e01808b8625404bc40deb32cea007353feac5620d45dc29f509b3635151b4073b5e1f2aa89c9971b7de4a34cd10f58430a5ea454daa95244071f3c382a0196"
+    },
+    {
+      "dir": "c2s",
+      "fin": true,
+      "opcode": 2,
+      "mask": "a2b2c2d2",
+      "payload": "1a71e23762e331ef58e36e251e58b2bbb0a219880232cc5ddcd0ad2dfe52b233dd9b0a8cf370b8c77c160186bd7b42d52108dd789627816ff864c9879beaa58c1cd3",
+      "bytes": "82c2a2b2c2d2b8c320e5c051f33dfa51acf7bcea70691210db5aa0800e8f7e626fff5ce070e17f29c85e51c27a15dea4c3541fc9800783ba1faa349543bd5ad60b553958675ebe61"
+    },
+    {
+      "dir": "c2s",
+      "fin": true,
+      "opcode": 2,
+      "mask": "a3b3c3d3",
+      "payload": "0400000000000000009491d3346a7be6da9263de2edb4290c9",
+      "bytes": "8299a3b3c3d3a7b3c3d3a3b3c3d3a327520097d9b8357921a00d8d6881436a"
+    },
+    {
+      "dir": "s2c",
+      "fin": true,
+      "opcode": 2,
+      "mask": "",
+      "payload": "040000000000000000bb51f8bb24844d09f950b10d767e4f21",
+      "bytes": "8219040000000000000000bb51f8bb24844d09f950b10d767e4f21"
+    }
+  ],
+  "expected": {
+    "c2s_messages": [
+      "18358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd1662549ac37f5bde44e14e031871ff3c75cf9001000000010000000c419f6e1bdb019e0662bb0cd505850f",
+      "1a71e23762e331ef58e36e251e58b2bbb0a219880232cc5ddcd0ad2dfe52b233dd9b0a8cf370b8c77c160186bd7b42d52108dd789627816ff864c9879beaa58c1cd3",
+      "0400000000000000009491d3346a7be6da9263de2edb4290c9"
+    ],
+    "s2c_messages": [
+      "08606162636465666768696a6b6c6d6e6f",
+      "1979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a5119447922ea2e4eed4a777d5745ac79296b121c05c356969a7a72432d70d751a25d200ccf97a048f22f23f8af11719da691435db33d286e70655c8b531732e01808b8625404bc40deb32cea007353feac5620d45dc29f509b3635151b4073b5e1f2aa89c9971b7de4a34cd10f58430a5ea454daa95244071f3c382a0196",
+      "040000000000000000bb51f8bb24844d09f950b10d767e4f21"
+    ],
+    "k_i2r": "f834ce3388d80b75e7d6f2e6f0cbebf5993da5b453c52c525e6dfec0d1f39df0",
+    "k_r2i": "eecb0606f42deb28e583d0d9270a95b00e5b3f9ffaf8a879c39e3a8d952dcae7",
+    "handshake_hash": "d9aba3ebd5dc28231a8e3d04223ee67b06abb47aa86a10f8acc7f073d3c760ab"
+  }
+}

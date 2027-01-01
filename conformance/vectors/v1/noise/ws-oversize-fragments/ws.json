@@ -1,29 +1,38 @@
 {
   "case": "noise/ws-oversize-fragments",
-  "source": "RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 \u00a712; reference/23 \u00a713.12",
+  "source": "RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 \u00a712, with RFC-0038 Amendment 2's challenge; reference/23 \u00a713.12",
   "based_on": "noise/ikpsk2-link-up",
   "summary": "after proof, a fragmented message passes max_frame + 25 at its third fragment",
-  "subprotocol": "tracer-noise-v1",
+  "subprotocol": "tracer-noise-v2",
   "inputs": {
     "max_frame": 16,
-    "bound_after_proof": 41
+    "bound_after_proof": 41,
+    "challenge": "08606162636465666768696a6b6c6d6e6f"
   },
   "frames": [
+    {
+      "dir": "s2c",
+      "fin": true,
+      "opcode": 2,
+      "mask": "",
+      "payload": "08606162636465666768696a6b6c6d6e6f",
+      "bytes": "821108606162636465666768696a6b6c6d6e6f"
+    },
     {
       "dir": "c2s",
       "fin": true,
       "opcode": 2,
       "mask": "a1b1c1d1",
-      "payload": "28358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c79dece8a46608bef22af4f9a24798c5990229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb44bf3f0ee34a8e2364aded00a5f690b002000000010000002900002b89d43e106b7e23d94ce2ca92",
-      "bytes": "82fe0097a1b1c1d1898441a377879951701f2be33b6e50f09989903c80134fead458a401737cd7b3f54e7dd8ac7a97d57584089048d4a4801a86adf8920bc0e947c174ee41e8d6b5662c2d3905d7c96f539b352803f6591438b3e807fad902b40de4f6d2d039021d243a68799d73c4f839ec60ba7baa7a951e8ecf32eb3fe2b50c5cc174572171d3a1b1c1d0a1b1c1f8a1b1ea58758fd1badf92189d437b53"
+      "payload": "28358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c75063386299735ac94b768b89df5e68570229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb4d2b4d7c122efde52d71930e77b120410200000001000000216e5a8f305e03fb7ce9cfd92e453a7d",
+      "bytes": "82fe0097a1b1c1d1898441a377879951701f2be33b6e50f09989903c80134fead458a401737cd7b3f54e7dd8ac7a97d57584089048d4a4801a86adf8920bc0e947c174ee41e8d6b566e1a2e9c328b28b68fab75a286e9fb9f6b3e807fad902b40de4f6d2d039021d243a68799d73c4f839ec60ba7baa7a9c8afcbdc38f4c24fcd022cfa6109180d3a1b1c1d0a1b1c1f0cfeb4ee1ffb23aad487e18ffe48bbc"
     },
     {
       "dir": "s2c",
       "fin": true,
       "opcode": 2,
       "mask": "",
-      "payload": "2979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a912c7a2a029be0b616af2c9bf4dd280e8b",
-      "bytes": "82322979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a912c7a2a029be0b616af2c9bf4dd280e8b"
+      "payload": "2979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a911a372265c4fa05e6ee51b6c3c9379a81",
+      "bytes": "82322979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a911a372265c4fa05e6ee51b6c3c9379a81"
     },
     {
       "dir": "c2s",
@@ -85,15 +94,16 @@
   "expected": {
     "responder": {
       "malformed_rx": 1,
-      "refused_at_frame": 6,
+      "refused_at_frame": 7,
       "discarded_frames": [
-        7
+        8
       ],
       "delivered": [
         "040100000000000000e3326b350dd7340bd33ecc954513eddd85ca24182ce8eff6"
       ],
       "sent": [
-        "2979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a912c7a2a029be0b616af2c9bf4dd280e8b",
+        "08606162636465666768696a6b6c6d6e6f",
+        "2979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a911a372265c4fa05e6ee51b6c3c9379a81",
         "0400000000000000008af8c49803308cfdf10417dc80b4a2df"
       ],
       "connection_open": true
