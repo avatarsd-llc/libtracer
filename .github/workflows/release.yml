@@ -43,9 +43,9 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# Least privilege: every job reads the tree; a job that needs more says so itself.
 permissions:
-  contents: write # create the GitHub Release
-  id-token: write # npm Trusted Publishing and provenance (OIDC)
+  contents: read
 
 jobs:
   verify:
@@ -143,6 +143,8 @@ jobs:
     runs-on: ubuntu-24.04
     # Measured max 0.92 min. 20 = the release-job ceiling (see `preflight`).
     timeout-minutes: 20
+    permissions:
+      contents: write # create the GitHub Release
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       GH_TOKEN: ${{ github.token }}
@@ -187,6 +189,10 @@ jobs:
     runs-on: ubuntu-24.04
     # Measured max 0.72 min. 20 = the release-job ceiling (see `preflight`).
     timeout-minutes: 20
+    # A job-level block replaces the default, so `contents: read` is restated.
+    permissions:
+      contents: read
+      id-token: write # npm Trusted Publishing and provenance (OIDC)
     defaults:
       run:
         working-directory: typescript
