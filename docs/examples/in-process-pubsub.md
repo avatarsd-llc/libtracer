@@ -18,6 +18,9 @@ surface), then discovering the vertex shape via the `:schema` control read.
 
 - **Handles, not strings, on the hot path** — the path is encoded once via the parse-once
   `path_t("…")` constructor; `register_vertex` returns a `vertex_handle_t` reused for every op.
+- **The write waits for the `await`, not for a clock** — an `await` answers only a change that
+  lands after it began, so the publisher writes once `expire_awaits(0)` reports the deadline of
+  a pending `await`. A `now` of 0 is past no deadline, so the call only asks.
 - **`await` is join-safe** — the publisher `join()`s the waiter *after* the write, so every
   delivery is complete and visible when the checks run.
 - **It self-checks** — each delivery path is asserted, so the ctest smoke test guards

@@ -268,9 +268,9 @@ std::ptrdiff_t read_header_block(int fd, mem::bytes_t& buf, std::size_t budget,
 constexpr std::size_t kMaxServerIov = kMaxInlineIov;
 
 /**
- * @brief Build the scatter-gather iovec for one server→client frame: entry 0 is the
- *        pre-encoded frame @p header (its first @p header_len bytes), the payload
- *        @p iov spans follow (empty spans skipped).
+ * @brief Build the scatter-gather iovec for one server→client frame: entry 0 is the frame
+ *        @p header , encoded here, the payload @p iov spans follow, then @p value 's links
+ *        (empty spans skipped).
  *
  * Server frames are UNMASKED (RFC 6455 §5.1), so the payload bytes ride straight to
  * the wire with no copy. The entry storage comes from @p table — the caller's stack array
@@ -278,27 +278,32 @@ constexpr std::size_t kMaxServerIov = kMaxInlineIov;
  * @p header must outlive the write, since the returned iovec aliases them.
  *
  * @param table      The entry store (its inline array is the no-allocation fast path).
- * @param header     The already-encoded frame header buffer (its bytes are aliased).
- * @param header_len The number of valid header bytes in @p header.
+ * @param header     Room for the frame header (its bytes are aliased).
  * @param iov        The payload spans to gather after the header.
- * @retval {nullptr, 0} The overflow store refused — the caller DROPS the frame. The entry
- *                      count is `link count x region count`, chosen by the SENDING peer
- *                      (`fwd_router.cpp`'s rope arm), so this is peer-reachable; a
- *                      truncated frame on the wire would be worse than none (#848).
- * @return `{vec, count}` — the assembled iovec array and its entry count.
+ * @param value      A retained value whose links end the payload, or null.
+ * @return The assembled gather, or an empty one when the overflow store refused: the caller
+ *         DROPS the frame. The entry count is `link count x region count`, chosen by the
+ *         SENDING peer (`fwd_router.cpp`'s rope arm), so this is peer-reachable; a
+ *         truncated frame on the wire would be worse than none (#848).
  */
-std::pair<::iovec*, std::size_t> build_server_iov(
-    iov_table_t<::iovec>& table, std::array<std::byte, ws::kMaxServerFrameHeader>& header,
-    std::size_t header_len, std::span<const std::span<const std::byte>> iov) {
-    ::iovec* vec = table.acquire(iov.size() + 1);
-    if (vec == nullptr) return {nullptr, 0};
-    vec[0] = ::iovec{header.data(), header_len};
-    std::size_t n = 1;
-    for (const std::span<const std::byte>& s : iov) {
-        if (s.empty()) continue;  // no empty entry, as socket_send takes them (#3235)
-        vec[n++] = ::iovec{const_cast<std::byte*>(s.data()), s.size()};
-    }
-    return {vec, n};
+std::span<const ::iovec> build_server_iov(iov_table_t<::iovec>& table,
+                                          std::array<std::byte, ws::kMaxServerFrameHeader>& header,
+                                          std::span<const std::span<const std::byte>> iov,
+                                          const graph::value_t* value) {
+    ::iovec* vec = table.acquire(iov.size() + 1 + (value != nullptr ? value->link_count() : 0));
+    if (vec == nullptr) return {};
+    std::size_t total = 0;
+    ::iovec* at = vec + 1;
+    const auto put = [&](std::span<const std::byte> s) {
+        if (s.empty()) return;  // no empty entry, as socket_send takes them (#3235)
+        *at++ = ::iovec{const_cast<std::byte*>(s.data()), s.size()};
+        total += s.size();
+    };
+    for (const std::span<const std::byte>& s : iov) put(s);
+    if (value != nullptr)
+        for (const view::view_t& l : value->links()) put(l.bytes());
+    vec[0] = ::iovec{header.data(), ws::encode_frame_header(header, ws::opcode_t::BINARY, total)};
+    return {vec, at};
 }
 
 }  // namespace
@@ -580,34 +585,39 @@ void ws_server_transport_t::send_to(std::uint64_t to,
                                     std::span<const std::span<const std::byte>> head,
                                     const graph::value_t& value,
                                     const graph::delivery_lane_t& lane) {
-    send_delivery(*this, nullptr, head, value, lane, epoch_.of(to));
+    send_record(nullptr, head, &value, lane, epoch_.of(to));
 }
 
 void ws_server_transport_t::send_record(session_base_t* to,
                                         std::span<const std::span<const std::byte>> parts,
                                         const graph::value_t* value,
                                         const graph::delivery_lane_t& lane, std::uint32_t tenancy) {
-    if (ws_seal_t* const seal = seal_.get()) return send_sealed(*seal, to, parts, lane, tenancy);
+    if (ws_seal_t* const seal = seal_.get()) {
+        if (value == nullptr) return send_sealed(*seal, to, parts, lane, tenancy);
+        bool gathered = false;  // false after a refused gather table: the frame is lost, count it
+        lower_retained(egress_source(), parts, *value,
+                       [&](std::span<const std::span<const std::byte>> iov) {
+                           gathered = true;
+                           send_sealed(*seal, to, iov, lane, tenancy);
+                       });
+        if (!gathered) drops_.count_dropped_tx();
+        return;
+    }
     // Encode the ONE server frame header for the whole gathered payload, then hand
     // [header, span0, span1, ...] to every open peer (@p to null) or to the one session as a
     // single gathered write — no flatten, no re-copy (server frames are UNMASKED, RFC 6455
     // §5.1), each peer through its own egress (ADR-0087 §2).
-    std::size_t total = 0;
-    for (const std::span<const std::byte>& s : parts) total += s.size();
     std::array<std::byte, ws::kMaxServerFrameHeader> header{};
-    const std::size_t hlen = ws::encode_frame_header(header, ws::opcode_t::BINARY, total);
-
     std::array<::iovec, kMaxServerIov + 1> gather_inline;
     iov_table_t<::iovec> gather_table(gather_inline, egress_source());
-    const auto [vec, n] = build_server_iov(gather_table, header, hlen, parts);
-    if (vec == nullptr) {  // gather store exhausted => drop the frame, and count it (#932)
+    const std::span<const ::iovec> rec = build_server_iov(gather_table, header, parts, value);
+    if (rec.empty()) {  // gather store exhausted => drop the frame, and count it (#932)
         drops_.count_dropped_tx();
         return;
     }
 
     // Every idle peer writes this ONE gather (read-only, #932), and a peer that has to wait
     // gets one shared frame of it in that vertex's ring; sheds and stalls are counted.
-    const std::span<const ::iovec> rec(vec, n);
     // Every session here is a session_t: its counters are named with no dispatch.
     const auto counters = [](session_base_t& s) { return &static_cast<session_t&>(s).counters; };
     if (to == nullptr)
@@ -732,8 +742,8 @@ void ws_server_transport_t::peer_endpoint_t::send_to(
 void ws_server_transport_t::peer_endpoint_t::send_to(
     std::uint64_t to, std::span<const std::span<const std::byte>> head, const graph::value_t& value,
     const graph::delivery_lane_t& lane) {
-    send_delivery(static_cast<ws_server_transport_t&>(server_of(*slot_)), slot_, head, value, lane,
-                  generation_for(slot_->gen_seq, to));
+    static_cast<ws_server_transport_t&>(server_of(*slot_))
+        .send_record(slot_, head, &value, lane, generation_for(slot_->gen_seq, to));
 }
 
 void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::span<const std::byte>> head,
