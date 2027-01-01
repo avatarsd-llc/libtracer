@@ -2215,19 +2215,17 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
 }
 
 void fwd_router_t::answer_refusal(std::string_view inbound_name, const view::rope_t& reply) {
+    // No inbound link: the request came through this node's own door (#1944). It is counted as
+    // the door's own refusal is, whether or not it earns an answer.
+    if (inbound_name.empty()) count_drop(door_refused_);
     // One link by construction (#2480): an error reply carries no payload, so its echo stamp
     // rides the head segment. A zero-link rope is the egress refusal, or a frame that earns no
     // answer; drop rather than emit a headerless frame.
     if (reply.link_count() == 0) return;
-    // No inbound link: the request came through this node's own door (#1944), and its `src` is
-    // the pending record's return route. The refusal goes back into the one ingress, whose reply
-    // arm pairs it with that record, answers it and disarms it, so a request whose bus peer left
-    // between the door's check and the send is never left armed. It is counted as the door's
-    // own refusal is.
-    if (inbound_name.empty()) {
-        count_drop(door_refused_);
-        return on_frame_impl({}, reply.links()[0].bytes(), &reply.links()[0]);
-    }
+    // A door request's `src` is the pending record's return route. The refusal goes back into
+    // the one ingress, whose reply arm pairs it with that record, answers it and disarms it, so
+    // a request whose bus peer left between the door's check and the send is never left armed.
+    if (inbound_name.empty()) return on_frame_impl({}, reply.links()[0].bytes(), &reply.links()[0]);
     // `by_name` includes the bus-peer fallback, so a frame that arrived FROM a peer (whose
     // inbound_name is the peer's own name) answers back over that peer's directed endpoint —
     // the same lookup `reply_link` falls back to for a bus peer's terminus reply. This cold
