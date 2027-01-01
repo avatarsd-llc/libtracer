@@ -2,11 +2,13 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
 # Publish the libtracer npm packages (ADR-0033, #98). The TypeScript workspace
-# (typescript) ships three publishable, independently-versioned packages:
-# the cross-validated core (@avatarsd-llc/libtracer), the WebSocket transport
-# (@avatarsd-llc/libtracer-ws), and the experimental client SDK
-# (@avatarsd-llc/libtracer-client, #56). All are ESM, scoped, and publish with
-# public access; the private workspace root is skipped by `npm publish --workspaces`.
+# (typescript) ships its publishable packages in lockstep: the cross-validated core
+# (@avatarsd-llc/libtracer), the WebSocket transport (@avatarsd-llc/libtracer-ws),
+# the experimental client SDK (@avatarsd-llc/libtracer-client, #56), the WebTransport
+# transport (@avatarsd-llc/libtracer-webtransport) and the MCP server
+# (@avatarsd-llc/libtracer-mcp, #3687). All are ESM, scoped, and publish with public
+# access; `npm publish --workspaces` takes every workspace package and skips the
+# private root.
 #
 # This is a SEPARATE, standalone workflow that VALIDATES a publish and uploads
 # nothing: it runs `npm publish --dry-run` on a manual `workflow_dispatch`, so the
