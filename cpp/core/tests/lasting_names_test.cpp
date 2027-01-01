@@ -559,6 +559,35 @@ void test_forwarded() {
           "  and the same address reaches it there");
 }
 
+/** @brief Counts the replies a pending handle is given. */
+void count_reply(void* ctx, const tr::view::rope_t&) { ++*static_cast<int*>(ctx); }
+
+void test_door() {
+    std::printf("a request through the door to a name no session holds is refused (#1944)\n");
+    node_t n;
+    int replies = 0;
+    tr::graph::pending_t slot{&count_reply, &replies};
+    const auto dst = n.graph.make_path("/net/hall/cam/sensor/temp");
+    check(dst.has_value(), "  (a path object below the listener)");
+    check(n.graph.read(*dst, slot).error() == status_t::INVALID_PATH && !slot.armed(),
+          "  dst: a read of `cam`, which no session holds, is refused, nothing armed");
+    check(n.graph.write(*dst, make_value(b_value(1, 4))).error() == status_t::INVALID_PATH,
+          "  dst: so is a write");
+    check(n.router.drop_stats().door_refused == 2, "  dst: both are counted");
+    const path_t back = *path_t::parse("/net/hall/cam/x");
+    tr::graph::pending_t via{&count_reply, &replies, &back};
+    const auto up = n.graph.make_path("/up/v");
+    check(n.graph.read(*up, via).error() == status_t::INVALID_PATH && !via.armed(),
+          "  reply_to: a return route through `cam` is refused, nothing armed");
+    check(n.up.drain().empty() && n.hall.seats[0].wire.drain().empty() && replies == 0,
+          "  nothing was sent on any link");
+    check(n.hall.arrive(0, "cam") && n.graph.read(*dst, slot).has_value() && slot.armed(),
+          "  once `cam` arrives, the read goes through the door");
+    check(n.hall.seats[0].wire.drain().size() == 1, "  ... to its session");
+    check(n.graph.read(*up, via).error() == status_t::INVALID_PATH && !via.armed(),
+          "  a return route through a mount is refused even when the name is held");
+}
+
 }  // namespace
 
 int main() {
@@ -574,6 +603,7 @@ int main() {
         test_twins();
         test_full();
         test_forwarded();
+        test_door();
         return tr::testing::summary("lasting_names");
     }
 }
