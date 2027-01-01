@@ -443,25 +443,23 @@ hot path. Three choices together make a write draw no block from any source:
 
 1. Declare the vertex `retention_t::NONE`. Its write takes the relay arm: it keeps no value
    and no ring, and it delivers from a `value_storage_t` on the writer's stack.
-2. Borrow the caller's buffer once with `view::borrow_const` (or `view::borrow`), over a
-   `mem::borrowed_backend_t` built on the source the graph draws its values from (its
-   `value_source()`). That one call draws the segment's control block; a null segment is the
-   source refusing it, and the caller answers BACKPRESSURE. Keep the segment for as long as the
-   buffer lives, and declare the backend before the graph: a value still referenced when the
-   graph is destroyed returns its control block through the backend.
-3. Write `view_t::over(seg)` by handle on each call: `g.write(handle, view_t::over(seg))`.
-   Building the view bumps the segment's reference count and draws nothing.
+2. Lend the caller's buffer once with a `view::lent_segment_t` the caller embeds beside it (a
+   member, a stack frame, a static). The descriptor IS the segment and draws nothing. Keep it
+   for as long as the buffer lives; no view of it may be held when it ends, which a checked
+   (`!NDEBUG`) build reports through the fault sink. `view::borrow_const` (or `view::borrow`)
+   over a `mem::borrowed_backend_t` on the graph's `value_source()` is the same lent view with
+   one control block drawn once.
+3. Write `lent.view()` by handle on each call: `g.write(handle, lent.view())`. Building the
+   view bumps the descriptor's reference count and draws nothing.
 
 ```cpp
-tr::mem::borrowed_backend_t borrowed(src, tr::mem::mem_space_t::HOST);  // before the graph
 tr::graph::graph_t g(src);
 const auto v = g.register_vertex(path, role_t::STORED_VALUE, {},
                                  {.retention = retention_t::NONE});
-const auto seg = tr::view::borrow_const(buffer, borrowed);  // one control block, once
-if (!seg) return tr::graph::status_t::BACKPRESSURE;         // the source refused it
+tr::view::lent_segment_t lent(buffer);                       // no draw, ever
 for (;;) {
     fill(buffer);                                            // the caller's own bytes
-    (void)g.write(v, tr::view::view_t::over(seg));           // no draw
+    (void)g.write(v, lent.view());                           // no draw, no copy
 }
 ```
 
@@ -471,14 +469,14 @@ longer rope costs one block per write. An admission filter is shown the value th
 and a filter that substitutes a value pays for what it builds. `zero_block_write_test` writes
 a thousand times through this pattern and counts zero draws after setup.
 
-The pattern ends where something retains the value. A **retaining target** subscriber (a
-target vertex that keeps `LAST` or `N`) costs one value block per write, because it keeps a
-value the relay did not store. That block's link references the caller's segment, so the
-target holds the caller's bytes by reference, not a copy. While such a target holds the value,
-refilling the buffer changes what the target answers to a read. That is the borrow contract of
-[views](views.md) and [segment](segment.md): the bytes outlive every view over them. If the
-vertex has a retaining target, give each write its own bytes (`view::over_bytes` copies), or
-keep the buffer unchanged until the target has moved on.
+The pattern ends where something retains the value, and nothing retained outlives the lender.
+A lent view is delivered by reference and never stored by reference: a **retaining** vertex (a
+`STORED_VALUE` vertex that keeps `LAST`, a STREAM ring, or a retaining target subscriber of the
+relay) copies the lent bytes once into one block of its own from the graph's source. That is
+one draw and one copy per retaining vertex per write, and the caller may refill or free its
+buffer as soon as `write` returns. A value whose bytes the writer's segment owns (a heap,
+pool or arena segment) is retained by reference instead: one link block, no copy.
+`zero_block_write_test` pins both, at 64 B, 1 KiB, 4 KiB and 16 KiB.
 
 ## Status codes
 
@@ -706,7 +704,7 @@ the creator door by calling `attach(child_key)`.
 | `ctx` is freed at the policy's grace point, not "whenever" | freeing `ctx` on `unsubscribe`'s return is correct **when no dispatch was live on any thread** — and too early when one was, because a live fan-out may still be walking a snapshot that names the pair. Pass a `subscriber_release_fn_t` and let the library say which case you are in; it is the only party that can ([reference/17](../reference/17-reclamation-policy.md)) |
 | The release hook may run on another thread | the default `reclaim_qsbr` grace point spans every dispatching thread, so the hook runs on whichever participant completes it — not necessarily the `unsubscribe()` caller. A hook that touches thread-affine state, blocks or throws is a bug. A context that must be released on its own thread is posted there by its hook. `reclaim_strict_t` is not the answer: it is only for bare metal with no preemption and no second core, and it does not detect a violation |
 | A deferred unsubscribe needs a table slot | `reclaim_qsbr` holds at most `kDeferredReleaseSlots` (default 16) retired pairs, in one table shared by every thread. Past that a pair is dropped and its hook never runs — a leak, chosen over a use-after-free. That `unsubscribe` answers `BACKPRESSURE` (the edge is gone all the same), and `reclaim_refusals().release_refused` is how an undersized bound shows up before it matters |
-| A retaining target holds a borrowed write by reference | a vertex written through one reused `borrow_const` segment, with a target subscriber that keeps `LAST` or `N`, answers reads with whatever the caller's buffer holds now, not what was written: the target adopted the segment, it did not copy the bytes. Copy per write (`view::over_bytes`) when a retaining target is wired, or keep the buffer unchanged while the target holds it ([the zero-block local write](#the-zero-block-local-write)) |
+| A lent write into a retaining vertex is copied | a lent view (a `lent_segment_t`, or a `borrow_const` segment) written to a vertex that keeps `LAST` or `N`, or delivered to such a target, costs one copy of its bytes into a block of the vertex's own per write: a slot never holds bytes whose lifetime the caller keeps. Write owned bytes (a heap, pool or arena segment) where a large retained value must not be copied ([the zero-block local write](#the-zero-block-local-write)) |
 | `read` returns a reference | keeping a `value_ref_t` in long-lived state pins that allocation; under an injected pool, a handful of parked references is a pool that never drains |
 | `only()` is the single-link accessor | calling it on a multi-link rope is not the general path; `materialize()` is. A value that arrived as a subview of a frame, or that was written as a rope, has more than one link |
 | `retire` parks a value seam; only `collect()` frees it | the seam is read lock-free, so `retire` cannot free it — it parks it on the graph. A vertex bears a seam iff a handler was installed (presence, not role: `STORED_VALUE` + `on_children` parks, `HANDLER` + empty `handlers_t` does not). Nothing frees the park until the embedder calls `collect()` at a point it knows no reader holds a seam. Connection teardown retires the `/net/<module>/<name>` identity vertex, which is seam-bearing only over a **bus** link (`link->bus() != nullptr`: CAN, or a tcp/ws server wired `peer_named = true`) — so a bus node whose connections come and go fills the park until it collects, while a point-to-point deployment parks no seam; `parked_seam_count()` is how that shows up before it matters. The park is bounded at compile time by `kParkEntries` slots: past it a retirement that would park a seam, a reservation and a connection create answer `BACKPRESSURE` (counted in `reclaim_refusals()`), nothing is evicted, and `collect()` makes room. A retire needs one slot per value seam in the subtree, and the transport plane reserves only its own: retire the application's vertices beneath a connection first, or raise the count. The park's block (`park_capacity()`) is given back by peak use, not by emptiness: the `collect()` that drains a burst keeps the block, and the next one, finding at most a quarter of it used, moves the park into a smaller block or returns it ([#576](https://github.com/avatarsd-llc/libtracer/issues/576)). Every connection teardown, point-to-point included, also parks its removed link, shut down, until `collect()` destroys it (`park_reserved`, into the entry `reserve_park` took when the connection was created, so a teardown is never refused its park), so any node whose connections come and go needs a `collect()` point. A call frees a parked entry only once every router frame open when it was parked has left (the router brackets every frame and origination with the QSBR domain's read side), so a removed link is never freed while a frame is inside it |

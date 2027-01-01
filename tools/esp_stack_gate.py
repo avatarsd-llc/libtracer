@@ -129,6 +129,7 @@ PLATFORM_CUTS = (r"__assert_func|esp_log|^abort$|heap_caps|malloc|calloc|realloc
 # silently (#2877).
 EDGE_CALLERS = {
     "receiver thunk": (
+        "tr::net::receiver_slot_t<>::deliver",
         "tr::net::receiver_slot_t<>::deliver_rope",
         "tr::net::receiver_slot_t<tr::net::peer_handle_t>::deliver_rope",
     ),

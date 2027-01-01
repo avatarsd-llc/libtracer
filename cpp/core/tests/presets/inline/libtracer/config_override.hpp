@@ -29,8 +29,6 @@ struct ci_inline_config_t : default_config_t {
     // tree compiles under the policy.
     static constexpr bool kBusLinks = true;
     static constexpr bool kSelfHealLinks = true;
-    /** @brief A POSIX host receives a borrowed UDP datagram on the stack (#2142). */
-    static constexpr std::size_t kUdpStackScratchBytes = 16384;
     // The instrumented and fault-injection tests run here too, as in the other legs (#3261).
     static constexpr bool kInstrumentCounters = true;
     static constexpr bool kFaultInjection = true;

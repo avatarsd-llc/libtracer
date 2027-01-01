@@ -43,9 +43,12 @@
 
 namespace tr::graph::instrument {
 
-/** @brief Stores that took the ADR-0042 §3 pinned-subview branch (this thread's). */
+/** @brief Retaining stores that kept the blocks the value already sits in (ADR-0042 §3), counted
+ *         at the store rule (`value_t::make_stored`, #3563), so a pin the store then copies is
+ *         never counted as one (this thread's). */
 inline thread_local std::uint64_t g_pin_hits = 0;
-/** @brief Stores that took the ADR-0041 §2 one-copy branch (this thread's). */
+/** @brief Stores that took the ADR-0041 §2 one-copy branch (this thread's): the store rule's
+ *         copy, or the terminus's copy of a payload it could not pin. */
 inline thread_local std::uint64_t g_copy_hits = 0;
 /**
  * @brief Stores whose ratio predicate said PIN but whose reader could not (`pin_wire` returned

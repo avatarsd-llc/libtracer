@@ -778,9 +778,10 @@ enum class op_t { WRITE, READ };
 /**
  * @brief Run one (topology, T) point on the production `graph_t::write` verb.
  *
- * Every thread reuses one borrowed view over its own buffer, so the timed loop allocates
- * nothing beyond what `store` itself allocates — what is being compared is the publish, not
- * the allocator.
+ * Every thread reuses one OWNED view over its own segment, so the timed loop allocates
+ * nothing beyond what `store` itself allocates, and the store shares it by reference (a lent
+ * view would be copied once per store, #3563) — what is being compared is the publish, not the
+ * allocator or a copy.
  *
  * @p subs selects the leg: 0 subscribers is the STORE leg alone (the 233-of-335 cycles
  * ADR-0064 attributes to it); 1 subscriber is `inproc`, the fan-1 reference point the rest
@@ -830,13 +831,14 @@ void run_graph(topo_t topo, std::size_t T, std::size_t subs, op_t op) {
     }
 
     constexpr std::size_t S = 64;
-    std::vector<std::vector<std::byte>> bufs(T);
     std::vector<view_t> views;
     views.reserve(T);
     const std::vector<std::byte> tlv = value_tlv(S);
     for (std::size_t t = 0; t < T; ++t) {
-        bufs[t] = tlv;  // per-thread copy => per-thread segment, no shared refcount
-        views.push_back(view_t::over(tr::view::borrow_const(bufs[t])));
+        // Per-thread segment, no shared refcount; owned, so the store retains it by reference.
+        tr::view::segment_ptr_t seg = tr::view::heap_alloc(tlv.size());
+        std::memcpy(seg->bytes.data(), tlv.data(), tlv.size());
+        views.push_back(view_t::over(std::move(seg)));
     }
 
     // Prove the wiring writes AND delivers before timing it: a topology selection that
