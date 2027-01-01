@@ -1671,8 +1671,10 @@ rows**, joined by `+` in `limit=`, and the run judges them itself:
   row; the control set's relay rows, `hdl-cb-1` and `chain-4`) are hard: any allocation, free or
   copy, or a figure not measured, is `verdict=fail`.
 - `no-heap` (every control row over the pool and the arena) is hard: one platform-heap draw in
-  the timed writes fails the row. Where the target does not count draws, it reads
-  `verdict=inconclusive`.
+  the timed writes fails the row. Where the target does not count draws, or one probe draw
+  before the first row does not move the count (a hook not linked in), it reads
+  `verdict=inconclusive`. Every per-operation count is rounded up, so one event in a row's
+  2000 timed writes prints 0.01 and fails its limit (`test_result_line` in census-gate).
 - A refused row fails always. A delivery row whose proof columns (`tick_resolve`,
   `ancestor_walks`, `dropped`) are not 0 counts as refused.
 - `budget-<N>cyc` is a design budget on `max`, in CPU cycles: the row's budget in µs times the

@@ -127,7 +127,17 @@ enum class limit_t : std::uint8_t {
     ZERO_ALLOC_COPY, /**< @brief That, and 0 copies per operation. */
 };
 
-/** @brief One row's result, for @ref put_result. Counts are x100; -1 is not measured. */
+/**
+ * @brief @p count events over @p ops operations, per operation x100, ROUNDED UP: 0 only when
+ *        @p count is 0, so a limit judged on it is judged on the raw count (one draw in 2000
+ *        writes prints 0.01 and fails `zero-alloc`, where truncation printed 0.00 and passed).
+ */
+[[nodiscard]] constexpr std::int32_t per_op_x100(std::uint64_t count, std::uint64_t ops) noexcept {
+    return ops == 0 ? -1 : static_cast<std::int32_t>((count * 100 + ops - 1) / ops);
+}
+
+/** @brief One row's result, for @ref put_result. Counts are x100 (@ref per_op_x100); -1 is not
+ *         measured. */
 struct result_t {
     const char* set = "";
     const char* row = "";

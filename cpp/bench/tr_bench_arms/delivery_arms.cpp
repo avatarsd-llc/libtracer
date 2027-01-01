@@ -406,8 +406,9 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat, bool tally) {
     c.p50 = sp.p50, c.p99 = sp.p99, c.max_best = sp.max, c.max_all = sp.max;
     c.mean = static_cast<std::uint32_t>(sum / kIters);
     c.heap = static_cast<std::uint32_t>(g_heap.spent / kIters);
-    c.allocs_x100 = static_cast<std::uint32_t>(g_heap.allocs * 100ULL / kIters);
-    c.frees_x100 = static_cast<std::uint32_t>(g_heap.frees * 100ULL / kIters);
+    // Rounded up, so the call arms' zero-alloc limit is judged on the raw count.
+    c.allocs_x100 = static_cast<std::uint32_t>(tr::bench::per_op_x100(g_heap.allocs, kIters));
+    c.frees_x100 = static_cast<std::uint32_t>(tr::bench::per_op_x100(g_heap.frees, kIters));
     c.lookup = static_cast<std::uint32_t>(g_lookup_cycles / kIters);
     c.lookups_x100 = static_cast<std::uint32_t>(g_lookups * 100ULL / kIters);
     c.ran = true;

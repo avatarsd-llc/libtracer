@@ -50,7 +50,8 @@
  * `relay-0`, `relay-cb-1`, `relay-hdl-1`, `hdl-cb-1` and `chain-4` ship the hard limit
  * `zero-alloc-copy`: 0 allocations, 0 frees and 0 copies per write, on every source. Every row
  * over the pool and the arena also ships `no-heap`: 0 platform-heap draws per write (the row
- * reads `inconclusive` on that limit where the target cannot count them). A copy is a delivery
+ * reads `inconclusive` on that limit where the target cannot count them, or where one probe draw
+ * through the platform heap before the first row does not move the count). A copy is a delivery
  * whose bytes do not lie inside the lent segment: every callback and every `on_write` checks
  * the address of what it was handed, and after a row's timed writes each STREAM observer's
  * value is checked the same way. A row is REFUSED when a write or a relay's re-emit failed or a
@@ -405,8 +406,8 @@ void fold(row_t& r, const cell_t& c) {
     r.copies = std::max(r.copies, c.copies), r.heap = std::max(r.heap, c.heap);
 }
 
-/** @brief @p n per write, x100. */
-std::int32_t per_write_x100(std::uint64_t n) { return static_cast<std::int32_t>(n * 100 / kIters); }
+/** @brief @p n per write, x100, rounded up (@ref tr::bench::per_op_x100). */
+std::int32_t per_write_x100(std::uint64_t n) { return tr::bench::per_op_x100(n, kIters); }
 
 /** @brief Whether @p r has figures. */
 bool has_figures(const row_t& r) { return !r.refused && r.best.ran; }
@@ -428,6 +429,15 @@ const char* mean_cell(char (&o)[24], const row_t& a, const row_t* b, std::int64_
 
 void tr::bench::control_arms(table_t& out) {
     const std::uint32_t bracket = measure_bracket();
+    // The heap count is trusted only if it sees a draw: one probe through the platform heap must
+    // move it, or `no-heap` reads inconclusive rather than passing blind (a hook not linked in).
+    bool counted = target::heap_counted();
+    if (counted) {
+        const std::uint64_t before = target::heap_draws();
+        void* const probe = tr::mem::heap_source().try_alloc(16, alignof(std::max_align_t));
+        counted = probe != nullptr && target::heap_draws() != before;
+        if (probe != nullptr) tr::mem::heap_source().release(probe, 16, alignof(std::max_align_t));
+    }
     const char* const u = target::unit();
 
     void* const mem = tr::mem::heap_source().try_alloc(sizeof(regions_t), alignof(regions_t));
@@ -458,13 +468,16 @@ void tr::bench::control_arms(table_t& out) {
 
     out.put("\n## control_bench: a control loop's hops, per step, on %s (#3562)\n\n",
             target::chip());
-    out.put("%s, %s, %d rounds x %u timed writes per row (best of rounds), counter bracket %" PRIu32
-            " %s (subtracted), lent value, owner writes by handle; sources: heap (%s), pool (%u B "
-            "slab), arena (%u B); platform-heap draws %s\n\n",
-            cpu_text(), target::platform(), kRounds, static_cast<unsigned>(kIters), bracket,
-            unit_words(), target::heap_name(), static_cast<unsigned>(kRegionBytes),
-            static_cast<unsigned>(kRegionBytes),
-            target::heap_counted() ? "counted" : "NOT counted on this build (heap column -)");
+    out.put(
+        "%s, %s, %d rounds x %u timed writes per row (best of rounds), counter bracket %" PRIu32
+        " %s (subtracted), lent value, owner writes by handle; sources: heap (%s), pool (%u B "
+        "slab), arena (%u B); platform-heap draws %s\n\n",
+        cpu_text(), target::platform(), kRounds, static_cast<unsigned>(kIters), bracket,
+        unit_words(), target::heap_name(), static_cast<unsigned>(kRegionBytes),
+        static_cast<unsigned>(kRegionBytes),
+        counted
+            ? "counted (probe seen)"
+            : "NOT counted: no hook on this build, or its probe draw was not seen (heap column -)");
     out.put(
         "| arm | what | B | source | p50 %s | p99 %s | max %s, best round | max %s, all rounds "
         "| mean %s | allocs/write | frees/write | copies/write | heap draws/write |\n",
@@ -497,7 +510,7 @@ void tr::bench::control_arms(table_t& out) {
                         kSourceNames[s], w.best.p50, w.best.p99, w.best.max_best, w.best.max_all,
                         static_cast<unsigned long long>(w.mean), x100(ca, per_write_x100(w.allocs)),
                         x100(cf, per_write_x100(w.frees)), x100(cc, per_write_x100(w.copies)),
-                        x100(ch, target::heap_counted() ? per_write_x100(w.heap) : -1));
+                        x100(ch, counted ? per_write_x100(w.heap) : -1));
             }
 
     // The per-step split, from the means.
@@ -553,7 +566,7 @@ void tr::bench::control_arms(table_t& out) {
                 r.allocs_x100 = per_write_x100(w.allocs);
                 r.frees_x100 = per_write_x100(w.frees);
                 r.copies_x100 = per_write_x100(w.copies);
-                r.heap_x100 = target::heap_counted() ? per_write_x100(w.heap) : -1;
+                r.heap_x100 = counted ? per_write_x100(w.heap) : -1;
                 r.limit = kArms[a].hard ? limit_t::ZERO_ALLOC_COPY : limit_t::REPORT;
                 r.no_heap = s != 0;  // over the pool and the arena
                 r.budget_us = kArms[a].budget_us;
