@@ -15,7 +15,7 @@ remain on the hot paths.
 | File | Topic |
 | --- | --- |
 | [`00-scaling-and-serialization.md`](00-scaling-and-serialization.md) | The serializer inventory with file anchors; the two independent limits on the read path; the measured effect of removing the per-read map lock and of binding the hazard-pointer slot; the cost budget; the remaining serializers; the diagnostic recipe; and how measurement goes wrong here. |
-| [`01-write-and-delivery-path.md`](01-write-and-delivery-path.md) | The write and delivery half: the snapshot-under-lock split, the vertex lock stripes taken on every delivery, fan-out and scatter-gather delivery cost, and the forward-demux mount scan. Its forward-hop and mount-scan figures come from [`cpp/bench/bench_forward_demux.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/bench_forward_demux.cpp), the instrument that settled the acceptance condition of [ADR-0061, per-module mount routing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md). |
+| [`01-write-and-delivery-path.md`](01-write-and-delivery-path.md) | The write and delivery half: the snapshot-under-lock split, the vertex lock stripes taken on every delivery, fan-out and scatter-gather delivery cost, and the forward-demux mount scan. Its forward-hop and mount-scan figures come from [`cpp/bench/bench_forward_demux.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/bench_forward_demux.cpp), the instrument that settled the acceptance condition of [ADR-0061, per-module mount routing](../../adr/0061-per-transport-mount-routing-strip-k-l5-demux.md). |
 
 ## The three instruments behind the figures here
 

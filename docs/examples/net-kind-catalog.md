@@ -19,7 +19,7 @@ nobody registered and gets `SCHEMA_NOT_FOUND`.
 ## What to notice
 
 - **The library declares no modules, not even for its own kinds**
-  ([ADR-0073](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0073-naming-authority-the-application-mints-one-predicate-gates.md) §4).
+  ([ADR-0073](../adr/0073-naming-authority-the-application-mints-one-predicate-gates.md) §4).
   `kTcpClientSuggestedModule` is a *suggestion* a header offers, never a registration a
   constructor performs. Until the application declares it, `module_for("tcp", DIAL)` is refused.
 - **An unregistered kind is REFUSED, never defaulted.** A fallback transport would be worse than
@@ -30,7 +30,7 @@ nobody registered and gets `SCHEMA_NOT_FOUND`.
   catalog has no such entry.
 - **`quic` and `webtransport` are the shipped out-of-tree case.** They live in the linux
   platform's `libtracer_quic` and `libtracer_webtransport` targets, on msquic, and nothing in
-  the core references them ([ADR-0043](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0043-quic-webtransport-optional-module-msquic.md)).
+  the core references them ([ADR-0043](../adr/0043-quic-webtransport-optional-module-msquic.md)).
   What they use to join a node is this page and nothing more — `quic_transport_factory()` passed
   to `register_transport_type`, exactly like the kind invented here. `can` is registered the same
   way.

@@ -78,7 +78,7 @@ lock at all** (#635): it copies the vertex's PUBLISHED, immutable-after-publish 
 (`cpp/core/include/libtracer/core/edge_pin.hpp:pin_t`), and releases the pin before the caller's
 first `dispatch_edge`. The stripe mutex used to be taken here, which serialized the publishes of
 every vertex that merely hashed to the same stripe — ×16.6 at twenty-four threads
-([ADR-0075](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)). It
+([ADR-0075](../../adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)). It
 still serializes writer-vs-writer on the control plane, where a mutation builds the new array
 and swaps it in (`vertex.hpp:vertex_t::try_publish_edges`); the displaced array is scanned and freed on the mutator's
 own thread, outside the lock, once no participant announces it (`subscriber.hpp:scan_retired_edges`).
@@ -193,12 +193,12 @@ and its `fan_out` is a no-op. An idle write — nobody subscribed above — pays
 > taking ADR-0049's latch; `vertex_t::own_subs_ordered` carries the pairing that requires it
 > (the ancestor gate `listeners_above()` stays relaxed by ruling — #854). The
 > rationale and the measurements behind the gate are
-> [ADR-0064](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md)'s.
+> [ADR-0064](../../adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md)'s.
 >
 > The gate is still what makes an *idle* write free, but it is no longer the only thing standing
 > between a fan-1 write and the stripe: `snapshot_edges` now reads a published, immutable edge
 > array under an edge pin and takes no lock at all
-> ([ADR-0075](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)).
+> ([ADR-0075](../../adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)).
 
 ---
 
@@ -220,7 +220,7 @@ the termination rule makes impossible, and its constant would be a synthetic lim
 no resource behind it.
 
 Cited: [ADR-0051 — Delivery terminates at target, no dispatch
-limits](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0051-delivery-terminates-at-target-no-dispatch-limits.md),
+limits](../../adr/0051-delivery-terminates-at-target-no-dispatch-limits.md),
 [RFC-0007 — Delivery terminates at
 target](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0007-delivery-terminates-at-target.md).
 
@@ -367,7 +367,7 @@ failure means, which resource it drew from, and why exhaustion is a value rather
 are in [`../allocation-and-backpressure.md`](../allocation-and-backpressure.md).
 
 Cited: [ADR-0026 — Consumer-initiated subscription is a client
-write](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0026-consumer-initiated-subscription-client-write.md)
+write](../../adr/0026-consumer-initiated-subscription-client-write.md)
 for the fan-in gate.
 
 ---
@@ -396,13 +396,13 @@ host; the 1.02× carries its shape and no run count or spread, so it settles the
 not the magnitude. ×1.00 at T=1 is the same measurement's own control: the lock genuinely is
 free where it sits, for one thread. Source: [ADR-0064 — LKV publish is waiterless and the slot
 becomes
-lock-free](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md),
+lock-free](../../adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md),
 tracked at [#635](https://github.com/avatarsd-llc/libtracer/issues/635). Deleting the lock was
 never the fix — `snapshot_edges` copies the edge list, and a concurrent `add_edge` /
 `clear_edge` would race.
 
 > **Landed (2026-08-03,
-> [ADR-0075](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)).**
+> [ADR-0075](../../adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)).**
 > What replaced the lock is a published immutable edge array read under a bounded edge pin, so
 > the copy is race-free without excluding anybody. Re-measured against the same arm on the same
 > host under the #807 protocol (15 interleaved pairs, medians, disjoint ranges): **×3.59 at

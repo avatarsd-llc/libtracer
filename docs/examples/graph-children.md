@@ -17,7 +17,7 @@ not creation SPECs (the write-spec / read-members asymmetry,
 - **A composed reply is a rope.** `:children[]` is synthesized rather than stored, so the
   reply may arrive as several links; the example calls `materialize()` before decoding —
   zero copy when single-link, one flatten copy otherwise
-  ([ADR-0053](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md)
+  ([ADR-0053](../adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md)
   §6).
 - **This is not a notification.** The `:` plane is silent by design: no field read or write
   wakes `await` or propagates ([CONTEXT.md](../../CONTEXT.md) §Announce write). A consumer

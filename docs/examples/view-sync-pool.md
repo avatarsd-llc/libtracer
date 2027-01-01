@@ -3,7 +3,7 @@
 A segment self-routes its reclaim on whatever thread drops the last reference — typically a
 subscriber or a transport receive thread, concurrent with a writer's `alloc`. So **any**
 `mem_backend_t` injected at a shared seam must tolerate that
-([ADR-0060](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-lkv-copy-store-injected-value-backend.md)
+([ADR-0060](../adr/0060-lkv-copy-store-injected-value-backend.md)
 §2): a `graph_t`'s value backend, a router's flat, a transport vertex's rx backend.
 `tr::mem::synchronized_pool_t` is the bounded answer — one [`pool_t`](view-pool-backend.md)
 whose O(1) free-list operations run inside a critical section.

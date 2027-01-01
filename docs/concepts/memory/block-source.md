@@ -123,10 +123,10 @@ vertex on the hot path not allocate. The seam is not normative.
 ## History
 
 :::{dropdown} How the seam got here
-- [ADR-0065](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md) (2026-07-27)
+- [ADR-0065](../../adr/0065-failable-allocation-gets-its-own-seam-block-source.md) (2026-07-27)
   gave failable allocation its own type, after the `std::pmr` null check was measured deleted at
   `-Os` and `-Oz`.
-- [ADR-0083](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0083-one-allocation-seam.md) (2026-10-03) made it the one seam every core
+- [ADR-0083](../../adr/0083-one-allocation-seam.md) (2026-10-03) made it the one seam every core
   allocation goes through.
 :::
 

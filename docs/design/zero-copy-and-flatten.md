@@ -171,7 +171,7 @@ side:
 So the arena and the flatten are two moves, not one:
 
 1. **A rope-native node type** — the ratification-gated sink type of
-   [ADR-0052, rope-aware decode sink node type](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0052-rope-aware-decode-sink-node-type.md):
+   [ADR-0052, rope-aware decode sink node type](../adr/0052-rope-aware-decode-sink-node-type.md):
    convert `arena_tlv_t.wire` / `body` from `std::span` to an offset region `{u32 off, u32 len}` and
    have `parse_branch_node` emit `frame_rope.subrope(off, len)`. This removes **Cost A** for
    multi-link frames. The node array still exists and still needs backing storage.
@@ -253,7 +253,7 @@ the test-only `on_frame_rope` door sends every rope it is handed through the rop
 on large, lightly
 fragmented frames: at 64 KB across 2 links it is ~12% ahead of flatten-then-arena, and behind it
 everywhere smaller (`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::on_frame_impl`,
-recorded as an erratum to [ADR-0053, lazy rope-backed decode view](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md)).
+recorded as an erratum to [ADR-0053, lazy rope-backed decode view](../adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md)).
 That figure carries no host, sample count or spread in the source that records it, so it is a
 direction, not a budget.
 
@@ -283,7 +283,7 @@ demand. The escape hatch is the consumer's, not the router's.
 
 None of these reaches ⑤. `own_wire` (`cpp/core/src/op_resolve_view.cpp:view_node::own_wire`) is
 structural: a *mutated* multi-link value must own a contiguous, patchable, trailer-cleared segment
-([ADR-0041, terminus arena decode span contract](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0041-terminus-arena-decode-span-contract.md)
+([ADR-0041, terminus arena decode span contract](../adr/0041-terminus-arena-decode-span-contract.md)
 §2), so it flattens once. The zero-copy `pin_wire` subrope applies only to the opt-in verbatim
 referenced STORE, not to ops that patch bytes.
 
@@ -305,7 +305,7 @@ O(payload + L), for L links.
 
 There is no latency-versus-RAM trade-off for the decode walk. The one genuine cost is code size:
 `rope_cursor_t` lives in a separate translation unit so a span-only target never instantiates it
-([ADR-0048, one wire grammar, chunk cursor, rope-aware decode](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md)
+([ADR-0048, one wire grammar, chunk cursor, rope-aware decode](../adr/0048-one-wire-grammar-chunk-cursor-rope-aware-decode.md)
 §1). That is a build-configuration trait, not a runtime trade-off.
 
 ---
@@ -347,9 +347,9 @@ self-routes reclaim on whichever subscriber thread drops the last reference, con
 writer's `alloc`, so the receive backend must be thread-safe. `synchronized_pool_t<Sync>`
 (`cpp/core/include/libtracer/core/mem_pool.hpp:synchronized_pool_t`) is that backend, with the critical
 section as a compile-time policy
-([ADR-0060, LKV copy store and injected value backend](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-lkv-copy-store-injected-value-backend.md)
+([ADR-0060, LKV copy store and injected value backend](../adr/0060-lkv-copy-store-injected-value-backend.md)
 §2, selected per target as a module-set trait
-([ADR-0047, build-time closed module sets](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md)
+([ADR-0047, build-time closed module sets](../adr/0047-build-time-closed-module-sets-compile-time-seams.md)
 §2): a host keeps `synchronized_pool_t<>` over its mutex guard, and a single-core priority-preemptive target — where
 a lower-priority slot-holder cannot run while a higher-priority task spins — takes the
 interrupt-disable `tr::mem::critical_pool_t` from the FreeRTOS block

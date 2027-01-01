@@ -43,7 +43,7 @@ numbers are `cpp/core/src/graph.cpp` and `cpp/core/include/libtracer/core/vertex
 Process-wide by construction: one graph, one mutex. Guards the Composite child links
 (`children_->sorted`, appended under the unique lock, so an unsynchronized iteration can observe
 a reallocation) and the `registered_` placeholder flag
-([ADR-0057 — graph composite vertex tree](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0057-graph-composite-vertex-tree.md)).
+([ADR-0057 — graph composite vertex tree](../../adr/0057-graph-composite-vertex-tree.md)).
 
 The list below is every acquisition in `graph.cpp` — **26 sites in 25 functions**, which is what
 `grep -n map_mutex_ cpp/core/src/graph.cpp` returns once its comment hits are
@@ -93,14 +93,14 @@ kind, not only in degree.
 ### 2.2 The vertex lock stripes — `kVertexLockStripes` mutexes, process-wide
 
 The stripe count is an ordinary config constant shared through one header
-([ADR-0068 — build configuration is plain C++](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0068-build-configuration-is-plain-cpp-config-header.md);
+([ADR-0068 — build configuration is plain C++](../../adr/0068-build-configuration-is-plain-cpp-config-header.md);
 default 16, the sharing rationale at `vertex_stripe.hpp:kVertexLockStripes and kCacheLineBytes`). The stripe is selected by
 `vertex_stripe_of` (`vertex_stripe.hpp:vertex_stripe_of`) from the vertex address, hashed `(h >> 6) % kVertexLockStripes`
 (`vertex_stripe.hpp:return (h >> 6) % kVertexLockStripes`). The stripes guard the fan-out edge list, the STREAM ring, the await waiter list and
 the ACL state. `add_edge`, `clear_edge` and `set_acl` take one; **`snapshot_edges` (`vertex.hpp:vertex_t::snapshot_edges`) no
 longer does.** Delivery reads a published, immutable edge array under a bounded edge pin
 instead — the stripe mutex left the publish path and kept the control plane
-([ADR-0075](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)),
+([ADR-0075](../../adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)),
 which is worth ×18.58 on the same-stripe fan-1 write at twenty-four threads. The zero-subscriber
 gate stands in front of it either way: `fan_out` returns on a zero `own_subs_ordered()` first,
 so an unobserved write — and every placeholder ancestor a bubble walks past — touches neither
@@ -124,7 +124,7 @@ what the `stripe1` bench topology exists to measure.
 
 `lkv_slot_t` is a compile-time policy
 (`cpp/core/include/libtracer/core/config.hpp:default_config_t::lkv_slot_t`,
-[ADR-0069 — LKV slot is a compile-time policy](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md)).
+[ADR-0069 — LKV slot is a compile-time policy](../../adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md)).
 Two bindings ship:
 
 | binding | mechanism | regime (reference §3) |
@@ -312,7 +312,7 @@ precedent looks exact — **regresses**: 0.30× at 1,024 siblings and 0.078× at
 container replaced a binary search with a linear scan, which is right for tens of links and wrong
 for a wide composite. Crossover is around 256 siblings at T=24. Any real fix needs a chunked
 structure that keeps an index, not a port
-([ADR-0063 — connection table, lock-free reads](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0063-connection-table-lock-free-reads-trait-serialized-writes.md)).
+([ADR-0063 — connection table, lock-free reads](../../adr/0063-connection-table-lock-free-reads-trait-serialized-writes.md)).
 
 ### The stripe lock on delivery
 

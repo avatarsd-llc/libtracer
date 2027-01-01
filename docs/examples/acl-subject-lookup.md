@@ -3,13 +3,13 @@
 An ACE names a **subject token** — opaque bytes. An operation arrives carrying a **caller
 context** — this node's own NAME for the inbound link the frame came in on. Those are different
 things, and the pluggable `subject_lookup_fn_t` is the seam between them
-([ADR-0018](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0018-access-control-authorization-pluggable-subject-token.md)):
+([ADR-0018](../adr/0018-access-control-authorization-pluggable-subject-token.md)):
 it is where an integrator turns *"the frame came in on link `ws:7`"* into *"and that link belongs
 to `alice`"*.
 
 That split is what lets the ACL model stay fixed while identity gets stronger. v1's
 transport-authenticated peer id and a later raw-key ed25519 identity are both just tokens
-([ADR-0045](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md));
+([ADR-0045](../adr/0045-in-graph-authentication-per-hop-ed25519-tofu-noise.md));
 libtracer does **authorization**, and the transport does authentication.
 
 ## What to notice

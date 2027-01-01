@@ -20,7 +20,7 @@ The example writes a complete kind in about twenty lines, then drives the shippe
 - **A transport never sees TLV semantics.** It is handed `std::span<const std::byte>` and hands
   back the same. Callback-plus-recv-thread is an implementation choice about *this* C++ seam,
   not a protocol property
-  ([ADR-0013](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0013-v1-scope-boundaries.md)) —
+  ([ADR-0013](../adr/0013-v1-scope-boundaries.md)) —
   two conforming nodes need not share it, only the wire.
 - **The span `send` is the pure virtual; the iovec overload is the one worth overriding.** The
   router sends forwards through `send(iov)`, while some short answers, such as a refusal or a
@@ -28,7 +28,7 @@ The example writes a complete kind in about twenty lines, then drives the shippe
   temporary and calls the span `send`, dropping and counting a gather it cannot complete. A kind
   with `writev` overrides it to avoid that copy, and one without can join the spans into memory
   it already owns, as the example's kind does; the bytes on the wire are one record either way.
-  [ADR-0089](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0089-scatter-gather-is-the-one-required-transport-send.md)
+  [ADR-0089](../adr/0089-scatter-gather-is-the-one-required-transport-send.md)
   makes `send(iov)` the required call and moves the span `send` into the base.
 - **Declaring one `send` hides the others.** Ordinary C++ name hiding, and a kind that omits
   `using transport_t::send;` silently loses the retained send it meant to inherit. The example
@@ -40,7 +40,7 @@ The example writes a complete kind in about twenty lines, then drives the shippe
 - **Owning delivery is a capability, not an assumption.** `delivers_ropes()` is `false` by
   default and the example's own kind leaves it there. There is deliberately no adapter that
   wraps a borrowed span in a rope whose refcounts would lie
-  ([ADR-0042](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0042-refcounted-receiver-seam-view-delivery.md) §1).
+  ([ADR-0042](../adr/0042-refcounted-receiver-seam-view-delivery.md) §1).
 - **Nothing here is conditional.** `transport_t` and the loopback channel are the required core,
   so this target builds and runs under every CI leg — including the minimal module set with the
   net plane and all four transports off.

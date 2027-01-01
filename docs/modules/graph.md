@@ -46,13 +46,13 @@ one contended increment to promote a read into an owning handle. The claim the c
 contention; the costs are in [design/concurrency](../design/concurrency/README.md).
 
 **Subscriptions are field-writes, not a verb**
-([ADR-0006 — read/write/await API, no connect](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0006-read-write-await-api-no-connect.md)):
+([ADR-0006 — read/write/await API, no connect](../adr/0006-read-write-await-api-no-connect.md)):
 subscribing *is* writing a `SUBSCRIBER` TLV into `:subscribers[]`. On each write the
 dispatcher clones the value to every subscriber's target vertex and in-process callback.
 A delivery **terminates at its target** — store and notify, never a re-dispatch to the
 target's own `:subscribers[]` — so a dispatch-level cycle cannot form and there is no
 depth cap to tune (`cpp/core/include/libtracer/core/graph.hpp:There is no in-process`;
-[ADR-0051 — delivery terminates at target, no dispatch limits](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0051-delivery-terminates-at-target-no-dispatch-limits.md),
+[ADR-0051 — delivery terminates at target, no dispatch limits](../adr/0051-delivery-terminates-at-target-no-dispatch-limits.md),
 [RFC-0007 — delivery terminates at target](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0007-delivery-terminates-at-target.md)).
 Propagation past a target is exclusively the target's own logic — a controller
 re-emitting on its execution. `:schema` reads return a `POINT` descriptor.
@@ -224,7 +224,7 @@ which shares a published block and copies the links out of a relay's stack stora
 no `result_t<void>` callback form. The per-edge sink is a `{fn, ctx}` pair so the per-publish edge snapshot under the fan-out lock
 is a trivial copy rather than a `std::function` clone that heap-allocates once captures
 exceed the small-buffer size
-([ADR-0047 — build-time closed module sets, compile-time seams](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md)).
+([ADR-0047 — build-time closed module sets, compile-time seams](../adr/0047-build-time-closed-module-sets-compile-time-seams.md)).
 The templated overload binds `callback` **by address**, so it takes an lvalue only — a
 temporary lambda does not compile.
 
@@ -247,7 +247,7 @@ link goes down, unless its policy sets `permanent`
 `unsubscribe` **deactivates** the slot (`cpp/core/include/libtracer/core/graph.hpp:graph_t::unsubscribe(const subscription_t& sub)`); a
 delivery already in flight snapshotted the edge and completes, and the `{fn, ctx}` pair is
 the one leg of that snapshot the library owns no copy of. So "when may I free `ctx`?" is answered by this build's **reclamation policy**
-([ADR-0080](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md),
+([ADR-0080](../adr/0080-reclamation-policy-is-a-build-time-closed-per-target-seam.md),
 [reference/17](../reference/17-reclamation-policy.md)), not by a rule you have to keep in
 your head — and never by asking you to track in-flight state.
 
@@ -272,7 +272,7 @@ The hot path is **handle-typed** (the spec's rule,
 [reference/03](../reference/03-addressing.md) §static path handles).
 A `path_t` encodes the canonical PATH bytes **once** — the `path_t(std::string_view)`
 constructor for a known-good literal
-([ADR-0054 — path_t parse-once constructor](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0054-path-t-parse-once-constructor.md)),
+([ADR-0054 — path_t parse-once constructor](../adr/0054-path-t-parse-once-constructor.md)),
 or the fallible `path_t::parse` for a runtime string; `register_vertex` / `find` resolve a
 **`vertex_handle_t`** once; then `write(v, value)` and `write(v, fieldpath, value)` reuse
 those handles — **no string crafting, no parse, no map lookup per call**. The
@@ -286,13 +286,13 @@ host that passes nothing gets zero-churn, byte-identical behavior):
 
 - a `std::pmr::memory_resource*` for the per-write **control objects** — the LKV control
   block and the `rope_t` wrapper
-  ([ADR-0039 — pmr memory model, host-aligned allocation](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0039-pmr-memory-model-host-aligned-allocation.md));
+  ([ADR-0039 — pmr memory model, host-aligned allocation](../adr/0039-pmr-memory-model-host-aligned-allocation.md));
 - a `mem::mem_backend_t* value_backend` for the durable **value bytes** the write path
   copies into the LKV when a borrowed-delivery transport forces the copy
-  ([ADR-0060 — LKV copy store, injected value backend](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0060-lkv-copy-store-injected-value-backend.md)); and
+  ([ADR-0060 — LKV copy store, injected value backend](../adr/0060-lkv-copy-store-injected-value-backend.md)); and
 - a `mem::block_source_t* ctl` — the **nothrow** source for allocations a peer can
   provoke, which report exhaustion by value instead of throwing
-  ([ADR-0065 — failable allocation gets its own seam, block_source](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md)).
+  ([ADR-0065 — failable allocation gets its own seam, block_source](../adr/0065-failable-allocation-gets-its-own-seam-block-source.md)).
   Read it back with `control_source()`.
 
 The parameters are **appended** in that order, so an existing `graph_t{&mr}` keeps
@@ -353,7 +353,7 @@ Holding a `value_ref_t` keeps the value alive, exactly as the reader's own copy 
 an **injected `block_source_t`** that is a real obligation rather than a
 formality: the value's block was drawn from the graph's source, so an outstanding reference
 pins that allocation and defers its reclamation
-([ADR-0069 — LKV slot is a compile-time policy, hazard reclamation](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md)).
+([ADR-0069 — LKV slot is a compile-time policy, hazard reclamation](../adr/0069-lkv-slot-is-a-compile-time-policy-hazard-reclamation.md)).
 A reader that parks a `value_ref_t` in long-lived state holds a bounded pool's block for
 that long.
 ```
@@ -643,7 +643,7 @@ flash takes, and **not** from a `std::vector` — so a caller whose storage cann
 the lifetime rule fails to compile rather than dangling. A runtime-sized table opts out
 explicitly via `borrowed_fields_t::unchecked`. For an MCU owner whose table is `constexpr`
 in `.rodata`, the borrowed form costs zero declaration RAM
-([ADR-0058 — vertex_ext storage classes, borrowed declarations and group split](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0058-vertex-ext-storage-classes-borrowed-declarations-and-group-split.md)).
+([ADR-0058 — vertex_ext storage classes, borrowed declarations and group split](../adr/0058-vertex-ext-storage-classes-borrowed-declarations-and-group-split.md)).
 
 `access` constrains remote callers only — the owner always reads and writes its own
 declared fields. `WO` gives a secret no read surface, so it never mirrors back.
@@ -998,7 +998,7 @@ plane for the session's name when an edge ends, through `link_name`:
 
 A hook is a STORED callback whose context the caller keeps alive. A callback that is only
 called before the function taking it returns takes the non-owning `function_ref_t` instead
-([ADR-0083](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0083-one-allocation-seam.md) Decision 9,
+([ADR-0083](../adr/0083-one-allocation-seam.md) Decision 9,
 [#1776](https://github.com/avatarsd-llc/libtracer/issues/1776)): two words, no allocation, and
 it binds to a temporary lambda.
 

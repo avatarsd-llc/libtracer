@@ -2,7 +2,7 @@
 
 `fwd_router_t` has exactly one table: `child_registry_t`, keyed on **this node's own local name**
 for each link
-([ADR-0037](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0037-net-side-channels-dissolve-into-vertex-tree-compositor.md)).
+([ADR-0037](../adr/0037-net-side-channels-dissolve-into-vertex-tree-compositor.md)).
 Forwarding, replying and advertising all resolve through it. There is no second table, and no
 destination ever appears in it.
 
@@ -25,7 +25,7 @@ registration leaves behind, and how many slots a name can ever own.
 - **Removal is a tombstone, not an erase.** `live_size()` falls, `size()` does not. A lock-free
   reader may be walking that slot right now, so it stays put and stops answering; a later
   re-add revives it in place
-  ([ADR-0063](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0063-connection-table-lock-free-reads-trait-serialized-writes.md)).
+  ([ADR-0063](../adr/0063-connection-table-lock-free-reads-trait-serialized-writes.md)).
   Hence two counters: `live_size()` is what routes, `size()` is what lookups walk.
 - **`remove_child` is removal, not departure.** A link that merely dropped wants `link_down`,
   because under RFC-0014 a DIAL connection's *vertex* outlives its *socket* and self-heals —

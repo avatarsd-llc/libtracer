@@ -144,11 +144,11 @@ receive is the only copy.
   needs one buffer (`materialize`, `flatten`). The rejected alternative was flattening
   on the way out of the graph, which pays the copy for every consumer including the ones
   that scatter ([ADR-0053, Lazy rope-backed decode-view and partial-path
-  routing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md)).
+  routing](../adr/0053-lazy-rope-backed-decode-view-partial-path-routing.md)).
 - **`over_bytes` lives in `tr::view`, not `tr::mem`** — it hands back an owning handle,
   and an owning handle is an L1 concept ([ADR-0016, Substrate zero-copy, layer
   namespaces, no templates through the
-  seam](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md)).
+  seam](../adr/0016-substrate-zero-copy-layer-namespaces-no-templates-through-seam.md)).
 
 ## Pitfalls
 

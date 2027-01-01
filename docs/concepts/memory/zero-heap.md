@@ -111,7 +111,7 @@ a vertex on the hot path not allocate. The zero-heap profile itself is not norma
 ## History
 
 :::{dropdown} How the profile got here
-- [ADR-0083](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0083-one-allocation-seam.md)
+- [ADR-0083](../../adr/0083-one-allocation-seam.md)
   (2026-10-03), Decision 1, put every core allocation through one injected seam and added the
   link check on the MCU archive.
 :::

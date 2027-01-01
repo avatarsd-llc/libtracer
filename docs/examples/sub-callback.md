@@ -9,13 +9,13 @@ delivery contract that follows from it. `subscribe(src, callable)` returns a
 
 - **`subscribe` is host-SDK sugar, not a wire verb.** The wire data API stays
   read/write/await
-  ([ADR-0006](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0006-read-write-await-api-no-connect.md));
+  ([ADR-0006](../adr/0006-read-write-await-api-no-connect.md));
   a subscription is a consumer-initiated `SUBSCRIBER` field-write into the producer's
   `:subscribers[]`
-  ([ADR-0026](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0026-consumer-initiated-subscription-client-write.md)).
+  ([ADR-0026](../adr/0026-consumer-initiated-subscription-client-write.md)).
   The callback overload enters the same single admission door as that field-write —
   SUBSCRIBE gate, append, durability latch
-  ([ADR-0049](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0049-field-write-single-subscriber-admission-door.md))
+  ([ADR-0049](../adr/0049-field-write-single-subscriber-admission-door.md))
   — it merely skips the parse a callback cannot ride.
 - **Delivery is inline, on the writing thread.** The callback runs inside `write()`, once
   per write; nothing is queued and no delivery thread exists. A slow callback is a slow

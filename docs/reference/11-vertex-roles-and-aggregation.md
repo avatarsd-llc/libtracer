@@ -77,7 +77,7 @@ The simplest vertex. A single TLV is held; writes replace it; reads return it; s
 Writes do not replace prior values; they append to a stream. Reads return the most recent value (or a window); subscribers receive the sequence.
 
 - **Behavior**: `read` → most recent OR a windowed list (`read("/x[..]")`). `write` → append, no displacement. `subscribe` → every append.
-- **State size**: bounded in **bytes** by **this vertex's own** injected `mem::block_source_t` — never a magic number and never a pool shared with another vertex or another plane ([ADR-0079](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md) Amendment). The retention *intent* on top of that bound is set owner-side by the host call `graph_t::set_policy(v, {.retention = retention_t::N, .depth = depth})` and has **no wire surface** — it is not a `:settings` knob ([02-graph-model.md](02-graph-model.md) §storage is declared owner-side, and nothing is inherited); the protocol fixes no depth. A shortfall — an intent the source cannot fund — surfaces as a shed-with-gap or as backpressure, never as a silent shrink.
+- **State size**: bounded in **bytes** by **this vertex's own** injected `mem::block_source_t` — never a magic number and never a pool shared with another vertex or another plane ([ADR-0079](../adr/0079-allocation-store-composition-defaults-to-per-plane-mid.md) Amendment). The retention *intent* on top of that bound is set owner-side by the host call `graph_t::set_policy(v, {.retention = retention_t::N, .depth = depth})` and has **no wire surface** — it is not a `:settings` knob ([02-graph-model.md](02-graph-model.md) §storage is declared owner-side, and nothing is inherited); the protocol fixes no depth. A shortfall — an intent the source cannot fund — surfaces as a shed-with-gap or as backpressure, never as a silent shrink.
 - **Who makes a vertex a STREAM**: **the party that wants a queue, on its own receiving vertex** ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.6.1, Amendment 2). A producer never queues — its writes are always the lock-free path, on every delivery class and at every depth. A subscriber wanting history subscribes as always and makes its **target** vertex a STREAM; nothing is requested from the producer and no depth crosses the wire. The producer's contribution is knowing the consumer's sampling rate and shaping its traffic to it — for which batch folding is the preferred carrier (32.0x per-sample amortization; with a uniform stream descriptor, per-sample time costs 0 bytes).
 - **Used for**: log streams, sensor streams where each sample matters, address-shift slicing (each `[N]` slot is itself a stored value but the *parent* path acts as a stream).
 
@@ -119,7 +119,7 @@ The path fronts multiple physical sources or sinks. A read aggregates; a write f
 
 A view onto live memory whose value changes asynchronously to libtracer. Reads snapshot the current bytes; writes (if accepted) poke the memory.
 
-- **Behavior**: `read` → snapshot now (per the resolved memory-binding contract — [08-views-and-ownership.md](08-views-and-ownership.md) §MMIO register-as-view and [ADR-0012](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0012-modular-memory-binding-transparent-router.md): snapshot is the recommended-safe default, a live binding is supported). `write` → poke. `subscribe` → polled at the interval the owning module was configured with host-side; there is no `:settings` knob for it — the core vertex SETTINGS namespace is empty ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0B`).
+- **Behavior**: `read` → snapshot now (per the resolved memory-binding contract — [08-views-and-ownership.md](08-views-and-ownership.md) §MMIO register-as-view and [ADR-0012](../adr/0012-modular-memory-binding-transparent-router.md): snapshot is the recommended-safe default, a live binding is supported). `write` → poke. `subscribe` → polled at the interval the owning module was configured with host-side; there is no `:settings` knob for it — the core vertex SETTINGS namespace is empty ([05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0B`).
 - **State size**: zero (the bytes live in MMIO).
 - **Used for**: GPIO registers, peripheral status, anything memory-mapped.
 
@@ -265,7 +265,7 @@ A subscriber that wants the live composite reads `/canvas:image`. A subscriber t
 
 ### Redundant links are distinct explicit routes
 
-Two links to the same peer are two connection vertices ([ADR-0027](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0027-transport-and-connections-are-vertices.md)), hence two routed addresses for the same remote vertex:
+Two links to the same peer are two connection vertices ([ADR-0027](../adr/0027-transport-and-connections-are-vertices.md)), hence two routed addresses for the same remote vertex:
 
 ```
 /net/can-client/can0/sensor/wheel/left    ← route 1, over the CAN link named can0
@@ -273,7 +273,7 @@ Two links to the same peer are two connection vertices ([ADR-0027](https://githu
                                             — the same sensor
 ```
 
-A routed address carries **two** segments before the remote path: the *module* the connection belongs to and the connection's own *name* ([ADR-0061](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)). A module is one (transport, role) shape, and its name is **minted by the application** via `register_module` — the library derives nothing, and an undeclared pair answers `SCHEMA_NOT_FOUND` ([ADR-0073](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0073-naming-authority-the-application-mints-one-predicate-gates.md) §4). Built-ins ship suggested names (`ws-client`, `ws-server`, `tcp-client`, …) an application may adopt or replace. See §in-band creation and the type catalog below.
+A routed address carries **two** segments before the remote path: the *module* the connection belongs to and the connection's own *name* ([ADR-0061](../adr/0061-per-transport-mount-routing-strip-k-l5-demux.md)). A module is one (transport, role) shape, and its name is **minted by the application** via `register_module` — the library derives nothing, and an undeclared pair answers `SCHEMA_NOT_FOUND` ([ADR-0073](../adr/0073-naming-authority-the-application-mints-one-predicate-gates.md) §4). Built-ins ship suggested names (`ws-client`, `ws-server`, `tcp-client`, …) an application may adopt or replace. See §in-band creation and the type catalog below.
 
 A consumer that wants redundancy subscribes to **both** routes and receives both deliveries — that is the point: an `await` timeout on one route detects the dead link, so failover is a visible signal, not a hidden merge. There is no duplicate detection anywhere in the net plane, and none is needed — every arrival travels a route the consumer deliberately named. See [reference/13](13-network-formation.md).
 
@@ -377,7 +377,7 @@ The library answers this question **only for the vertices it minted itself**, on
 
 - An application's own structural vertex — a `/zone` that holds nothing but children — is indistinguishable from a connection vertex on every graph-visible surface: same visit, same `:schema` bytes, same behaviour under the [RFC-0016](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0016-composed-branch-read.md) composed branch read. A `graph_t::is_structural()` would have to answer `false` for `/zone` and `true` for `/net/tcp-client` on no graph-visible basis. That is not a predicate; it is a guess.
 - "Has registered children" does not rescue it. A `/gpio` that holds its own value *and* has a `/gpio/IDR` child reads the same way a module segment does.
-- What the **library** minted, the library may report — reporting a fact it authored is not defining application semantics ([ADR-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0010-closed-protocol-error-boundary.md): *libtracer is a transport for application data, not a definer of application semantics*); withholding it would just force every embedder to re-type the library's own naming rule. What the **application** minted, only the application can say. That asymmetry is why the answer lives at `transport_vertex_t` scope and nowhere wider.
+- What the **library** minted, the library may report — reporting a fact it authored is not defining application semantics ([ADR-0010](../adr/0010-closed-protocol-error-boundary.md): *libtracer is a transport for application data, not a definer of application semantics*); withholding it would just force every embedder to re-type the library's own naming rule. What the **application** minted, only the application can say. That asymmetry is why the answer lives at `transport_vertex_t` scope and nowhere wider.
 
 There is also no `role_t::GROUP`. A role names a read / write / subscribe *behaviour* (the seven above); a "group" role names none, would behave as a stored value everywhere in the runtime, and would put a new value into a public byte-wide enum that downstream `switch`es already cover. The role stays invisible to peers either way — see §outside the scope of this document.
 
@@ -416,13 +416,13 @@ The schema cannot enumerate the role exhaustively; an implementer is free to inv
 
 ## In-band creation and the type catalog
 
-Vertex registration is not only an out-of-band, local act. Creation is also an **in-band, ACL-gated write**: an orchestrator writes a controller-spec `SPEC{type, path, config}` to a device's **creator endpoint**, and the device instantiates one of its **own known types** ([ADR-0059](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0059-creator-endpoint-creation-and-removal-are-writes-to-a-vertex.md)). Creation and **binding** are separate steps: creation exposes the new vertex's port vertices, and binding wires them with SUBSCRIBER edges ([reference/13](13-network-formation.md)).
+Vertex registration is not only an out-of-band, local act. Creation is also an **in-band, ACL-gated write**: an orchestrator writes a controller-spec `SPEC{type, path, config}` to a device's **creator endpoint**, and the device instantiates one of its **own known types** ([ADR-0059](../adr/0059-creator-endpoint-creation-and-removal-are-writes-to-a-vertex.md)). Creation and **binding** are separate steps: creation exposes the new vertex's port vertices, and binding wires them with SUBSCRIBER edges ([reference/13](13-network-formation.md)).
 
 What this makes visible is the device's **type catalog** — the types it can instantiate. *Roles* stay invisible: no peer can interrogate how an existing vertex is implemented.
 
 The net plane carries the same shape for connections:
 
-- **The surface an implementation meets.** A connection is created by a `SPEC{name, config}` write to the **module's creator endpoint** `/net/<module>/conn`. The created connection vertex is mounted — and routed — at **`/net/<module>/<name>`**, where `<module>` is the module name the **application** declared for that (kind, role) pair via `register_module` — never a library-derived name, and an undeclared pair is refused with `SCHEMA_NOT_FOUND` ([ADR-0061](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md), [ADR-0073](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0073-naming-authority-the-application-mints-one-predicate-gates.md) §4). The `kind` config key names the transport factory, but it does not *select* the module: the endpoint's path already did that, so `kind` is a cross-check on the module's declaration.
+- **The surface an implementation meets.** A connection is created by a `SPEC{name, config}` write to the **module's creator endpoint** `/net/<module>/conn`. The created connection vertex is mounted — and routed — at **`/net/<module>/<name>`**, where `<module>` is the module name the **application** declared for that (kind, role) pair via `register_module` — never a library-derived name, and an undeclared pair is refused with `SCHEMA_NOT_FOUND` ([ADR-0061](../adr/0061-per-transport-mount-routing-strip-k-l5-demux.md), [ADR-0073](../adr/0073-naming-authority-the-application-mints-one-predicate-gates.md) §4). The `kind` config key names the transport factory, but it does not *select* the module: the endpoint's path already did that, so `kind` is a cross-check on the module's declaration.
 - **The accepted direction, and where it stands.** [RFC-0014](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) defines that per-module creator endpoint: `SPEC{name, config}` creates `/net/<module>/<name>` and `NAME{<name>}` retires it, both gated `WRITE` (RFC-0036), and a read of `conn:schema` *is* that module's catalog. The role is positional — it is the module — rather than a config field. **The endpoint is implemented** (S2b): declaring a module mints it, and `SPEC`/`NAME` writes to it create and remove connections with the role fixed by the module. It is also **hidden** from `/net/<module>:children[]` (S4) — that listing returns the module's member connections, and the endpoint is the control that creates them, not one of them; it stays addressable, which is what §6's `read <module>/conn:schema` creatability probe depends on. The net plane registers no `client` or `listener` child type and reads no `role` config key, so the endpoint is the one door in. The endpoint's `WRITE` gate is in, and `conn:schema` answers the catalog envelope; still open is the module-side half of S3 — no module declares a catalog yet, so the read answers an empty `SETTINGS`.
 - **What `:children[]` does.** `:children[]` as an **enumeration** is a read: `/net:children[]` lists the modules, `/net/<module>:children[]` lists that module's connections, and a bus connection's `:children[]` lists its live peers. `:children[]` *creation* exists generically — for `stored_value` and for any type an application registers itself with `graph_t::register_child_type`.
 
@@ -446,7 +446,7 @@ A **lazy (on-demand) source** is a handler-role vertex that produces only while 
 
 ## Outside the scope of this document
 
-- A **role-discovery wire format**. The seven roles above are intentionally invisible — a peer cannot interrogate *how* a vertex is implemented. This is distinct from a device's **type catalog**, which *is* visible ([ADR-0017](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0017-in-band-vertex-creation-controller-orchestration.md)): the catalog names *types the device can instantiate*, not the internal role of any existing vertex. Schemas describe what a vertex *does*; they do not name how it does it.
+- A **role-discovery wire format**. The seven roles above are intentionally invisible — a peer cannot interrogate *how* a vertex is implemented. This is distinct from a device's **type catalog**, which *is* visible ([ADR-0017](../adr/0017-in-band-vertex-creation-controller-orchestration.md)): the catalog names *types the device can instantiate*, not the internal role of any existing vertex. Schemas describe what a vertex *does*; they do not name how it does it.
 - A **CRDT or consistency protocol** for sink-with-model vertices. If a model needs convergence guarantees across replicas, they belong in the application layer (per [04-communication-flows.md](04-communication-flows.md) §network partition and recovery).
 - **Fan-in and fan-out scheduling** beyond first-arrived-wins-by-timestamp. Implementations may add policies (`prefer_low_latency`, `quorum_n_of_m`); this document observes the structural patterns only.
 
@@ -463,7 +463,7 @@ A **lazy (on-demand) source** is a handler-role vertex that produces only while 
 | Address-shift slicing for large payloads | [03-addressing.md](03-addressing.md) §address-shift slicing | Composes with role 2 and the Mode-A canvas |
 | Schema as the visible contract | [02-graph-model.md](02-graph-model.md) §schema and field discipline | The only role-adjacent discovery surface |
 | Redundant links as distinct explicit routes | [07-host-embedding.md](07-host-embedding.md) §global topology | §redundant links are distinct explicit routes |
-| Structural vertices of the net plane (`/net`, `/net/<module>`) | [ADR-0027](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0027-transport-and-connections-are-vertices.md), [ADR-0061](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0061-per-transport-mount-routing-strip-k-l5-demux.md) | §structural vertices |
+| Structural vertices of the net plane (`/net`, `/net/<module>`) | [ADR-0027](../adr/0027-transport-and-connections-are-vertices.md), [ADR-0061](../adr/0061-per-transport-mount-routing-strip-k-l5-demux.md) | §structural vertices |
 | MMIO snapshot semantics | [10-module-catalog.md](10-module-catalog.md) §hard integrations (`mem_mmio` reads: TOCTOU on a live register) | Role 7 (live MMIO) |
 
 The toctree in [README.md](README.md) is the order of record for this suite.
@@ -471,9 +471,9 @@ The toctree in [README.md](README.md) is the order of record for this suite.
 ## History
 
 :::{dropdown} How in-band creation got here
-- [ADR-0017](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0017-in-band-vertex-creation-controller-orchestration.md)
+- [ADR-0017](../adr/0017-in-band-vertex-creation-controller-orchestration.md)
   was superseded by
-  [ADR-0059](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0059-creator-endpoint-creation-and-removal-are-writes-to-a-vertex.md),
+  [ADR-0059](../adr/0059-creator-endpoint-creation-and-removal-are-writes-to-a-vertex.md),
   which replaces the earlier `:children[]` / `:controllers[]` creation-field spelling.
 - [RFC-0014](../spec/rfcs/0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) replaced
   the single global catalog with the per-module creator endpoint. The global `/net:children[]`

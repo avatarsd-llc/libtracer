@@ -3,7 +3,7 @@
 The smallest ESP-IDF app that uses libtracer: a `main` component that says `REQUIRES libtracer`,
 and a `graph_t` built with no argument. On an ESP-IDF build that graph draws every byte it holds
 from **one static arena** in `.bss`, the MCU default root
-([ADR-0083](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0083-one-allocation-seam.md)
+([ADR-0083](../adr/0083-one-allocation-seam.md)
 Decision 4). The app registers one vertex, writes it, reads it back, and prints what the arena
 carved for it.
 

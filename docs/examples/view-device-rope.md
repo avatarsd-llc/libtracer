@@ -2,7 +2,7 @@
 
 A segment carries the **address space** of the backend that made it. `HOST` bytes are
 CPU-addressable; `DEVICE` bytes — GPU or accelerator memory
-([ADR-0024](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md))
+([ADR-0024](../adr/0024-mem-cuda-gpu-backend-heterogeneous-rope.md))
 — are not, and the codec must never dereference them. A rope may therefore be
 **heterogeneous**: a host header link chained to a device payload link. `all_host()` is the one
 question a host-side operation asks before it touches a byte.
