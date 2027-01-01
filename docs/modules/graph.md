@@ -109,10 +109,10 @@ class  subscription_t { /* opaque: producer vertex + its subscriber_entry_t; gra
 template <class Fn> struct graph_hook_t { Fn fn; void* ctx; };  // one graph-wide seam
 struct graph_hooks_t {        // the graph-wide seams as ONE aggregate (RFC-0028 D9)
     graph_hook_t<sub_observer_fn_t>     subscription_observer;
-    graph_hook_t<remote_delivery_fn_t>  remote_delivery;        // the router installs it
     graph_hook_t<wire_target_fn_t>      wire_target;            // the router installs it
     graph_hook_t<stats_sampler_fn_t>    stats_sampler;          // the router installs it
     graph_hook_t<link_hold_fn_t>        link_hold;              // the transport plane's (#1816)
+    graph_hook_t<link_send_of_fn_t>     link_send;              // the router installs it (#3564)
     graph_hook_t<subject_lookup_fn_t>   subject_lookup;         // ACL enforcement switch
     graph_hook_t<session_admission_fn_t> session_admission;     // per-session subscribe check
                               // + teardown event (#1841); needs config_t::kSessionAdmission
@@ -549,7 +549,7 @@ the seam: clearing a sink does not stop a dispatch already in flight.
 | `set_creation_hook(parent, hook)` | opts `parent` into creating a missing child when a data write (local, remote, or a branch write's landing site) names it ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §7.2): after the parent's `CREATE` gate, the hook registers the child as the app decides, or refuses (`NOT_FOUND`). Exists in every build; with `config_t::kCreationHooks` off it answers `SCHEMA_NOT_FOUND` | **off — `kCreationHooks = false` on every profile: no hook slot, and every miss is `NOT_FOUND`** |
 | `register_child_type(type, factory)` | populates the in-band creation catalog: which `type` selector a `:children[]` `SPEC` write may instantiate. Generic, and still live — but **not** the door to a connection any more: the net plane's `client` / `listener` types were unregistered at RFC-0014 S7, which left `/net/<module>/conn` the only connection-creation surface | only the built-in `stored_value`; an unregistered `type` answers `SCHEMA_NOT_FOUND` |
 | `set_identity(kind, key)` / `clear_identity()` | installs the node-scoped record `read <vertex>:identity` serves, byte-identical from every vertex | absent — `:identity` answers `SCHEMA_NOT_FOUND` |
-| `graph_hooks_t::remote_delivery` | where the producer fan-out hands each **remote** subscriber's delivery (the router installs it) | **null — remote subscriber slots are stored but never deliver** |
+| `graph_hooks_t::link_send` | the send of the link a **routed** edge delivers over (RFC-0029 §6, #3564), asked once when the edge is admitted; the edge names it from then on. The router installs it, and evicts its routed edges before it goes | **null — a routed edge is stored but never delivers** |
 | `graph_hooks_t::subject_lookup` | maps a caller context to a subject token, written into the gate's buffer, and supplies the application's `now` for ACE expiry ([RFC-0037](../spec/rfcs/0037-ace-expiry-takes-the-applications-now.md)), enabling ACL evaluation | **none — enforcement is entirely off; every operation is allowed** |
 | `subscribe_wire(v, source, route, link, reverse, caller)` | a `:subscribers[]` append with its return address given apart: a record with no `PATH` binds to `route` over `link`, and a `PATH` is a place on this node (RFC-0021 Amendment 2). One parse, the READ gate, the append, the durability latch the subscriber requested. `caller` is WHO subscribed (empty ⇒ the same as `link`) | — (for an embedder with its own terminus; the FWD resolver writes the field) |
 
@@ -884,7 +884,17 @@ the memo's 23 bits.
 :members:
 ```
 
-```{doxygenstruct} tr::graph::subscriber_remote_t
+```{doxygenstruct} tr::graph::edge_record_t
+:project: libtracer
+:members:
+```
+
+```{doxygenstruct} tr::graph::edge_route_t
+:project: libtracer
+:members:
+```
+
+```{doxygenstruct} tr::graph::link_send_t
 :project: libtracer
 :members:
 ```

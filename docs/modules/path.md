@@ -107,18 +107,10 @@ Generated from `cpp/core/include/libtracer/core/path.hpp` by Doxygen.
 
 ### The delivery-target key
 
-`target_key_t` is the delivery-target key `try_make_target_key` builds. A vertex's own name
-is not a key type: the vertex references its record in the graph's name
-block (`vertex_t::name()`).
-
-```{doxygenclass} tr::graph::target_key_t
-:project: libtracer
-:members:
-```
-
-```{doxygenfunction} tr::graph::try_make_target_key
-:project: libtracer
-```
+A subscription edge's target key lives in the edge's record (`edge_record_t::key`, documented
+with the graph), one block with the rest of what its delivery reads. A vertex's own name is not
+a key type either: the vertex references its record in the graph's name block
+(`vertex_t::name()`).
 
 ```{doxygenfunction} tr::graph::valid_segment
 :project: libtracer
