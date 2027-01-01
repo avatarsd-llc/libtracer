@@ -793,6 +793,24 @@ jobs:
             cpp/bench/conditions.jsonl
           retention-days: 90
 
+      # BACKFILL, UNDONE (#3676). The history steps below switch this workspace to gh-pages,
+      # and git refuses that switch while the tracked library tree still holds the past
+      # commit's files: run 53151236044 measured its backfill, then lost the point and ended
+      # red on "your local changes would be overwritten by checkout". Every measurement is
+      # done by here, so put the dispatched ref's library tree back, tracked files and
+      # untracked leftovers both. The point is still banked under the backfill commit
+      # (`ref:` below); only the workspace is restored.
+      - name: Backfill — restore the dispatched ref's library tree before banking
+        if: needs.density.outputs.commit != ''
+        run: |
+          set -euo pipefail
+          trees=(cpp/core cpp/links)
+          if git cat-file -e HEAD:cpp/platform 2>/dev/null; then trees+=(cpp/platform); fi
+          rm -rf "${trees[@]}" cpp/platform
+          git checkout HEAD -- "${trees[@]}"
+          git status --porcelain -- "${trees[@]}" | { ! grep .; } || {
+            echo "::error::the library tree still differs from the dispatched ref after the restore"; exit 1; }
+
       # STORE SIZE (#2229). GitHub rejects a file over 100 MB, and `data.js` grows by
       # ~0.9 MB per banked point, so an unbounded store stops accepting pushes (it did, at
       # 102.7 MB). Before the two history steps below push, bound the live store to the
