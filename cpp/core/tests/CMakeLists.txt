@@ -1709,6 +1709,15 @@ add_test(NAME park COMMAND park_test)
 set_tests_properties(park PROPERTIES LABELS core)
 set_tests_properties(park PROPERTIES TIMEOUT 120)
 
+# #3413 — receiver_slot_t guarded by one word and a mutex all slots share: racing installs neither
+# tear a pair nor lose a frame, and a sink may install, on any slot, from inside a delivery.
+add_executable(receiver_slot_test receiver_slot_test.cpp)
+target_link_libraries(receiver_slot_test PRIVATE libtracer_core)
+libtracer_test_warnings(receiver_slot_test)
+add_test(NAME receiver_slot COMMAND receiver_slot_test)
+set_tests_properties(receiver_slot PROPERTIES LABELS core)
+set_tests_properties(receiver_slot PROPERTIES TIMEOUT 120)
+
 # #2596 — tr::inline_sync_t, the single-executor sync policy, by name in every leg: empty locks
 # the standard templates take, and a wait that would block stops (observed in a forked child,
 # POSIX-only). The sync=inline leg, which binds it with kParkStripes = 0, adds the bound path.
