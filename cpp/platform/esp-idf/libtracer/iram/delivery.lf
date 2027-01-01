@@ -34,8 +34,7 @@ entries:
     graph:_ZN2tr5graph7graph_t16deliver_unstoredEPNS0_8vertex_tERKNS_4view6rope_tEMS1_FvS3_RKNS0_7value_tEEj (noflash_text)
     graph:_ZN2tr5graph7graph_t7fan_outEPNS0_8vertex_tERKNS0_7value_tE (noflash_text)
     graph:_ZN2tr5graph7graph_t13fan_out_sliceEPNS0_8vertex_tERKNS_4view6view_tESt17basic_string_viewIcSt11char_traitsIcEE (noflash_text)
-    graph:_ZN2tr5graph7graph_t20dispatch_edge_targetERKNS0_11edge_view_tERKNS0_7value_tE (noflash_text)
-    graph:_ZN2tr5graph7graph_t20dispatch_edge_remoteERKNS0_11edge_view_tERKNS0_7value_tE (noflash_text)
+    graph:_ZN2tr5graph7graph_t12deliver_pairEPvRKNS0_7value_tE (noflash_text)
     # The vertex lookups a write and a target edge call, which the router group's terminus
     # calls too; that group depends on this one.
     graph:_ZNK2tr5graph7graph_t8find_ptrESt4spanIKSt4byteLj4294967295EE (noflash_text)

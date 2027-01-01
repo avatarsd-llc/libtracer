@@ -53,10 +53,10 @@ WRITE = "tr::graph::graph_t::write(D)"
 BRANCH = "tr::graph::graph_t::write_branch(E)"
 SEND = "tr::net::ws_client_transport_t::send(F)"
 WAKE = "tr::graph::vertex_t::wake_waiters()"
-REMOTE_EDGE = "tr::graph::graph_t::dispatch_edge_remote(G)"
+REMOTE_EDGE = "tr::graph::graph_t::deliver_pair(G)"
+FANOUT = "tr::graph::graph_t::fan_out(N)"
 AWAIT_THUNK = "tr::net::fwd_router_t::await_fired_thunk(void*, tr::graph::await_waiter_t&)"
-REMOTE = ("tr::net::fwd_router_t::fwd_router_t(H)::{lambda(void*, tr::graph::remote_delivery_t "
-          "const&, tr::graph::value_t const&)#1}")
+REMOTE = "tr::net::fwd_router_t::deliver_thunk(H)"
 ANSWER = "tr::net::fwd_router_t::answer_await(I)"
 DELIVER = "tr::net::fwd_router_t::deliver_remote(J)"
 CAN_SEND = "tr::net::can_transport_t::send(K)"
@@ -73,7 +73,8 @@ SITE_LINES: list[str] = []
 # What each kind of indirect call's source line says.
 RX = "if (s.span_fn != nullptr) s.span_fn(s.span_ctx, frame);"
 FIRE = "fired->fire(fired->ctx, *fired);"
-SINK = "sink.fn("
+SINK = "send->fn(*send,"
+EDGE_CALL = "e.deliver(e.ctx, value);"
 REPLY = "in.send_to(in.inbound_reply_to(), iov);"
 CAN_RAW = "link_->write_raw(out);"
 ALLOC = "void* const raw = link_src_->try_alloc(bytes, alignof(T));"
@@ -140,15 +141,17 @@ def gate_main(texts, target="esp32c6", toolchain=TOOLCHAIN, callers=None):
 # so every indirect edge resolves and the base path stays the receive and terminus path.
 FRAMES = {RECV: 200, INGRESS: 250, SPAN: 64, ROPE: 80, IMPL: 600, ROPE_IMPL: 608, TERM: 560,
           RESOLVE: 880, WRITE: 128, SEND: 176, ASSERT: 300, WAKE: 32, REMOTE_EDGE: 48,
-          AWAIT_THUNK: 16, REMOTE: 0, ANSWER: 240, DELIVER: 208, CAN_SEND: 48, TWAI: 48}
+          AWAIT_THUNK: 16, REMOTE: 0, ANSWER: 240, DELIVER: 208, CAN_SEND: 48, TWAI: 48,
+          FANOUT: 96}
 EDGES = [(RECV, INGRESS), (INGRESS, site(RX)), (SPAN, IMPL), (ROPE, ROPE_IMPL), (ROPE, IMPL),
          (ROPE_IMPL, IMPL), (IMPL, TERM), (TERM, RESOLVE), (TERM, site(REPLY)),
          (RESOLVE, WRITE), (WRITE, ASSERT), (WAKE, site(FIRE)),
-         (REMOTE_EDGE, site(SINK)), (AWAIT_THUNK, ANSWER), (ANSWER, site(REPLY)),
+         (FANOUT, site(EDGE_CALL)), (REMOTE_EDGE, site(SINK)), (AWAIT_THUNK, ANSWER), (ANSWER, site(REPLY)),
          (REMOTE, DELIVER), (DELIVER, site(REPLY)), (CAN_SEND, site(CAN_RAW))]
 # The callers EDGES resolves per edge, as EDGE_CALLERS pins them (names without parameters).
 FIXTURE_CALLERS = {
-    "receiver thunk": (gate._base(INGRESS),), "remote delivery": (gate._base(REMOTE_EDGE),),
+    "receiver thunk": (gate._base(INGRESS),), "edge delivery": (gate._base(FANOUT),),
+    "remote delivery": (gate._base(REMOTE_EDGE),),
     "await fired": (gate._base(WAKE),),
     "router sends": tuple(gate._base(n) for n in (TERM, ANSWER, DELIVER)),
     "CAN raw link": (gate._base(CAN_SEND),),
@@ -191,8 +194,8 @@ class StackGateTest(unittest.TestCase):
 
     def test_a_remote_edge_walks_into_the_router_lambda_and_its_delivery(self):
         frames = dict(FRAMES, **{SEND: 3000})
-        _total, path = run([ci(frames, EDGES + [(WRITE, REMOTE_EDGE)])], "owning")
-        self.assertEqual([n for _, n in path][-4:], [REMOTE_EDGE, REMOTE, DELIVER, SEND])
+        _total, path = run([ci(frames, EDGES + [(WRITE, FANOUT)])], "owning")
+        self.assertEqual([n for _, n in path][-5:], [FANOUT, REMOTE_EDGE, REMOTE, DELIVER, SEND])
 
     def test_a_frame_that_calls_only_an_app_handler_resolves_no_hook(self):
         gated = "tr::graph::graph_t::read_handler_gated(M) const"
