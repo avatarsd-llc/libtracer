@@ -287,7 +287,7 @@ const FILE_PROPS: Readonly<Record<string, readonly string[]>> = {
 /** @brief Properties refused whenever set: free-form option strings that can name files (x264enc `dump-yuv`, `stats`, `cqmfile`, `opencl-clbin`). */
 export const REFUSED_PROPS: ReadonlySet<string> = new Set(['option-string', 'bonding-addresses', 'stun-server', 'turn-server']);
 /** @brief String properties known to name nothing outside the process. */
-export const SAFE_STRING_PROPS: ReadonlySet<string> = new Set(['writing-app', 'sprop-parameter-sets', 'doctype', 'application-name', 'muxer-name']);
+export const SAFE_STRING_PROPS: ReadonlySet<string> = new Set(['writing-app', 'sprop-parameter-sets', 'doctype', 'application-name', 'muxer-name', 'colorimetry']);
 /** @brief A property name that reaches outside: on an element not recognised above, set to other than its default, it is refused. */
 export const OUTWARD = /(^|-)(location|uri|host|address|addresses|clients|path|file|filename|socket|device|dir|directory|proxy|server|template|url)($|-)/;
 
@@ -319,7 +319,8 @@ export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], 
     if (NETWORK_ELEMENT.test(el.factory)) throw new CapError(networkRefusal(el.factory));
     const fd = el.props.fd?.v;
     if (el.factory === 'fdsrc' || el.factory === 'fdsink') {
-      const ok = el.factory === 'fdsrc' ? fd === 0 && wired.stdin : fd === 1 && wired.stdout;
+      // fdsrc reports fd -1 until it starts when fd was never set; it then reads its default, 0.
+      const ok = el.factory === 'fdsrc' ? (fd === 0 || fd === -1) && wired.stdin : fd === 1 && wired.stdout;
       if (!ok) throw new CapError(`${el.factory} is a bridge end only: ${el.factory === 'fdsrc' ? 'fd=0 with stdin' : 'fd=1 with stdout'} on a bridge`);
       bridgeEnds++;
       continue;
