@@ -476,6 +476,18 @@ Inside the process a link is addressed by its connection vertex's handle (the ro
   Calling `remove_child` on a reconnecting `DIAL` link permanently unroutes it, because under the
   RFC-0014 model a connection's *vertex* outlives its *socket*. Conversely, call `remove_child` **before**
   destroying the `transport_t`, or a forward can resolve a freed object.
+- **A router is torn down in two phases (#3564).** Call `disarm()`, then destroy the router only
+  once `released()` answers true. `disarm()` clears the graph seams the router installed, so no
+  edge is admitted with one of its sends; `released()` is a non-blocking query that, once a QSBR
+  grace period has passed, disarms the routed edges in place and answers true after a second
+  grace. The library sleeps for nothing: the owner polls at its own pace, and a POSIX host can
+  call `tr::platform::release_router` (`libtracer/platform/router_release.hpp`). Destroying a
+  router that is not released is a programming error, like destroying a locked mutex: it is
+  reported through the build's fault sink and aborts, in every build. Destroying it from inside a
+  callback the graph or the router runs is the same error, because that callback's own bracket
+  keeps the router from being released. With no delivery in flight on another thread, the
+  destructor's own `disarm()` and `released()` already answer true, so a single-threaded owner
+  needs neither call.
 - **A NAME owns one receiver context, for the router's life (#884).** `remove_child` tombstones
   the child's `child_rx_ctx_t` where it stands — it stays on the lock-free published chain,
   because a receive thread may be walking it, but it answers no lookup — and `add_child` of that

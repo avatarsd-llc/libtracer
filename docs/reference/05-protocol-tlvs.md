@@ -1251,7 +1251,7 @@ The seams a node's graph answers for:
 | `:stats.mem.ring` | the graph-level default receiver-ring source | the same five |
 | `:stats.graph.delivery` | the graph's delivery-drop door (the net plane counts through it too) | `no_target`, `denied`, `out_of_memory`, `fan_out_truncated` |
 
-`denied` counts a `WRITE` refused by the target's `:acl`. A producer's choice between an edge's chain and its canonical return route drops nothing and counts nothing, and an edge cleared by `graph_t::expire_subscriptions()` is counted as an owner's clear is: in no drop counter.
+`denied` counts a `WRITE` refused by the target's `:acl`. `no_target` also counts a delivery over a temporary entry whose connection ended after the entry was admitted (§`0x04`, entry lifetime). A producer's choice between an edge's chain and its canonical return route drops nothing and counts nothing, and an edge cleared by `graph_t::expire_subscriptions()` is counted as an owner's clear is: in no drop counter.
 
 And the NET-PLANE seams ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §Amendment 2), which a node publishes when it has a router — the router registers a sampler UP into the graph, so L4 still reaches nothing below itself:
 

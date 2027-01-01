@@ -1275,6 +1275,11 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
                                      const return_address_t& back, std::string_view link,
                                      std::optional<std::size_t> slot, std::uint32_t expect,
                                      subscriber_entry_t& entry) {
+    // The whole admission, from the transport plane's seams to the edge's publish, runs in one
+    // QSBR bracket (#3564): a router tearing down clears its seams, and lets a grace period pass
+    // before it disarms its edges, so an edge this admission publishes with its send is one the
+    // disarm reaches.
+    const detail_qsbr::frame_scope_t admitting;
     // What the target resolves to decides the delivery, and nothing else does (RFC-0021
     // Amendment 2 rule 3). Either way it is a PATH in THIS (the producer's) frame, the frame a
     // `FWD`'s `dst` is resolved in, because a delivery IS a write (RFC-0004 §D).
@@ -1375,6 +1380,8 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
 }
 
 bool graph_t::respell_peer(view::view_t& record, link_pair_t link) const {
+    // In a QSBR bracket, so a transport plane tearing down waits this call out (#3564).
+    const detail_qsbr::frame_scope_t bracket;
     const auto names = peer_names_.get();
     if (names.fn == nullptr || link.whole_link()) return true;  // no peer in its path
     std::array<char, net::kPeerNameChars> scratch;

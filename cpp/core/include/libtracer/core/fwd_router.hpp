@@ -402,9 +402,9 @@ class fwd_router_t {
               bound_planes_t{}) {
         // The captureless {fn, ctx} pair the ADR-0047 doctrine prescribes (#1049) — the same
         // shape as `on_reverse_ref` below. The graph publishes it through a `sink_slot_t`,
-        // so `this` must outlive every write that can still reach the producer fan-out;
-        // constructing a router against a graph that is ALREADY serving frames is
-        // unsupported, which is what `configure_` in the verb's name says.
+        // which the two-phase teardown clears (`disarm`, then `released`); constructing a
+        // router against a graph that is ALREADY serving frames is unsupported, which is what
+        // `configure_` in the verb's name says.
         // The responder's reverse-element seam (RFC-0029 §7.1): the resolver's
         // remote-subscribe arm asks for THIS node's reference to the connection vertex a
         // subscribe arrived on — the transport plane's mapping, so it is
@@ -437,12 +437,12 @@ class fwd_router_t {
         // the application's seams (subject, subscription observer) are never touched and an
         // application that installs one later never unplugs these. Each is the captureless
         // {fn, ctx} pair the ADR-0047 doctrine prescribes (#1049), published through a
-        // `sink_slot_t`; `~fwd_router_t` clears them if they are still this router's.
-        // Constructing a router against a graph that is ALREADY serving frames is unsupported.
-        // A routed edge's delivery reads none of them: the edge names its link's send, which
-        // lives in this router's receive context (#3564). `~fwd_router_t` disarms those edges
-        // in place and then waits out the deliveries already in flight, so a write on another
-        // thread may race the destruction; destroying a router from inside a delivery may not.
+        // `sink_slot_t`; `disarm` clears them if they are still this router's. Constructing a
+        // router against a graph that is ALREADY serving frames is unsupported. A routed edge's
+        // delivery reads none of them: the edge names its link's send, which lives in this
+        // router's receive context (#3564). `released` disarms those edges in place once every
+        // seam call has returned, and answers true once every delivery that loaded a send
+        // before has returned too, so a write on another thread may race the teardown.
         //  - link_send (#3564): a routed edge's send, asked once at its admission.
         //  - wire_target (RFC-0021, #491): a SUBSCRIBER's PATH child is an address in THIS
         //    node's frame, so deciding whether it leaves the node is a mount question — the
@@ -474,9 +474,43 @@ class fwd_router_t {
     }
 
     /**
-     * @brief Answer nothing more: clear the graph seams this router installed (#2239), cancel
-     *        every deferred AWAIT (ADR-0084), wait for any reply already being sent. Then
-     *        disarm every @ref origin_t still armed on this router (#1645).
+     * @brief Begin the two-phase teardown (#3564): clear the graph seams this router installed
+     *        (#2239), so no edge is admitted with this router's send from here on, and close
+     *        the QSBR epoch. Idempotent; a later call does nothing.
+     *
+     * The router keeps serving what is already in flight. Call @ref released until it answers
+     * true, then destroy the router.
+     */
+    void disarm() noexcept;
+
+    /**
+     * @brief Has the teardown @ref disarm began finished? A non-blocking query: it waits for
+     *        nothing, and answers false before @ref disarm.
+     *
+     * Once every QSBR bracket open at the @ref disarm has closed (on any thread of the
+     * process, whatever graph it serves: the grace period is process-wide), it disarms in place
+     * every routed edge that names one of this router's sends (one walk of the tree, drawing
+     * nothing), and closes the epoch again. It answers true once every bracket open at that
+     * walk has closed too: no call the graph makes into this router can still be running, and
+     * the router may be destroyed. A caller polls it at its own pace, with its own clock; the
+     * library sleeps for none (`libtracer/platform/router_release.hpp` polls it for a POSIX
+     * host). Never true from inside a callback the graph or the router runs, whose own
+     * bracket is still open.
+     */
+    [[nodiscard]] bool released() noexcept;
+
+    /**
+     * @brief Answer nothing more: cancel every deferred AWAIT (ADR-0084), wait for any reply
+     *        already being sent, and disarm every @ref origin_t still armed on this router
+     *        (#1645).
+     *
+     * @pre @ref released answers true. It runs @ref disarm and asks @ref released once, so a
+     *      router no other thread is delivering through at that moment needs neither call.
+     *      Destroying a router that is not released is a programming error, like destroying a
+     *      locked mutex: it is reported through the build's fault sink
+     *      (`init_fault_kind_t::ROUTER_NOT_RELEASED`) and aborts, in every build, without
+     *      waiting. Destroying a router from inside a callback the graph or the router runs
+     *      is the same error.
      */
     ~fwd_router_t();
 
@@ -2287,6 +2321,18 @@ class fwd_router_t {
      * is held: `transport_vertex_t::ctl_m_` → this → `graph_t::map_mutex_` → the vertex stripe.
      */
     mutable tr::mutex_t ctl_m_;
+
+    /** @brief Where the two-phase teardown stands (#3564): `disarm`, then `released`. */
+    enum class teardown_t : std::uint8_t {
+        ARMED,     /**< @brief Serving; the seams are this router's. */
+        SEAMS_OFF, /**< @brief `disarm` cleared the seams; the edges are still armed. */
+        EDGES_OFF, /**< @brief The routed edges are disarmed; deliveries may still run. */
+        RELEASED,  /**< @brief Nothing the graph runs can reach this router. */
+    };
+    /** @brief The teardown's phase: written under `ctl_m_`, read by `link_send_of`. */
+    std::atomic<teardown_t> teardown_{teardown_t::ARMED};
+    /** @brief The QSBR epoch the current phase waits past; under `ctl_m_`. */
+    std::uint32_t teardown_epoch_ = 0;
     /** @brief The owner's edge observer (@ref set_link_edge_observer), or null. */
     std::atomic<link_edge_fn_t> edge_fn_{nullptr};
     /** @brief Its context. */

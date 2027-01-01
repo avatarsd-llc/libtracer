@@ -250,7 +250,7 @@ struct edge_route_t {
      *        the edge then never delivers.
      *
      * The record's one mutable word: the send's owner DISARMS the edge in place before the send
-     * goes (`graph_t::disarm_link_send`), storing null, and a delivery loads it (acquire) before
+     * goes (`graph_t::disarm_link_sends`), storing null, and a delivery loads it (acquire) before
      * it calls it. Atomic, so a disarm races a delivery with no lock and no memory drawn.
      */
     mutable std::atomic<const link_send_t*> send{nullptr};

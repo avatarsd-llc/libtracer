@@ -32,6 +32,7 @@
 #include <mutex>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "libtracer/core/fwd_router.hpp"
@@ -160,6 +161,14 @@ int main() {
     std::printf(
         "each hop reads three headers by offset and scatter-gathers the shrunk-dst / "
         "grown-src heads — the forward hop never touches the heap.\n");
+
+    // The two-phase teardown: disarm each router, then destroy it only once it is released.
+    // The channel's receive threads may still be delivering, so poll; `released` never waits,
+    // and the host picks how to pass the time between polls.
+    for (tr::net::fwd_router_t* r : {&router_a, &router_b}) {
+        r->disarm();
+        while (!r->released()) std::this_thread::yield();
+    }
 
     std::printf("%s\n", ok ? "two-node FWD OK" : "two-node FWD FAILED");
     return ok ? 0 : 1;

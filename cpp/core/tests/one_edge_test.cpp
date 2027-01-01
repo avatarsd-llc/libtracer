@@ -10,6 +10,7 @@
  * order, in the one fan-out loop, and nothing is dropped.
  */
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -22,7 +23,15 @@
 #include <thread>
 #include <utility>
 
+#if defined(__unix__)
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <csignal>
+#endif
+
 #include "libtracer/core/fwd_router.hpp"
+#include "libtracer/platform/router_release.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
@@ -169,7 +178,7 @@ void test_a_held_delivery_ends_with_its_connection() {
  *        in flight when the destructor started or starts after it returned. Run under ASan.
  */
 void test_a_fan_out_racing_router_destruction() {
-    std::printf("a fan-out racing the router's destruction touches nothing freed:\n");
+    std::printf("a fan-out racing the router's teardown touches nothing freed:\n");
     constexpr int kRounds = 256;
     int clean = 0;
     for (int round = 0; round < kRounds; ++round) {
@@ -193,7 +202,8 @@ void test_a_fan_out_racing_router_destruction() {
             }
         });
         while (writes.load(std::memory_order_relaxed) < 8) std::this_thread::yield();
-        router.reset();  // the writer keeps writing through it
+        tr::platform::release_router(*router);  // the writer keeps writing through it
+        router.reset();
         const int after = writes.load(std::memory_order_relaxed);
         while (writes.load(std::memory_order_relaxed) < after + 8) std::this_thread::yield();
         stop.store(true, std::memory_order_relaxed);
@@ -206,11 +216,150 @@ void test_a_fan_out_racing_router_destruction() {
           "every round delivered while the router lived and nothing once it was gone");
 }
 
+/**
+ * @brief Admissions racing the router's teardown (#3564): an edge admitted with one of the
+ *        router's sends while it tears down is one the teardown disarms.
+ */
+void test_admissions_racing_router_teardown() {
+    std::printf("admissions racing the router's teardown leave no edge armed:\n");
+    constexpr int kRounds = 128;
+    int clean = 0;
+    for (int round = 0; round < kRounds; ++round) {
+        count_link_t link;
+        graph_t g;
+        auto router = std::make_unique<fwd_router_t>(g);
+        const bool attached = router->attach_link("net/tcp/x", link);
+        const auto src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
+        std::atomic<bool> stop{false};
+        std::atomic<int> tries{0};
+        std::thread admitter([&] {
+            for (int i = 0; !stop.load(std::memory_order_relaxed); ++i) {
+                (void)g.subscribe(path_t("/src"),
+                                  path_t(("/net/tcp/x/far" + std::to_string(i % 64)).c_str()));
+                tries.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+        while (tries.load(std::memory_order_relaxed) < 4) std::this_thread::yield();
+        tr::platform::release_router(*router);
+        stop.store(true, std::memory_order_relaxed);
+        admitter.join();
+        const std::size_t sent = link.sent;
+        (void)g.write(src, make_value({0x02}));
+        clean += static_cast<int>(attached && link.sent == sent);
+        router.reset();
+    }
+    check(clean == kRounds, "no write after the release is sent on any edge admitted meanwhile");
+}
+
+/** @brief `disarm` is idempotent, and `released` moves from false to true across a grace. */
+void test_disarm_then_released_across_a_grace() {
+    std::printf("disarm is idempotent, released answers true once a grace has passed:\n");
+    count_link_t link;
+    graph_t g;
+    fwd_router_t router{g};
+    check(router.attach_link("net/tcp/x", link), "the point-to-point mount is attached");
+    const auto src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
+    check(g.subscribe(path_t("/src"), path_t("/net/tcp/x/far")).has_value(), "a routed edge");
+    check(!router.released(), "an armed router is not released");
+    std::atomic<int> phase{0};
+    std::thread reader([&] {
+        const tr::graph::detail_qsbr::frame_scope_t bracket;  // a delivery in flight
+        phase.store(1, std::memory_order_release);
+        while (phase.load(std::memory_order_acquire) != 2) std::this_thread::yield();
+    });
+    while (phase.load(std::memory_order_acquire) != 1) std::this_thread::yield();
+    router.disarm();
+    router.disarm();
+    check(!router.released() && !router.released(), "not released while a bracket is open");
+    phase.store(2, std::memory_order_release);
+    reader.join();
+    bool released = false;
+    for (int i = 0; i < 4 && !released; ++i) released = router.released();
+    check(released, "released once the bracket open at the disarm has closed");
+    router.disarm();
+    check(router.released(), "a later disarm does nothing, and it stays released");
+    const std::size_t sent = link.sent;
+    (void)g.write(src, make_value({0x01}));
+    check(link.sent == sent, "a released router's edges send nothing");
+}
+
+#if defined(__unix__)
+/** @brief Run @p body in a forked child with stderr captured; answer what it printed and
+ *         whether it died of SIGABRT. */
+template <class Body>
+bool aborts_with(Body body, std::string& err) {
+    int fds[2];
+    if (::pipe(fds) != 0) return false;
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        ::dup2(fds[1], 2);
+        ::close(fds[0]);
+        body();
+        ::_exit(0);  // not reached when the body aborts
+    }
+    ::close(fds[1]);
+    std::array<char, 512> buf{};
+    for (ssize_t n; (n = ::read(fds[0], buf.data(), buf.size())) > 0;)
+        err.append(buf.data(), static_cast<std::size_t>(n));
+    ::close(fds[0]);
+    int status = 0;
+    ::waitpid(pid, &status, 0);
+    return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+}
+
+/** @brief Destroying a router that is not released fails loudly, and never waits. */
+void test_destroying_an_unreleased_router_fails_loudly() {
+    std::printf("destroying a router before it is released aborts, naming the error:\n");
+    constexpr std::string_view kNamed = "destroyed before released()";
+    std::string err;
+    const bool racing = aborts_with(
+        [] {
+            graph_t g;
+            auto router = std::make_unique<fwd_router_t>(g);
+            std::atomic<bool> open{false};
+            std::thread reader([&] {
+                const tr::graph::detail_qsbr::frame_scope_t bracket;  // a delivery in flight
+                open.store(true, std::memory_order_release);
+                for (;;) std::this_thread::yield();
+            });
+            reader.detach();
+            while (!open.load(std::memory_order_acquire)) std::this_thread::yield();
+            router.reset();
+        },
+        err);
+    check(racing && err.find(kNamed) != std::string::npos,
+          "with a delivery in flight on another thread, the destructor aborts");
+    err.clear();
+    const bool inside = aborts_with(
+        [] {
+            static count_link_t link;
+            static graph_t g;
+            static std::unique_ptr<fwd_router_t> router;
+            router = std::make_unique<fwd_router_t>(g);
+            (void)router->attach_link("net/tcp/x", link);
+            const auto src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
+            // A routed edge first, so the fan-out's bracket is open in every reclaim build.
+            (void)g.subscribe(path_t("/src"), path_t("/net/tcp/x/far"));
+            const subscriber_fn_t destroy = [](void*, const value_t&) { router.reset(); };
+            (void)g.subscribe(path_t("/src"), destroy, nullptr);
+            (void)g.write(src, make_value({0x01}));
+        },
+        err);
+    check(inside && err.find(kNamed) != std::string::npos,
+          "from inside a callback the graph runs, the destructor aborts the same way");
+}
+#endif
+
 }  // namespace
 
 int main() {
     test_three_ways_one_loop();
     test_a_held_delivery_ends_with_its_connection();
     test_a_fan_out_racing_router_destruction();
+    test_admissions_racing_router_teardown();
+    test_disarm_then_released_across_a_grace();
+#if defined(__unix__)
+    test_destroying_an_unreleased_router_fails_loudly();
+#endif
     return tr::testing::summary("one_edge");
 }

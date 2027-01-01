@@ -1179,16 +1179,18 @@ void graph_t::restamp(vertex_handle_t v) {
     if (vertex_t* const vx = v.get()) vx->restamp();
 }
 
-void graph_t::disarm_link_send(const link_send_t& send) noexcept {
+void graph_t::disarm_link_sends(function_ref_t<bool(const link_send_t*)> mine) noexcept {
     // The tree under one shared map hold, each vertex's entries under its stripe lock: the lock
     // order every edge walk takes. A cleared entry still in the array is disarmed too. Only the
-    // send's owner stores null, so a plain store is the whole disarm.
+    // sends' owner stores null, so a plain store is the whole disarm.
     const std::shared_lock lock(map_mutex_);
-    const auto disarm = [&send](vertex_t& v) {
-        v.with_edges([&send](std::span<const pub_edge_t> edges) {
+    const auto disarm = [mine](vertex_t& v) {
+        v.with_edges([mine](std::span<const pub_edge_t> edges) {
             for (const pub_edge_t& e : edges) {
                 const edge_record_t* const r = e.record.routed();
-                if (r != nullptr && r->route().send.load(std::memory_order_relaxed) == &send)
+                const link_send_t* const send =
+                    r != nullptr ? r->route().send.load(std::memory_order_relaxed) : nullptr;
+                if (send != nullptr && mine(send))
                     r->route().send.store(nullptr, std::memory_order_release);
             }
         });
@@ -3579,6 +3581,10 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
                                                    link_id_t link_token, std::uint32_t expect,
                                                    std::string_view session,
                                                    std::string_view link) {
+    // In a QSBR bracket, as every call into a transport-plane seam is (#3564): a router tearing
+    // down lets a grace period pass after it clears its seams, so a call already past its load
+    // has returned before the router frees what it reaches.
+    const detail_qsbr::frame_scope_t admitting;
     // The single admission step (ADR-0049): every door lands here, so the READ gate
     // and the transient-local durability latch apply UNIFORMLY — which invariants fire no
     // longer depends on which door an edge entered through.
@@ -3826,6 +3832,8 @@ std::string_view graph_t::edge_session(const edge_record_ptr_t& record,
     if constexpr (!kSessionAdmission) {
         return {};
     } else {
+        // In a QSBR bracket, so a transport plane tearing down waits this call out (#3564).
+        const detail_qsbr::frame_scope_t bracket;
         const auto name = link_name_.get();
         const edge_record_t* const r = record.routed();
         if (r == nullptr) return {};  // a routed edge always names a link (admit_record)
@@ -4081,6 +4089,8 @@ bool graph_t::sample_stats(std::string_view seam_class, std::string_view seam_na
     // One coherent {fn, ctx} read, then dispatch from the SNAPSHOT — never from the members
     // (`sink_slot.hpp`'s contract). An unset slot is the no-transport-plane node, and its
     // answer is the same "not published here" a router that does not know the seam gives.
+    // In a QSBR bracket, so a transport plane tearing down waits this call out (#3564).
+    const detail_qsbr::frame_scope_t bracket;
     const auto sink = stats_sampler_.get();
     if (sink.fn == nullptr) return false;
     return sink.fn(sink.ctx, seam_class, seam_name, out);

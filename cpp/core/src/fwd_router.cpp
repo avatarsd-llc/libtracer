@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
-#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <optional>
@@ -20,6 +20,7 @@
 #include "libtracer/core/error.hpp"
 #include "libtracer/core/fwd_frame_view.hpp"
 #include "libtracer/core/grammar.hpp"
+#include "libtracer/core/init_fault.hpp"
 #include "libtracer/core/iov_table.hpp"
 #include "libtracer/core/key_view.hpp"
 #include "libtracer/core/mem_heap.hpp"
@@ -2856,10 +2857,12 @@ bool fwd_router_t::deliver_thunk(const graph::link_send_t& self,
 
 const graph::link_send_t* fwd_router_t::link_send_of(void* ctx, graph::link_pair_t link) noexcept {
     // Admission only: one walk of the receive contexts for the live one whose connection vertex
-    // the pair names. A pair no live link has gets no send, and its edge never delivers.
-    for (const child_rx_ctx_t* c =
-             static_cast<fwd_router_t*>(ctx)->rx_head_.load(std::memory_order_acquire);
-         c != nullptr; c = c->next.load(std::memory_order_acquire))
+    // the pair names. A pair no live link has gets no send, and its edge never delivers; nor does
+    // one a router that has begun its teardown is asked for (`disarm`).
+    const auto* const self = static_cast<fwd_router_t*>(ctx);
+    if (self->teardown_.load(std::memory_order_acquire) != teardown_t::ARMED) return nullptr;
+    for (const child_rx_ctx_t* c = self->rx_head_.load(std::memory_order_acquire); c != nullptr;
+         c = c->next.load(std::memory_order_acquire))
         if (!c->retired.load(std::memory_order_acquire) && c->entry->conn_slot == link.conn)
             return c;
     return nullptr;
@@ -2868,9 +2871,9 @@ const graph::link_send_t* fwd_router_t::link_send_of(void* ctx, graph::link_pair
 bool fwd_router_t::deliver_remote(const child_rx_ctx_t& ctx, const graph::remote_delivery_t& sub,
                                   const graph::value_t& val) {
     const frame_scope_t scope;
-    // The edge's connection vertex carried this link's send (#3564), so the door is the one its
-    // context names: no registry scan. A removed link's door is a tombstone, which resolves no
-    // link below.
+    // The edge names this receive context's send (#3564), learned at its admission from its
+    // connection vertex, so the door is the one the context names: no registry scan. A removed
+    // link's door is a tombstone, which resolves no link below.
     const child_registry_t::child_t& door = *ctx.entry;
     peer_handle_t peer = sub.link.peer;
     if constexpr (kNames) {
@@ -3040,43 +3043,62 @@ struct fwd_router_t::pending_await_t {
     }
 };
 
-fwd_router_t::~fwd_router_t() {
+void fwd_router_t::disarm() noexcept {
+    const std::lock_guard ctl(ctl_m_);
+    if (teardown_.load(std::memory_order_relaxed) != teardown_t::ARMED) return;  // idempotent
     // First, the graph seams this router installed (#2239), each only if it is still this
     // router's: from here on no routed edge can be admitted with this router's send, and a wire
-    // subscribe and a `:stats` read find no seam rather than calling into a router that is
-    // going away.
+    // subscribe and a `:stats` read find no seam. `link_send_of` refuses from here on too.
+    teardown_.store(teardown_t::SEAMS_OFF, std::memory_order_release);
     graph_.clear_hook(&graph::graph_hooks_t::link_send, this);
     graph_.clear_hook(&graph::graph_hooks_t::wire_target, this);
     graph_.clear_hook(&graph::graph_hooks_t::stats_sampler, this);
     graph_.clear_hook(&graph::graph_hooks_t::link_name, this);
     graph_.clear_hook(&graph::graph_hooks_t::peer_names, this);
-    // Then every routed edge that names one of this router's sends is disarmed in place
-    // (#3564): its send is in this router's receive context, so from here on its delivery sends
-    // nothing. The edges stay, as they did before #3564, and deliver nothing. Nothing is drawn
-    // and nothing can be refused, so no edge is left armed.
-    for (const child_rx_ctx_t* c = rx_head_.load(std::memory_order_acquire); c != nullptr;
-         c = c->next.load(std::memory_order_acquire))
-        graph_.disarm_link_send(*c);
-    // A delivery that loaded one of those sends BEFORE its disarm is still running the send's
-    // code, and that code is this router's: its registry, its counters, its graph reference.
-    // Disarming cannot stop it, and the router's own storage is its owner's to free, not the
-    // library's to defer. So the contexts and the rest of this object are freed only after one
-    // QSBR grace period: every bracket open at the epoch below has closed. A routed delivery
-    // always runs inside one (the fan-out's dispatch bracket, or under reclaim_strict the frame
-    // it opens before its first routed edge). The wait is bounded by the deliveries already in
-    // flight and waits for no later write. A thread that destroys a router from inside a
-    // bracket of its own would wait on itself; that is refused as a contract breach.
-    assert(graph::detail_qsbr::rec().depth == 0 &&
-           "a router is not destroyed from inside a delivery");
-    const std::uint32_t epoch = graph::detail_qsbr::advance();
-    for (unsigned spins = 0; !graph::detail_qsbr::horizon([](const graph::detail_qsbr::horizon_t&) {
-                                  return true;
-                              }).past(epoch);
-         ++spins) {
-        if (spins < 64)
-            yield_thread();
-        else
-            nap_thread(std::chrono::microseconds{20});
+    // A seam call already past its load runs in a QSBR bracket, an admission's included, so the
+    // edges are disarmed once every bracket open now has closed (`released`).
+    teardown_epoch_ = graph::detail_qsbr::advance();
+}
+
+bool fwd_router_t::released() noexcept {
+    const std::lock_guard ctl(ctl_m_);
+    const auto past = [this] {
+        return graph::detail_qsbr::horizon(
+                   [](const graph::detail_qsbr::horizon_t&) { return true; })
+            .past(teardown_epoch_);
+    };
+    if (teardown_.load(std::memory_order_relaxed) == teardown_t::SEAMS_OFF && past()) {
+        // Every seam call and every admission that could still name one of this router's sends
+        // has finished, so the edges that name them are all published: disarm them in place
+        // (#3564), one walk, drawing nothing. A delivery that loaded a send before its disarm is
+        // still running this router's code (its registry, its counters, its graph reference),
+        // so the router is released only once every bracket open after the walk has closed too.
+        graph_.disarm_link_sends([this](const graph::link_send_t* send) {
+            for (const child_rx_ctx_t* c = rx_head_.load(std::memory_order_acquire); c != nullptr;
+                 c = c->next.load(std::memory_order_acquire))
+                if (send == c) return true;
+            return false;
+        });
+        teardown_epoch_ = graph::detail_qsbr::advance();
+        teardown_.store(teardown_t::EDGES_OFF, std::memory_order_relaxed);
+    }
+    if (teardown_.load(std::memory_order_relaxed) == teardown_t::EDGES_OFF && past())
+        teardown_.store(teardown_t::RELEASED, std::memory_order_relaxed);
+    return teardown_.load(std::memory_order_relaxed) == teardown_t::RELEASED;
+}
+
+fwd_router_t::~fwd_router_t() {
+    // The two-phase teardown (#3564): a router is destroyed only once it is released. This
+    // starts it and asks once: with no bracket open on any thread, that already answers true.
+    // Anything else is a programming error, like destroying a locked mutex, and fails loudly in
+    // every build, with no wait: the owner disarms and waits for `released()` first, and never
+    // destroys a router from inside a callback the graph or the router runs, where its own
+    // bracket would keep it from being released.
+    disarm();
+    if (!released()) {
+        graph::config_t::fault_sink_t::report(
+            init_fault_t{.kind = init_fault_kind_t::ROUTER_NOT_RELEASED, .call = "~fwd_router_t"});
+        std::abort();
     }
     std::unique_lock lock(awaits_.m);
     awaits_.stop = true;

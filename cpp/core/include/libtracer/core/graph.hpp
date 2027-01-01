@@ -162,8 +162,8 @@ using remote_delivery_fn_t = bool (*)(const link_send_t& self, const remote_deli
  * once at admission (@ref graph_hooks_t::link_send), so a delivery finds its link with no lookup.
  * One word: the transport plane embeds it in its own per-link record and recovers the record
  * from the reference @ref fn is handed. The send must outlive every delivery that may still load
- * it: `tr::net::fwd_router_t` disarms its routed edges in place (`graph_t::disarm_link_send`) and
- * waits out the deliveries in flight before it goes.
+ * it: `tr::net::fwd_router_t` disarms its routed edges in place (`graph_t::disarm_link_sends`)
+ * and is destroyed only once a grace period has passed since (`fwd_router_t::released`).
  */
 struct link_send_t {
     remote_delivery_fn_t fn = nullptr; /**< @brief The send. */
@@ -2606,17 +2606,18 @@ class graph_t {
     [[nodiscard]] result_t<std::size_t> expire_subscriptions();
 
     /**
-     * @brief Disarm, in place, every routed edge that names @p send (#3564): its delivery sends
-     *        nothing from here on. The teardown of the transport plane that owns the send.
+     * @brief Disarm, in place, every routed edge whose send @p mine names (#3564): its delivery
+     *        sends nothing from here on. The teardown of the transport plane that owns the sends.
      *
-     * A routed edge names its link's send from its admission on, so the send's owner calls this
-     * for each of its sends before the send goes: `fwd_router_t`'s destructor does. The edges
-     * stay, and deliver nothing. It draws no memory and refuses nothing: one walk of the tree
-     * under the shared map lock, each vertex's published edges under its stripe lock. An edge
-     * only an in-flight snapshot still names is not reached; the owner waits out the brackets
-     * deliveries run in before it frees the send.
+     * A routed edge names its link's send from its admission on, so the sends' owner calls this
+     * before they go: `fwd_router_t::released` does. The edges stay, and deliver nothing. It
+     * draws no memory and refuses nothing: one walk of the tree under the shared map lock, each
+     * vertex's published edges under its stripe lock. An edge only an in-flight snapshot still
+     * names is not reached; the owner lets a QSBR grace period pass before it frees the sends.
+     * @p mine is asked of each armed routed edge's send, under those locks; it takes no graph
+     * lock.
      */
-    void disarm_link_send(const link_send_t& send) noexcept;
+    void disarm_link_sends(function_ref_t<bool(const link_send_t*)> mine) noexcept;
     /**
      * @brief The non-blocking form of @ref await (ADR-0084): gate @p caller for READ, then arm
      *        the one-shot waiter @p w on @p v and return at once.
