@@ -1613,7 +1613,12 @@ class graph_t {
      *          themselves, which is why the two spellings are equivalent by construction.
      */
     [[nodiscard]] std::optional<vertex_handle_t> deref_vertex_slot(
-        std::uint32_t index, std::uint32_t generation) const noexcept;
+        std::uint32_t index, std::uint32_t generation) const noexcept {
+        // The handle carries the generation the element matched, not a later reading of the
+        // vertex's: a retire that lands after the match leaves a stale handle.
+        vertex_t* const v = slot_vertex(index, generation);
+        return v != nullptr ? std::optional(vertex_handle_t{v, generation}) : std::nullopt;
+    }
 
     /**
      * @brief The element a mint would issue for the slot at @p index — the FORWARDER's mint
@@ -3576,6 +3581,10 @@ class graph_t {
     // own machinery threads raw pointers (ADR-0056 — internal methods keep `vertex_t*`), and
     // the public @ref find / @ref find_or_create wrap these once at the boundary.
     [[nodiscard]] vertex_t* find_ptr(std::span<const std::byte> key) const;
+    /** @brief @ref deref_vertex_slot 's whole check, answering the vertex itself: null when it
+     *         refuses. The caller acts under the @p generation it passed. */
+    [[nodiscard]] vertex_t* slot_vertex(std::uint32_t index,
+                                        std::uint32_t generation) const noexcept;
     /** @brief The handle naming @p v 's current registration (#3428): its address and the
      *         retirement generation it carries now, which every door compares on use. A null
      *         @p v makes the one handle that names nothing, which only the edge binding's
@@ -3606,11 +3615,13 @@ class graph_t {
     // it travels beside `caller` to the one place it is read — the `write_ctx_t` the admission
     // filter and the handler receive. REQUIRED on every internal leg, for `caller`'s reason:
     // a new path must say which it is, not default into "no link".
-    [[nodiscard]] result_t<void> write_impl(vertex_t* v, view::rope_t value,
+    // `gen` is the registration the write resolved (a handle's own), which every arm re-tests
+    // where it lands. `rope_t&&`, for `store_value`'s reason: no temporary per write.
+    [[nodiscard]] result_t<void> write_impl(vertex_t* v, std::uint32_t gen, view::rope_t&& value,
                                             std::string_view caller, const net::link_kind_t* link);
     // write_impl's `retention_t::NONE` arm (RFC-0028 §5.4): admit, bump the sequence, and
     // deliver from the stack — no block, nothing retained.
-    // `gen` is write_impl's `retire_gen()` reading, as for `store_value`.
+    // `gen` is write_impl's, as for `store_value`.
     [[nodiscard]] result_t<void> relay_write(vertex_t* v, std::uint32_t gen, view::rope_t value,
                                              std::string_view caller, const net::link_kind_t* link);
     // The store half of a write (LKV/history/handler + seq bump + await wake),
