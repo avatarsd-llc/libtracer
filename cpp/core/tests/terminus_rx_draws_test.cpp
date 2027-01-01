@@ -274,7 +274,10 @@ int main() {
     test_read_draws(/*ropes=*/true, /*expected=*/3);
     test_forward_draws();
     test_ack_draws(/*ropes=*/false, /*expected=*/1);
-    test_ack_draws(/*ropes=*/true, /*expected=*/4);  // the request's decode chains, as above
+    // The request's decode chains, as above, and the chain of the payload the terminus pins: it
+    // hands the store a subrope of the request, and the store applies the copy-or-share rule
+    // (#3563). The chain is drawn on the receiving link and released with the request.
+    test_ack_draws(/*ropes=*/true, /*expected=*/5);
     test_wide_reply_draws(/*ropes=*/false, /*request_draws=*/1);
     test_wide_reply_draws(/*ropes=*/true, /*request_draws=*/3);
     return tr::testing::summary("terminus_rx_draws");
