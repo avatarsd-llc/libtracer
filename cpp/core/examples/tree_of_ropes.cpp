@@ -24,7 +24,7 @@
  *
  *   2. **Address composition (L4, `tr::graph`)** — the vertex tree is its own
  *      Composite of `vertex_t` linked by parent/children (ADR-0057). Each leaf
- *      *holds one rope* in its value slot; storing the two-link rope keeps it
+ *      *holds one rope* in its value slot; storing an owned two-link rope keeps it
  *      two-link (the tree never flattens the memory chain), and a second vertex
  *      holds a wholly separate rope. Tree-of-ropes, not rope-of-ropes.
  *
@@ -122,14 +122,24 @@ void axis3_address_composition(const rope_t& two_link) {
     const auto temp = g.register_vertex(P("/sensor/temp"), role_t::STORED_VALUE);
     const auto humidity = g.register_vertex(P("/sensor/humidity"), role_t::STORED_VALUE);
 
-    const auto w = g.write(temp, two_link);  // rope by value = refcount bumps, never a byte copy
+    // An OWNED rope is stored as-is: refcount bumps, never a byte copy.
+    rope_t owned;
+    owned.append(two_link.links()[0]);
+    owned.append(view_t::over(tr::view::heap_alloc(2)));
+    const auto w = g.write(temp, owned);
     check(w.has_value(), "write threads the L1 rope into the L4 vertex slot");
 
     const auto rd = g.read(temp);
     check(rd.has_value() && (*rd)->link_count() == 2,
-          "the vertex stored the rope AS-IS — still two links; the tree did not flatten it");
-    check(rd.has_value() && (*rd)->links()[1].owner->btag == tr::mem::backend_tag::BORROWED,
-          "the borrowed link survived the store (zero copy through the graph)");
+          "the vertex stored the owned rope AS-IS — still two links; the tree did not flatten it");
+
+    // A rope with a LENT link (the caller's borrowed bytes) is copied once into one block of the
+    // vertex's own (#3563): a slot never holds bytes whose lifetime the caller keeps.
+    const auto lent = g.write(temp, two_link);
+    const auto rl = g.read(temp);
+    check(lent.has_value() && rl.has_value() && (*rl)->link_count() == 1 &&
+              (*rl)->total_length() == two_link.total_length(),
+          "the lent rope was copied once into ONE block: the slot outlives the caller's buffer");
 
     // A second vertex holds a wholly separate rope — there is no global rope.
     std::array<std::byte, 1> hbyte{std::byte{0x42}};

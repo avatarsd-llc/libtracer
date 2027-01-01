@@ -166,11 +166,10 @@ constexpr bool class_ceiling_pins_every_edge() {
 }
 static_assert(class_ceiling_pins_every_edge());
 
-// The slab trait at the same edges: a value whose block is in the class its copy would draw
-// shares; one a class above it copies, held at the row edge or one byte past it; above the last
-// row it shares only when the copy is no smaller in bytes; a multi-link value never shares.
+// The class test at the same edges, on every build (#3563): a link whose block is in the class
+// its copy would draw shares; one a class above it copies, held at the row edge or one byte past
+// it; above the last row it shares only when the copy is no smaller in bytes; no owner copies.
 constexpr bool share_fits_pins_the_edges() {
-    if (!tr::mem::kSlabPool) return true;
     const auto& t = tr::graph::config_t::kSizeClasses;
     const std::size_t n = std::size(t);
     for (std::size_t i = 0; i + 1 < n; ++i) {

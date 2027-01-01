@@ -279,8 +279,9 @@ struct boot_counter_t {
 /**
  * @brief The datagram link a Noise link runs over (reference/23 §Terms, the carrier).
  *
- * One datagram is delivered to the borrowed-span receiver, and its span is the carrier's own
- * receive buffer, writable for the call, which the Noise link decrypts in place (§8):
+ * One datagram is delivered OWNING to the rope receiver, as one host window of a segment the
+ * carrier drew from its own receive memory and holds no other reference to; the Noise link
+ * decrypts it in place (§8) and hands its frame up as a window of the same segment (#3563):
  * @ref tr::net::udp_transport_t states that contract. Addresses are opaque packed values, 0
  * meaning none: `inbound_source()` is the in-flight datagram's source (valid in the
  * callback), `peer_address()` the configured peer a DIAL link sends to, and `send_to` sends
@@ -500,7 +501,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             if (role_ == conn_role_t::LISTEN) mark_ = host_.restore_mark(ref_);
         }
         this->join(host_.link_list(), &revoke_step);
-        carrier_->set_receiver(&on_carrier, this);
+        carrier_->set_rope_receiver(&on_carrier, this);
     }
 
     noise_link_t(const noise_link_t&) = delete;
@@ -751,6 +752,10 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     /** @brief The carrier receives from its constructor; a later start is passed on. */
     bool start_receiving() override { return carrier_ ? carrier_->start_receiving() : true; }
 
+    /** @brief Every frame is handed up OWNING (#3563): decrypted in place in the carrier's own
+     *         receive segment, so a stored value can share it rather than copy it. */
+    [[nodiscard]] bool delivers_ropes() const override { return true; }
+
    private:
     /** @brief What a transport datagram adds to its frame: type, nonce and tag. */
     static constexpr std::size_t kOverhead = noise::kTransportOverhead;
@@ -873,9 +878,9 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         return {buf + noise::kTransportHeaderBytes, len};
     }
 
-    /** @brief The carrier's receive callback: one datagram, on the carrier's thread. */
-    static void on_carrier(void* ctx, std::span<const std::byte> datagram) {
-        static_cast<noise_link_t*>(ctx)->on_datagram(datagram);
+    /** @brief The carrier's receive callback: one OWNING datagram, on the carrier's thread. */
+    static void on_carrier(void* ctx, view::rope_t datagram) {
+        static_cast<noise_link_t*>(ctx)->on_datagram(std::move(datagram));
     }
 
     /** @brief The @ref tr::net::noise::revocable_link_t::revoke_fn_t this link joins its list with.
@@ -916,10 +921,18 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     }
 
     /** @brief Handle one datagram under the lock, then deliver its frame without it. */
-    void on_datagram(std::span<const std::byte> in) {
-        // The carrier's own receive buffer, writable for this call (noise::datagram_carrier):
-        // a transport message, or a handshake payload, is decrypted in place in it (§8).
-        const std::span<std::byte> datagram(const_cast<std::byte*>(in.data()), in.size());
+    void on_datagram(view::rope_t in) {
+        // The carrier's own receive segment, drawn from its `memory.rx` and handed up whole
+        // (noise::datagram_carrier): a transport message, or a handshake payload, is decrypted
+        // in place in it (§8), and the frame goes up as a window of that same segment — owning,
+        // with no copy and no draw of its own (#3563). A datagram a carrier could not hand up
+        // as one host window is not one this link can read.
+        if (in.link_count() != 1 || !in.all_host()) {
+            drops_.count_malformed_rx();
+            return;
+        }
+        view::view_t whole = std::move(in.links()[0]);
+        const std::span<std::byte> datagram(whole.owner->bytes.data() + whole.offset, whole.length);
         std::span<std::byte> frame;
         edges_t edges;
         noise::subject_t arrived{};
@@ -936,7 +949,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         // Saved and restored, so a delivery re-entered on this thread from inside the callback
         // leaves the outer frame's subject in place when it returns.
         const noise::subject_t* const outer = std::exchange(delivering_, &arrived);
-        rx_.deliver_borrowed(frame);
+        const auto off = static_cast<std::size_t>(frame.data() - whole.owner->bytes.data());
+        rx_.deliver(view::view_t{std::move(whole.owner), off, frame.size()});
         delivering_ = outer;
     }
 

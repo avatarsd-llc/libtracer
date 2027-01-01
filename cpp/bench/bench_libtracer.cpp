@@ -12,7 +12,7 @@
  *   - endpoints 1..8192 distinct topics, write BY PATH (registry/lookup scaling)
  *   - mixed     128 topics, varied fan-out + payloads
  * Module compositions are surfaced as distinct `mode`s (inproc / inproc-borrow /
- * inproc-path / mixed / eptype-* / fold-* / inproc-mt*) — "different approaches to
+ * inproc-reused / inproc-path / mixed / eptype-* / fold-* / inproc-mt*) — "different approaches to
  * craft libtracer". inproc is the zero-copy graph dispatch. (The `loopback` /
  * `routers-hN` ROUTER-flood modes were retired with bridge_t — ADR-0040; FWD forward
  * cost is measured by bench_forward_heap.) See cpp/bench/README.md for the caveats.
@@ -107,7 +107,15 @@ view_t borrowed_view(std::span<const std::byte> bytes) {
     return view_t::over(tr::view::borrow_const(bytes));
 }
 
-enum class alloc_t { HEAP, BORROW };
+/**
+ * @brief How a @ref run_inproc producer makes each value it writes.
+ *
+ * Since #3563 a borrowed view is LENT, so a retaining vertex copies it once: `BORROW` is that
+ * honest cost (a header, a block and an S-byte copy). `REUSED` is the owned twin beside it: one
+ * owning segment built before the clock and written again and again, one link block per write
+ * and no copy at any size.
+ */
+enum class alloc_t { HEAP, BORROW, REUSED };
 
 /** @brief Which rows one @ref run_inproc call publishes for its point. */
 enum class rows_t {
@@ -196,7 +204,11 @@ void run_inproc(std::size_t S, std::size_t F, std::size_t E, alloc_t alloc, bool
         paths.push_back(std::move(path));
     }
     const std::vector<std::byte> tlv = value_tlv(S);
-    const auto mk = [&]() { return alloc == alloc_t::HEAP ? owned_view(tlv) : borrowed_view(tlv); };
+    const view_t reused = alloc == alloc_t::REUSED ? owned_view(tlv) : view_t{};
+    const auto mk = [&]() {
+        if (alloc == alloc_t::REUSED) return reused;
+        return alloc == alloc_t::HEAP ? owned_view(tlv) : borrowed_view(tlv);
+    };
     const auto put = [&](std::size_t i) {
         if (by_path)
             (void)g.write(paths[i % E], mk());
@@ -2048,6 +2060,19 @@ void family_inproc_borrow() {
                    bench::ladder_budget(S, kLatencyDeliveryBudget));
 }
 
+/**
+ * @brief `inproc-reused` payload sweep (#3563): the owned twin of `inproc-borrow`, one owning
+ *        segment written again and again — no producer copy and no store copy at any size.
+ */
+void family_inproc_reused() {
+    for (std::size_t S : kSizes)
+        run_inproc(S, kRefFanout, kRefEndpoints, alloc_t::REUSED, false, "inproc-reused");
+    for (std::size_t S : bench::ladder_extra())  // the payload ladder (#1806)
+        run_inproc(S, kRefFanout, kRefEndpoints, alloc_t::REUSED, false, "inproc-reused",
+                   bench::ladder_budget(S, kDeliveryBudget),
+                   bench::ladder_budget(S, kLatencyDeliveryBudget));
+}
+
 /** @brief `inproc-path` topic-count sweep, write by path (gated `inproc-path/64/1/8192`). */
 void family_inproc_path() {
     for (std::size_t E : kEndpoints)
@@ -2169,6 +2194,7 @@ constexpr bench_family_t kFamilies[] = {
     {"inproc-fan", family_inproc_fan, family_set_t::SINGLE},
     {"inproc-size", family_inproc_size, family_set_t::SINGLE},
     {"inproc-borrow", family_inproc_borrow, family_set_t::SINGLE},
+    {"inproc-reused", family_inproc_reused, family_set_t::SINGLE},
     {"inproc-path", family_inproc_path, family_set_t::SINGLE},
     {"mixed", run_mixed, family_set_t::SINGLE},
     {"path-parse", run_path_parse, family_set_t::SINGLE},

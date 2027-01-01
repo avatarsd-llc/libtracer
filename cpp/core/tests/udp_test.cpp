@@ -311,7 +311,7 @@ void test_view_pool_exhaustion() {
  *
  *  - the accessor reports the CONFIGURED value, and a value above `kMaxDatagram` is inert
  *    (a datagram cannot be larger, so this key can only tighten on this kind);
- *  - an over-cap datagram is REFUSED on both the owning and the borrowed receive path —
+ *  - an over-cap datagram is REFUSED for both a rope sink and a span sink —
  *    never delivered, counted in `drop_stats().malformed_rx`, and the socket still serves the next
  * one;
  *  - the RX segment is drawn at the cap, not at `kMaxDatagram` — so a tight cap is a RAM
@@ -410,7 +410,7 @@ void test_settings_max_frame() {
           "an at-cap datagram counts no refusal");
     check(b.drop_stats().dropped_rx == 0, "and no backpressure drop");
 
-    // ----- the borrowed path: no segment is involved, and the cap still holds. -----
+    // ----- a span sink: handed the same owning segment, and the cap still holds. -----
     std::atomic<int> spans{0};
     std::atomic<std::size_t> last_span_len{0};
     auto span_rx = [&](std::span<const std::byte> f) {
@@ -663,8 +663,8 @@ void test_refused_sendto_counted() {
  * 256-byte-slot pool as its backend, and a state store that cannot hold 64 KiB (an MCU's
  * static arena) refused it and dropped every datagram. The backend's slot bounds what it
  * accepts: a datagram that fits lands whole, and one longer than the slot is refused
- * (`malformed_rx`), never truncated. Since #2142 the span path receives on the stack, so the
- * 1 KiB state store is never drawn from at all.
+ * (`malformed_rx`), never truncated. A span sink is handed the same owning segment from the
+ * backend as a rope sink (#3563), so the 1 KiB state store is never drawn from at all.
  */
 void test_span_scratch_bounded_by_backend() {
     std::printf("UDP transport — a bounded backend bounds the span scratch (#1783):\n");
@@ -791,17 +791,13 @@ class counting_rx_t final : public tr::mem::mem_backend_t {
 };
 
 /**
- * @brief #2142 — a borrowed-span UDP link receives on its stack: nothing drawn at rest or per
- *        datagram, an oversize datagram refused whole and counted. In a build with no stack
- *        scratch (`kUdpStackScratchBytes` 0, the library default) the same link receives into
- *        a segment from its `memory.rx` instead, drawn on its first readable turn (#2147: the
- *        wait module has no receive timeout to draw it ahead on), so at rest it too has drawn
- *        nothing, and it never draws from `memory.state`.
+ * @brief #3563 — a span-only sink is handed the datagram OWNING, in the one segment the link
+ *        holds from its `memory.rx`: nothing drawn at rest (#2147: the wait module has no
+ *        receive timeout to draw it ahead on), one segment for the first datagram, never a draw
+ *        from `memory.state`, and an oversize datagram refused whole and counted.
  */
-void test_span_link_draws_nothing() {
-    std::printf("UDP transport — a borrowed link receives on the stack (#2142):\n");
-    constexpr bool kStack =
-        tr::graph::kUdpStackScratchBytes >= tr::net::udp_transport_t::kDefaultMaxFrame;
+void test_span_link_receives_owning() {
+    std::printf("UDP transport — a span sink is handed the owning segment (#3563):\n");
     counting_rx_t rx;
     counting_rx_t state;
     std::atomic<int> spans{0};
@@ -815,23 +811,22 @@ void test_span_link_draws_nothing() {
     check(a.ok() && b.ok(), "both UDP sockets bound");
     b.set_receiver(span_rx);
     std::this_thread::sleep_for(150ms);  // the link is attached and idle
-    check(rx.draws() == 0 && state.draws() == 0,
-          "an idle borrowed link has drawn nothing, with or without stack scratch");
+    check(rx.draws() == 0 && state.draws() == 0, "an idle span link has drawn nothing");
 
     constexpr std::size_t kDef = tr::net::udp_transport_t::kDefaultMaxFrame;
     const std::vector<std::byte> exactly(kDef, std::byte{0x44});
     a.send(std::span<const std::byte>(exactly));
     check(wait_until([&] { return spans.load() == 1; }, 3s), "an at-cap datagram is delivered");
     check(last_len.load() == kDef, "whole");
-    check(rx.draws() == (kStack ? 0u : 1u) && state.draws() == 0,
-          "the first datagram drew nothing on the stack path, or one segment without it");
+    check(rx.draws() == 1 && state.draws() == 0,
+          "the first datagram drew one segment from memory.rx and nothing from memory.state");
     const std::vector<std::byte> over(kDef + 1, std::byte{0x55});
     a.send(std::span<const std::byte>(over));
     check(wait_until([&] { return b.drop_stats().malformed_rx == 1; }, 3s),
           "one byte over the cap is refused, counted in malformed_rx");
     check(spans.load() == 1, "and nothing truncated was delivered");
-    check((!kStack || rx.draws() == 0) && state.draws() == 0,
-          "and no datagram drew from either source on the stack path");
+    check(rx.draws() == 2 && state.draws() == 0,
+          "the refused datagram drew its own segment, and nothing from memory.state");
 }
 
 /**
@@ -862,27 +857,6 @@ void test_owning_link_holds_nothing_at_rest() {
     check(ropes.load() == 1 && rx.draws() == 2, "one draw per datagram, and the refusal held");
 }
 
-/**
- * @brief #2142 — a `recv_stack` too small for the receive loop's stack scratch is refused at
- *        construction, never clamped: no socket, `ok()` false, `recv_stack_refused()` true.
- */
-void test_recv_stack_too_small_refused() {
-    std::printf("UDP transport — a recv_stack below kMinRecvStack is refused (#2142):\n");
-    constexpr std::size_t kMin = tr::net::udp_transport_t::kMinRecvStack;
-    if constexpr (kMin == 0) {
-        tr::net::udp_transport_t any(0, "", 0, {.recv_stack = 16384});
-        check(any.ok() && !any.recv_stack_refused(), "no stack scratch: any recv_stack is taken");
-    } else {
-        tr::net::udp_transport_t small(0, "", 0, {.recv_stack = kMin - 1});
-        check(!small.ok() && small.recv_stack_refused(),
-              "one byte short of kMinRecvStack: refused");
-        tr::net::udp_transport_t fits(0, "", 0, {.recv_stack = kMin});
-        check(fits.ok() && !fits.recv_stack_refused(), "exactly kMinRecvStack: accepted");
-        tr::net::udp_transport_t dflt(0, "", 0, {});
-        check(dflt.ok() && !dflt.recv_stack_refused(), "0 (platform default): accepted");
-    }
-}
-
 int main() {
     if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_default_cap_is_one_mtu();
@@ -893,9 +867,8 @@ int main() {
     test_view_pool_exhaustion();
     test_settings_max_frame();
     test_span_scratch_bounded_by_backend();
-    test_span_link_draws_nothing();
+    test_span_link_receives_owning();
     test_owning_link_holds_nothing_at_rest();
-    test_recv_stack_too_small_refused();
     test_ephemeral_bind_owns_its_port();
     test_shut_down_frees_the_port();
     test_two_nodes_zero_copy_store();

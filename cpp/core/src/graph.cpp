@@ -2340,7 +2340,7 @@ void graph_t::fan_out_slice(vertex_t* v, const view::view_t& slice, std::string_
     if (!write_ctx_t{.subject = caller, .link = nullptr, .session = {}}.is_local_owner() &&
         v->role() == role_t::HANDLER && !v->handlers().deliver_written)
         return;
-    const value_storage_t<1> sv{slice, values_};
+    const value_storage_t<1> sv{slice, values_, v->share_hint() == share_hint_t::SHARE};
     fan_out(v, sv.get());
 }
 
@@ -2445,18 +2445,23 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
     // retire into spurious write failures.
     //
     // THE one allocation a publish costs (RFC-0028 §5.1): the value's block, refcount and
-    // link chain together, drawn from the graph's source and moved — not cloned — out of the
-    // caller's rope. Exhaustion is a `nullptr` by value; the rope is then still the caller's.
-    // It is minted BEFORE the filter runs, because the filter reads the value as a `value_t`
-    // (RFC-0028 D10) and this block is the one an admitted write publishes anyway: an
-    // admitted write still costs exactly one block, and only a refusal pays for one it frees.
-    value_ref_t block = value_ref_t::adopt(value_t::make(std::move(value), *values_));
+    // link chain together, drawn from the graph's source under the one store rule
+    // (`value_t::make_stored`, #3563) under the vertex's share hint: shared links are moved —
+    // not cloned — out of the caller's rope, and a chain the rule copies (a lent one, or any
+    // under `COPY`) is copied once into the block, so the slot never holds a lender's bytes.
+    // Exhaustion is a `nullptr` by value; the rope is then still the caller's. It is minted BEFORE
+    // the filter runs, because the filter reads the value as a `value_t` (RFC-0028 D10) and this
+    // block is the one an admitted write publishes anyway: an admitted write still costs exactly
+    // one block, and only a refusal pays for one it frees.
+    const share_hint_t hint = v->share_hint();
+    value_ref_t block = value_ref_t::adopt(value_t::make_stored(std::move(value), hint, *values_));
     if (block && v->has_admission()) {
         admission_t decided = admit(v, *block, caller, link);
         if (!decided) return std::unexpected(decided.error());
         // Engaged ⇒ store the NORMALISED rope instead. The writer's block dies here, which is
         // the point: nothing downstream can reach the spelling the filter rejected.
-        if (*decided) block = value_ref_t::adopt(value_t::make(std::move(**decided), *values_));
+        if (*decided)
+            block = value_ref_t::adopt(value_t::make_stored(std::move(**decided), hint, *values_));
     }
     return publish_value(v, role, gen, std::move(block), drops, take);
 }
@@ -2527,10 +2532,12 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
         return {};
     };
     if (value.link_count() <= kUnstoredInline) {
-        const value_storage_t<kUnstoredInline> sv{std::move(value), values_};
+        const value_storage_t<kUnstoredInline> sv{std::move(value), values_,
+                                                  v->share_hint() == share_hint_t::SHARE};
         return run(sv.get());
     }
-    const value_ref_t block = value_ref_t::adopt(value_t::make(std::move(value), *values_));
+    const value_ref_t block = value_ref_t::adopt(value_t::make_delivered(
+        std::move(value), *values_, v->share_hint() == share_hint_t::SHARE));
     if (!block) return std::unexpected(status_t::BACKPRESSURE);
     return run(*block);
 }
@@ -2546,12 +2553,14 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
     // The storing tail delivers what it is handed back: the empty "consumed" sentinel.
     const write_ctx_t ctx{.subject = caller, .link = link, .session = {}};
     if (value.link_count() <= kUnstoredInline) {
-        const value_storage_t<kUnstoredInline> sv{std::move(value), values_};
+        const value_storage_t<kUnstoredInline> sv{std::move(value), values_,
+                                                  v->share_hint() == share_hint_t::SHARE};
         const result_t<bool> written = handler_write(v, gen, sv.get(), ctx);
         if (!written) return std::unexpected(written.error());
         return value_ref_t{};
     }
-    const value_ref_t block = value_ref_t::adopt(value_t::make(std::move(value), *values_));
+    const value_ref_t block = value_ref_t::adopt(value_t::make_delivered(
+        std::move(value), *values_, v->share_hint() == share_hint_t::SHARE));
     if (!block) return std::unexpected(status_t::BACKPRESSURE);
     const result_t<bool> written = handler_write(v, gen, *block, ctx);
     if (!written) return std::unexpected(written.error());
@@ -2565,8 +2574,7 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const
     // the delivered block itself — no clone of its links, no block of its own — exactly as a
     // stored target adopts it below. What it keeps past the call it keeps through
     // `value_ref_t::keep`, which is also what makes caller-owned storage safe to hand it.
-    // One role reading for both arms (#2115): the clone arm below hands it to the rope overload
-    // rather than letting that overload read the role again.
+    // One role reading for every arm (#2115).
     const role_t role = v->role();
     if (role == role_t::HANDLER) {
         drops = vertex_t::store_drops_t{};
@@ -2576,36 +2584,40 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const
         if (!written) return std::unexpected(written.error());
         return value_ref_t{};  // the "consumed" sentinel
     }
-    // A value with no source is CALLER-OWNED storage (`value_storage_t`, the slice a branch
-    // write delivers without storing): a reference kept past the call would outlive the frame
-    // it lives in, so it takes the rope arm above — one clone of the links. `try_rope` is
-    // nothrow and allocates nothing while the chain fits the rope's inline links; a refused
-    // spill is BACKPRESSURE by value, which the delivery leg counts as OUT_OF_MEMORY.
-    if (value.source() == nullptr) {
-        view::rope_t clone{*tables_};  // a spilled chain is the graph's, never the heap's
-        if (!value.try_rope(clone)) {
-            drops = vertex_t::store_drops_t{};
-            return std::unexpected(status_t::BACKPRESSURE);
-        }
-        return store_value(v, role, gen, std::move(clone), drops, caller, link);
-    }
     drops = vertex_t::store_drops_t{};
-    // The admission filter still runs, on the SHARED block itself — no clone of its links —
+    // A value the target cannot share takes a block of its own under the one store rule
+    // (`value_t::make_stored`, #3563): CALLER-OWNED storage (`value_storage_t`, the relay's and
+    // a branch slice's stack value), whose reference would outlive the frame it lives in, and a
+    // block the copy-or-share rule copies (`value_t::copies`: LENT links, whose bytes would
+    // outlive their lender, or a `COPY` vertex). Shared links are cloned into the block (a
+    // refcount each, no byte copy); copied bytes are copied once. One
+    // draw either way, and a refusal is BACKPRESSURE by value, which the delivery leg counts as
+    // OUT_OF_MEMORY. A relay's delivery block (`value_t::make_delivered`) is never adopted
+    // either: it carries the relay's keep mark, and what this vertex publishes keeps by its own.
+    const share_hint_t hint = v->share_hint();
+    value_ref_t own;
+    if (value.source() == nullptr || value.keep_tests() || value_t::copies(value.links(), hint)) {
+        own = value_ref_t::adopt(value_t::make_stored(value.links(), hint, *values_));
+        if (!own) return std::unexpected(status_t::BACKPRESSURE);
+    }
+    const value_t& held = own ? *own : value;
+    // The admission filter still runs, on the held block itself — no clone of its links —
     // and only a normalisation mints a block of the vertex's own. A filter that admits
     // unchanged costs the adoption nothing more. Same seam, same `caller`, same placement above
     // the storing tail as the rope arm — admission is a property of the vertex, not of a door.
     if (v->has_admission()) {
-        admission_t decided = admit(v, value, caller, link);
+        admission_t decided = admit(v, held, caller, link);
         if (!decided) return std::unexpected(decided.error());
         if (*decided)
-            return publish_value(v, role, gen,
-                                 value_ref_t::adopt(value_t::make(std::move(**decided), *values_)),
-                                 drops);
+            return publish_value(
+                v, role, gen,
+                value_ref_t::adopt(value_t::make_stored(std::move(**decided), hint, *values_)),
+                drops);
     }
     // ADOPT (RFC-0028 D2): one more reference on the block that is already the value. Zero
     // allocations, zero copies — the target's slot and the source's hold the same block, which
     // is released through the source it was drawn from when the last of them lets go.
-    return publish_value(v, role, gen, value_ref_t::share(&value), drops);
+    return publish_value(v, role, gen, own ? std::move(own) : value_ref_t::share(&value), drops);
 }
 
 admission_t graph_t::admit(vertex_t* v, const value_t& value, std::string_view caller,
@@ -2635,6 +2647,9 @@ result_t<value_ref_t> graph_t::publish_value(vertex_t* v, role_t role, std::uint
     // value it gets back and then lets it go. `write_impl` never reaches here for such a vertex
     // (it relays from the stack); this arm serves the stores that do — a target delivery, which
     // adopts the source's block, and a branch landing site.
+    // Nothing a slot or a ring holds is LENT (#3563): every retaining store minted its block
+    // under the one store rule (`value_t::make_stored`), so a lender's bytes never outlive it.
+    assert(!sp || !value_t::lends(sp->links()));
     if (v->retains_none()) {
         if (!sp) return std::unexpected(status_t::BACKPRESSURE);  // the block was refused
         v->wake_waiters();
@@ -2687,11 +2702,13 @@ result_t<value_ref_t> graph_t::publish_value(vertex_t* v, role_t role, std::uint
 void graph_t::deliver_unstored(vertex_t* v, const view::rope_t& value,
                                void (graph_t::*fn)(vertex_t*, const value_t&), std::size_t width) {
     if (value.link_count() <= kUnstoredInline) {
-        const value_storage_t<kUnstoredInline> sv{value, values_};
+        const value_storage_t<kUnstoredInline> sv{value, values_,
+                                                  v->share_hint() == share_hint_t::SHARE};
         (this->*fn)(v, sv.get());
         return;
     }
-    const value_ref_t heap = value_ref_t::adopt(value_t::make(value.links(), *values_));
+    const value_ref_t heap = value_ref_t::adopt(
+        value_t::make_delivered(value.links(), *values_, v->share_hint() == share_hint_t::SHARE));
     if (!heap) {
         count_drop(drop_reason_t::OUT_OF_MEMORY, width);
         return;
@@ -2839,10 +2856,12 @@ result_t<void> graph_t::relay_write(vertex_t* v, std::uint32_t gen, view::rope_t
         // inline bound — in one block, which a relay that retains nothing frees on return.
         admission_t decided = [&]() -> admission_t {
             if (value.link_count() <= kUnstoredInline) {
-                const value_storage_t<kUnstoredInline> sv{value, values_};
+                const value_storage_t<kUnstoredInline> sv{value, values_,
+                                                          v->share_hint() == share_hint_t::SHARE};
                 return admit(v, sv.get(), caller, link);
             }
-            const value_ref_t block = value_ref_t::adopt(value_t::make(value.links(), *values_));
+            const value_ref_t block = value_ref_t::adopt(value_t::make_delivered(
+                value.links(), *values_, v->share_hint() == share_hint_t::SHARE));
             if (!block) return std::unexpected(status_t::BACKPRESSURE);
             return admit(v, *block, caller, link);
         }();

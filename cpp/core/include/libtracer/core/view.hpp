@@ -71,6 +71,19 @@ struct view_t {
     [[nodiscard]] bool is_device() const noexcept { return !is_host(); }
 
     /**
+     * @brief True when this window's bytes are LENT: its segment does not own them (a
+     *        `mem_borrowed` segment, or a caller-embedded `%lent_segment_t`), so they live only
+     *        as long as their lender keeps them. Unowned ⇒ not lent: an empty view has no bytes.
+     *
+     * A lent window is delivered by reference and never stored by reference: the one store
+     * rule (`%value_t::make_stored`, #3563) copies it once into a block of the store's own.
+     */
+    [[nodiscard]] bool lent() const noexcept {
+        return owner && (owner->btag == mem::backend_tag::BORROWED ||
+                         owner->btag == mem::backend_tag::BORROWED_DEVICE);
+    }
+
+    /**
      * @brief A narrower window into the same segment (shares ownership — a
      *        refcount bump, no copy).
      * @note Precondition: `sub_offset + sub_length <= length`.
