@@ -115,7 +115,7 @@ inline void wipe(std::span<std::byte> bytes) noexcept {
     return acc == std::byte{0};
 }
 
-/** @brief The longest @p prefix @ref hmac_sha256 takes before its message. */
+/** @brief The longest @p prefix `hmac_sha256` takes before its message. */
 inline constexpr std::size_t kHmacPrefixMax = 32;
 
 /**
@@ -126,7 +126,7 @@ inline constexpr std::size_t kHmacPrefixMax = 32;
  * @param hash   `bool(std::span<const std::byte> a, std::span<const std::byte> b, key32_t& out)`,
  *               SHA-256 of `a || b`.
  * @param key    The key, at most 64 bytes.
- * @param prefix Bytes the message starts with, at most @ref kHmacPrefixMax , the WebSocket
+ * @param prefix Bytes the message starts with, at most `kHmacPrefixMax`, the WebSocket
  *               carrier's challenge before a first message (reference/23 §2); empty otherwise.
  * @param data   The rest of the message.
  * @param out    The MAC.
@@ -152,7 +152,7 @@ template <class Hash>
     return ok;
 }
 
-/** @brief HMAC-SHA-256 of @p data alone: @ref hmac_sha256 with no prefix. */
+/** @brief HMAC-SHA-256 of @p data alone: `hmac_sha256` with no prefix. */
 template <class Hash>
 [[nodiscard]] bool hmac_sha256(Hash&& hash, std::span<const std::byte> key,
                                std::span<const std::byte> data, key32_t& out) {

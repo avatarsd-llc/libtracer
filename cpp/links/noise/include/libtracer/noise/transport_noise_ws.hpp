@@ -39,7 +39,7 @@
  * generation (§13.8). It goes into the prologue of every handshake on the connection and into the
  * first-message MAC, so a first message is good on its own connection only, and the server keeps
  * no mark. It keeps two seeds and no byte per connection but one bit of the connection's
- * @ref tr::net::ws_seal_slot_t, which names the seed; it derives a challenge again whenever a first
+ * `tr::net::ws_seal_slot_t`, which names the seed; it derives a challenge again whenever a first
  * message arrives. The counter is the connection's own. A dialer keeps the challenge it received.
  *
  * @section noise_ws_life A connection's life
@@ -1065,7 +1065,7 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
     noise::subject_t subject_{}; /**< @brief Dialer: the peer's subject. */
     /** @brief A server's seeds and id span, or a dialer's challenge (§13.8). */
     std::conditional_t<kDial, dialer_side_t, server_side_t> side_{};
-    /** @brief Server: a reseed was asked for (@ref reseed). */
+    /** @brief Server: a reseed was asked for (`reseed()`). */
     std::atomic<bool> reseed_asked_{false};
     /** @brief The counters, indexed by @ref tr::net::noise::counter_t, then the server's two. */
     std::array<std::size_t, std::size_t(noise::counter_t::COUNT) + 2> counts_{};

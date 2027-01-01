@@ -605,7 +605,7 @@ class handshake_t {
      * @param rs      An IK-pattern initiator's peer key (RFC-0038 §7.6); ignored otherwise.
      * @param challenge The WebSocket connection's challenge, which follows the prologue bytes in
      *                the prologue (reference/23 §2); empty on UDP. Bytes past
-     *                @ref kChallengeBytes are not read.
+     *                `kChallengeBytes` are not read.
      */
     handshake_t(pattern_t pattern, role_t role, const node_key_t<B>& s, const key32_t& psk,
                 const key32_t& rs, std::span<const std::byte> challenge = {})
