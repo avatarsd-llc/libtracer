@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# The router group (CONFIG_LIBTRACER_IRAM_ROUTER, #3288): a frame addressed to this node, from the
+# router's receive entry to the operation it resolves to, and a delivery to a remote subscriber.
+# What an entry may name, and what checks it: delivery.lf.
+#
+# The header and address readers it calls are templates in headers, so they stay in flash:
+#   not placed: void tr::net::fwd_router_t::route_fwd_forward: a forwarded frame, not the terminus
+#   not placed: std::optional<tr::net::fwd_hdr_t> tr::net::read_fwd_header: a template in a header
+
+[mapping:libtracer_iram_router]
+archive: libtracer.a
+entries:
+    # Receive.
+    fwd_router:_ZN2tr3net12fwd_router_t12on_frame_busERKNS1_14child_rx_ctx_tENS0_13peer_handle_tESt4spanIKSt4byteLj4294967295EE (noflash_text)
+    fwd_router:_ZN2tr3net12fwd_router_t13on_frame_implESt17basic_string_viewIcSt11char_traitsIcEESt4spanIKSt4byteLj4294967295EEPKNS_4view6view_tEPKNS1_14child_rx_ctx_tENS0_13peer_handle_tE (noflash_text)
+    fwd_router:_ZN2tr3net12fwd_router_t17on_frame_rope_busERKNS1_14child_rx_ctx_tENS0_13peer_handle_tENS_4view6rope_tE (noflash_text)
+    fwd_router:_ZN2tr3net12fwd_router_t18on_frame_rope_implESt17basic_string_viewIcSt11char_traitsIcEENS_4view6rope_tEPKNS1_14child_rx_ctx_tENS0_13peer_handle_tE (noflash_text)
+    # The terminus.
+    fwd_router:_ZN2tr3net12fwd_router_t16resolve_terminusESt17basic_string_viewIcSt11char_traitsIcEESt4spanIKSt4byteLj4294967295EEPKNS_4view6view_tERKNS0_9fwd_pre_tEPKNS1_14child_rx_ctx_tEPKNS_4wire6pair_tENS0_13peer_handle_tE (noflash_text)
+    fwd_router:_ZN2tr3net12fwd_router_t21resolve_terminus_ropeESt17basic_string_viewIcSt11char_traitsIcEENS_4view6rope_tERKNS0_9fwd_pre_tEPKNS_4wire6pair_tEPKNS1_14child_rx_ctx_tENS0_13peer_handle_tE (noflash_text)
+    fwd_router:_ZN2tr3net12fwd_router_t10link_id_ofEPvRKNS_5graph13inbound_ref_tE (noflash_text)
+    # The operation.
+    op_resolve:_ZN2tr5graph13op_resolver_t7resolveERKNS_4wire11tlv_arena_tERKNS0_13inbound_ref_tEPKNS_4view6view_tEPKNS2_6pair_tEPbSt4spanISt4byteLj4294967295EE (noflash_text)
+    op_resolve_view:_ZN2tr5graph13op_resolver_t7resolveERKNS_4wire10tlv_view_tERKNS0_13inbound_ref_tEPKNS_4view6view_tEPKNS2_6pair_tEPbSt4spanISt4byteLj4294967295EE (noflash_text)
+    # A delivery to a remote subscriber.
+    fwd_router:_ZN2tr3net12fwd_router_t14deliver_remoteERKNS_5graph17remote_delivery_tERKNS2_7value_tE (noflash_text)
