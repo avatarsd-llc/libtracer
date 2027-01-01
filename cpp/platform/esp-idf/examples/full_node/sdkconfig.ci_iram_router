@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# CI-only overlay on top of sdkconfig.ci_iram (#3288): the router group too, so its names are
+# checked. The full-node job passes it on esp32c3 and esp32s3; esp32c6 and esp32 build the
+# delivery and UDP groups without it.
+CONFIG_LIBTRACER_IRAM_ROUTER=y
