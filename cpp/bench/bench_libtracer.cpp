@@ -338,10 +338,10 @@ view_t subscriber_tlv(std::string_view target_segment) {
  *        `inproc-target-handler`.
  *
  * Every other fan-out row in this file subscribes with `g.subscribe(path, callback)`, whose
- * edges carry a NULL `target_key`. Those exercise exactly one of `dispatch_edge`'s three
- * legs: `e.callback(...)`. The leg that carries the WIRE semantics — a remote `SUBSCRIBER`
- * written into `:subscribers[]` names a target PATH, not a callback — is
- * `dispatch_edge_target`: a registry `find_ptr(target_key)`, the fan-in ACL gate, a nothrow
+ * edges bind the user's callback as their one call. The edge that carries the WIRE semantics —
+ * a `SUBSCRIBER` written into `:subscribers[]` names a target PATH, not a callback — binds
+ * `graph_t::deliver_pair` (#3564): the bound slot deref (or a `find_ptr` of its key), the fan-in
+ * ACL gate, a nothrow
  * rope clone, and the target's own `store_value`. Until this row, no bench in the suite
  * touched it at any width, so the published fan-out curves described the convenience API
  * (ADR-0049's own word for it: sugar) and not the specified one.
@@ -501,14 +501,24 @@ void run_inproc_remote(std::size_t S, std::size_t F, const char* mode,
         std::size_t link_bytes;
     };
     sink_ctx_t sink_ctx{&recv, 0};
-    g.set_hook(&tr::graph::graph_hooks_t::remote_delivery,
-               {[](void* ctx, const tr::graph::remote_delivery_t& d, const tr::graph::value_t&) {
-                    auto* s = static_cast<sink_ctx_t*>(ctx);
-                    s->n->fetch_add(1, std::memory_order_relaxed);
-                    s->link_bytes += d.link.conn;  // READ the edge's link, don't just count
+    // Every routed edge names the counting send, asked once at its admission (#3564).
+    struct send_t : tr::graph::link_send_t {
+        sink_ctx_t* s;
+    };
+    const send_t send{{.fn =
+                           [](const tr::graph::link_send_t& self,
+                              const tr::graph::remote_delivery_t& d, const tr::graph::value_t&) {
+                               sink_ctx_t* const s = static_cast<const send_t&>(self).s;
+                               s->n->fetch_add(1, std::memory_order_relaxed);
+                               s->link_bytes +=
+                                   d.link.conn;  // READ the edge's link, don't just count
+                           }},
+                      &sink_ctx};
+    g.set_hook(&tr::graph::graph_hooks_t::link_send,
+               {[](void* ctx, tr::graph::link_pair_t) -> const tr::graph::link_send_t* {
+                    return static_cast<const send_t*>(ctx);
                 },
-                &sink_ctx});
-
+                const_cast<send_t*>(&send)});
     const path_t src_path = *path_t::parse("/bench/remote-src");
     const vertex_handle_t src = g.register_vertex(src_path, role_t::STORED_VALUE);
     // A bare SUBSCRIBER (no PATH child) is the remote form: no local target, delivery rides
@@ -521,8 +531,13 @@ void run_inproc_remote(std::size_t S, std::size_t F, const char* mode,
     for (std::size_t f = 0; f < F; ++f) {
         std::string link =
             "192.168." + std::to_string(f / 250) + "." + std::to_string(f % 250) + ":9000";
-        // The pairs a transport plane would mint (#1941): one distinct connection per link.
-        const tr::graph::link_pair_t pair{.conn = static_cast<std::uint32_t>(f)};
+        // The pairs a transport plane would mint (#1941): one distinct connection vertex per
+        // link.
+        const vertex_handle_t conn = g.register_vertex(
+            *path_t::parse("/bench/link/l" + std::to_string(f)), role_t::STORED_VALUE);
+        const std::optional<tr::graph::vertex_slot_t> slot = g.vertex_slot(conn);
+        if (!slot) continue;
+        const tr::graph::link_pair_t pair{.conn = slot->index};
         if (g.subscribe_wire(src, sub_tlv, route_tlv, link, {}, {}, {}, pair).has_value())
             ++admitted;
     }
