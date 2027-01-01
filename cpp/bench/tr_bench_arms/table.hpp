@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief The text sink every arm set of @ref tr_bench_delivery_run writes to (#3185).
+ * @brief The text sink every shared arm set writes to (#3185, #3560): the shim's output side.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -53,28 +53,52 @@ class table_t {
         return len_;
     }
 
+    /** @brief Count one result line, and whether its verdict was a fail. */
+    void count_row(bool failed) noexcept {
+        ++rows_;
+        fails_ += failed ? 1U : 0U;
+    }
+    /** @brief Result lines counted so far. */
+    [[nodiscard]] unsigned rows() const noexcept { return rows_; }
+    /** @brief Of them, the failed ones. */
+    [[nodiscard]] unsigned fails() const noexcept { return fails_; }
+
    private:
     char* buf_;
     std::size_t cap_;
     std::size_t len_ = 0;
+    unsigned rows_ = 0;
+    unsigned fails_ = 0;
 };
 
 /** @brief One arm set: writes its own section of the table. */
 using arm_set_fn = void (*)(table_t& out);
 
-/** @brief The per-delivery arms of #3185 (bench_delivery_arms.cpp). */
+/** @brief The per-delivery arms of #3185 and the call arms of #3556 (delivery_arms.cpp). */
 void delivery_arms(table_t& out);
 
-/** @brief The remote-write arms of #3186, canonical path vs PAIR (bench_spelling_arms.cpp). */
+/** @brief The remote-write arms of #3186, canonical path vs PAIR (spelling_arms.cpp). */
 void spelling_arms(table_t& out);
 
-/** @brief The acknowledged field-write arms of #3284 (bench_field_write_arms.cpp). */
+/** @brief The acknowledged field-write arms of #3284 (field_write_arms.cpp). */
 void field_write_arms(table_t& out);
 
-/** @brief The plain-value read arms of #3286, accessor vs `over` (bench_plain_value_arms.cpp). */
+/** @brief The plain-value read arms of #3286, accessor vs `over` (plain_value_arms.cpp). */
 void plain_value_arms(table_t& out);
-/** @brief The Noise-over-UDP arms of #2064 and #3336: per frame, XXpsk3 and IKpsk2 handshakes,
- *         RAM (bench_noise_arms.cpp). */
+
+/**
+ * @brief Every shared arm set, in order, into @p out (run.cpp).
+ *
+ * ADD AN ARM SET HERE: write `void my_arms(table_t& out)` in its own source file beside this
+ * one, against the shim (target.hpp) and, for its setup and checks, a scene header shared with
+ * the host bench that times the same operation; declare it above and list it in run.cpp. It
+ * writes its own heading and rows through `out.put` and keeps large objects (a router, a graph)
+ * in static storage, not on the caller's stack.
+ */
+void shared_arm_sets(table_t& out);
+
+/** @brief The Noise-over-UDP set (esp-idf/noise_arms.cpp): ESP-only, over lwIP loopback and PSA,
+ *         run after the shared sets by @ref tr_bench_delivery_run. */
 void noise_arms(table_t& out);
 
 }  // namespace tr::bench

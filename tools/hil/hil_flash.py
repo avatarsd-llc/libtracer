@@ -87,13 +87,26 @@ def load_manifest(directory: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def stage(build_dir: Path, out_dir: Path, extra_meta: dict | None = None) -> list[str]:
+COMMIT_FILE = "libtracer-commit.txt"
+
+
+def stage(
+    build_dir: Path,
+    out_dir: Path,
+    extra_meta: dict | None = None,
+    sdkconfig: Path | None = None,
+    commit: str = "",
+) -> list[str]:
     """@brief Copy the manifest and every file it names into `out_dir`, preserving relative paths.
 
     Returns the staged relative paths. A named file that the build did not produce is
     an ERROR rather than a skip: a staged image missing its bootloader flashes a
     device into a boot loop, and the job downstream would then report the #1532
     symptom for a packaging bug.
+
+    `sdkconfig`, when given, is copied beside the manifest as `sdkconfig`, and a non-empty
+    `commit` is written to `libtracer-commit.txt` (#3560): an image handed to someone who
+    builds nothing must say what it was built from and with.
     """
     manifest = load_manifest(build_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -108,6 +121,13 @@ def stage(build_dir: Path, out_dir: Path, extra_meta: dict | None = None) -> lis
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
         staged.append(rel)
+
+    if sdkconfig is not None:
+        if not sdkconfig.is_file():
+            raise SystemExit(f"error: sdkconfig {sdkconfig} not found")
+        shutil.copy2(sdkconfig, out_dir / "sdkconfig")
+    if commit:
+        (out_dir / COMMIT_FILE).write_text(commit + "\n", encoding="utf-8")
 
     meta = {"staged": staged, **(extra_meta or {})}
     (out_dir / "image.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
@@ -131,6 +151,10 @@ def main(argv: list[str] | None = None) -> int:
     p_stage.add_argument("--build-dir", required=True)
     p_stage.add_argument("--out", required=True)
     p_stage.add_argument("--note", default="", help="free-text provenance recorded in image.json")
+    p_stage.add_argument("--sdkconfig", default=None, help="the build's sdkconfig, staged beside it")
+    p_stage.add_argument(
+        "--commit", default="", help=f"the libtracer commit the image was built from, written to {COMMIT_FILE}"
+    )
 
     p_flash = sub.add_parser("flash", help="write a staged image to the device")
     p_flash.add_argument("--image", required=True)
@@ -141,10 +165,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "stage":
         meta = {
             "note": args.note,
-            "sha": os.environ.get("GITHUB_SHA", ""),
+            "sha": args.commit or os.environ.get("GITHUB_SHA", ""),
             "run": os.environ.get("GITHUB_RUN_ID", ""),
         }
-        staged = stage(Path(args.build_dir), Path(args.out), meta)
+        staged = stage(
+            Path(args.build_dir),
+            Path(args.out),
+            meta,
+            Path(args.sdkconfig) if args.sdkconfig else None,
+            args.commit,
+        )
         print(f"staged {len(staged)} file(s) into {args.out}: " + ", ".join(staged))
         return 0
     return flash(Path(args.image), args.port, args.baud)

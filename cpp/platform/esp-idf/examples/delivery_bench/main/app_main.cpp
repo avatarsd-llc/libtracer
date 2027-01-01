@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * The bench itself is the `tr_bench_delivery` component beside this file, which any image can
- * link and call. This app calls it once from the main task, prints the table, and prints how
+ * The bench itself is the `tr_bench_arms` component (cpp/bench/tr_bench_arms), which any image
+ * can link and call. This app calls it once from the main task, prints the table, and prints how
  * much of the main task's stack the call used, so the stack a caller's task needs is measured
  * on the chip rather than guessed.
  */
@@ -20,8 +20,8 @@
 #include "tr_bench_delivery.h"
 
 namespace {
-/** @brief The table, in static storage: 12 KiB holds it with room to spare. */
-char g_table[12288];
+/** @brief The text, in static storage. Sized in cpp/bench/README.md ("The text buffer"). */
+char g_table[49152];
 }  // namespace
 
 extern "C" void app_main() {
