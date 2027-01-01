@@ -226,7 +226,7 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "rows run over a payload ladder up to 64 KiB, and the `cliff-alloc-*` rows time one "
         "segment alloc/free at every size of the allocator-cliff ladder.",
         "ns p50 / p99 / mean · deliveries/s",
-        "per-PR + per-push gate, thirty-five canonical points"),
+        "per-PR + per-push gate, thirty-seven canonical points"),
     instrument_t(
         "bench_forward_demux.cpp", "framed", ("routing",),
         "Drives one FWD forward hop through the inbound link's own receiver against a registry "

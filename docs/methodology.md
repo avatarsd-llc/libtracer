@@ -395,7 +395,7 @@ Details that make these trustworthy:
   and the flag records the measured p75 and max. The worst row alone is not the test: on a
   clean host the median row sits near 0.9 % and two rows of 45 can still exceed 6 %. Rows
   over 6 % are marked one by one for the charts, whatever the sample's verdict.
-- The per-PR gate watches **thirty-five canonical points** — a representative slice of the
+- The per-PR gate watches **thirty-seven canonical points** — a representative slice of the
   fan-out / payload / topic sweeps plus a fold-width point, one per *gated* family
   (`inproc` and `inproc-borrow` share one), so a pullback on any of those legs is caught and
   not just the 1:1 write. They are **not** the whole dispatch surface, and this page should
@@ -424,7 +424,8 @@ Details that make these trustworthy:
   is the leg a wire `SUBSCRIBER` actually takes; and three **multi-threaded** rows at four
   threads, `inproc-mt4/64/1/4` (parallel dispatch, one graph per thread),
   `acl-inherit-d4-mt4/64/1/4` (ACL-gated reads under a shared ancestor) and
-  `poolalloc-mt4/64/1/1` (the thread-safe pool's alloc/free under contention); and seven
+  `poolalloc-mt4/64/1/1` (the thread-safe pool's alloc/free under contention), with the
+  pool's one- and two-worker rows `poolalloc-mt1/64/1/1` and `poolalloc-mt2/64/1/1`; and seven
   **16 KiB payload-ladder** rows, one per data-path family: `inproc/16384/1/1`,
   `inproc-borrow/16384/1/1`, `lkv-store-heap/16384/1/1`, `lkv-store-pool/16384/1/1`,
   `eptype-stream/16384/1/1`, `chain-forward/16384/1/1` and `fwd-demux-value/16384/1/1`
@@ -523,7 +524,7 @@ Details that make these trustworthy:
   `try_alloc` fires on every write — **does not exist**, and neither does one for the ring's
   resident bytes. Both are gaps in this page, not numbers it is withholding.
 
-  Fourteen of the thirty-five come from OTHER bench binaries, because a routing or delivery
+  Fourteen of the thirty-seven come from OTHER bench binaries, because a routing or delivery
   pullback moves none of `bench_libtracer`'s rows. They are `chain-forward/64/1/1` and
   `chain-terminus/64/1/1` — a stream delivery's forward hop and its terminus over the PAIR
   chain, from `bench_chain_delivery`; and
@@ -601,9 +602,14 @@ Details that make these trustworthy:
 - **A row whose A/A spread is past 2% is UNJUDGEABLE.** Its count is not near-deterministic,
   and a threshold wide enough to hold the noise would pass a real regression (a 7% spread
   would derive x1.21). It never widens the threshold and never passes: the run is
-  INCONCLUSIVE. The one gated row past the cap today, `poolalloc-mt4/64/1/1` (four workers
-  contend for one pool lock, so the retry count spreads 7.0%), is listed in `perf_gate.py`'s
-  `INSTR_REPORT_ONLY`: reported, and named on every run, not judged. The A/B bench in
+  INCONCLUSIVE. The two gated rows past the cap today, `poolalloc-mt4/64/1/1` and
+  `poolalloc-mt2/64/1/1` (four or two workers contend for one pool lock, so the retry count
+  spreads 7.0% and 14.6%), are listed in `perf_gate.py`'s `INSTR_REPORT_ONLY`: reported, and
+  named on every run, not judged, whether or not the bank carries them yet. Every other row the
+  gate's binaries count is a gated point, a ladder sibling of one (the same mode at another
+  size, fan-out or endpoint count), or a mode `REPORT_ONLY_MODES` lists with its reason; a
+  counted row that is none of these fails the gate by name, so a new row is gated or listed
+  in the PR that adds it (#3674). The A/B bench in
   `perf-local.yml` applies the same cap and marks such a row UNJUDGEABLE; any REGRESS row
   makes that step fail.
 - **A counter that cannot be opened is INCONCLUSIVE.** A host with no virtual PMU, or a
