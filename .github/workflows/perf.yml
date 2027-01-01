@@ -24,8 +24,9 @@
 #     etc. still does NOT run perf.
 #  2. PR gate (`gate-pr`) — main's bench_libtracer and the PR's bench_libtracer are BOTH
 #     built on the SAME runner and then timed INTERLEAVED, family by family (A B / B A / …,
-#     8 ABBA pairs each), in one job, so a drift window in the machine is shared by the two
-#     arms instead of landing on whichever one happened to be running (#763). Each row is
+#     8 ABBA pairs each), within one bench job per thread set (gate-pr-st, gate-pr-mt; the
+#     `gate-pr` job merges them, #3712), so a drift window in the machine is shared by the
+#     two arms instead of landing on whichever one happened to be running (#763). Each row is
 #     DECIDED on user-mode instructions per operation (#3559), counted by perf_event_open in
 #     the bench: a fail needs the median per-pair instruction ratio past the row's threshold
 #     (3x its spread in an A/A run of main against main, floor 0.5%, cpp/bench/instr_null.json)
@@ -467,6 +468,8 @@ jobs:
     runs-on: ${{ (github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","bench-local"]') || 'ubuntu-24.04' }}
     env:
       BENCH_CPU: "3-6" # bench.slice minus CPU 2 (the runner's own processes): the multi-threaded families
+    outputs:
+      part: ${{ steps.part.outputs.part }}
     # Two builds and a subset of gate-pr-st's families: gate-pr-st's ceiling bounds it too.
     timeout-minutes: 45
     steps:
@@ -567,6 +570,10 @@ jobs:
             --part-out "$RUNNER_TEMP/gate-part-multi.json"
       # The part is this job's raw result: every pair's figures and side records, which the
       # gate-pr job merges (#3712). `overwrite`: a re-run of this job replaces its part.
+      - name: Record that this phase wrote its part
+        id: part
+        if: always()
+        run: '[ ! -s "$RUNNER_TEMP/gate-part-multi.json" ] || echo "part=written" >>"$GITHUB_OUTPUT"'
       - name: Upload this phase's part (every pair's figures and side records)
         if: always()
         uses: actions/upload-artifact@v4
@@ -619,14 +626,20 @@ jobs:
           pattern: gate-part-*-${{ github.run_id }}
           path: ${{ runner.temp }}/parts
           merge-multiple: true
-      - name: Check both phases measured
+      # A run keeps an earlier attempt's artifacts, so a part file on its own proves nothing
+      # about THIS attempt. Each bench job's `part` output comes from its latest execution (a
+      # job that was not re-run keeps its own), so both must say `written` as well.
+      - name: Check both phases measured in their latest execution
         env:
           ST: ${{ needs.gate-pr-st.result }}
           MT: ${{ needs.gate-pr-mt.result }}
+          ST_PART: ${{ needs.gate-pr-st.outputs.part }}
+          MT_PART: ${{ needs.gate-pr-mt.outputs.part }}
         run: |
           for ph in single multi; do
-            [ -s "$RUNNER_TEMP/parts/gate-part-$ph.json" ] || {
-              echo "::error::perf gate: no $ph-threaded part (gate-pr-st $ST, gate-pr-mt $MT); no verdict, see the failed job"; exit 1; }
+            if [ "$ph" = single ]; then wrote=$ST_PART; else wrote=$MT_PART; fi
+            [ "$wrote" = written ] && [ -s "$RUNNER_TEMP/parts/gate-part-$ph.json" ] || {
+              echo "::error::perf gate: no $ph-threaded part from this attempt (gate-pr-st $ST, gate-pr-mt $MT); no verdict, see the failed job"; exit 1; }
           done
       # The verdict of record: both parts merged by the function a one-job run renders with, so
       # the rows, figures, conditions block, timer line and exit code are one run's (#3712).
