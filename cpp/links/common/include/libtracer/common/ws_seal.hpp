@@ -28,6 +28,8 @@ struct ws_seal_slot_t {
      *         challenge epoch (reference/23 §13.8). */
     std::uint32_t epoch : 1 = 0;
 };
+static_assert(sizeof(ws_seal_slot_t) <= 2 * sizeof(void*),
+              "the epoch bit shares the bound's word: no byte more per connection");
 
 /**
  * @brief A binding that seals every message of a WebSocket end: the Noise link's half of

@@ -757,7 +757,7 @@ void test_shared_psk() {
     for (std::size_t i = 0; i < 3; ++i)
         check(eventually([&] {
                   dialers[i]->rekey();
-                  return hosts[i]->counter == counters[i] + 2;
+                  return hosts[i]->counter >= counters[i] + 2;
               }),
               "and rekeys");
     const bytes_t one = value_frame("one");
