@@ -1138,10 +1138,11 @@ sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(
                 return true;
             };
             // The way it arrived (RFC-0030 §9.2 rule 2): the endpoint its link resolves to, on
-            // a bus its sending peer's, as the request's egress named it. Null in process, as
-            // a record whose request was resolved here holds. So is a frame the application
-            // pushes through the by-name door under a name no link holds: it comes from the
-            // application, never from a peer, and every record that left by a link holds one.
+            // a bus its sending peer's, as the request's egress named it; null in process, as
+            // a record whose request was resolved here holds. An arrival from a link that
+            // resolves to no endpoint (a bus peer the bus names but no longer reaches) is not
+            // in process, so it matches no record.
+            const bool in_process = inbound_ctx == nullptr && inbound_name.empty();
             transport_t* const via = inbound_ctx != nullptr
                                          ? child_registry_t::resolve_peer(*inbound_ctx->entry, peer)
                                          : registry_.by_name(inbound_name);
@@ -1155,7 +1156,8 @@ sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(
                  o != nullptr; prev = o, o = o->next_) {
                 if (!same_route(o->route_)) continue;
                 const peer_handle_t session = o->egress_.session;
-                refused = o->egress_.link != via || (session.valid() && session != peer);
+                refused = o->egress_.link != via || (via == nullptr) != in_process ||
+                          (session.valid() && session != peer);
                 if (!refused) {
                     match_prev = prev;
                     match = o;
