@@ -9,7 +9,7 @@
  * The client plane is a REAL `tr::net::tcp_server_transport_t` on an ephemeral port with
  * genuinely dialled sockets, because slot allocation, naming and teardown are exactly the
  * machinery under test — a fake would assume away the first-free recycling that #1223's
- * confirmed disclosure rests on.
+ * confirmed disclosure rests on. The listener is driven on the test's own thread (#3489).
  *
  * Two claims, and the second one is a pair of NEGATIVE assertions, so every one of them is
  * stated next to a positive control that fails if the mechanism is simply absent (#1223's
@@ -30,12 +30,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -47,12 +45,11 @@
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 namespace {
 
-using namespace std::chrono_literals;
 using tr::graph::graph_t;
 using tr::graph::path_t;
 using tr::graph::role_t;
@@ -60,28 +57,18 @@ using tr::graph::vertex_handle_t;
 using tr::graph::vertex_slot_t;
 using tr::net::fwd_router_t;
 using tr::testing::check;
+using tr::testing::pump;
 
 using bytes_t = std::vector<std::byte>;
 
 /** @brief The qualified mount NAME the router registers this test's listener under. */
 constexpr std::string_view kMount = "net/tcp-server/srv";
 
-/** @brief Poll @p f until it holds or the deadline expires; the final answer is returned. */
-template <class Fn>
-bool wait_until(Fn f, std::chrono::milliseconds timeout = 3000ms) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (f()) return true;
-        std::this_thread::sleep_for(2ms);
-    }
-    return f();
-}
-
 /** @brief A real TCP client session against the node's listener — dial, then hang up. */
 struct client_t {
-    explicit client_t(std::uint16_t port)
+    client_t(tr::net::wait_module_t& io, std::uint16_t port)
         : link(std::make_unique<tr::net::tcp_transport_t>("127.0.0.1", port,
-                                                          tr::net::tcp_config_t{})) {}
+                                                          tr::net::tcp_config_t{.wait = &io})) {}
     [[nodiscard]] bool ok() const { return link && link->ok(); }
     std::unique_ptr<tr::net::tcp_transport_t> link;
 };
@@ -163,7 +150,8 @@ bytes_t children_bytes(const graph_t& g, vertex_handle_t mount) {
 void run() {
     graph_t node;
     fwd_router_t router(node);
-    tr::net::tcp_server_transport_t server(0, {.max_peers = 2, .peer_named = true});
+    tr::net::wait_module_t io;
+    tr::net::tcp_server_transport_t server(0, {.max_peers = 2, .peer_named = true, .wait = &io});
     check(server.ok(), "the listener bound an ephemeral port");
     const vertex_handle_t mount = register_mount(node, *server.bus());
     check(router.attach_link(std::string(kMount), server), "the listener mounts on the router");
@@ -175,14 +163,14 @@ void run() {
     check(!node.find_session_anchor(id0).has_value(), "no anchor exists before any session");
 
     // ---- S1 arrives: the anchor is minted ------------------------------------------------
-    auto s1 = std::make_unique<client_t>(port);
+    auto s1 = std::make_unique<client_t>(io, port);
     check(s1->ok(), "S1 dialled the listener");
-    check(wait_until([&] { return peers_of(server).size() == 1; }), "the listener shows one peer");
+    check(pump(io, [&] { return peers_of(server).size() == 1; }), "the listener shows one peer");
     const std::string s1_name = tr::testing::session_in_slot(server, 0);
     check(peers_of(server) == std::vector<std::string>{s1_name} &&
               tr::testing::is_session_name(s1_name),
           "S1 was named p0~<gen> (first-free slot)");
-    check(wait_until([&] { return node.find_session_anchor(id0).has_value(); }),
+    check(pump(io, [&] { return node.find_session_anchor(id0).has_value(); }),
           "S1's arrival registered its identity anchor");
 
     // POSITIVE CONTROL for every negative assertion below: the anchor is live and MINTABLE
@@ -212,7 +200,7 @@ void run() {
     const bytes_t children_live = children_bytes(node, mount);
     check(children_live != children_idle,
           "positive control: :children[] DOES change when a peer is audible");
-    check(wait_until([&] { return children_bytes(node, mount) == children_live; }),
+    check(pump(io, [&] { return children_bytes(node, mount) == children_live; }),
           "…and it is exactly what enumerate_peers synthesized — the anchor adds no member");
     {
         // The listing with the anchor present must equal the listing enumerate_peers alone
@@ -231,8 +219,8 @@ void run() {
 
     // ---- S1 departs: retire bumps the generation ------------------------------------------
     s1.reset();
-    check(wait_until([&] { return peers_of(server).empty(); }), "the listener shows zero peers");
-    check(wait_until([&] { return !node.find_session_anchor(id0).has_value(); }),
+    check(pump(io, [&] { return peers_of(server).empty(); }), "the listener shows zero peers");
+    check(pump(io, [&] { return !node.find_session_anchor(id0).has_value(); }),
           "S1's departure RETIRED its anchor");
     const std::uint32_t gen_after_retire = node.retire_generation(a1);
     check(gen_after_retire == slot1->generation + 1,
@@ -241,14 +229,14 @@ void run() {
           "an element minted against the DEAD session no longer dereferences");
 
     // ---- S2 lands in the recycled slot: same vertex, same slot, new generation -------------
-    auto s2 = std::make_unique<client_t>(port);
+    auto s2 = std::make_unique<client_t>(io, port);
     check(s2->ok(), "S2 dialled the listener");
-    check(wait_until([&] { return peers_of(server).size() == 1; }), "the listener shows one peer");
+    check(pump(io, [&] { return peers_of(server).size() == 1; }), "the listener shows one peer");
     const std::string s2_name = tr::testing::session_in_slot(server, 0);
     check(peers_of(server) == std::vector<std::string>{s2_name} &&
               tr::testing::is_session_name(s2_name) && s2_name != s1_name,
           "S2 landed in the RECYCLED slot under a FRESH name — the same anchor key p0");
-    check(wait_until([&] { return node.find_session_anchor(id0).has_value(); }),
+    check(pump(io, [&] { return node.find_session_anchor(id0).has_value(); }),
           "S2's arrival revived the anchor");
     const vertex_handle_t a2 = *node.find_session_anchor(id0);
     check(same_vertex(a2, a1) && !(a2 == a1),
@@ -270,9 +258,10 @@ void run() {
     // releases the slot's fd, and retires the anchor only after that release. Gated on the
     // listing alone, the first churn dial can beat the release, land in `p1` and mint a
     // second anchor.
-    check(wait_until([&] {
-              return peers_of(server).empty() && !node.find_session_anchor(id0).has_value();
-          }),
+    check(pump(io,
+               [&] {
+                   return peers_of(server).empty() && !node.find_session_anchor(id0).has_value();
+               }),
           "the listener drains again");
     const std::size_t slots_with_one_anchor = node.vertex_slot_count();
     std::uint32_t last_gen = node.retire_generation(a1);
@@ -281,6 +270,8 @@ void run() {
     int vanished = 0;
     int no_departure = 0;
     std::optional<gen_regression_t> regression;
+    // A cycle that waits longer is skipped, so a broken library reports below, not as a timeout.
+    constexpr std::chrono::seconds kCycleWait{1};
     for (int i = 0; i < 20; ++i) {
         // Dial only into a FREE slot (#2459). A skipped cycle below drops its client without
         // the departure gate. The slot server's teardown unlists the session, THEN releases
@@ -288,22 +279,23 @@ void run() {
         // free: a dial in that window lands in `p1` and mints a second anchor, growing the
         // very map this section bounds. The retired anchor is the observable that follows
         // the release.
-        (void)wait_until(
-            [&] { return peers_of(server).empty() && !node.find_session_anchor(id0).has_value(); });
-        auto c = std::make_unique<client_t>(port);
+        (void)pump(
+            io,
+            [&] { return peers_of(server).empty() && !node.find_session_anchor(id0).has_value(); },
+            kCycleWait);
+        auto c = std::make_unique<client_t>(io, port);
         if (!c->ok()) continue;
         // A cycle whose anchor never came up DID NOT HAPPEN, and is skipped whole: no sample
         // is taken, and — the part that used to be missing — `last_gen` is left exactly where
         // the last cycle that did happen put it. The bound is only ever the generation a
         // completed retire left behind, never one that a skipped cycle failed to advance.
-        if (!wait_until([&] { return node.find_session_anchor(id0).has_value(); })) {
+        if (!pump(io, [&] { return node.find_session_anchor(id0).has_value(); }, kCycleWait)) {
             ++no_arrival;
             continue;
         }
         // Re-looked-up and TESTED, never dereferenced blind. The poll above and this read are
-        // two separate lookups against a graph three transport threads are mutating, so the
-        // anchor can retire between them (a straggling teardown for the slot's previous
-        // tenant), and `vertex_slot` independently answers nullopt for a SATURATED generation.
+        // two separate lookups, and `vertex_slot` independently answers nullopt for a
+        // SATURATED generation.
         // `operator*` on either empty optional reads uninitialized storage, and the verdict
         // would then be whatever the stack happened to hold — which is exactly how a
         // monotonically-increasing atomic counter can be reported as moving backwards.
@@ -326,9 +318,12 @@ void run() {
         c.reset();
         // Departed means BOTH halves, as S1's departure check above: the anchor retired AND
         // the slot server let the slot go (#2459).
-        if (!wait_until([&] {
-                return peers_of(server).empty() && !node.find_session_anchor(id0).has_value();
-            })) {
+        if (!pump(
+                io,
+                [&] {
+                    return peers_of(server).empty() && !node.find_session_anchor(id0).has_value();
+                },
+                kCycleWait)) {
             ++no_departure;
             continue;
         }
@@ -357,23 +352,22 @@ void run() {
           "the whole run cost exactly one vertex-map slot");
 
     // Two peers at once must anchor separately — the bound is `max_peers`, not one.
-    auto ca = std::make_unique<client_t>(port);
-    auto cb = std::make_unique<client_t>(port);
-    check(wait_until([&] { return peers_of(server).size() == 2; }), "two peers are audible");
+    auto ca = std::make_unique<client_t>(io, port);
+    auto cb = std::make_unique<client_t>(io, port);
+    check(pump(io, [&] { return peers_of(server).size() == 2; }), "two peers are audible");
     const tr::net::session_anchor_id_t id1 = fwd_router_t::session_anchor_id(kMount, "p1");
-    check(wait_until([&] { return node.find_session_anchor(id1).has_value(); }),
+    check(pump(io, [&] { return node.find_session_anchor(id1).has_value(); }),
           "the second slot anchored under its own id");
     check(node.session_anchor_slots() == 2, "two slots ⇒ two anchors, and no more");
     ca.reset();
     cb.reset();
-    check(wait_until([&] { return peers_of(server).empty(); }), "both peers departed");
+    check(pump(io, [&] { return peers_of(server).empty(); }), "both peers departed");
     check(node.session_anchor_slots() == 2, "the anchor count is the SLOT count, not the churn");
 }
 
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     // #1438 — see tcp_test's twin of this guard: `run()` binds a `bus_link_t&` to
     // `*server.bus()`, which is null on a build with no bus module, so this suite crashed
     // there instead of reporting. A session ANCHOR is a peer-named artefact by definition;

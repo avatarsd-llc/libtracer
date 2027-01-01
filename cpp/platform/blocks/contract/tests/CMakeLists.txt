@@ -16,7 +16,9 @@ function(libtracer_seam_contract_test name)
     target_include_directories(${name}_test PRIVATE ${_libtracer_core_tests_dir})
     libtracer_test_warnings(${name}_test)
     add_test(NAME ${name} COMMAND ${name}_test)
-    set_tests_properties(${name} PROPERTIES LABELS seam_contract)
+    # `threads`: both suites run the platform's primitives from threads of their own, which the
+    # sync=inline leg, whose locks are no-ops, deselects (#3261).
+    set_tests_properties(${name} PROPERTIES LABELS "seam_contract;threads")
 endfunction()
 
 # sync, random, socket and wait: the primitives, the execution helpers, the generator, a datagram round trip and the

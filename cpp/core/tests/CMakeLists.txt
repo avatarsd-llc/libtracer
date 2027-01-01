@@ -1211,6 +1211,26 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(link_io_pool_test PRIVATE libtracer_link_io_pool)
     libtracer_test_warnings(link_io_pool_test)
     add_test(NAME link_io_pool COMMAND link_io_pool_test)
+
+    if(LIBTRACER_TRANSPORT_WS)
+        # #3505: the WebSocket client's sends through one block of that pool's largest class, and
+        # from the pool itself. The same test runs over the library in links/ws/tests.
+        add_executable(ws_mask_chunk_pool_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../links/ws/tests/ws_mask_chunk_test.cpp
+            ${LIBTRACER_SOURCES_TRANSPORT_WS} ${LIBTRACER_SOURCES_TRANSPORT_HTTP}
+            ${LIBTRACER_PLATFORM_WAIT_SOURCES} ${LIBTRACER_PLATFORM_SOCKET_SOURCES})
+        target_compile_definitions(ws_mask_chunk_pool_test PRIVATE
+            LIBTRACER_COUNT_MASK_COPY=note_mask_copy)
+        target_include_directories(ws_mask_chunk_pool_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR} ${LIBTRACER_PLATFORM_PRIVATE_INCLUDE_DIRS})
+        target_link_libraries(ws_mask_chunk_pool_test PRIVATE libtracer_link_io_pool
+            ${LIBTRACER_PLATFORM_LINK_LIBRARIES})
+        target_link_options(ws_mask_chunk_pool_test PRIVATE
+            "-Wl,--wrap=send" "-Wl,--wrap=sendmsg")
+        libtracer_test_warnings(ws_mask_chunk_pool_test)
+        add_test(NAME ws_mask_chunk_pool COMMAND ws_mask_chunk_pool_test)
+        libtracer_skips_own_thread_links(ws_mask_chunk_pool)
+    endif()
 endif()
 
 if(LIBTRACER_NET_PLANE)
@@ -1232,7 +1252,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS)
     # RFC-0025 §4.2.1 clause 4: it binds `stream/tf1-reserved`'s relay arm — a TF=1 root
     # crossing live hops verbatim.
     add_test(NAME fwd_multihop COMMAND fwd_multihop_test)
-    libtracer_skips_own_thread_links(fwd_multihop)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS)
@@ -1244,7 +1263,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(orchestrate_depart_test PRIVATE libtracer)
     libtracer_test_warnings(orchestrate_depart_test)
     add_test(NAME orchestrate_depart COMMAND orchestrate_depart_test)
-    libtracer_skips_own_thread_links(orchestrate_depart)
 endif()
 
 if(LIBTRACER_NET_PLANE)
@@ -1646,7 +1664,6 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_libraries(ws_compact_path_test PRIVATE libtracer)
     libtracer_test_warnings(ws_compact_path_test)
     add_test(NAME ws_compact_path COMMAND ws_compact_path_test)
-    libtracer_skips_own_thread_links(ws_compact_path)
 endif()
 
 if(LIBTRACER_TRANSPORT_WS)
@@ -1688,9 +1705,7 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_libraries(ws_dial_nonblocking_test PRIVATE libtracer)
     libtracer_test_warnings(ws_dial_nonblocking_test)
     add_test(NAME ws_dial_nonblocking COMMAND ws_dial_nonblocking_test)
-    libtracer_skips_own_thread_links(ws_dial_nonblocking)
     set_tests_properties(ws_dial_nonblocking PROPERTIES TIMEOUT 60)
-
 endif()
 
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_WS)
@@ -1713,6 +1728,15 @@ libtracer_test_warnings(park_test)
 add_test(NAME park COMMAND park_test)
 set_tests_properties(park PROPERTIES LABELS core)
 set_tests_properties(park PROPERTIES TIMEOUT 120)
+
+# #3413 — receiver_slot_t guarded by one word and a mutex all slots share: racing installs neither
+# tear a pair nor lose a frame, and a sink may install, on any slot, from inside a delivery.
+add_executable(receiver_slot_test receiver_slot_test.cpp)
+target_link_libraries(receiver_slot_test PRIVATE libtracer_core)
+libtracer_test_warnings(receiver_slot_test)
+add_test(NAME receiver_slot COMMAND receiver_slot_test)
+set_tests_properties(receiver_slot PROPERTIES LABELS core)
+set_tests_properties(receiver_slot PROPERTIES TIMEOUT 120)
 
 # #2596 — tr::inline_sync_t, the single-executor sync policy, by name in every leg: empty locks
 # the standard templates take, and a wait that would block stops (observed in a forked child,
@@ -1920,7 +1944,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(bus_module_test PRIVATE libtracer Threads::Threads)
     libtracer_test_warnings(bus_module_test)
     add_test(NAME bus_module COMMAND bus_module_test)
-    libtracer_skips_own_thread_links(bus_module)
 endif()
 
 # #2911 — a terminus reply on a link that carries several sessions (a flat TCP or WS
@@ -2366,6 +2389,8 @@ function(libtracer_test_dir_properties)
             server_broadcast_unlocked   # client reads under a 300 ms SO_RCVTIMEO
             tcp_reply_backpressure      # fills real socket buffers under a wall-clock limit
             ws_reply_backpressure       # the same, over the WebSocket framing
+            ws_mask_chunk               # up to 1 MiB in short writes, 20 s receive budgets
+            ws_mask_chunk_pool          # the same, over the link I/O pool preset
     )
         if(TEST ${_serial})
             set_tests_properties(${_serial} PROPERTIES RUN_SERIAL TRUE)

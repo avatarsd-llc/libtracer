@@ -1287,13 +1287,16 @@ class transport_vertex_t {
      * It outlives this object. A retired value seam is freed only at `graph_t::collect`
      * (ADR-0072), so the context the seam names lives as long: it is drawn from the graph's
      * table source and freed by the graph, through `graph_t::park_reserved`, at that same
-     * point. Until then a write that arrives finds `self` null and answers `NOT_FOUND`, as
-     * the absent path the endpoint now is. `calls` is what the destructor drains before it
-     * lets anything go.
+     * point. Until then a write that arrives finds `kGone` in `calls` and answers `NOT_FOUND`,
+     * as the absent path the endpoint now is. The count in `calls` is what the destructor drains
+     * (`%tr::park_wait`) before it lets anything go: no lock and no condition variable per
+     * endpoint (#3261).
      */
     struct endpoint_ctx_t {
-        transport_vertex_t* self; /**< @brief The owning transport vertex; null once it is gone.
-                                   *          Guarded by `m`. */
+        /** @brief The bit the destructor sets in `calls`: no later call comes in. */
+        static constexpr std::uint32_t kGone = 0x80000000U;
+        transport_vertex_t* self; /**< @brief The owning transport vertex; alive for a call
+                                   *          counted in `calls`, dangling once drained. */
         mem::string_t module;     /**< @brief The module the endpoint creates under. */
         conn_catalog_t catalog;   /**< @brief The module's creation catalog (borrowed; empty ⇒
                                    *          none declared, nothing validated). */
@@ -1301,9 +1304,8 @@ class transport_vertex_t {
         /** @brief The endpoint vertex the destructor retires; engaged once it is registered,
          *         which every entry of `endpoints_` is. */
         std::optional<graph::vertex_handle_t> vertex{};
-        tr::mutex_t m{};       /**< @brief Guards `self` and `calls`. */
-        tr::condvar_t cv{};    /**< @brief Signalled when `calls` returns to zero. */
-        std::size_t calls = 0; /**< @brief Calls inside `endpoint_write` right now. */
+        /** @brief Calls inside `endpoint_write` right now, plus `kGone`. */
+        std::atomic<std::uint32_t> calls{0};
     };
     /** @brief One context per minted creator endpoint, each in its own block that never moves.
      *         Appended under `ctl_m_`; handed to the graph to free by the destructor. */

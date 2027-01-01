@@ -8,7 +8,9 @@
  */
 #pragma once
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <new>
 #include <optional>
@@ -521,6 +523,57 @@ class heap_backend_t final : public detail::heap_backend_base_t {
  */
 [[nodiscard]] block_source_t& stack_source() noexcept;
 
+/** @brief The block sizes of the link I/O pool (@ref io_source), one per size class. */
+inline constexpr std::array<std::size_t, 7> kLinkIoClasses = {64, 128, 256, 512, 1024, 2048, 4096};
+
+/**
+ * @brief The default split of a link I/O pool of @p bytes, a multiple of 64: how many blocks
+ *        each row of @ref kLinkIoClasses gets (#3505).
+ *
+ * The largest class is the largest row no bigger than a quarter of the pool, so it has at least
+ * two blocks. From it down, each class takes half of the bytes the larger ones left, in whole
+ * blocks, and the smallest takes the rest, so the counts add up to exactly @p bytes. 4,096
+ * bytes give 2 blocks each of 1024, 512, 256 and 128 and 4 of 64.
+ */
+[[nodiscard]] constexpr std::array<std::size_t, kLinkIoClasses.size()> link_io_split(
+    std::size_t bytes) noexcept {
+    std::array<std::size_t, kLinkIoClasses.size()> counts{};
+    std::size_t left = bytes;
+    for (std::size_t i = counts.size() - 1; i != 0; --i) {
+        if (kLinkIoClasses[i] * 4 > bytes) continue;
+        counts[i] = left / 2 / kLinkIoClasses[i];
+        left -= counts[i] * kLinkIoClasses[i];
+    }
+    counts[0] = left / kLinkIoClasses[0];
+    return counts;
+}
+
+/** @brief The link I/O pool's blocks per class on this build: `config_t::kLinkIoCounts` where
+ *         the build names them, else @ref link_io_split of its bytes. All 0 without a pool. */
+inline constexpr std::array<std::size_t, kLinkIoClasses.size()> kLinkIoCounts =
+    kLinkIoBytes == 0 ||
+            graph::config_t::kLinkIoCounts == std::array<std::size_t, kLinkIoClasses.size()>{}
+        ? link_io_split(kLinkIoBytes)
+        : graph::config_t::kLinkIoCounts;
+
+namespace detail {
+
+/** @brief The value of @ref tr::mem::kLinkIoBlockBytes . */
+[[nodiscard]] constexpr std::size_t link_io_block_bytes() noexcept {
+    std::size_t widest = kLinkIoBytes != 0 ? 0 : SIZE_MAX;
+    for (std::size_t i = 0; i < kLinkIoCounts.size(); ++i)
+        if (kLinkIoCounts[i] != 0) widest = kLinkIoClasses[i];
+    return widest;
+}
+
+}  // namespace detail
+
+/**
+ * @brief The widest draw @ref io_source can serve (#3505): with a link I/O pool, its largest
+ *        class; without one, no bound of its own (`SIZE_MAX`).
+ */
+inline constexpr std::size_t kLinkIoBlockBytes = detail::link_io_block_bytes();
+
 /**
  * @brief The default LINK I/O source (#3093): what a link's `link_memory_t::io` and its
  *        `transport_t::egress_source()` draw from when the application injects none.
@@ -529,9 +582,9 @@ class heap_backend_t final : public detail::heap_backend_base_t {
  * from `CONFIG_LIBTRACER_LINK_IO_BYTES`, 0 by default), a bounded, recycling pool over that
  * many bytes carved off the front of the arena: a burst of sends cannot starve the value,
  * table and net sub-pools, and a refused draw drops that one frame, counted in the link's
- * `dropped_tx` and in this source's `stats().refused`. Its blocks never merge across classes:
- * see `config_t::kLinkIoBytes` for what that means for large frames. Without one, and on a
- * host, it is @ref net_source. It
+ * `dropped_tx` and in this source's `stats().refused`. The pool is split between its size
+ * classes at build time (@ref kLinkIoCounts), so no class can starve another either. Without
+ * one, and on a host, it is @ref net_source. It
  * lives for the process and is released under the build's guard, so a frame's last reference
  * may be dropped on any thread.
  */

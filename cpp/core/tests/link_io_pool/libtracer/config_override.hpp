@@ -20,6 +20,8 @@ struct link_io_pool_config_t : default_config_t {
     static constexpr bool kSlabPool = false;
     static constexpr std::size_t kArenaBytes = 65536;
     static constexpr std::size_t kLinkIoBytes = 4096;
+    /** @brief With the seal seam (#2296), so a sealed frame is written from the pool too. */
+    static constexpr bool kWsSeal = true;
 };
 
 using config_t = link_io_pool_config_t;

@@ -425,6 +425,27 @@ inline constexpr std::size_t kOverflowIndex = kHazardReaderSlots;
  */
 struct alignas(kDomainAlign) overflow_lock_t {
     std::atomic_flag flag{}; /**< @brief Set while some thread is using `%kOverflowIndex`. */
+
+    /** @brief Take the lock, blocking in `atomic_flag::wait` while another thread has it.
+     *
+     * A standard library built without threads (newlib's for `arm-none-eabi`) has no
+     * `atomic_flag::wait`. The guard keeps this header parseable there, for the builds that
+     * never bind `%hazard_slot_t`; `%vertex.hpp` refuses the build that does (#3262), so no
+     * build ever runs this loop without the wait, and the domain adds no sleep of its own. */
+    void lock() noexcept {
+        while (flag.test_and_set(std::memory_order_acquire)) {
+#if defined(__cpp_lib_atomic_wait)
+            flag.wait(true, std::memory_order_relaxed);
+#endif
+        }
+    }
+    /** @brief Give it back and wake one sleeper. */
+    void unlock() noexcept {
+        flag.clear(std::memory_order_release);
+#if defined(__cpp_lib_atomic_wait)
+        flag.notify_one();
+#endif
+    }
 };
 
 static_assert(alignof(overflow_lock_t) == kDomainAlign,
@@ -608,9 +629,7 @@ class ticket_t {
         idx_ = self().claim();
         if (idx_ != kNoIndex) return;
         registry_t& r = registry();
-        while (r.overflow_lock.flag.test_and_set(std::memory_order_acquire)) {
-            r.overflow_lock.flag.wait(true, std::memory_order_relaxed);
-        }
+        r.overflow_lock.lock();
         overflow_ = true;
         idx_ = kOverflowIndex;
     }
@@ -700,8 +719,7 @@ inline ticket_t::~ticket_t() {
     if (!overflow_) return;
     registry_t& r = registry();
     if (r.lists[kOverflowIndex].retired != nullptr) scan(r, r.lists[kOverflowIndex]);
-    r.overflow_lock.flag.clear(std::memory_order_release);
-    r.overflow_lock.flag.notify_one();
+    r.overflow_lock.unlock();
 }
 
 /** @brief Park a displaced node on this participant's list, scanning once the batch fills. */
@@ -954,10 +972,7 @@ inline final_sweep_t::~final_sweep_t() {
     for (std::size_t i = 0; i < kHazardReaderSlots; ++i) {
         if (mine[i]) release_claim(r, i);
     }
-    if (mine[kOverflowIndex]) {
-        r.overflow_lock.flag.clear(std::memory_order_release);
-        r.overflow_lock.flag.notify_one();
-    }
+    if (mine[kOverflowIndex]) r.overflow_lock.unlock();
 }
 
 }  // namespace detail_hp

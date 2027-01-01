@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
-# CI-only overlay for the IRAM placement check (#3288): every group on, so
-# tools/check_iram_fragment.py can read the linked image. NOT a default overlay: only the
-# full-node job's IRAM build passes it, through SDKCONFIG_DEFAULTS.
+# CI-only overlay for the IRAM placement check (#3288), so tools/check_iram_fragment.py can read
+# the linked image. NOT a default overlay: only the full-node job's IRAM build passes it, through
+# SDKCONFIG_DEFAULTS. Every group is off by default; this turns on the delivery and UDP groups
+# and leaves the router group off, so the check proves the delivery group stands alone: a
+# function it places must not call one that only the router group places. On half the chips
+# sdkconfig.ci_iram_router adds the router group, so its names are checked too.
 CONFIG_LIBTRACER_IRAM_HOT_PATH=y
-# Off by default for its size; on here so its names are checked too.
-CONFIG_LIBTRACER_IRAM_ROUTER=y
+CONFIG_LIBTRACER_IRAM_DELIVERY=y
+CONFIG_LIBTRACER_IRAM_UDP=y

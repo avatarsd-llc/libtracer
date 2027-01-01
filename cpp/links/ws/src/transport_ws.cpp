@@ -268,9 +268,9 @@ std::ptrdiff_t read_header_block(int fd, mem::bytes_t& buf, std::size_t budget,
 constexpr std::size_t kMaxServerIov = kMaxInlineIov;
 
 /**
- * @brief Build the scatter-gather iovec for one server→client frame: entry 0 is the
- *        pre-encoded frame @p header (its first @p header_len bytes), the payload
- *        @p iov spans follow (empty spans skipped).
+ * @brief Build the scatter-gather iovec for one server→client frame: entry 0 is the frame
+ *        @p header , encoded here, the payload @p iov spans follow, then @p value 's links
+ *        (empty spans skipped).
  *
  * Server frames are UNMASKED (RFC 6455 §5.1), so the payload bytes ride straight to
  * the wire with no copy. The entry storage comes from @p table — the caller's stack array
@@ -278,27 +278,32 @@ constexpr std::size_t kMaxServerIov = kMaxInlineIov;
  * @p header must outlive the write, since the returned iovec aliases them.
  *
  * @param table      The entry store (its inline array is the no-allocation fast path).
- * @param header     The already-encoded frame header buffer (its bytes are aliased).
- * @param header_len The number of valid header bytes in @p header.
+ * @param header     Room for the frame header (its bytes are aliased).
  * @param iov        The payload spans to gather after the header.
- * @retval {nullptr, 0} The overflow store refused — the caller DROPS the frame. The entry
- *                      count is `link count x region count`, chosen by the SENDING peer
- *                      (`fwd_router.cpp`'s rope arm), so this is peer-reachable; a
- *                      truncated frame on the wire would be worse than none (#848).
- * @return `{vec, count}` — the assembled iovec array and its entry count.
+ * @param value      A retained value whose links end the payload, or null.
+ * @return The assembled gather, or an empty one when the overflow store refused: the caller
+ *         DROPS the frame. The entry count is `link count x region count`, chosen by the
+ *         SENDING peer (`fwd_router.cpp`'s rope arm), so this is peer-reachable; a
+ *         truncated frame on the wire would be worse than none (#848).
  */
-std::pair<::iovec*, std::size_t> build_server_iov(
-    iov_table_t<::iovec>& table, std::array<std::byte, ws::kMaxServerFrameHeader>& header,
-    std::size_t header_len, std::span<const std::span<const std::byte>> iov) {
-    ::iovec* vec = table.acquire(iov.size() + 1);
-    if (vec == nullptr) return {nullptr, 0};
-    vec[0] = ::iovec{header.data(), header_len};
-    std::size_t n = 1;
-    for (const std::span<const std::byte>& s : iov) {
-        if (s.empty()) continue;  // no empty entry, as socket_send takes them (#3235)
-        vec[n++] = ::iovec{const_cast<std::byte*>(s.data()), s.size()};
-    }
-    return {vec, n};
+std::span<const ::iovec> build_server_iov(iov_table_t<::iovec>& table,
+                                          std::array<std::byte, ws::kMaxServerFrameHeader>& header,
+                                          std::span<const std::span<const std::byte>> iov,
+                                          const graph::value_t* value) {
+    ::iovec* vec = table.acquire(iov.size() + 1 + (value != nullptr ? value->link_count() : 0));
+    if (vec == nullptr) return {};
+    std::size_t total = 0;
+    ::iovec* at = vec + 1;
+    const auto put = [&](std::span<const std::byte> s) {
+        if (s.empty()) return;  // no empty entry, as socket_send takes them (#3235)
+        *at++ = ::iovec{const_cast<std::byte*>(s.data()), s.size()};
+        total += s.size();
+    };
+    for (const std::span<const std::byte>& s : iov) put(s);
+    if (value != nullptr)
+        for (const view::view_t& l : value->links()) put(l.bytes());
+    vec[0] = ::iovec{header.data(), ws::encode_frame_header(header, ws::opcode_t::BINARY, total)};
+    return {vec, at};
 }
 
 }  // namespace
@@ -580,34 +585,39 @@ void ws_server_transport_t::send_to(std::uint64_t to,
                                     std::span<const std::span<const std::byte>> head,
                                     const graph::value_t& value,
                                     const graph::delivery_lane_t& lane) {
-    send_delivery(*this, nullptr, head, value, lane, epoch_.of(to));
+    send_record(nullptr, head, &value, lane, epoch_.of(to));
 }
 
 void ws_server_transport_t::send_record(session_base_t* to,
                                         std::span<const std::span<const std::byte>> parts,
                                         const graph::value_t* value,
                                         const graph::delivery_lane_t& lane, std::uint32_t tenancy) {
-    if (ws_seal_t* const seal = seal_.get()) return send_sealed(*seal, to, parts, lane, tenancy);
+    if (ws_seal_t* const seal = seal_.get()) {
+        if (value == nullptr) return send_sealed(*seal, to, parts, lane, tenancy);
+        bool gathered = false;  // false after a refused gather table: the frame is lost, count it
+        lower_retained(egress_source(), parts, *value,
+                       [&](std::span<const std::span<const std::byte>> iov) {
+                           gathered = true;
+                           send_sealed(*seal, to, iov, lane, tenancy);
+                       });
+        if (!gathered) drops_.count_dropped_tx();
+        return;
+    }
     // Encode the ONE server frame header for the whole gathered payload, then hand
     // [header, span0, span1, ...] to every open peer (@p to null) or to the one session as a
     // single gathered write — no flatten, no re-copy (server frames are UNMASKED, RFC 6455
     // §5.1), each peer through its own egress (ADR-0087 §2).
-    std::size_t total = 0;
-    for (const std::span<const std::byte>& s : parts) total += s.size();
     std::array<std::byte, ws::kMaxServerFrameHeader> header{};
-    const std::size_t hlen = ws::encode_frame_header(header, ws::opcode_t::BINARY, total);
-
     std::array<::iovec, kMaxServerIov + 1> gather_inline;
     iov_table_t<::iovec> gather_table(gather_inline, egress_source());
-    const auto [vec, n] = build_server_iov(gather_table, header, hlen, parts);
-    if (vec == nullptr) {  // gather store exhausted => drop the frame, and count it (#932)
+    const std::span<const ::iovec> rec = build_server_iov(gather_table, header, parts, value);
+    if (rec.empty()) {  // gather store exhausted => drop the frame, and count it (#932)
         drops_.count_dropped_tx();
         return;
     }
 
     // Every idle peer writes this ONE gather (read-only, #932), and a peer that has to wait
     // gets one shared frame of it in that vertex's ring; sheds and stalls are counted.
-    const std::span<const ::iovec> rec(vec, n);
     // Every session here is a session_t: its counters are named with no dispatch.
     const auto counters = [](session_base_t& s) { return &static_cast<session_t&>(s).counters; };
     if (to == nullptr)
@@ -732,8 +742,8 @@ void ws_server_transport_t::peer_endpoint_t::send_to(
 void ws_server_transport_t::peer_endpoint_t::send_to(
     std::uint64_t to, std::span<const std::span<const std::byte>> head, const graph::value_t& value,
     const graph::delivery_lane_t& lane) {
-    send_delivery(static_cast<ws_server_transport_t&>(server_of(*slot_)), slot_, head, value, lane,
-                  generation_for(slot_->gen_seq, to));
+    static_cast<ws_server_transport_t&>(server_of(*slot_))
+        .send_record(slot_, head, &value, lane, generation_for(slot_->gen_seq, to));
 }
 
 void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::span<const std::byte>> head,
@@ -1223,40 +1233,75 @@ void ws_client_transport_t::send(std::span<const std::span<const std::byte>> iov
 void ws_client_transport_t::send(std::span<const std::span<const std::byte>> head,
                                  const graph::value_t& value, const graph::delivery_lane_t& lane) {
     // The record's spans on the stack, masked as they are gathered (#2145): never flattened
-    // first. An unusually wide record takes the base's general lowering (the copy path).
+    // first, or, past a link I/O pool block, as the socket takes them (#3505). An unusually wide
+    // record takes the base's general lowering (the copy path).
     std::array<std::span<const std::byte>, kMaxInlineIov> parts;
     const std::size_t n = retained_parts(parts, head, value);
     if (n > parts.size()) {
         transport_t::send(head, value, lane);
         return;
     }
-    send_masked(std::span<const std::span<const std::byte>>(parts.data(), n), lane);
+    send_masked(std::span<const std::span<const std::byte>>(parts.data(), n), lane, &value);
 }
 
+namespace {
+
+/** @brief Masks a kept value's bytes on their way out (`egress_frame_t::stage_t`): the key and
+ *         where the payload starts are read back from the frame's own header. */
+[[maybe_unused]] void mask_stage(std::byte* out, std::span<const std::byte> in,
+                                 std::span<const std::byte> head, std::size_t at) noexcept {
+    const ws::header_t h = ws::decode_header(head, ws::kNoPayloadCap);
+    (void)ws::detail::mask_copy(out, in, h.mask_key, at - h.size);
+}
+
+}  // namespace
+
 void ws_client_transport_t::send_masked(std::span<const std::span<const std::byte>> frame,
-                                        const graph::delivery_lane_t& lane) {
+                                        const graph::delivery_lane_t& lane,
+                                        const graph::value_t* value) {
     // One MASKED record per frame, through the link's egress (ADR-0087 §2). A client frame
-    // MUST be masked (RFC 6455 §5.1), so unlike every server-side send this one cannot gather
-    // the caller's bytes by reference: its wire bytes are written once, gathered and masked in
-    // ONE pass (`ws::detail::mask_copy`, #2145), into the one frame `once` draws from the
-    // link's own egress source (#2267). The idle writer writes that frame and lets it go; a
-    // write the socket holds keeps the SAME frame on the wire, never a second masked copy; a
-    // publisher that arrives while a write is in flight shares it. So the link keeps no
-    // buffer between sends, and exhaustion drops the frame (#848, #932) instead of aborting
-    // under -fno-exceptions. The writer never waits (#2252).
+    // MUST be masked (RFC 6455 §5.1), so unlike every server-side send this one cannot write
+    // the caller's bytes by reference: they are gathered and masked in ONE pass
+    // (`ws::detail::mask_copy`, #2145) into the one frame `once` draws from the link's own
+    // egress source (#2267). On a build with a link I/O pool, a published value too long for the
+    // pool's widest block (#3505) is kept by reference instead, and masked through what the block
+    // has left as the socket takes it: its vertex and other subscribers share those bytes, so
+    // they are only read. Either way the draw comes before the first byte is written, so a
+    // refused one drops the frame whole (#848, #932) and the stream never holds half a frame for
+    // want of memory. A write the socket holds keeps the SAME frame on the wire, and a publisher
+    // that arrives while a write is in flight shares it, so the link keeps no buffer between
+    // sends. The writer never waits (#2252).
     const std::uint32_t epoch = epoch_.of(0);  // before anything is drawn
     std::size_t len = 0;
     for (const std::span<const std::byte>& part : frame) len += part.size();
+    // A sealed frame is one block of its own bytes, never the staged form below: its cipher runs
+    // over the whole message, at the frame's first write, and the mask goes on after it.
     if (ws_seal_t* const seal = seal_.get()) {
         if (seal->admits(len)) seal_to(frame, len, lane, epoch);
         return;
     }
     const std::uint32_t key = next_mask_key();
-    egress_once_t once([&] {
-        return egress_frame_t::make(
-            *io_src_, ws::detail::client_frame_bytes(len), [&](std::span<std::byte> out) {
-                return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, frame, key, true);
-            });
+    egress_once_t once([&]() -> egress_frame_t* {
+        const std::size_t wire = ws::detail::client_frame_bytes(len);
+        // A pool of 64 B blocks alone has no room for a header, a head and a window to mask in.
+        if constexpr (mem::kLinkIoBytes != 0 && mem::kLinkIoBlockBytes >= 128) {
+            constexpr std::size_t kRoom = mem::kLinkIoBlockBytes - sizeof(egress_frame_t);
+            // At least half the block is left to mask the value through; a head that long has no
+            // business in front of a value, and takes the copy.
+            if (value != nullptr && wire > kRoom && wire - value->total_length() <= kRoom / 2) {
+                const auto head = frame.first(frame.size() - value->link_count());
+                return egress_frame_t::make(
+                    *io_src_, kRoom,
+                    [&](std::span<std::byte> out) {
+                        return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, head, key,
+                                                            true, value->total_length());
+                    },
+                    value, &mask_stage);
+            }
+        }
+        return egress_frame_t::make(*io_src_, wire, [&](std::span<std::byte> out) {
+            return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, frame, key, true);
+        });
     });
     egress_send(
         once,

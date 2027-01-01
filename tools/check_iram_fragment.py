@@ -18,6 +18,11 @@ parameter would quietly send a function back to flash. Three checks, each run by
                   fragment places a clone only when an entry names it. The bytes of each group
                   and function are printed. A name the linker dropped as unreferenced is listed,
                   not failed; a group with nothing placed fails.
+--archive with --map
+                  What the placed functions call, from the archive's relocations. A call to a
+                  function that only a group this build leaves off places fails: the group
+                  does not stand alone. Every other called function of libtracer.a that the
+                  link put in flash is listed, not failed.
 --off-map MAP     A build with the option off places nothing of libtracer.a in IRAM.
 
 ``--groups`` limits the built checks to the groups that build enables.
@@ -41,6 +46,9 @@ NOT_PLACED_RE = re.compile(r"^#\s+not placed: (.+?): (\S.*)$")
 # `objdump -h`: a member's heading, and a section row.
 MEMBER_RE = re.compile(r"^(\S+?)(?:\.cpp)?\.(?:obj|o):\s+file format")
 SECTION_RE = re.compile(r"^\s*\d+\s+(\.\S+)\s+([0-9a-f]+)\s")
+# `objdump -r`: a section's relocations, and one row (the target, without its addend).
+RELOC_HEAD_RE = re.compile(r"^RELOCATION RECORDS FOR \[(\.\S+)\]:")
+RELOC_ROW_RE = re.compile(r"^[0-9a-f]+\s+R_\S+\s+(\S+?)(?:[+-]0x[0-9a-f]+)?$")
 # GNU ld's map: an output section at column 0, an input section one column in. The address may
 # sit on the next line when the name is long.
 OUTPUT_RE = re.compile(r"^(\.\S+)(?:\s|$)")
@@ -155,6 +163,54 @@ def check_archive(groups, sections):
     return errors
 
 
+def archive_calls(text):
+    """``{(object, function): {symbol}}``: what each function's code and literals refer to, from
+    `objdump -r` of an archive. A reference to a section (``.text.<name>``) gives ``<name>``."""
+    calls, member, function = {}, None, None
+    for line in text.splitlines():
+        heading = MEMBER_RE.match(line)
+        if heading:
+            member, function = heading.group(1), None
+            continue
+        head = RELOC_HEAD_RE.match(line)
+        if head:
+            name = head.group(1)
+            prefix = next((p for p in TEXT_PREFIXES if name.startswith(p)), None)
+            function = name[len(prefix):] if prefix and member else None
+            continue
+        row = RELOC_ROW_RE.match(line)
+        if row and function:
+            target = row.group(1)
+            prefix = next((p for p in TEXT_PREFIXES if target.startswith(p)), None)
+            calls.setdefault((member, function), set()).add(target[len(prefix):] if prefix
+                                                            else target)
+    return calls
+
+
+def check_calls(groups, built, calls, placed):
+    """Return ``(errors, report)`` of what the placed functions of the @p built groups call."""
+    owner = {symbol: group for group, entries in groups.items() for _, symbol in entries}
+    where = {name: section for (_, name), (section, _) in placed.items()}
+    errors, report = [], []
+    for group, entries in built.items():
+        in_flash = set()
+        for key in entries:
+            if not is_iram(placed.get(key, ("", 0))[0]):
+                continue
+            for target in sorted(calls.get(key, ())):
+                if target == key[1] or target not in where or is_iram(where[target]):
+                    continue
+                other = owner.get(target) or owner.get(target.split(".")[0])
+                if other and other not in built:
+                    errors.append(f"{group}: {key[1]} calls {target}, which only the group "
+                                  f"{other} places, and this build leaves {other} off")
+                else:
+                    in_flash.add(target)
+        report.append(f"{group}: {len(in_flash)} called functions of {ARCHIVE} in flash")
+        report += [f"  {target}" for target in sorted(in_flash)]
+    return errors, report
+
+
 def map_placements(text):
     """``{(object, function): (output section, bytes)}`` of ARCHIVE's code, from a linker map."""
     start = text.find("Linker script and memory map")
@@ -245,6 +301,15 @@ def load_groups(folder):
     return groups, not_placed, errors
 
 
+def objdump(args, flag):
+    """`objdump <flag>` of the archive @p args names."""
+    dump = subprocess.run([args.objdump, flag, args.archive], capture_output=True, text=True,
+                          check=False)
+    if dump.returncode:
+        raise InputError(dump.stderr.strip() or f"{args.objdump} failed")
+    return dump.stdout
+
+
 def run(args):
     """Run the checks @p args asks for; returns the findings."""
     groups, not_placed, errors = load_groups(args.fragments)
@@ -260,13 +325,13 @@ def run(args):
         print(f"{count} functions in {len(groups)} fragments, {len(ratchet)} ratchet symbols")
     built = {g: e for g, e in groups.items() if not args.groups or g in args.groups}
     if args.archive:
-        dump = subprocess.run([args.objdump, "-h", args.archive], capture_output=True, text=True,
-                              check=False)
-        if dump.returncode:
-            raise InputError(dump.stderr.strip() or f"{args.objdump} failed")
-        errors += check_archive(built, archive_sections(dump.stdout))
+        errors += check_archive(built, archive_sections(objdump(args, "-h")))
     if args.map:
-        found, report = check_map(built, map_placements(read(args.map)))
+        placed = map_placements(read(args.map))
+        found, report = check_map(built, placed)
+        if args.archive:
+            called, listed = check_calls(groups, built, archive_calls(objdump(args, "-r")), placed)
+            found, report = found + called, report + listed
         errors += found
         print("\n".join(report))
     if args.off_map:

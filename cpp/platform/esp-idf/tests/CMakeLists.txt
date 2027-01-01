@@ -5,7 +5,8 @@
 # the IDF facilities they rest on (host/fake_idf, host/fake_sdkconfig). They carry the ctest label
 # `esp_idf`; the twai module's own suites are in ../twai/tests.
 
-# #2416 — static_thread_t as a chip spawns it: the REAL ../src/static_thread.cpp compiled against
+# #2416 — static_thread_t as a chip spawns it: the FreeRTOS block's REAL
+# src/static_thread.cpp compiled against
 # the FreeRTOS block's `sync` seam, fake_idf's FreeRTOS declarations and an empty sdkconfig.h, so
 # the static-task spawn (one block from the source, xTaskCreateStaticPinnedToCore) runs on a host.
 # It links NO libtracer: here static_thread_t has its FreeRTOS layout, which the library's POSIX
