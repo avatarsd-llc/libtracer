@@ -491,9 +491,10 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; bwrap needs one.
+        # Base and good plugins only: the full property audit runs in fwd-interop.
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends bubblewrap gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav python3-gi gir1.2-gstreamer-1.0
+          sudo apt-get install -y -qq --no-install-recommends bubblewrap gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good python3-gi gir1.2-gstreamer-1.0
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / --unshare-all true
       - name: Install + build the TypeScript workspace
