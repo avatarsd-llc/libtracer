@@ -2876,6 +2876,8 @@ void fwd_router_t::deliver_remote(const child_rx_ctx_t& ctx, const graph::remote
             if (!peer.valid()) return count_drop(delivery_iov_dropped_);
         }
     }
+    // A test runs its removal and re-add of the connection here (#3564).
+    ::tr::detail::fire_fault_hook<::tr::detail::routed_delivery_held_hook_t>();
     transport_t* const link = child_registry_t::resolve_peer(door, peer);
     // The link or its session is gone: an edge its departure has not reached yet. Counted, as
     // every delivery this router loses is.

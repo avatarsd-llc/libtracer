@@ -10,7 +10,9 @@
  * order, in the one fan-out loop, and nothing is dropped.
  */
 
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <mutex>
 #include <span>
@@ -104,9 +106,65 @@ void test_three_ways_one_loop() {
     check(g_order == "ct", "the callback and the local target still deliver; the link does not");
 }
 
+/** @brief A link that counts the frames it is handed. */
+class count_link_t : public transport_t {
+   public:
+    /** @brief Count one contiguous frame. */
+    void send(std::span<const std::byte> /*frame*/) override { ++sent; }
+    /** @brief Count one gathered frame. */
+    void send(std::span<const std::span<const std::byte>> /*iov*/) override { ++sent; }
+    std::atomic<std::size_t> sent{0}; /**< @brief Frames handed to this link. */
+};
+
+/** @brief What the held delivery does to the connection: removes it and adds it again. */
+struct readd_t {
+    fwd_router_t* router = nullptr; /**< @brief The router the connection is on. */
+    count_link_t* next = nullptr;   /**< @brief The link the same name is re-added with. */
+    bool fired = false;             /**< @brief The hook ran. */
+};
+readd_t g_readd;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+
+/**
+ * @brief A TEMPORARY routed edge checks its connection's generation after the egress load
+ *        (RFC-0029 Amendment 2): with the generation moved between the door and the egress, it
+ *        counts one `no_target` drop and sends nothing.
+ */
+void test_a_held_delivery_ends_with_its_connection() {
+    std::printf("a temporary edge checks its connection's generation after the egress load:\n");
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seam\n");
+        return;
+    }
+    count_link_t first;
+    count_link_t second;
+    graph_t g;
+    fwd_router_t router{g};
+    check(router.attach_link("net/tcp/x", first), "the point-to-point mount is attached");
+    const auto src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
+    check(g.subscribe(path_t("/src"), path_t("/net/tcp/x/far")).has_value(),
+          "a temporary edge below the mount");
+    check(g.write(src, make_value({0x01})).has_value() && first.sent == 1,
+          "a write leaves on the connection");
+    g_readd = {.router = &router, .next = &second};
+    tr::detail::routed_delivery_held_hook_t::hook = []() noexcept {
+        if (g_readd.fired) return;
+        g_readd.fired = true;
+        (void)g_readd.router->remove_child("net/tcp/x");
+        (void)g_readd.router->add_child("net/tcp/x", *g_readd.next);
+    };
+    const std::uint64_t lost = g.delivery_drops().no_target;
+    check(g.write(src, make_value({0x02})).has_value(), "the producer writes again");
+    tr::detail::routed_delivery_held_hook_t::hook = nullptr;
+    check(g_readd.fired, "the generation moved between the door and the egress load");
+    check(second.sent == 0 && first.sent == 1, "no frame is sent once the generation moved");
+    check(g.delivery_drops().no_target == lost + 1, "the delivery is counted as no_target");
+    (void)router.remove_child("net/tcp/x");
+}
+
 }  // namespace
 
 int main() {
     test_three_ways_one_loop();
+    test_a_held_delivery_ends_with_its_connection();
     return tr::testing::summary("one_edge");
 }

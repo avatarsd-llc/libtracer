@@ -84,6 +84,18 @@ struct admit_count_raised_hook_t {
     static inline void (*hook)() noexcept = nullptr;
 };
 
+/**
+ * @brief Test seam: called by a routed edge's delivery in the transport plane
+ *        (`fwd_router_t::deliver_remote`) once it has its link's door and before it loads the
+ *        link's egress, so a test can remove and re-add the connection at exactly that point
+ *        (#3564). Consulted only when the build binds
+ * `%tr::graph::default_config_t::kFaultInjection`.
+ */
+struct routed_delivery_held_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() noexcept = nullptr;
+};
+
 }  // namespace tr::detail
 
 namespace tr::graph {
