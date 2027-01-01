@@ -781,6 +781,13 @@ void test_shared_psk() {
               }),
               "and rekeys");
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::printf(
+            "    initiator %zu: counter +%llu, failed %llu/%llu, superseded %llu, stale %llu\n", i,
+            static_cast<unsigned long long>(hosts[i]->counter - counters[i]),
+            static_cast<unsigned long long>(dialers[i]->count(counter_t::HANDSHAKE_FAILED)),
+            static_cast<unsigned long long>(p.server.count(counter_t::HANDSHAKE_FAILED)),
+            static_cast<unsigned long long>(p.server.count(counter_t::PENDING_SUPERSEDED)),
+            static_cast<unsigned long long>(p.server.count(counter_t::STALE)));
     }
     const bytes_t one = value_frame("one");
     for (auto& d : dialers) d->send(one);
