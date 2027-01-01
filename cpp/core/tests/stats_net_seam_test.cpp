@@ -161,25 +161,25 @@ void test_router_seam_is_live() {
           "…and all nine are zero on a router that has seen nothing");
     // These bytes are the `settings/stats-seam-net-router` conformance vector.
     const std::string expect =
-        "0b401f01"                                          // SETTINGS PL=1, len=287
-        "02000f00666c617474656e5f64726f70706564"            // NAME "flatten_dropped"
-        "010008000000000000000000"                          // VALUE u64 = 0
-        "02001300666f72776172645f696f765f64726f70706564"    // "forward_iov_dropped"
-        "010008000000000000000000"                          // VALUE u64 = 0
-        "02000d006172656e615f64726f70706564"                // NAME "arena_dropped"
-        "010008000000000000000000"                          // VALUE u64 = 0
-        "02001000617373656d626c655f64726f70706564"          // NAME "assemble_dropped"
-        "010008000000000000000000"                          // VALUE u64 = 0
-        "020011007265706c795f696f765f64726f70706564"        // NAME "reply_iov_dropped"
-        "010008000000000000000000"                          // VALUE u64 = 0
-        "0200140064656c69766572795f696f765f64726f70706564"  // "delivery_iov_dropped"
-        "010008000000000000000000"                          // VALUE u64 = 0
-        "02000c006d616c666f726d65645f7278"                  // NAME "malformed_rx"
-        "010008000000000000000000"                          // VALUE u64 = 0
-        "02000a00726574697265645f7278"                      // NAME "retired_rx"
-        "010008000000000000000000"                          // VALUE u64 = 0
+        "0b401f01"                                            // SETTINGS PL=1, len=287
+        "02000f00666c617474656e5f64726f70706564"              // NAME "flatten_dropped"
+        "010008000000000000000000"                            // VALUE u64 = 0
+        "02001300666f72776172645f696f765f64726f70706564"      // "forward_iov_dropped"
+        "010008000000000000000000"                            // VALUE u64 = 0
+        "02000d006172656e615f64726f70706564"                  // NAME "arena_dropped"
+        "010008000000000000000000"                            // VALUE u64 = 0
+        "02001000617373656d626c655f64726f70706564"            // NAME "assemble_dropped"
+        "010008000000000000000000"                            // VALUE u64 = 0
+        "020011007265706c795f696f765f64726f70706564"          // NAME "reply_iov_dropped"
+        "010008000000000000000000"                            // VALUE u64 = 0
+        "0200140064656c69766572795f696f765f64726f70706564"    // "delivery_iov_dropped"
+        "010008000000000000000000"                            // VALUE u64 = 0
+        "02000c006d616c666f726d65645f7278"                    // NAME "malformed_rx"
+        "010008000000000000000000"                            // VALUE u64 = 0
+        "02000a00726574697265645f7278"                        // NAME "retired_rx"
+        "010008000000000000000000"                            // VALUE u64 = 0
         "020015007265706c795f6172726976616c5f64726f70706564"  // "reply_arrival_dropped"
-        "010008000000000000000000";                         // VALUE u64 = 0
+        "010008000000000000000000";                           // VALUE u64 = 0
     check(hex(fresh_bytes) == expect, "the block is byte-exact (the stats-seam-net-router vector)");
     if (hex(fresh_bytes) != expect) std::printf("  actual: %s\n", hex(fresh_bytes).c_str());
 
