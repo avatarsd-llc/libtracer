@@ -1655,7 +1655,9 @@ TRB1 target=ESP32-C6 rev=<commit> placement=flash mhz=160 set=plain-value row=ov
 TRB1-END target=ESP32-C6 rev=<commit> mhz=160 rows=<n> fail=<n>
 ```
 
-`rev` is stamped when the component is configured, from `git -C` on its directory: with a
+`rev` is stamped when the component is configured: a preset `-D LIBTRACER_BENCH_REV=<sha>` on
+the `idf.py` or `cmake` line wins (CI passes the commit it checked out, because git refuses a
+checkout another user owns inside a container), else `git -C` on its directory: with a
 submodule that is the pinned libtracer commit; with a copy vendored into the consumer's own
 repository it is the consumer's commit, and `unknown` without git. It goes stale if HEAD moves
 without a reconfigure. `max` is the slowest operation of every round. `allocs`, `frees` and `copies` are per

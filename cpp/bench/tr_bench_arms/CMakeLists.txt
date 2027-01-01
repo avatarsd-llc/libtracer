@@ -28,13 +28,17 @@ idf_component_register(
 
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_23)
 
-# The libtracer revision every result line names: the checkout's commit, or `unknown` when the
-# sources are not a git checkout.
-execute_process(
-    COMMAND git -C "${CMAKE_CURRENT_LIST_DIR}" rev-parse --short=12 HEAD
-    OUTPUT_VARIABLE tr_bench_rev
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET)
+# The libtracer revision every result line names: a preset `-D LIBTRACER_BENCH_REV=<sha>` on the
+# idf.py line (what CI passes, since git refuses a checkout another user owns inside a
+# container), else the checkout's commit, else `unknown` when the sources are not a git checkout.
+set(tr_bench_rev "${LIBTRACER_BENCH_REV}")
+if(tr_bench_rev STREQUAL "")
+    execute_process(
+        COMMAND git -C "${CMAKE_CURRENT_LIST_DIR}" rev-parse --short=12 HEAD
+        OUTPUT_VARIABLE tr_bench_rev
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+endif()
 if(tr_bench_rev STREQUAL "")
     set(tr_bench_rev "unknown")
 endif()
