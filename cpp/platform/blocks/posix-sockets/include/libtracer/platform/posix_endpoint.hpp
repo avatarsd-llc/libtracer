@@ -577,11 +577,14 @@ class stream_endpoint_t : protected posix_endpoint_t {
 
     /**
      * @brief Lay a retained send's record out as spans: @p head, then @p value's links.
+     *
+     * At most `%kMaxInlineIov` spans, so a kept frame fits the stack table @ref write_frame
+     * gathers it into; `egress_frame_t::make` refuses a value of more links.
      * @return The span count, or `parts.size() + 1` when it does not fit (the caller takes
      *         the base's copy path, `transport_t::send(head, value, lane)`).
      */
     [[nodiscard]] static std::size_t retained_parts(
-        std::span<std::span<const std::byte>> parts,
+        std::span<std::span<const std::byte>, kMaxInlineIov> parts,
         std::span<const std::span<const std::byte>> head, const graph::value_t& value) noexcept;
 
     /**

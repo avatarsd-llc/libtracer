@@ -434,9 +434,9 @@ egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, st
     return step;
 }
 
-std::size_t stream_endpoint_t::retained_parts(std::span<std::span<const std::byte>> parts,
-                                              std::span<const std::span<const std::byte>> head,
-                                              const graph::value_t& value) noexcept {
+std::size_t stream_endpoint_t::retained_parts(
+    std::span<std::span<const std::byte>, kMaxInlineIov> parts,
+    std::span<const std::span<const std::byte>> head, const graph::value_t& value) noexcept {
     if (head.size() + value.link_count() > parts.size()) return parts.size() + 1;
     std::size_t i = 0;
     for (const std::span<const std::byte>& h : head) parts[i++] = h;

@@ -80,6 +80,7 @@
 
 #include "libtracer/core/config.hpp"
 #include "libtracer/core/function_ref.hpp"
+#include "libtracer/core/iov_table.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/park.hpp"
@@ -297,7 +298,9 @@ class egress_frame_t {
      * @param head_bytes Room for the copied part of the frame.
      * @param fill       Writes the copied part into the span it is given and returns the
      *                   byte count it wrote; `0` refuses (nothing could be encoded).
-     * @param value      A payload to keep by reference after the copied part, or null.
+     * @param value      A payload to keep by reference after the copied part, or null. At
+     *                   most @ref kMaxInlineIov links: a wider one is refused, so a frame is
+     *                   never wider than the stack table a write turn gathers it into.
      * @param stage      With @p value : the value does not go out as it is but through this,
      *                   a piece at a time, in the room @p fill left of @p head_bytes (#3505).
      *                   The published block, which its vertex and the other subscribers share,
@@ -319,7 +322,8 @@ class egress_frame_t {
         if (mem == nullptr) return nullptr;
         auto* const f = new (mem) egress_frame_t(src, bytes);
         f->head_len_ = fill(std::span<std::byte>(f->head_data(), head_bytes));
-        if (value != nullptr) f->value_ = graph::value_ref_t::keep(*value);
+        if (value != nullptr && value->link_count() <= kMaxInlineIov)
+            f->value_ = graph::value_ref_t::keep(*value);
         if ((f->head_len_ == 0 && value == nullptr) || (value != nullptr && !f->value_)) {
             release(f);
             return nullptr;

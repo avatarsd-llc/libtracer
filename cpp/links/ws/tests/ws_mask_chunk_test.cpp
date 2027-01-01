@@ -510,6 +510,25 @@ void the_widest_kept_frame_draws_no_table() {
     ::close(fd);
 }
 
+/** @brief A frame keeps a value of as many links as a write turn's stack table holds after the
+ *         head, and refuses one more, whichever link draws it. */
+void a_frame_keeps_no_wider_value() {
+    std::printf("a kept value of %zu links and of one more:\n", tr::net::kMaxInlineIov);
+    gate_source_t src;
+    src.arm(0);
+    const std::vector<std::byte> bytes = pattern(170, 3);
+    const std::array<std::byte, 4> head{};
+    const std::span<const std::byte> one[1] = {head};
+    for (const std::size_t n : {tr::net::kMaxInlineIov, tr::net::kMaxInlineIov + 1}) {
+        const tr::graph::value_ref_t value = publish_in(bytes, n);
+        tr::net::egress_frame_t* const f = tr::net::egress_frame_t::make(src, one, &*value);
+        check((f != nullptr) == (n <= tr::net::kMaxInlineIov),
+              n <= tr::net::kMaxInlineIov ? "the widest is kept" : "one link more is refused");
+        tr::net::egress_frame_t::release(f);
+        check(value->use_count() == 1 && returned(src), "and nothing is held after");
+    }
+}
+
 /** @brief On the pool itself: long retained sends take one block of its largest class. */
 void the_pool_serves_long_sends() {
     if constexpr (tr::mem::kLinkIoBytes != 0) {
@@ -696,6 +715,7 @@ int main() {
     a_slow_peer_costs_one_mask();
     a_refused_block_drops_the_frame_whole();
     the_widest_kept_frame_draws_no_table();
+    a_frame_keeps_no_wider_value();
     if constexpr (tr::net::kWsSeal) {
         a_sealed_frame_is_sealed_once_then_masked();
         the_pool_serves_sealed_sends();
