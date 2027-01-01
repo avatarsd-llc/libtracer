@@ -1183,7 +1183,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             const verdict_t v = accept_peer(h, *payload);
             if (v != verdict_t::PASSED) return v;
         }
-        if (h.hs.writes_next()) {
+        // Messages alternate, so once this step's message is read, the next is this side's.
+        if (!h.hs.done()) {
             // Written into its kept bytes, exactly: a first message's trailer follows it, sealed
             // here. A credential the host changed since the claim fails the step, and no byte
             // the write did not fill is ever sent.
