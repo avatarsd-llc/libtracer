@@ -489,7 +489,7 @@ int main() {
     cancelled();
     local_terminus();
     reply_only_on_its_request_link();
-    reply_only_from_its_request_peer();
+    if constexpr (tr::net::kBusLinks) reply_only_from_its_request_peer();  // a bus build only
     refusals();
     return tr::testing::summary("fwd_originate");
 }
