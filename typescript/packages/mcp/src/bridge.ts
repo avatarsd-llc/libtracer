@@ -12,7 +12,7 @@
  * counted), and counts the node's BACKPRESSURE, never retrying it.
  */
 
-import { constants, lstatSync, mkdirSync, openSync, unlinkSync } from 'node:fs';
+import { constants, fstatSync, lstatSync, mkdirSync, openSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { createSocket } from 'node:dgram';
 import type { Socket as DgramSocket } from 'node:dgram';
@@ -489,8 +489,8 @@ function connected(s: Socket, signal?: AbortSignal): Promise<Socket> {
   });
 }
 
-/** @brief An endpoint name in the bridge folder: no separator, no leading dot, at most 100 characters. */
-export const ENDPOINT_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/;
+/** @brief An endpoint name in the bridge folder: no separator, no leading dot, at most 80 characters, so `/proc/self/fd/<fd>/<name>` fits a socket address. */
+export const ENDPOINT_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,79}$/;
 
 /**
  * @brief The server's bridge folder, `<workdir>/.bridges`: where every `unix:` and `fifo:`
@@ -518,8 +518,11 @@ export class BridgeFolder {
     const st = lstatSync(this.path);
     if (!st.isDirectory() || st.isSymbolicLink()) throw new RangeError(`${this.path} is not a plain directory`);
     this.fd = openSync(this.path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-    this.dev = st.dev;
-    this.ino = st.ino;
+    // Pin what the descriptor holds, and take a folder this server did not create only if it is ours alone.
+    const held = fstatSync(this.fd);
+    if (held.uid !== process.getuid?.() || (held.mode & 0o077) !== 0) throw new RangeError(`${this.path} must be owned by this user with mode 0700`);
+    this.dev = held.dev;
+    this.ino = held.ino;
   }
 
   /** @brief Whether the folder is still the directory pinned at start. */

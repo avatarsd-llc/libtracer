@@ -17,6 +17,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { finished, harness, policy, tempDir, until } from './stream-harness.mjs';
+import { BRIDGE_DIR } from '../dist/index.js';
 
 const on = process.env.LIBTRACER_TEST_SANDBOX === '1';
 const skip = on ? false : 'set LIBTRACER_TEST_SANDBOX=1 where bwrap works';
@@ -98,6 +99,26 @@ test('under the sandbox a grandchild that escapes to its own session dies with t
     await new Promise((res) => setTimeout(res, 700));
     assert.equal(readFileSync(join(wd, 'beat'), 'utf8'), before, 'the heartbeat stopped: the grandchild is gone');
     assert.equal((await call('run_open', { program: 'cat', args: ['/dev/null'] })).isError, false, 'the slot is free');
+  } finally {
+    await server.close();
+  }
+});
+
+test('under the sandbox the bridge folder is read-only, and its endpoints still work from inside', { skip }, async () => {
+  const { wd, emit, call, server } = sandboxed();
+  try {
+    await call('connect', { name: 'a', url: 'ws://node-a' });
+    const out = await call('bridge_open', { connection: 'a', path: '/p', direction: 'out', endpoint: 'unix:s.sock' });
+    assert.equal(out.isError, false, JSON.stringify(out.body));
+    const folder = join(wd, BRIDGE_DIR);
+    const t = await call('run_open', { program: 'node', args: [emit, 'touch', folder] });
+    const touched = (await finished(call, t.body.run)).stdout.tail;
+    for (const what of ['create', 'rename', 'remove', 'mkdir']) assert.match(touched, new RegExp(`^${what} (EROFS|EACCES|EPERM)$`, 'm'), `${what}: ${touched}`);
+    const reader = await call('run_open', { program: 'node', args: [emit, 'unix', out.body.bound.path, '3'] });
+    assert.equal(reader.isError, false, JSON.stringify(reader.body));
+    await until(async () => (await call('bridge_stats', { bridge: out.body.bridge })).body.state === 'open', 10000, 'the sandboxed peer');
+    for (const v of [1, 2, 3]) await call('write', { connection: 'a', path: '/p', type: 'u8', value: v });
+    assert.equal((await finished(call, reader.body.run)).stdout.tail, 'got 3\n');
   } finally {
     await server.close();
   }

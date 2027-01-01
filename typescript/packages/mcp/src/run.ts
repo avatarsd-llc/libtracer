@@ -251,6 +251,7 @@ export class Runs {
     const options = args.filter((a) => a.startsWith('-'));
     for (const o of options) if (!GST_LAUNCH_OPTIONS.includes(o)) throw new CapError(`gst-launch-1.0 option ${o} is refused; the options allowed are ${GST_LAUNCH_OPTIONS.join(' ')}`);
     if (wired.stdout && !options.includes('-q')) throw new CapError('gst-launch-1.0 prints progress on stdout; pass -q when stdout is on a bridge');
+    if (args.some((a) => a.includes('::'))) throw new CapError('a child property (`child::name=`) is refused: it sets what the checker cannot see');
     const script = fileURLToPath(new URL('../gst-check.py', import.meta.url));
     // GStreamer builds only allowed factories while it parses: the checker drops every other
     // element factory from its registry first, so nothing else is instantiated or configured.

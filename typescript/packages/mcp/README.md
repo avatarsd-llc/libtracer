@@ -130,7 +130,9 @@ at least 1 and under 2^31, and every count cap at least 1.
 
 High-rate data (camera frames, lidar scans, IMU streams) should not go through tool calls.
 A **stream bridge** moves a vertex's values to or from a byte endpoint inside the server, so
-the bytes never pass through the agent: `bridge_open` / `bridge_close` / `bridge_stats`.
+the bytes never pass through the agent: `bridge_open` / `bridge_close` / `bridge_stats`. (A launched
+program's stdout and stderr tails, bounded, are returned by `run_status` by design; put a
+program's data on a bridge.)
 
 - **Directions:** `out` subscribes to a path and writes each value to the endpoint; `in` reads
   the endpoint and writes each value to a path. Both need `--allow-write`, and the graph ACL
@@ -176,12 +178,15 @@ guard rails:
   missing (macOS, a minimal image), nothing does; `run_status` names which (`orphanGuard`).
 - **The setsid limit.** Without the sandbox, a process a program starts in a session of its
   own (setsid) has left the group: stop, timeout, the program's exit and a killed server do not
-  reach it. Under the sandbox it ends with the sandbox's pid namespace in every one of those
-  cases.
+  reach it. And once a program has exited by itself, what it left running in its own group is
+  not killed either: after the reap its group id may be reused, so nothing is signalled. Under
+  the sandbox both end with the sandbox's pid namespace in every one of those cases.
 - Every launch and every refusal is logged to stderr and returned by `run_status`, with the
   argv, the exit status and the duration.
-- **No network, ever.** A launched program never gets the network, under `--allow-remote` too:
-  remote streams come in and go out only through bridges, which check `allowedEndpoints`.
+- **No network under the sandbox.** Under the sandbox a launched program never gets the
+  network, with `--allow-remote` too: remote streams come in and go out only through bridges,
+  which check `allowedEndpoints`. Without the sandbox only GStreamer pipelines are kept off
+  it (network elements are refused by name); another program is not.
   Under bubblewrap (`bwrap`) every namespace is unshared, the network included, in every mode;
   the system folders are read-only, only the program file itself is bound (not its folder),
   `/tmp` is fresh, `$HOME` is absent, the working folder is the only writable place and its
@@ -203,14 +208,20 @@ guard rails:
   - file elements' paths (`location`, `queue2`'s `temp-template`, …) resolve inside the working
     folder, after `..` and symbolic links;
   - no property classed refused (`option-string`, whose keys can name files) or outward
-    (`location`, `uri`, `host`, `address`, `path`, `file`, `device`, `server`, …), and no string
-    property the server has not classified, is set to other than its default. Left at its
-    default it is accepted, so an encoder with an unused `stats-file` still runs; an audit test
-    fails CI on any unclassified string property of a default element.
+    (`location`, `uri`, `host`, `address`, `path`, `file`, `device`, `server`, …), and no
+    unclassified property of any kind but a number, a boolean or an enum (a string, a string
+    list, a structure, an object such as a nested element description), is set to other than
+    its default. Left at its default it is accepted, so an encoder with an unused `stats-file`
+    still runs. A write-only property, and an element's own generated one (`mp4mux`'s
+    `faststart-file`), are refused when the pipeline assigns them; `child::name=` is refused.
+    Two audit tests fail CI if a default element has an unclassified string property, or if
+    any default element, untouched between bridge ends, is refused.
 
-  Only `-e` and `-q` are accepted as options. The checker drops every factory not allowed from
-  GStreamer's registry before it parses, so nothing else is built, and a refusal names the
-  element and the rule, never what a path resolved to.
+  Only `-e` and `-q` are accepted as options. The checker loads the plugins of the allowed
+  factories, then drops every other factory from GStreamer's registry before it parses, so the
+  parser builds only allowed factories; a refusal names the element and the rule, never what
+  a path resolved to. Adding an element to the `gst` lists vouches for it: the checks cover
+  its properties, not what it does with them once it runs.
 
 **Capturing a stream from a remote node.** The remote node's pipeline ends in
 `udpsink host=<this host> port=5004`; here, list `<remote host>` and `127.0.0.1:5004` (or the

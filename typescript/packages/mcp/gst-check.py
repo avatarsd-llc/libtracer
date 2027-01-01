@@ -6,12 +6,14 @@
 libtracer-mcp runs this before it launches a pipeline:
     gst-check.py --allow <factory,factory,...> -- <the gst-launch-1.0 arguments minus -e/-q>
 gst-launch-1.0 parses the same arguments with the same gst_parse_launchv. Every element factory
-not on --allow is dropped from the registry FIRST, so the parser builds and configures only
-allowed elements; the pipeline is never set to a running state, so no element opens a file, a
+not on --allow is dropped from the registry FIRST, after every allowed factory's plugin is
+loaded (a plugin load would register dropped siblings again), so the parser builds only allowed
+factories. An element-valued property is never walked here: the server refuses it when set; the pipeline is never set to a running state, so no element opens a file, a
 socket or a device here. The policy checks run in the server, on this output.
 
-Output: {"elements": [{"factory", "source", "sink", "props": {name: {"v", "d", "s"}}}]} on
-success; {"refused": "<factory>"} when the pipeline names a factory not allowed; {"error": "..."}
+Output: {"elements": [{"factory", "source", "sink", "props": {name: {"v", "d", "k", "s"?, "wo"?}}}]}
+on success, one entry per writable property: its value, whether that is the default, its kind
+(scalar, enum, string, strv, object, boxed or other), and "wo" when it is write-only; {"refused": "<factory>"} when the pipeline names a factory not allowed; {"error": "..."}
 when it does not parse. Both refusals exit with status 2.
 """
 
@@ -37,6 +39,30 @@ def plain(v):
         return str(v)
 
 
+SCALARS = {
+    GObject.TYPE_BOOLEAN, GObject.TYPE_INT, GObject.TYPE_UINT, GObject.TYPE_INT64, GObject.TYPE_UINT64,
+    GObject.TYPE_LONG, GObject.TYPE_ULONG, GObject.TYPE_FLOAT, GObject.TYPE_DOUBLE, GObject.TYPE_CHAR, GObject.TYPE_UCHAR,
+}
+
+
+def kind_of(t):
+    """A property type as the server classes it: scalar, enum, string, strv, object, boxed or other."""
+    fund = GObject.type_fundamental(t)
+    if t == GObject.TYPE_STRING:
+        return "string"
+    if t in SCALARS:
+        return "scalar"
+    if fund in (GObject.TYPE_ENUM, GObject.TYPE_FLAGS):
+        return "enum"
+    if t == GObject.TYPE_STRV:
+        return "strv"
+    if fund == GObject.TYPE_OBJECT:
+        return "object"
+    if fund == GObject.TYPE_BOXED:
+        return "boxed"
+    return "other"
+
+
 def describe(el):
     """The factory, whether it is a source or a sink by its pad templates, and its readable properties."""
     factory = el.get_factory()
@@ -45,17 +71,25 @@ def describe(el):
     has_src = any(t.direction == Gst.PadDirection.SRC for t in templates)
     props = {}
     for spec in el.list_properties():
-        if not spec.flags & GObject.ParamFlags.READABLE or spec.name in ("name", "parent"):
+        if not spec.flags & GObject.ParamFlags.WRITABLE or spec.name in ("name", "parent"):
+            continue
+        kind = kind_of(spec.value_type)
+        if not spec.flags & GObject.ParamFlags.READABLE:
+            # Write-only: its value cannot be read back; the server judges it by the arguments.
+            props[spec.name] = {"v": None, "d": True, "k": kind, "wo": True}
             continue
         try:
             v = el.get_property(spec.name)
-        except Exception:  # noqa: BLE001 - a property that cannot be read is not reported
+        except Exception:  # noqa: BLE001 - unreadable: reported as set, so it is judged strictly
+            props[spec.name] = {"v": None, "d": False, "k": kind}
             continue
         try:
             d = bool(v == spec.default_value)
         except Exception:  # noqa: BLE001 - no comparable default: treated as set
             d = False
-        props[spec.name] = {"v": plain(v), "d": d, "s": spec.value_type == GObject.TYPE_STRING}
+        if kind in ("object", "boxed", "strv", "other"):
+            d = v is None
+        props[spec.name] = {"v": plain(v), "d": d, "k": kind, "s": kind == "string"}
     return {
         "factory": factory.get_name() if factory else type(el).__name__.lower(),
         "source": not has_sink and has_src,
@@ -72,6 +106,11 @@ def main(argv):
     pipeline = argv[3:]
     Gst.init(None)
     registry = Gst.Registry.get()
+    # Load every allowed factory's plugin first: loading a plugin registers all its features
+    # again, so a sibling dropped before the load would come back.
+    for feature in registry.get_feature_list(Gst.ElementFactory):
+        if feature.get_name() in allow:
+            feature.load()
     dropped = set()
     for feature in registry.get_feature_list(Gst.ElementFactory):
         if feature.get_name() not in allow:

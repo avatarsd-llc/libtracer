@@ -103,9 +103,14 @@ export function policyFrom(file: string | null, endpoints: Policy, allowRemote: 
     if (typeof v !== 'string' || !isAbsolute(v)) throw bad(`${what} must be an absolute path`);
     return v;
   };
+  if (raw.programs !== undefined && !Array.isArray(raw.programs)) throw bad('programs must be an array of {path, argPattern?}');
   const programs = ((raw.programs ?? []) as ProgramRule[]).map((r) => {
     if (typeof r?.path !== 'string' || !isAbsolute(r.path) || !statSync(r.path).isFile()) throw bad('each program needs an absolute path to a file');
+    if (r.argPattern !== undefined && typeof r.argPattern !== 'string') throw bad('argPattern must be a string');
     if (r.argPattern !== undefined) new RegExp(r.argPattern);
+    // A GStreamer helper takes plugin files and paths as plain arguments; only a pattern keeps it to names.
+    const name = basename(r.path);
+    if (name.startsWith('gst-') && name !== 'gst-launch-1.0' && r.argPattern === undefined) throw bad(`${name} needs an argPattern (for example [a-z0-9_-]+): without one it takes a plugin file`);
     return Object.freeze({ path: r.path, argPattern: r.argPattern });
   });
   const names = programs.map((r) => basename(r.path));
@@ -128,7 +133,7 @@ export function policyFrom(file: string | null, endpoints: Policy, allowRemote: 
     }
   }
   const env = (raw.env ?? {}) as Record<string, unknown>;
-  if (typeof env !== 'object' || !Object.values(env).every((v) => typeof v === 'string')) throw bad('env values must be strings');
+  if (env === null || typeof env !== 'object' || Array.isArray(env) || !Object.values(env).every((v) => typeof v === 'string')) throw bad('env must be an object of strings');
   const sandbox = (raw.sandbox ?? 'auto') as SandboxMode;
   if (!['auto', 'require', 'off'].includes(sandbox)) throw bad('sandbox must be auto, require or off');
   // A launched program never gets the network; without the sandbox nothing keeps a
@@ -246,8 +251,12 @@ export interface GstElement {
   readonly source: boolean;
   /** @brief It has no source pad template: a sink. */
   readonly sink: boolean;
-  /** @brief Every readable property: its value, whether that is the default, and whether it is a string property. */
-  readonly props: Readonly<Record<string, { readonly v: unknown; readonly d: boolean; readonly s?: boolean }>>;
+  /**
+   * @brief Every writable property: its value, whether that is the default, its kind (`scalar`,
+   * `enum`, `string`, `strv`, `object`, `boxed` or `other`), and `wo` when it is write-only (its
+   * value cannot be read back, so it is judged by the arguments).
+   */
+  readonly props: Readonly<Record<string, { readonly v: unknown; readonly d: boolean; readonly k?: string; readonly s?: boolean; readonly wo?: boolean }>>;
 }
 
 /** @brief Which of a launched process's stdio ends are on a bridge. */
@@ -266,7 +275,7 @@ export const ALWAYS_BUILT: readonly string[] = Object.freeze(['pipeline', 'bin',
  * @brief Network sources and sinks, refused by name: a launched program never gets the network,
  * and remote streams come in and go out only through bridges, which check `allowedEndpoints`.
  */
-export const NETWORK_ELEMENT = /^(udp|multiudp|dynudp|tcp|souphttp|curl|rtsp|rtmp|srt|rist|webrtc|whip|whep|ndi|shout2|socket|multisocket|gio|uri|playbin|rtpbin$|rtpsession$|hls|dash|adaptivedemux|icecast)/;
+export const NETWORK_ELEMENT = /^(udp|multiudp|dynudp|tcp|souphttp|neonhttp|curl|rtsp|rtmp|srt(?!enc|dec)|rist|mqtt|zmq|webrtc|whip|whep|ndi|shout2|socket|multisocket|gio|uri|playbin|rtpbin$|rtpsession$|hls|dash|adaptivedemux|icecast)/;
 
 /** @brief The refusal of network element @p factory, with the bridge to use instead. */
 export function networkRefusal(factory: string): string {
@@ -276,9 +285,10 @@ export function networkRefusal(factory: string): string {
 /**
  * @brief The property table. Every writable string property of an element the server allows is
  * one of: a path checked against the workdir (`file`), refused when set (`refused`), or harmless
- * (`safe`); any other property whose name matches {@link OUTWARD} is `outward`. A string property
- * in none of these, set to other than its default, is refused, so an element an operator adds
- * is covered by the same table. `gst.test.mjs` audits every default element against it.
+ * (`safe`); any other property whose name matches {@link OUTWARD} is `outward`. A non-scalar
+ * property in none of these, set to other than its default, is refused, and so is any element
+ * the operator has not listed. Listing an element vouches for it: the table checks its
+ * properties, not what the element does with them once it runs. `gst.test.mjs` audits every default element against it.
  */
 const FILE_PROPS: Readonly<Record<string, readonly string[]>> = {
   filesrc: ['location'], filesink: ['location'], multifilesrc: ['location'], multifilesink: ['location'],
@@ -291,9 +301,17 @@ export const SAFE_STRING_PROPS: ReadonlySet<string> = new Set(['writing-app', 's
 /** @brief A property name that reaches outside: on an element not recognised above, set to other than its default, it is refused. */
 export const OUTWARD = /(^|-)(location|uri|host|address|addresses|clients|path|file|filename|socket|device|dir|directory|proxy|server|template|url)($|-)/;
 
-/** @brief How the server treats property @p name of element @p factory: `file`, `refused`, `outward`, `safe`, or `null` when unclassified. */
-export function propertyClass(factory: string, name: string): 'file' | 'refused' | 'outward' | 'safe' | null {
+/**
+ * @brief Properties an element fills in itself at construction, so they never read as their
+ * default: accepted as the element made them, refused when the pipeline sets them. mp4mux and
+ * qtmux name a temporary `faststart-file` of their own.
+ */
+const GENERATED_PROPS: Readonly<Record<string, readonly string[]>> = { mp4mux: ['faststart-file'], qtmux: ['faststart-file'] };
+
+/** @brief How the server treats property @p name of element @p factory: `file`, `generated`, `refused`, `outward`, `safe`, or `null` when unclassified. */
+export function propertyClass(factory: string, name: string): 'file' | 'generated' | 'refused' | 'outward' | 'safe' | null {
   if ((FILE_PROPS[factory] ?? []).includes(name)) return 'file';
+  if ((GENERATED_PROPS[factory] ?? []).includes(name)) return 'generated';
   if (REFUSED_PROPS.has(name)) return 'refused';
   if (OUTWARD.test(name)) return 'outward';
   if (SAFE_STRING_PROPS.has(name)) return 'safe';
@@ -307,12 +325,23 @@ export function propertyClass(factory: string, name: string): 'file' | 'refused'
  * stdout on a bridge) or an allowed source or sink, and at least one end is a bridge. A network
  * element is refused by name. Every other element is on its allowlist. File properties resolve
  * inside the workdir whatever their value; a property {@link propertyClass} calls `refused` or
- * `outward`, or an unclassified string property, set to other than its default is refused.
+ * `outward`, or an unclassified property of any kind but scalar or enum (a string, a string
+ * list, an object such as a nested element, a structure or other boxed value), set to other
+ * than its default is refused. A write-only property, whose value cannot be read, and an
+ * element's own `generated` property are refused when @p args assign them; any `child::`
+ * assignment is refused.
  * Left at its default it is accepted, so an encoder with an unused `stats-file` still runs;
  * the audit test keeps that rule sound for the default elements.
  * @throws {CapError} naming the element and the rule
  */
-export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], wired: Wiring): void {
+export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], wired: Wiring, args: readonly string[] = []): void {
+  const line = args.join(' ');
+  if (line.includes('::')) throw new CapError('a child property (`child::name=`) is refused: it sets what the checker cannot see');
+  /** Whether the pipeline's own text assigns property @p name. */
+  const assigns = (name: string) => {
+    const escaped = name.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/[{}]/g, '\\$&');
+    return new RegExp('(^|[\\s!"\'])' + escaped + '\\s*=').test(line);
+  };
   let bridgeEnds = 0;
   for (const el of elements) {
     if (CONTAINERS.has(el.factory)) continue;
@@ -327,12 +356,22 @@ export function checkPipeline(p: StreamPolicy, elements: readonly GstElement[], 
     }
     const [list, kind] = el.source ? ([p.gstSources, 'source'] as const) : el.sink ? ([p.gstSinks, 'sink'] as const) : ([p.gstElements, 'element'] as const);
     if (!list.includes(el.factory)) throw new CapError(`element ${el.factory} is not on the ${kind} allowlist`);
-    for (const [name, { v, d, s: isString }] of Object.entries(el.props)) {
+    for (const [name, { v, d, k, s: isString, wo }] of Object.entries(el.props)) {
       const cls = propertyClass(el.factory, name);
-      if (cls === 'file') {
+      const kind = k ?? (isString ? 'string' : 'scalar');
+      const refuse = (why: string) => new CapError(`element ${el.factory}: property ${name} ${why}`);
+      if (wo) {
+        if (cls !== 'safe' && assigns(name)) throw refuse('is write-only, so the server cannot check it, and the pipeline sets it');
+      } else if (cls === 'file') {
         if (typeof v === 'string') insideWorkdir(p, v, `${el.factory} ${name}`);
-      } else if (!d && (cls === 'refused' || cls === 'outward' || (cls === null && isString === true))) {
-        throw new CapError(`element ${el.factory}: property ${name} is ${cls === 'refused' ? 'refused when set' : cls === 'outward' ? 'outward and not one the server checks' : 'a string the server has not classified'}`);
+      } else if (cls === 'generated') {
+        if (assigns(name)) throw refuse('is the element\'s own and refused when set');
+      } else if (!d && cls === 'refused') {
+        throw refuse('is refused when set');
+      } else if (!d && cls === 'outward') {
+        throw refuse('is outward and not one the server checks');
+      } else if (!d && cls === null && kind !== 'scalar' && kind !== 'enum') {
+        throw refuse(`is an unclassified ${kind} value`);
       }
     }
   }

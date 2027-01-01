@@ -10,6 +10,8 @@
  * - `escape`: start a grandchild in a session of its own that keeps stdout open and writes the
  *   time to `beat` in the cwd every 100 ms; print its pid, then wait forever.
  * - `connect <port>`: try a TCP connection to 127.0.0.1:<port>; print `connected` or the error code.
+ * - `touch <folder>`: try to create, rename and remove in that folder; print each outcome.
+ * - `unix <path> <n>`: connect to a unix socket, read n length-prefixed frames, print `got <n>`.
  */
 
 import { spawn } from 'node:child_process';
@@ -39,6 +41,40 @@ if (mode === 'flood') {
   s.on('connect', () => {
     process.stdout.write('connected\n');
     process.exit(0);
+  });
+  s.on('error', (err) => {
+    process.stdout.write(`${err.code}\n`);
+    process.exit(1);
+  });
+} else if (mode === 'touch') {
+  const fs = await import('node:fs');
+  const tries = {
+    create: () => fs.writeFileSync(`${a}/planted`, 'x'),
+    rename: () => fs.renameSync(`${a}/s.sock`, `${a}/moved.sock`),
+    remove: () => fs.unlinkSync(`${a}/s.sock`),
+    mkdir: () => fs.mkdirSync(`${a}/sub`),
+  };
+  for (const [what, fn] of Object.entries(tries)) {
+    try {
+      fn();
+      process.stdout.write(`${what} ok\n`);
+    } catch (err) {
+      process.stdout.write(`${what} ${err.code}\n`);
+    }
+  }
+} else if (mode === 'unix') {
+  let buf = Buffer.alloc(0);
+  let n = 0;
+  const s = connect(a);
+  s.on('data', (c) => {
+    buf = Buffer.concat([buf, c]);
+    while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32LE(0)) {
+      buf = buf.subarray(4 + buf.readUInt32LE(0));
+      if (++n === Number(b)) {
+        process.stdout.write(`got ${n}\n`);
+        process.exit(0);
+      }
+    }
   });
   s.on('error', (err) => {
     process.stdout.write(`${err.code}\n`);

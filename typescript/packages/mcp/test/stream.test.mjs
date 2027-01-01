@@ -412,6 +412,7 @@ test('launch refusals: each named and logged, and nothing starts', async () => {
     [{ program: 'gst-inspect-1.0', args: ['evil.so'] }, /does not match gst-inspect-1.0's argPattern/, 'a plugin file for gst-inspect-1.0'],
     [{ program: 'gst-inspect-1.0', args: ['x264enc/x'] }, /argPattern/, 'a pattern match that is not the whole argument'],
     [{ program: 'gst-launch-1.0', args: ['-v', 'fakesrc', '!', 'fakesink'] }, /gst-launch-1.0 option -v is refused/, 'a gst-launch option other than -e and -q'],
+    [{ program: 'gst-launch-1.0', args: ['fakesrc', '!', 'splitmuxsink', 'sink::location=x'] }, /child property/, 'a child:: assignment, before any parse'],
     [{ program: 'gst-launch-1.0', args: ['videotestsrc', '!', 'fdsink'], stdout: { connection: 'a', path: '/p' } }, /pass -q when stdout is on a bridge/, 'a bridged stdout without -q'],
     [{ program: 'node', args: [EMIT], stdout: { connection: 'nope', path: '/p' } }, /no open connection "nope"/, 'a bridge on no connection'],
   ];
@@ -479,6 +480,11 @@ test('startup refusals: a required sandbox that does not work, a program in the 
   const inside = join(wd, 'tool');
   writeFileSync(inside, '');
   assert.throws(() => policy({ workdir: wd, programs: [{ path: inside }] }, { launch: true }), /lies inside the writable workdir/);
+  const inspect = join(tempDir('lt-bin'), 'gst-inspect-1.0');
+  writeFileSync(inspect, '');
+  assert.throws(() => policy({ workdir: wd, programs: [{ path: inspect }] }, { launch: true }), /gst-inspect-1.0 needs an argPattern/);
+  assert.throws(() => policy({ workdir: wd, programs: { path: inspect } }), /programs must be an array/);
+  assert.throws(() => policy({ workdir: wd, env: ['A=1'] }), /env must be an object of strings/);
   assert.throws(() => policy({ workdir: wd, programs: [{ path: process.execPath }], sandbox: 'off' }, { launch: true, remote: true }), /--allow-launch with --allow-remote needs the sandbox/);
   assert.throws(() => harness({ stream: policy({ workdir: wd, programs: [{ path: process.execPath }], bwrap: '/nonexistent/bwrap' }, { launch: true, remote: true }) }), /needs a working sandbox/);
 });
@@ -576,13 +582,15 @@ test('configFrom: the stream flags and the config file, and what it refuses at s
 
 // ----- the pipeline checks, on elements as gst-check.py reports them ------------------------
 
-/** @brief An element as the checker reports it: `props` maps a name to `[value, isDefault, isString]`. */
+/** @brief An element as the checker reports it: `props` maps a name to `[value, isDefault, kind?, writeOnly?]`. */
 function el(factory, props = {}, kind = 'element') {
   return {
     factory,
     source: kind === 'source',
     sink: kind === 'sink',
-    props: Object.fromEntries(Object.entries(props).map(([k, [v, d, str = typeof v === 'string']]) => [k, { v, d, s: str }])),
+    props: Object.fromEntries(
+      Object.entries(props).map(([k, [v, d, pk = typeof v === 'string' ? 'string' : 'scalar', wo = false]]) => [k, { v, d, k: pk, s: pk === 'string', ...(wo ? { wo } : {}) }]),
+    ),
   };
 }
 const fdsink = el('fdsink', { fd: [1, true] }, 'sink');
@@ -597,7 +605,8 @@ test('pipeline refusals: each named, on the elements GStreamer parsed', () => {
   symlinkSync(join(outside, 'nothing'), join(wd, 'dangling'));
   const p = policy({
     workdir: wd,
-    gst: { sources: ['videotestsrc', 'filesrc', 'udpsrc', 'souphttpsrc'], sinks: ['fakesink', 'filesink', 'udpsink'], elements: ['queue', 'queue2', 'myenc', 'x264enc'] },
+    gst: { sources: ['videotestsrc', 'filesrc', 'udpsrc', 'souphttpsrc'], sinks: ['fakesink', 'filesink', 'udpsink'], elements: ['queue', 'queue2', 'myenc', 'x264enc', 'mp4mux'] },
+
   });
   const net = /is a network element: a launched pipeline gets no network; put a bridge end there .* open a udp: or tcp: bridge/;
   const src = el('videotestsrc', {}, 'source');
@@ -616,17 +625,25 @@ test('pipeline refusals: each named, on the elements GStreamer parsed', () => {
     [[src, el('autovideosink', {}, 'sink'), fdsink], /element autovideosink is not on the sink allowlist/, 'a sink not on the list'],
     [[src, el('myenc', { 'stats-file': ['/etc/shadow', false] }), fdsink], /element myenc: property stats-file is outward and not one the server checks/, 'an outward property set'],
     [[src, el('x264enc', { 'option-string': ['dump-yuv=/tmp/frames.yuv', false] }), fdsink], /element x264enc: property option-string is refused when set/, 'x264enc option-string'],
-    [[src, el('myenc', { 'preset-name': ['fast', false] }), fdsink], /element myenc: property preset-name is a string the server has not classified/, 'an unclassified string set'],
+    [[src, el('myenc', { 'preset-name': ['fast', false] }), fdsink], /element myenc: property preset-name is an unclassified string value/, 'an unclassified string set'],
+    [[src, el('myenc', { sink: ['<GstBin>', false, 'object'] }), fdsink], /property sink is an unclassified object value/, 'a nested element in an element-valued property'],
+    [[src, el('myenc', { 'muxer-properties': ['props, location=(string)/x', false, 'boxed'] }), fdsink], /property muxer-properties is an unclassified boxed value/, 'a structure property'],
+    [[src, el('myenc', { names: ['a,b', false, 'strv'] }), fdsink], /property names is an unclassified strv value/, 'a string list'],
+    [[src, el('myenc', { key: [null, true, 'string', true] }), fdsink], /property key is write-only/, 'a write-only property the pipeline sets', both, ['videotestsrc', '!', 'myenc', 'key=/etc/x', '!', 'fdsink']],
+    [[src, el('mp4mux', { 'faststart-file': ['/tmp/qtmux123', false] }), fdsink], /property faststart-file is the element's own and refused when set/, 'mp4mux faststart-file set by the pipeline', both, ['videotestsrc', '!', 'mp4mux', 'faststart-file = /x', '!', 'fdsink']],
+    [[src, fdsink], /child property/, 'a child:: assignment', both, ['videotestsrc', '!', 'fdsink', 'fdsink0::fd=2']],
     [[src, el('fdsink', { fd: [2, false] }, 'sink')], /fdsink is a bridge end only/, 'fdsink to stderr'],
     [[fdsrc, el('fakesink', {}, 'sink')], /fdsrc is a bridge end only/, 'fdsrc with stdin not on a bridge', { stdin: false, stdout: true }],
     [[src, el('fakesink', {}, 'sink')], /starts or ends at a bridge/, 'no bridge end'],
   ];
-  for (const [elements, re, what, wired = both] of cases) assert.throws(() => checkPipeline(p, elements, wired), re, what);
+  for (const [elements, re, what, wired = both, args = []] of cases) assert.throws(() => checkPipeline(p, elements, wired, args), re, what);
   // What passes: the bridge ends, test sources, queues, a file inside the workdir, a harmless
   // string, a non-string unknown property, and outward or unclassified properties at their defaults.
   checkPipeline(p, [el('videotestsrc', { pattern: [1, false] }, 'source'), el('queue', { 'max-size-buffers': [3, false] }), el('myenc', { 'stats-file': ['x.log', true], 'preset-name': ['medium', true], 'writing-app': ['me', false] }), fdsink], both);
   checkPipeline(p, [fdsrc, el('filesink', { location: ['sub/out.bin', false] }, 'sink')], both);
   checkPipeline(p, [el('pipeline'), fdsrc, el('queue2', { 'temp-template': ['sub/spill-XXXXXX', false] }), fdsink], both);
+  // An untouched mp4mux names its own faststart file, an unset write-only property and an unset object pass.
+  checkPipeline(p, [src, el('mp4mux', { 'faststart-file': ['/tmp/qtmux123', false] }), el('myenc', { key: [null, true, 'string', true], sink: [null, true, 'object'] }), fdsink], both, ['videotestsrc', '!', 'mp4mux', '!', 'myenc', '!', 'fdsink']);
 });
 
 test('the property table: file, refused, outward and safe, and nothing else for a string', () => {
