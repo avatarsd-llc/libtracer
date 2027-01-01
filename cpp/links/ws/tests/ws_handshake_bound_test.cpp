@@ -28,6 +28,9 @@
  * `main`, before anything else in this TU can lift the watermark and make a later comparison
  * read zero growth vacuously.
  *
+ * Every link is driven on the test's own thread (#3489). A raw peer that streams, or answers,
+ * without waiting for the link runs on a thread of its own beside it.
+ *
  * ## Coverage
  *  - a never-terminated request offering 64 MiB is refused, counted and closed, and the peak
  *    RSS does not follow it (server) — RSS-measured;
@@ -58,13 +61,12 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <vector>
 
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/ws/transport_ws.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -72,6 +74,8 @@ namespace {
 using namespace std::chrono_literals;
 
 using tr::testing::check;
+using tr::testing::pump;
+using tr::testing::pump_beside;
 
 // --- the memory instrument --------------------------------------------------
 
@@ -138,7 +142,8 @@ bool write_text(int fd, std::string_view s) {
         fd, std::span<const std::byte>(reinterpret_cast<const std::byte*>(s.data()), s.size()));
 }
 
-/** @brief Read until @p done or the budget expires; `*closed` is set on a peer FIN/RST. */
+/** @brief Read until @p done or the budget expires; `*closed` is set on a peer FIN/RST. It waits
+ *         for the peer and drives no link: run it beside the driving thread. */
 template <typename Done>
 std::vector<std::byte> read_until(int fd, Done done, std::chrono::milliseconds budget,
                                   bool* closed = nullptr) {
@@ -158,9 +163,14 @@ std::vector<std::byte> read_until(int fd, Done done, std::chrono::milliseconds b
     return buf;
 }
 
-/** @brief Drain @p fd until the peer closes it, and answer everything that arrived. */
-std::vector<std::byte> read_to_close(int fd, bool* closed) {
-    return read_until(fd, [](const std::vector<std::byte>&) { return false; }, 3s, closed);
+/** @brief Drain @p fd until the peer closes it, its link driven on @p io , and answer
+ *         everything that arrived. */
+std::vector<std::byte> read_to_close(tr::net::wait_module_t& io, int fd, bool* closed) {
+    std::vector<std::byte> got;
+    pump_beside(io, [&] {
+        got = read_until(fd, [](const std::vector<std::byte>&) { return false; }, 3s, closed);
+    });
+    return got;
 }
 
 /** @brief True when @p b contains the `101 Switching Protocols` status line. */
@@ -169,15 +179,11 @@ std::vector<std::byte> read_to_close(int fd, bool* closed) {
                .find("101 Switching Protocols") != std::string_view::npos;
 }
 
-/** @brief Block until @p probe answers true, or @p budget expires. */
-template <typename Probe>
-[[nodiscard]] bool wait_until(Probe probe, std::chrono::milliseconds budget) {
-    const auto deadline = std::chrono::steady_clock::now() + budget;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (probe()) return true;
-        std::this_thread::sleep_for(2ms);
-    }
-    return probe();
+/** @brief Read @p fd , its link driven on @p io , until the `101` arrives or 3 s pass. */
+std::vector<std::byte> read_to_101(tr::net::wait_module_t& io, int fd) {
+    std::vector<std::byte> got;
+    pump_beside(io, [&] { got = read_until(fd, has_101, 3s); });
+    return got;
 }
 
 /** @brief How many peers @p server currently reports as OPEN (handshaken, named). */
@@ -208,18 +214,20 @@ std::string padded_request(std::size_t pad) {
 }
 
 /**
- * @brief Write @p s in @p step-byte pieces with a pause between them, so the server performs
- *        MANY separate reads none of which is itself over budget.
+ * @brief Write @p s in @p step-byte pieces, driving @p io until it has dispatched something
+ *        after each, so the server performs MANY separate reads none of which is itself over
+ *        budget.
  *
- * The pause is what makes the case discriminating rather than lucky: without it the kernel
- * coalesces the pieces into one segment and a per-read bound would be indistinguishable from
- * a total-request one.
+ * The pass after each piece is what makes the case discriminating rather than lucky: with the
+ * pieces written back to back the server reads them as one, and a per-read bound would be
+ * indistinguishable from a total-request one. Each pass waits for the piece, up to 1 s.
  */
-bool dribble(int fd, std::string_view s, std::size_t step) {
+bool dribble(tr::net::wait_module_t& io, int fd, std::string_view s, std::size_t step) {
+    (void)io.run_once(1000);  // the accept
     for (std::size_t off = 0; off < s.size(); off += step) {
         const std::size_t n = std::min(step, s.size() - off);
         if (!write_text(fd, s.substr(off, n))) return false;
-        std::this_thread::sleep_for(20ms);
+        (void)io.run_once(1000);
     }
     return true;
 }
@@ -238,7 +246,8 @@ bool dribble(int fd, std::string_view s, std::size_t step) {
  */
 void test_endless_request_is_refused_and_bounded() {
     std::printf("ws server — a never-terminated Upgrade request is refused at the budget:\n");
-    tr::net::ws_server_transport_t server(0);  // the default 16 KiB pre-auth budget
+    tr::net::wait_module_t io;
+    tr::net::ws_server_transport_t server(0, {.wait = &io});  // the default 16 KiB pre-auth budget
     check(server.ok(), "server bound");
     const int cfd = tcp_connect(server.local_port());
     check(cfd >= 0, "raw client connected");
@@ -249,26 +258,28 @@ void test_endless_request_is_refused_and_bounded() {
     // to grow unless a budget stops it.
     const std::string block = "X-Pad: " + std::string(65528, 'a') + "\r\n";
     std::size_t pushed = 0;
-    const auto deadline = std::chrono::steady_clock::now() + 10s;
     check(write_text(cfd, "GET / HTTP/1.1\r\n"), "the request line was written");
-    while (pushed < kAttackBytes && std::chrono::steady_clock::now() < deadline) {
-        if (!write_text(cfd, block)) break;
-        pushed += block.size();
-    }
+    pump_beside(io, [&] {  // the peer streams while this thread drives the server
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
+        while (pushed < kAttackBytes && std::chrono::steady_clock::now() < deadline) {
+            if (!write_text(cfd, block)) break;
+            pushed += block.size();
+        }
+    });
 
     const std::size_t rss_after = peak_rss_bytes();
     const std::size_t growth = rss_after > rss_before ? rss_after - rss_before : 0;
     std::printf("        offered %zu KiB; peak RSS moved %zu KiB\n", pushed / 1024, growth / 1024);
 
     check(growth < kRssSlack, "the process peak RSS did not follow what the peer offered");
-    check(wait_until([&] { return server.drop_stats().malformed_rx == 1; }, 2s),
+    check(pump(io, [&] { return server.drop_stats().malformed_rx == 1; }),
           "malformed_rx ticked exactly once");
     check(server.drop_stats().dropped_rx == 0, "and nothing was counted as backpressure");
     bool closed = false;
-    const auto got = read_to_close(cfd, &closed);
+    const auto got = read_to_close(io, cfd, &closed);
     check(closed, "the server closed the link");
     check(!has_101(got), "and never wrote a 101");
-    check(wait_until([&] { return open_peers(server) == 0; }, 2s), "the slot was recycled");
+    check(pump(io, [&] { return open_peers(server) == 0; }), "the slot was recycled");
     ::close(cfd);
 }
 
@@ -317,12 +328,12 @@ void test_client_refuses_an_endless_server_header_block() {
     socklen_t blen = sizeof(bound);
     ::getsockname(lfd, reinterpret_cast<sockaddr*>(&bound), &blen);
 
-    std::thread hostile([lfd] { endless_header_server(lfd); });
-
     const std::size_t rss_before = peak_rss_bytes();
-    tr::net::ws_client_transport_t client("127.0.0.1", ntohs(bound.sin_port));
+    tr::net::wait_module_t io;
+    tr::net::ws_client_transport_t client("127.0.0.1", ntohs(bound.sin_port), {.wait = &io});
     check(client.ok() && client.start_receiving(), "dialled and on the wait");
-    (void)wait_until([&] { return client.drop_stats().malformed_rx != 0; }, 10s);
+    pump_beside(io, [lfd] { endless_header_server(lfd); });
+    (void)pump(io, [&] { return client.drop_stats().malformed_rx != 0; }, 10s);
     const std::size_t growth = peak_rss_bytes() - rss_before;
 
     check(!client.link_up(), "the dial failed rather than completing a handshake");
@@ -332,7 +343,6 @@ void test_client_refuses_an_endless_server_header_block() {
           "on the default budget, the same 16 KiB the accept side defaults to");
     check(growth < kRssSlack, "and the accumulation did not follow the server's offer");
 
-    hostile.join();
     ::close(lfd);
 }
 
@@ -354,28 +364,30 @@ void test_the_budget_is_the_configured_one() {
     const std::string request = padded_request(4096);
 
     {
-        tr::net::ws_server_transport_t tight(0, {.max_handshake = 1024});
+        tr::net::wait_module_t io;
+        tr::net::ws_server_transport_t tight(0, {.wait = &io, .max_handshake = 1024});
         check(tight.effective_max_handshake() == 1024, "the tight server honors 1024");
         const int cfd = tcp_connect(tight.local_port());
         check(cfd >= 0, "raw client connected (1 KiB budget)");
         (void)write_text(cfd, request);  // the server may close mid-write; that is the point
-        check(wait_until([&] { return tight.drop_stats().malformed_rx == 1; }, 2s),
+        check(pump(io, [&] { return tight.drop_stats().malformed_rx == 1; }),
               "the 1 KiB-budget server refused the 4 KiB request");
         bool closed = false;
-        const auto got = read_to_close(cfd, &closed);
+        const auto got = read_to_close(io, cfd, &closed);
         check(closed && !has_101(got), "closed the link without ever writing a 101");
-        check(wait_until([&] { return open_peers(tight) == 0; }, 2s), "and recycled the slot");
+        check(pump(io, [&] { return open_peers(tight) == 0; }), "and recycled the slot");
         ::close(cfd);
     }
     {
-        tr::net::ws_server_transport_t wide(0);  // the default budget (kMaxHandshakeBytes)
+        tr::net::wait_module_t io;
+        tr::net::ws_server_transport_t wide(
+            0, {.wait = &io});  // the default budget (kMaxHandshakeBytes)
         check(wide.effective_max_handshake() == tr::net::ws_server_transport_t::kMaxHandshakeBytes,
               "the default server honors kMaxHandshakeBytes");
         const int cfd = tcp_connect(wide.local_port());
         check(cfd >= 0, "raw client connected (default budget)");
         check(write_text(cfd, request), "the same 4 KiB request was written");
-        const auto got =
-            read_until(cfd, [](const std::vector<std::byte>& b) { return has_101(b); }, 3s);
+        const auto got = read_to_101(io, cfd);
         check(has_101(got), "the default-budget server completed the handshake");
         check(wide.drop_stats().malformed_rx == 0, "and counted nothing malformed");
         ::close(cfd);
@@ -383,15 +395,18 @@ void test_the_budget_is_the_configured_one() {
 
     // Tighten-only: a request ABOVE the default cannot widen the pre-auth bound. Non-vacuous —
     // without the clamp the accessor would read back the 64 KiB that was asked for.
-    const tr::net::ws_server_transport_t raised(0, {.max_handshake = 64u * 1024u});
+    tr::net::wait_module_t io;
+    const tr::net::ws_server_transport_t raised(0, {.wait = &io, .max_handshake = 64u * 1024u});
     check(raised.effective_max_handshake() == tr::net::ws_server_transport_t::kMaxHandshakeBytes,
           "a max_handshake ABOVE the default is clamped — tighten-only, never raise");
 
     // The DIAL half resolves through the SAME `handshake_cap` home. Port 1 refuses the
     // connect, so this asserts the resolution alone, with no listener to stand up.
-    const tr::net::ws_client_transport_t dial_tight("127.0.0.1", 1, {.max_handshake = 2048});
+    const tr::net::ws_client_transport_t dial_tight("127.0.0.1", 1,
+                                                    {.wait = &io, .max_handshake = 2048});
     check(dial_tight.effective_max_handshake() == 2048, "the dial half honors its own budget");
-    const tr::net::ws_client_transport_t dial_raised("127.0.0.1", 1, {.max_handshake = 1u << 20});
+    const tr::net::ws_client_transport_t dial_raised("127.0.0.1", 1,
+                                                     {.wait = &io, .max_handshake = 1u << 20});
     check(
         dial_raised.effective_max_handshake() == tr::net::ws_server_transport_t::kMaxHandshakeBytes,
         "and clamps a raised one to the same ceiling the accept side does");
@@ -415,28 +430,29 @@ void test_a_dribbled_request_is_judged_on_its_total() {
     check(kUpgradeRequest.size() > 128 && kUpgradeRequest.size() < 512,
           "the legal request sits between the two budgets this case uses");
     {
-        tr::net::ws_server_transport_t ample(0, {.max_handshake = 512});
+        tr::net::wait_module_t io;
+        tr::net::ws_server_transport_t ample(0, {.wait = &io, .max_handshake = 512});
         const int cfd = tcp_connect(ample.local_port());
         check(cfd >= 0, "raw client connected (512-byte budget)");
-        check(dribble(cfd, kUpgradeRequest, 64),
+        check(dribble(io, cfd, kUpgradeRequest, 64),
               "the legal request was dribbled 64 bytes at a"
               " time");
-        const auto got =
-            read_until(cfd, [](const std::vector<std::byte>& b) { return has_101(b); }, 3s);
+        const auto got = read_to_101(io, cfd);
         check(has_101(got), "a legal dribbled handshake still completes");
         check(ample.drop_stats().malformed_rx == 0, "with nothing counted malformed");
-        check(wait_until([&] { return open_peers(ample) == 1; }, 2s), "and the peer is open");
+        check(pump(io, [&] { return open_peers(ample) == 1; }), "and the peer is open");
         ::close(cfd);
     }
     {
-        tr::net::ws_server_transport_t tiny(0, {.max_handshake = 128});
+        tr::net::wait_module_t io;
+        tr::net::ws_server_transport_t tiny(0, {.wait = &io, .max_handshake = 128});
         const int cfd = tcp_connect(tiny.local_port());
         check(cfd >= 0, "raw client connected (128-byte budget)");
-        (void)dribble(cfd, kUpgradeRequest, 64);  // refused partway; the writes then fail
-        check(wait_until([&] { return tiny.drop_stats().malformed_rx == 1; }, 2s),
+        (void)dribble(io, cfd, kUpgradeRequest, 64);  // refused partway; the writes then fail
+        check(pump(io, [&] { return tiny.drop_stats().malformed_rx == 1; }),
               "the same 64-byte reads sum past a 128-byte budget and are refused");
         bool closed = false;
-        const auto got = read_to_close(cfd, &closed);
+        const auto got = read_to_close(io, cfd, &closed);
         check(closed && !has_101(got), "closed with no 101, exactly as the bulk case");
         ::close(cfd);
     }
@@ -445,7 +461,6 @@ void test_a_dribbled_request_is_judged_on_its_total() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf(
         "#934 car B — the WS opening handshake is bounded by an injected pre-auth budget\n");
     // The two RSS-measured cases run FIRST: `ru_maxrss` is a process-wide high-water mark, so

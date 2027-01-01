@@ -160,6 +160,67 @@ class ArchiveTest(unittest.TestCase):
             cif.archive_sections("objdump: libtracer.a: not found\n")
 
 
+FIND = "_ZNK2tr5graph7graph_t8find_ptrEv"
+RESOLVE = "_ZN2tr5graph13op_resolver_t7resolveEv"
+
+RELOCS = f"""In archive libtracer.a:
+
+graph.cpp.obj:     file format elf32-littleriscv
+
+RELOCATION RECORDS FOR [.text.{WRITE}]:
+OFFSET   TYPE              VALUE
+00000008 R_RISCV_CALL_PLT  {FIND}
+0000000c R_RISCV_RELAX     *ABS*
+00000010 R_RISCV_CALL_PLT  .text.{FAN_OUT}+0x00000004
+00000018 R_RISCV_PCREL_HI20  .LANCHOR0
+
+
+RELOCATION RECORDS FOR [.debug_info]:
+OFFSET   TYPE              VALUE
+00000006 R_RISCV_32        {SEND}
+
+op_resolve.cpp.obj:     file format elf32-xtensa-le
+
+RELOCATION RECORDS FOR [.literal.{RESOLVE}]:
+OFFSET   TYPE              VALUE
+00000000 R_XTENSA_32       {FIND}
+"""
+
+
+class CallTest(unittest.TestCase):
+    GROUPS = {"delivery": [("graph", WRITE)], "router": [("op_resolve", RESOLVE), ("graph", FIND)]}
+
+    def test_code_and_literal_references_are_read_per_function(self):
+        calls = cif.archive_calls(RELOCS)
+        self.assertEqual(calls[("graph", WRITE)], {FIND, FAN_OUT, "*ABS*", ".LANCHOR0"})
+        self.assertEqual(calls[("op_resolve", RESOLVE)], {FIND})
+        self.assertEqual(len(calls), 2)
+
+    def test_a_call_that_only_a_group_left_off_places_fails(self):
+        # The delivery group named graph_t::write, whose first callee find_ptr only the router
+        # group placed: with router off, the write ran from IRAM into flash.
+        placed = {("graph", WRITE): (".iram0.text", 8), ("graph", FIND): (".flash.text", 8)}
+        built = {"delivery": self.GROUPS["delivery"]}
+        errors, _ = cif.check_calls(self.GROUPS, built, cif.archive_calls(RELOCS), placed)
+        self.assertEqual(len(errors), 1)
+        self.assertIn(f"{WRITE} calls {FIND}, which only the group router places", errors[0])
+        for suffix in ("", ".part.0"):
+            clone = {("graph", WRITE): (".iram0.text", 8), ("graph", FIND + suffix):
+                     (".flash.text", 8)}
+            calls = {("graph", WRITE): {FIND + suffix}}
+            self.assertEqual(len(cif.check_calls(self.GROUPS, built, calls, clone)[0]), 1)
+
+    def test_a_call_into_iram_passes_and_one_into_flash_is_listed(self):
+        placed = {("graph", WRITE): (".iram0.text", 8), ("graph", FIND): (".iram0.text", 8),
+                  ("graph", FAN_OUT): (".flash.text", 8)}
+        errors, report = cif.check_calls(self.GROUPS, self.GROUPS, cif.archive_calls(RELOCS),
+                                         placed)
+        self.assertEqual(errors, [])
+        self.assertEqual(report, ["delivery: 1 called functions of libtracer.a in flash",
+                                  f"  {FAN_OUT}",
+                                  "router: 0 called functions of libtracer.a in flash"])
+
+
 class MapTest(unittest.TestCase):
     def test_a_placed_function_counts_its_literals(self):
         errors, report = cif.check_map({"delivery": [("graph", FAN_OUT)]}, cif.map_placements(MAP))

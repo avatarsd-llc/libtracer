@@ -104,6 +104,22 @@ static_assert(!std::is_same_v<lkv_slot_t, hazard_slot_t> || detail_hp::kClaimWor
               "a lock — bind single_writer_slot_t here, or build for a target with lock-free "
               "atomics of pointer width");
 
+#if !defined(__cpp_lib_atomic_wait)
+/**
+ * @brief A build that binds `%hazard_slot_t` must have `atomic_flag::wait` (#3262).
+ *
+ * The overflow index's lock blocks in `atomic_flag::wait`, and a standard library built without
+ * threads (newlib's for `arm-none-eabi`) has none. Napping between looks instead would be a
+ * second sleep in core beside the `%guard_mutex_t` nap (#2307), and the release would wake
+ * nobody; spinning would break the `may_spin = false` the slot declares. So the binding is
+ * refused here, where the binding is visible, and `%lkv_slot.hpp` stays parseable for the builds
+ * that bind `single_writer_slot_t`.
+ */
+static_assert(!std::is_same_v<lkv_slot_t, hazard_slot_t>,
+              "this target binds hazard_slot_t but its standard library has no "
+              "atomic_flag::wait to block the overflow lock on — bind single_writer_slot_t here");
+#endif
+
 /**
  * @brief The host guard is a one-word lock-free flag, or it is not the host guard (#1628).
  *

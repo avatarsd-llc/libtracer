@@ -1,15 +1,15 @@
 /**
  * @file
  * @brief `tr::critical_guard_t` — the interrupt-masked guard the single-writer LKV
- *        slot opens on an ESP-IDF chip (#1618, RFC 0028 §5.5).
+ *        slot opens on a FreeRTOS chip (#1618, RFC 0028 §5.5).
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * `tr::graph::single_writer_slot_t` swaps its `value_t*` on publish and retains it on read
  * inside `config_t::guard_t`, and `tr::mem::synchronized_pool_t` edits its free list
- * inside the same type. The ESP-IDF component's generated override fragment binds that
- * guard to this type on every chip target. A critical section cannot be preempted, so a
+ * inside the same type. The esp-idf and stm32-freertos platforms' override fragments bind that
+ * guard to this type on every chip. A critical section cannot be preempted, so a
  * high-priority reader can never catch a low-priority writer half-way through the swap and wait
  * on it — the wait that, with the spin-locked `std::atomic<std::shared_ptr>` slot it replaces,
  * spun until the task watchdog fired.
@@ -28,7 +28,7 @@
 namespace tr {
 
 /**
- * @brief The interrupt-masked critical section — the ONE guard an ESP-IDF chip binds for both
+ * @brief The interrupt-masked critical section — the ONE guard a FreeRTOS chip binds for both
  *        the LKV slot and the fixed-slot pool (RFC 0028 §5.5, slice 10).
  *
  * A lock object over its own portMUX, modelling `tr::guard`. Every LKV slot

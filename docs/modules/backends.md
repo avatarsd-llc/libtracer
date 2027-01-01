@@ -51,10 +51,10 @@ what any shared seam needs — a segment self-routes its reclaim on whatever thr
 last reference, concurrent with a writer's `alloc`. The guard is the
 SAME `tr::guard` trait the last-known-value slot uses, and `synchronized_pool_t<>` binds
 the build's one `tr::graph::guard_t`: the host `tr::mutex_guard_t` (a bounded spin, then a
-nap) or, on ESP-IDF, the interrupt-masked `tr::critical_guard_t`
-(`cpp/platform/esp-idf/include/libtracer/platform/critical_guard.hpp`; the pool spelling
-is `tr::mem::critical_pool_t` — it needs FreeRTOS headers, so it ships with the ESP-IDF
-component rather than in `cpp/core/`). The pool is opt-in; no seam defaults to it.
+nap) or, on FreeRTOS, the interrupt-masked `tr::critical_guard_t`
+(`cpp/platform/blocks/freertos/include/libtracer/platform/critical_guard.hpp`; the pool spelling
+is `tr::mem::critical_pool_t` — it needs FreeRTOS headers, so it ships with the FreeRTOS
+block rather than in `cpp/core/`). The pool is opt-in; no seam defaults to it.
 
 Each concrete backend also carries four compile-time traits the module set reads
 without a virtual call — `needs_cache_ops`, `is_isr_safe`, `is_nonblocking`, `owns_bytes`
@@ -244,6 +244,11 @@ draws from that source alone. A build that binds `kSlabPool = false` (the MCU de
 :members:
 ```
 
+```{doxygenclass} tr::mem::split_pool_t
+:project: libtracer
+:members:
+```
+
 ```{doxygenclass} tr::mem::arena_t
 :members:
 ```
@@ -297,6 +302,22 @@ draws from that source alone. A build that binds `kSlabPool = false` (the MCU de
 ```
 
 ```{doxygenfunction} tr::mem::io_source
+:project: libtracer
+```
+
+```{doxygenvariable} tr::mem::kLinkIoClasses
+:project: libtracer
+```
+
+```{doxygenfunction} tr::mem::link_io_split
+:project: libtracer
+```
+
+```{doxygenvariable} tr::mem::kLinkIoCounts
+:project: libtracer
+```
+
+```{doxygenvariable} tr::mem::kLinkIoBlockBytes
 :project: libtracer
 ```
 

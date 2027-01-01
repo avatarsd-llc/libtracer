@@ -34,8 +34,8 @@ add_executable(stream_partial_fault_test stream_partial_fault_test.cpp)
 target_link_libraries(stream_partial_fault_test PRIVATE libtracer_tcp)
 libtracer_test_warnings(stream_partial_fault_test)
 add_test(NAME stream_partial_fault COMMAND stream_partial_fault_test)
-libtracer_skips_own_thread_links(stream_partial_fault)
-set_tests_properties(stream_partial_fault PROPERTIES TIMEOUT 60)
+# 77: a build without the fault-injection hooks (kFaultInjection) cannot cut a write.
+set_tests_properties(stream_partial_fault PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
 if(LIBTRACER_NET_PLANE)
     # #2857 — a tcp dial never blocks its caller: the connect completes on the wait, a silent
@@ -47,7 +47,6 @@ if(LIBTRACER_NET_PLANE)
     target_link_options(tcp_dial_nonblocking_test PRIVATE "-Wl,--wrap=shutdown")
     libtracer_test_warnings(tcp_dial_nonblocking_test)
     add_test(NAME tcp_dial_nonblocking COMMAND tcp_dial_nonblocking_test)
-    libtracer_skips_own_thread_links(tcp_dial_nonblocking)
     set_tests_properties(tcp_dial_nonblocking PROPERTIES TIMEOUT 60)
 
     # #1294 — the peer-receiver seam carries an opaque per-peer HANDLE, not a name string:
@@ -58,23 +57,24 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(peer_handle_seam_test PRIVATE libtracer_tcp)
     libtracer_test_warnings(peer_handle_seam_test)
     add_test(NAME peer_handle_seam COMMAND peer_handle_seam_test)
-    libtracer_skips_own_thread_links(peer_handle_seam)
 
     # #1223 step 2 — an accepted slot_server_t session's identity anchor: a real
     # tcp_server_transport_t, real dialled sockets, and the two hazards the shape had to clear
-    # (unaddressable below the mount; :children[] untouched). Real threads ⇒ built under TSan.
+    # (unaddressable below the mount; :children[] untouched).
     add_executable(session_anchor_test session_anchor_test.cpp)
     target_link_libraries(session_anchor_test PRIVATE libtracer_tcp)
     libtracer_test_warnings(session_anchor_test)
     add_test(NAME session_anchor COMMAND session_anchor_test)
-    libtracer_skips_own_thread_links(session_anchor)
+    # 77: a build with no bus module (kBusLinks) names no session.
+    set_tests_properties(session_anchor PROPERTIES SKIP_RETURN_CODE 77)
     # A reused session slot gets a fresh name, so a forwarded subscription the previous session
     # made is refused and reaped instead of reaching the new occupant. Real sockets on A.
     add_executable(slot_reuse_reaps_forwarded_sub_test slot_reuse_reaps_forwarded_sub_test.cpp)
     target_link_libraries(slot_reuse_reaps_forwarded_sub_test PRIVATE libtracer_tcp)
     libtracer_test_warnings(slot_reuse_reaps_forwarded_sub_test)
     add_test(NAME slot_reuse_reaps_forwarded_sub COMMAND slot_reuse_reaps_forwarded_sub_test)
-    libtracer_skips_own_thread_links(slot_reuse_reaps_forwarded_sub)
+    # 77: a build with no bus module (kBusLinks) names no session.
+    set_tests_properties(slot_reuse_reaps_forwarded_sub PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 libtracer_link_module_tests(tcp)

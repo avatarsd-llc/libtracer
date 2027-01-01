@@ -16,12 +16,12 @@
  * (`EAGAIN`, a full socket), so the frame is held. A raw client then sends a legal
  * Upgrade request and reads. Before the fix it reads `H` and then nothing for its whole 3 s
  * budget; with it, the server's driving thread resumes the frame on writability and the
- * client reads the full `101`.
+ * client reads the full `101`. The server is driven on the test's own thread (#3489), only while
+ * the client has nothing to read.
  */
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -36,7 +36,7 @@
 #include <vector>
 
 #include "libtracer/ws/transport_ws.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 using tr::testing::check;
@@ -97,14 +97,12 @@ int tcp_connect(std::uint16_t port) {
     return fd;
 }
 
-/** @brief Read from @p fd until the `101` header block ends, the peer closes, or 3 s pass. */
-std::string_view read_101(int fd, std::vector<char>& buf) {
+/** @brief Read from @p fd , the server driven on @p io , until the `101` header block ends, the
+ * peer closes, or 3 s pass with nothing to read. */
+std::string_view read_101(tr::net::wait_module_t& io, int fd, std::vector<char>& buf) {
     std::array<char, 512> chunk;
-    const auto deadline = std::chrono::steady_clock::now() + 3s;
     while (std::string_view(buf.data(), buf.size()).find("\r\n\r\n") == std::string_view::npos &&
-           std::chrono::steady_clock::now() < deadline) {
-        pollfd pfd{.fd = fd, .events = POLLIN, .revents = 0};
-        if (::poll(&pfd, 1, 25) <= 0) continue;
+           tr::testing::pump_readable(io, fd, 3s)) {
         const ssize_t n = ::recv(fd, chunk.data(), chunk.size(), 0);
         if (n <= 0) break;
         buf.insert(buf.end(), chunk.data(), chunk.data() + n);
@@ -115,7 +113,8 @@ std::string_view read_101(int fd, std::vector<char>& buf) {
 /** @brief The `101` a socket cuts short after one byte still reaches the client whole. */
 void test_cut_short_101_finishes() {
     std::printf("ws server — a 101 the socket cuts short finishes on writability:\n");
-    tr::net::ws_server_transport_t server(0);
+    tr::net::wait_module_t io;
+    tr::net::ws_server_transport_t server(0, {.wait = &io});
     g_server.store(server.local_port());
     const int cfd = tcp_connect(server.local_port());
     check(cfd >= 0, "raw client connected");
@@ -124,7 +123,7 @@ void test_cut_short_101_finishes() {
               static_cast<ssize_t>(kUpgradeRequest.size()),
           "the Upgrade request is sent");
     std::vector<char> buf;
-    const std::string_view got = read_101(cfd, buf);
+    const std::string_view got = read_101(io, cfd, buf);
     check(g_cut.load() == 0, "the server's first write was cut short after one byte");
     check(got.starts_with("HTTP/1.1 101 Switching Protocols\r\n"), "the status line arrives");
     check(got.find("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n") !=
@@ -136,7 +135,6 @@ void test_cut_short_101_finishes() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_cut_short_101_finishes();
     return tr::testing::summary("ws_first_frame_short");
 }

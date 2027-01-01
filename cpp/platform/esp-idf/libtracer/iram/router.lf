@@ -24,6 +24,5 @@ entries:
     # The operation.
     op_resolve:_ZN2tr5graph13op_resolver_t7resolveERKNS_4wire11tlv_arena_tERKNS0_13inbound_ref_tEPKNS_4view6view_tEPKNS2_6pair_tEPbSt4spanISt4byteLj4294967295EE (noflash_text)
     op_resolve_view:_ZN2tr5graph13op_resolver_t7resolveERKNS_4wire10tlv_view_tERKNS0_13inbound_ref_tEPKNS_4view6view_tEPKNS2_6pair_tEPbSt4spanISt4byteLj4294967295EE (noflash_text)
-    graph:_ZNK2tr5graph7graph_t8find_ptrESt4spanIKSt4byteLj4294967295EE (noflash_text)
     # A delivery to a remote subscriber.
     fwd_router:_ZN2tr3net12fwd_router_t14deliver_remoteERKNS_5graph17remote_delivery_tERKNS2_7value_tE (noflash_text)

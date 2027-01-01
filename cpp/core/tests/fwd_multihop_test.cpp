@@ -24,19 +24,17 @@
  *   - a forwarded WRITE updates B's LKV and acks RESULT;
  *   - a non-resolvable dst routes ERROR(NOT_FOUND) back to the client.
  *
- * Event/deadline driven (the ws_interop PORT-handshake + future/deadline idiom):
- * NO fixed sleeps, bounded, clean stop->join->close teardown.
+ * Every link of the three nodes is driven on the test's own thread (#3489): no sleeps, and
+ * every wait is bounded.
  */
 
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <iterator>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -49,7 +47,7 @@
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "send_tap.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
@@ -74,6 +72,7 @@ using tr::wire::type_t;
 using tr::testing::check;
 using tr::testing::mailbox_t;
 using tr::testing::make_value;
+using tr::testing::pump;
 
 // --- wire builders (canonical bytes via the production emit helpers) ---------
 std::vector<std::byte> b_path(std::initializer_list<std::string_view> segs) {
@@ -98,17 +97,15 @@ std::uint8_t value_u8(const tlv_t& v) { return tr::detail::load_le<std::uint8_t>
 
 /**
  * @brief What B saw inbound for the last request — captured byte-exact for the dst-shrink / src-
- *        grow assertion (guarded; observed on the sending thread of A's link to B).
+ *        grow assertion (observed on A's link to B).
  */
 struct observed_t {
-    std::mutex m;
     std::vector<std::byte> dst;
     std::vector<std::byte> src;
     opt_t opt{}; /**< @brief The inbound ROOT's opt — the #1109 / RFC-0025 stamp-carriage arm. */
     /** @brief The inbound ROOT's trailer timestamp, in whichever form `opt.tf` names. */
     std::optional<tr::wire::timestamp_t> ts{};
     void set(const tr::wire::tlv_node_t& fwd) {
-        const std::lock_guard lock(m);
         opt = fwd.opt();
         const auto trailer = fwd.trailer();
         ts = trailer ? trailer->ts : std::nullopt;
@@ -120,19 +117,10 @@ struct observed_t {
             ++i;
         }
     }
-    std::vector<std::byte> snap_dst() {
-        const std::lock_guard lock(m);
-        return dst;
-    }
-    std::vector<std::byte> snap_src() {
-        const std::lock_guard lock(m);
-        return src;
-    }
+    std::vector<std::byte> snap_dst() { return dst; }
+    std::vector<std::byte> snap_src() { return src; }
     /** @brief The root opt and trailer timestamp B last saw, snapshotted together. */
-    std::pair<opt_t, std::optional<tr::wire::timestamp_t>> snap_stamp() {
-        const std::lock_guard lock(m);
-        return {opt, ts};
-    }
+    std::pair<opt_t, std::optional<tr::wire::timestamp_t>> snap_stamp() { return {opt, ts}; }
 };
 
 using tr::testing::vector_bytes;
@@ -142,8 +130,9 @@ constexpr auto kBudget = 5000ms;
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("Multi-hop FWD over live transport_ws: client -> A (forward) -> B (terminus)\n");
+
+    tr::net::wait_module_t io;  // every link of the three nodes waits here
 
     // ----- node B: the terminus. /sensor holds a known VALUE; runs a ws server. -
     graph_t graph_b;
@@ -154,7 +143,7 @@ int main() {
 
     observed_t b_seen;
     fwd_router_t router_b(graph_b);
-    ws_server_transport_t srv_b(0);
+    ws_server_transport_t srv_b(0, {.wait = &io});
     if (!srv_b.ok()) {
         std::fprintf(stderr, "node B: ws server failed to bind\n");
         return 1;
@@ -165,14 +154,14 @@ int main() {
     // ----- node A: the forwarder. ws server (for the client) + ws client (to B). -
     graph_t graph_a;  // A holds no local data — it only forwards.
     fwd_router_t router_a(graph_a);
-    ws_server_transport_t srv_a(0);
+    ws_server_transport_t srv_a(0, {.wait = &io});
     if (!srv_a.ok()) {
         std::fprintf(stderr, "node A: ws server failed to bind\n");
         return 1;
     }
-    ws_client_transport_t a_to_b("127.0.0.1", srv_b.local_port());
+    ws_client_transport_t a_to_b("127.0.0.1", srv_b.local_port(), {.wait = &io});
     a_to_b.start_receiving();
-    if (!a_to_b.ok() || !tr::testing::wait_until_up(a_to_b)) {
+    if (!a_to_b.ok() || !pump(io, [&] { return a_to_b.link_up(); })) {
         std::fprintf(stderr, "node A: ws client to B failed to connect\n");
         return 1;
     }
@@ -189,6 +178,11 @@ int main() {
     // ----- the client: originator. ws client to A; collects the REPLY. ----------
     graph_t graph_c;
     mailbox_t inbox;
+    // The next REPLY home, the three nodes driven until it lands.
+    const auto next_reply = [&]() -> std::optional<std::vector<std::byte>> {
+        if (!pump(io, [&] { return inbox.size() != 0; }, kBudget)) return std::nullopt;
+        return inbox.wait(0ms);
+    };
     fwd_router_t router_c(graph_c);
     router_c.on_reply(
         [](void* ctx, const tr::view::rope_t& reply) {
@@ -197,9 +191,9 @@ int main() {
             static_cast<mailbox_t*>(ctx)->push(std::vector<std::byte>(b.begin(), b.end()));
         },
         &inbox);
-    ws_client_transport_t c_to_a("127.0.0.1", srv_a.local_port());
+    ws_client_transport_t c_to_a("127.0.0.1", srv_a.local_port(), {.wait = &io});
     c_to_a.start_receiving();
-    if (!c_to_a.ok() || !tr::testing::wait_until_up(c_to_a)) {
+    if (!c_to_a.ok() || !pump(io, [&] { return c_to_a.link_up(); })) {
         std::fprintf(stderr, "client: ws client to A failed to connect\n");
         return 1;
     }
@@ -209,7 +203,7 @@ int main() {
     // ===== 1) READ /up/sensor -> byte-exact dst-shrink / src-grow + round-trip ===
     std::printf("READ forwarded A->B; reply source-routed back:\n");
     c_to_a.send(b_fwd(fwd_op_t::READ, b_path({"up", "sensor"}), b_path({"reply-ep"})));
-    auto r1 = inbox.wait(kBudget);
+    auto r1 = next_reply();
     check(r1.has_value(), "client received a REPLY for the forwarded READ");
     if (r1) {
         const auto dec = tr::wire::decode(*r1);
@@ -246,7 +240,7 @@ int main() {
     const std::uint32_t kWritten = 0x12345678u;
     c_to_a.send(b_fwd(fwd_op_t::WRITE, b_path({"up", "sensor"}), b_path({"reply-ep"}), {},
                       b_value_u32(kWritten)));
-    auto r2 = inbox.wait(kBudget);
+    auto r2 = next_reply();
     check(r2.has_value(), "client received a REPLY for the forwarded WRITE");
     if (r2) {
         const auto dec = tr::wire::decode(*r2);
@@ -281,7 +275,7 @@ int main() {
         tr::wire::emit_trailer_ts(stamped, /*relative=*/false, kStampNs);
         c_to_a.send(stamped);
     }
-    auto r2b = inbox.wait(kBudget);
+    auto r2b = next_reply();
     check(r2b.has_value(), "client received a REPLY for the stamped READ");
     if (r2b) {
         const auto dec = tr::wire::decode(*r2b);
@@ -324,7 +318,7 @@ int main() {
               "the probe's trailer is the VECTOR's four bytes, not a second stamp");
         c_to_a.send(rel);
     }
-    auto r2c = inbox.wait(kBudget);
+    auto r2c = next_reply();
     check(r2c.has_value(), "client received a REPLY for the TF=1-stamped READ");
     {
         const auto [b_opt, b_ts] = b_seen.snap_stamp();
@@ -347,7 +341,7 @@ int main() {
     // ===== 3) non-resolvable dst -> ERROR(NOT_FOUND) routed back =================
     std::printf("READ of a non-resolvable dst -> ERROR(NOT_FOUND) routed home:\n");
     c_to_a.send(b_fwd(fwd_op_t::READ, b_path({"up", "nope"}), b_path({"reply-ep"})));
-    auto r3 = inbox.wait(kBudget);
+    auto r3 = next_reply();
     check(r3.has_value(), "client received a REPLY for the non-resolvable READ");
     if (r3) {
         const auto dec = tr::wire::decode(*r3);
@@ -368,5 +362,5 @@ int main() {
 
     return tr::testing::summary("fwd_multihop");
     // RAII teardown: client transport -> router_c -> A transports -> router_a ->
-    // B transport -> router_b, each dtor stop->join->close (bounded poll).
+    // B transport -> router_b, and the wait module last.
 }

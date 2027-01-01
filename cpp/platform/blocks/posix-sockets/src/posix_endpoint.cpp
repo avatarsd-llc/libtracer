@@ -393,14 +393,28 @@ egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, st
     // What the frame still owes is paid at its first write, in the order of the wire.
     if (kWsSeal && !const_cast<egress_frame_t&>(f).finish()) return {0, false, true};
     // One gathered write from byte off: the head the frame copied, then a kept value's
-    // links straight from the published block (RFC-0028 §6.9).
-    std::array<::iovec, kMaxInlineIov> inline_vec;
-    iov_table_t<::iovec> table(inline_vec, *io_src_);
-    ::iovec* const vec = table.acquire(f.span_count());
-    // Refused before a byte moved: a shed frame, never a desync (off == 0), or a condemned
-    // peer when the frame was already part-written.
-    if (vec == nullptr) return {0, false, true};
-    const std::span<const ::iovec> rec(vec, f.spans_from(off, vec));
+    // links straight from the published block (RFC-0028 §6.9). The stack table holds every
+    // frame, so nothing is drawn: a sender lays a kept value's record out on kMaxInlineIov
+    // spans (retained_parts) or copies it whole, and the frame is its copied head and at most
+    // that many links.
+    std::array<::iovec, kMaxInlineIov + 1> vec;
+    const std::size_t from = off;
+    // A staged value goes out a window at a time (#3505), each write but the last held for the
+    // next (#3225).
+    while (f.staged()) {
+        const std::size_t n = f.spans_from(off, vec.data());
+        std::size_t bytes = 0;
+        for (std::size_t i = 0; i < n; ++i) bytes += vec[i].iov_len;
+        if (off + bytes == f.size()) break;
+        const more_follows_t more;
+        write_result_t r = write_all_iov(fd, std::span<const ::iovec>(vec.data(), n));
+        off += r.moved;
+        if (r.outcome != write_outcome_t::COMPLETE) {
+            r.moved = off - from;
+            return step_of(r);
+        }
+    }
+    const std::span<const ::iovec> rec(vec.data(), f.spans_from(off, vec.data()));
     if constexpr (detail::kSendByRefMin != SIZE_MAX) {
         // A whole wire frame at the threshold (frame_of) goes by reference, pinned by the frame
         // (#3353): the socket layer holds it until the peer acknowledges it.
@@ -415,12 +429,14 @@ egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, st
             return step_of(write_iov(fd, rec, pin));
         }
     }
-    return write_gather(fd, rec);
+    egress_step_t step = write_gather(fd, rec);
+    step.moved += off - from;
+    return step;
 }
 
-std::size_t stream_endpoint_t::retained_parts(std::span<std::span<const std::byte>> parts,
-                                              std::span<const std::span<const std::byte>> head,
-                                              const graph::value_t& value) noexcept {
+std::size_t stream_endpoint_t::retained_parts(
+    std::span<std::span<const std::byte>, kMaxInlineIov> parts,
+    std::span<const std::span<const std::byte>> head, const graph::value_t& value) noexcept {
     if (head.size() + value.link_count() > parts.size()) return parts.size() + 1;
     std::size_t i = 0;
     for (const std::span<const std::byte>& h : head) parts[i++] = h;
