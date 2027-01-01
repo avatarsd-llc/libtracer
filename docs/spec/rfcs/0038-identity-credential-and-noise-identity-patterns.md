@@ -1412,15 +1412,20 @@ only, so no state has to outlive the connection to refuse a replay.
      source each time the endpoint starts. It MUST NOT be stored, restored or taken from a counter,
      and MUST stay secret: no frame, record, read or report carries it.
    - The endpoint keeps two seeds, the current and the previous, and each connection carries a 1-bit
-     **epoch** that names the seed its challenge was derived with. When `id` would repeat under the
-     current seed (in the reference implementation, when a slot's generation would wrap), the
-     responder makes the current seed the previous, draws a new current one, and derives later
-     challenges with it; an open connection keeps its challenge, and its rekeys still verify.
-     Dropping the previous seed closes, first, any connection whose epoch names it (§13.6).
-   - An open connection keeps its challenge until the seed it was derived with is dropped, at the
-     second reseed after the connection opened, so it lives at least one full id period of its
-     endpoint. The id period is counted per endpoint: the connections of another endpoint do not
-     advance it.
+     **epoch** that names the seed its challenge was derived with. When `id` could repeat under the
+     current seed, the responder makes the current seed the previous, draws a new current one, and
+     derives later challenges with it; an open connection keeps its challenge, and its rekeys still
+     verify. Dropping the previous seed closes, first, any connection whose epoch names it (§13.6).
+     *Informative:* the reference implementation's `id` is the slot index and the slot's generation,
+     and generations are drawn from one counter for the whole process. It records the first
+     generation under a seed and admits each later one only while its serial distance from it grows,
+     reseeding when it does not; so every generation under one seed is distinct.
+   - **Lifetime.** An open connection keeps its challenge until the seed it was derived with is
+     dropped, at the second reseed after the connection opened. In the reference implementation a
+     seed's period is bounded by the process's generation draws, at most 2^32 of them, which every
+     connection and link of the process advances: at 1,000 accepts a second process-wide a reseed
+     comes about every 50 days, and a connection lasting about 100 days or more is closed at worst
+     once. A deployment with long-lived links should expect that close and dial again.
    - A seed draw that fails leaves the endpoint without a usable seed: it does not start, or, at a
      reseed, it sends no further challenge and accepts no new connection until a draw succeeds. It
      never falls back to another source, a stored value or a seed it has used.
@@ -1546,7 +1551,8 @@ prologue into the handshake hash only, and the challenge binds each handshake th
   initiates, the initiator now waits for the challenge after the upgrade: one one-way trip more.
 - **RAM:** per connection, the 1-bit epoch and nothing else; the challenge is derived again when
   needed (Am2.5). Per endpoint, the current and the previous seed take the place of the 8-byte
-  mark.
+  mark, 56 bytes more, and the reference implementation adds 8 bytes of id span. A dialer keeps
+  the 17-byte challenge it received.
 - **CPU:** one nonce per connection. The 17 more bytes add at most one SHA-256 compression to the
   prologue's hash (52 bytes fit one block with padding, 69 need two), once per handshake, and at
   most one to the first-message MAC.
@@ -1554,15 +1560,22 @@ prologue into the handshake hash only, and the challenge binds each handshake th
 ### Am2.5 Implementation notes (informative)
 
 The reference implementation keeps no byte per connection for the challenge beyond the epoch bit,
-which an existing flags field of the slot holds. It derives a connection's nonce by Am2.2 item 2
-from the slot index and the slot's tenancy generation, and again when the first message arrives and
-when it builds the prologue. The per-connection counter is the one the connection's state already
-held for its duplicate check. The mark's restore, persist and clear paths are deleted on the
-WebSocket carrier, and UDP keeps them.
+which it takes from the seal slot's 32-bit bound word (31 bits of bound, 1 of epoch). It derives a
+connection's nonce by Am2.2 item 2 from the slot index and the slot's generation, and again when the
+first message arrives and when it builds the prologue. Generations come from one counter for the
+whole process, so the endpoint records the first one under a seed and reseeds when a new one's
+serial distance from it does not grow; that costs 8 bytes per endpoint, beside the two 32-byte seeds
+that replace the 8-byte mark, 56 bytes more in all. It counts each reseed and each connection a
+dropped seed closes. The per-connection counter is the one the connection's state already held for
+its duplicate check. The mark's restore, persist and clear paths are deleted on the WebSocket
+carrier, and UDP keeps them.
 
 ### Am2.6 Normative pages, vectors and tests
 
-- **reference/23** (normative annex): §2 (the MAC on this carrier), §3 (type `0x08`), §4 (the mark is
+- **reference/05** (normative annex): the `:stats.link.<child>` row gains `noise_challenge_reseeds`
+  and `noise_challenge_epoch_closed`, a WebSocket responder's seed rotations and the connections
+  they closed.
+- **reference/23** (normative annex): §11 (the two nouns), §2 (the MAC on this carrier), §3 (type `0x08`), §4 (the mark is
   UDP's), §12.4, §12.5 and §12.7 (the carrier's case), §13.2 and §13.4–§13.13, and the status note.
 - **v1 §3** and its changelog, and the index's status line.
 - **Vectors.** Every `ws-*` case is regenerated with the subprotocol `tracer-noise-v2`: each

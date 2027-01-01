@@ -807,7 +807,9 @@ added.
 **Normative.** A Noise link adds these u64 nouns to its `:stats.link.<child>` block (reference/05
 §The seam census record). Readers already MUST ignore unknown names, so the addition breaks no reader.
 Every noun counts a failure or a loss symptom and is bumped off the success path only (cpp/core/STYLE.md
-§Introspection, counting doctrine rule 1). Successes are not counted.
+§Introspection, counting doctrine rule 1). Successes are not counted. The two challenge nouns of a
+WebSocket responder are the exception: they count the seed rotations that bound a connection's
+lifetime, and the connections each one closed (§13.8), so an operator can see both.
 
 | noun | counts |
 | ---- | ---- |
@@ -822,6 +824,8 @@ Every noun counts a failure or a loss symptom and is bumped off the success path
 | `noise_expired` | sessions discarded by `reject_after` or by the nonce limit |
 | `noise_oversize` | frames refused at send for exceeding `max_frame` |
 | `noise_identity_refused` | handshakes whose remote static key and credential the verifier refused (§4) |
+| `noise_challenge_reseeds` | WebSocket responder only: challenge seeds drawn after the first (§13.8) |
+| `noise_challenge_epoch_closed` | WebSocket responder only: connections closed because the seed of their challenge was dropped (§13.8) |
 
 `dropped_rx`, `malformed_rx` and `dropped_tx` keep their meanings: receive-source exhaustion, a
 peer's malformed datagram, and transmit-source exhaustion. A monitor reads a key mismatch, a policy
@@ -1196,15 +1200,20 @@ speaks first on it, and a first message is valid only on the connection it was m
     source each time the endpoint starts. It MUST NOT be stored, restored or taken from a counter,
     and MUST stay secret: no frame, record, read or report carries it.
   - The endpoint keeps two seeds, the current and the previous, and each connection carries a 1-bit
-    **epoch** that names the seed its challenge was derived with. When `id` would repeat under the
-    current seed (in the reference implementation, when a slot's generation would wrap), the
-    responder makes the current seed the previous, draws a new current one, and derives later
-    challenges with it; an open connection keeps its challenge, and its rekeys still verify.
-    Dropping the previous seed closes, first, any connection whose epoch names it (§13.6).
-  - An open connection keeps its challenge until the seed it was derived with is dropped, at the
-    second reseed after the connection opened, so it lives at least one full id period of its
-    endpoint. The id period is counted per endpoint: the connections of another endpoint do not
-    advance it.
+    **epoch** that names the seed its challenge was derived with. When `id` could repeat under the
+    current seed, the responder makes the current seed the previous, draws a new current one, and
+    derives later challenges with it; an open connection keeps its challenge, and its rekeys still
+    verify. Dropping the previous seed closes, first, any connection whose epoch names it (§13.6).
+    *Informative:* the reference implementation's `id` is the slot index and the slot's generation,
+    and generations are drawn from one counter for the whole process. It records the first
+    generation under a seed and admits each later one only while its serial distance from it grows,
+    reseeding when it does not; so every generation under one seed is distinct.
+  - **Lifetime.** An open connection keeps its challenge until the seed it was derived with is
+    dropped, at the second reseed after the connection opened. In the reference implementation a
+    seed's period is bounded by the process's generation draws, at most 2^32 of them, which every
+    connection and link of the process advances: at 1,000 accepts a second process-wide a reseed
+    comes about every 50 days, and a connection lasting about 100 days or more is closed at worst
+    once. A deployment with long-lived links should expect that close and dial again.
   - A seed draw that fails leaves the endpoint without a usable seed: it does not start, or, at a
     reseed, it sends no further challenge and accepts no new connection until a draw succeeds. It
     never falls back to another source, a stored value or a seed it has used.
