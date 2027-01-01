@@ -1,9 +1,11 @@
 ok  noise/ws-challenge-replay: 2 frames
+ok  noise/ws-challenge-replay-ik: 2 frames
 ok  noise/ws-fragmented: 17 frames
 ok  noise/ws-handshake-transcript: 7 frames
+ok  noise/ws-ik-transcript: 3 frames
 ok  noise/ws-oversize-fragments: 10 frames
 ok  noise/ws-oversize-single: 7 frames
 ok  noise/ws-ping-between-continuations: 6 frames
 ok  noise/ws-preproof-bound: 7 frames
 ok  noise/ws-text-opcode: 2 frames
-all 58 frames parse as recorded (websockets frame parser)
+all 63 frames parse as recorded (websockets frame parser)

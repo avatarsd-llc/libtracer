@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
-"""Generate the WebSocket-carrier Noise vectors (reference/23 §13.12, re-based by RFC-0038 §12).
+"""Generate the WebSocket-carrier Noise vectors (reference/23 §13.12, RFC-0038 §12 and Amendment 2).
 
-Every Noise byte comes from `ikpsk2-link-up/identity.json` (RFC-0038 Appendix A), so the
-two derivations that gate that case (`gen_identity_vectors.py`) gate the Noise bytes here too. This
-script adds the server's challenge, which every transcript begins with, and the first message's MAC
-over it (RFC-0038 Amendment 2), and RFC 6455 framing: a FIN bit, an opcode, a length and, on a
-client frame, a fixed masking key. Stdlib only.
+On this carrier the server's challenge follows the prologue bytes in the Noise prologue and begins
+the first-message MAC's input (RFC-0038 Amendment 2), so the Noise bytes differ from
+`ikpsk2-link-up`'s while its inputs (keys, ephemerals, payloads, counter) are the same. They come
+from `gen_identity_vectors.handshake`, which derives each byte twice, with the third-party
+`noiseprotocol` library and from the Noise text, and must agree before anything is written. This
+script adds the challenge and RFC 6455 framing: a FIN bit, an opcode, a length and, on a client
+frame, a fixed masking key.
 
-    python3 conformance/vectors/v1/noise/gen_ws_vectors.py           # rewrite the cases
-    python3 conformance/vectors/v1/noise/gen_ws_vectors.py --check   # fail if they differ
+    python3 -m venv venv && venv/bin/pip install noiseprotocol==0.3.1 pynacl==1.6.2
+    venv/bin/python -I conformance/vectors/v1/noise/gen_ws_vectors.py           # rewrite
+    venv/bin/python -I conformance/vectors/v1/noise/gen_ws_vectors.py --check   # compare
 
 Each case is `ws-<name>/ws.json`. A frame lists `dir` (`c2s` client to server, `s2c` server to
 client), `fin`, `opcode`, `mask` (hex, empty on a server frame), `payload` (the unmasked payload)
@@ -19,19 +22,16 @@ of its own and checks the reassembled messages before it writes anything.
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import pathlib
 import sys
 
+from cryptography.exceptions import InvalidTag
+
 HERE = pathlib.Path(__file__).resolve().parent
-LINK_UP = json.loads((HERE / "ikpsk2-link-up" / "identity.json").read_text())
-A, IN = LINK_UP["outputs"], LINK_UP["inputs"]
-UDP_MSG1, MSG2 = bytes.fromhex(A["msg1"]), bytes.fromhex(A["msg2"])
-CONF, PING = bytes.fromhex(A["confirmation"]), bytes.fromhex(A["datagram_i2r"])
-ACK, PANG = bytes.fromhex(A["acknowledgement"]), bytes.fromhex(A["datagram_r2i"])
-SUBPROTOCOL = "tracer-noise-v1"
+sys.path.insert(0, str(HERE))  # `python -I` leaves the script's folder off the path
+import gen_identity_vectors as gi  # noqa: E402  (the Noise derivations, shared)
+SUBPROTOCOL = "tracer-noise-v2"
 SOURCE = ("RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 §12, with RFC-0038 Amendment 2's "
           "challenge; reference/23 §13.12")
 CRED_CAP = 256  # the receive cap C of a NARROW build (RFC-0038 §6.5)
@@ -45,19 +45,57 @@ def challenge(first: int) -> bytes:
     return bytes([CHALLENGE_TYPE, *range(first, first + 16)])
 
 
-def ws_first(chal: bytes) -> bytes:
-    """ikpsk2-link-up's first message with its MAC over `chal` (reference/23 §2): the Noise message
-    and the counter are that case's, and only the last 16 bytes change."""
-    k_mac = hmac.new(bytes.fromhex(IN["psk"]), bytes.fromhex(IN["mac_label"]), hashlib.sha256).digest()
-    body = UDP_MSG1[:-16]  # type ‖ Noise message ‖ counter
-    assert hmac.new(k_mac, body, hashlib.sha256).digest()[:16] == UDP_MSG1[-16:], "UDP MAC"
-    return body + hmac.new(k_mac, chal + body, hashlib.sha256).digest()[:16]
-
-
 CHAL = challenge(0x60)  # the challenge of every case's connection
-CHAL_OTHER = challenge(0x70)  # ws-challenge-replay's second connection
-MSG1 = ws_first(CHAL)
-assert MSG1 != UDP_MSG1 and MSG1 != ws_first(CHAL_OTHER) and len(MSG1) == len(UDP_MSG1)
+CHAL_OTHER = challenge(0x70)  # the challenge-replay cases' second connection
+XA = gi.device_keys(gi.SEED_A)["x25519_private"]
+XB = gi.device_keys(gi.SEED_B)["x25519_private"]
+# ikpsk2-link-up's inputs, on a connection whose challenge is CHAL
+LINK_UP = gi.handshake("IKpsk2", XA, XB, [b"\x01" + gi.CRED_A, b"\x02"], gi.COUNTER + 1,
+                       challenge=CHAL)
+# ik-browser-session's inputs, on such a connection
+IK = gi.handshake("IK", gi.BROWSER_S, XB, [b"\x01" + gi.GRANT, b"\x02"], 0, challenge=CHAL)
+O = LINK_UP["outputs"]
+MSG1, MSG2 = O["msg1"], O["msg2"]
+CONF, PING = O["confirmation"], O["datagram_i2r"]
+ACK, PANG = O["acknowledgement"], O["datagram_r2i"]
+UDP = gi.handshake("IKpsk2", XA, XB, [b"\x01" + gi.CRED_A, b"\x02"], gi.COUNTER + 1)["outputs"]
+assert len(MSG1) == len(UDP["msg1"]) and MSG1[:33] == UDP["msg1"][:33] and MSG1 != UDP["msg1"]
+
+
+def replay_verdict(pattern: str, msg1: bytes, chal: bytes) -> tuple[str, int]:
+    """A responder on a connection whose challenge is `chal` reads `msg1`: reference/23 §13.8's
+    order for a PSK pattern, §13.11's for IK. Returns the verdict and the X25519 operations run."""
+    psk = "psk" in pattern
+    if psk:
+        body, ctr = msg1[:-24], int.from_bytes(msg1[-24:-16], "little")
+        if gi.mac_trailer(body, ctr, gi.PSK, chal) != msg1[-24:]:
+            return "noise_handshake_failed", 0
+    r = gi.Side(pattern, False, XB, gi.E_R, None, gi.PSK, gi.PROLOGUE + chal)
+    dh = 0
+    real = gi.x_dh
+
+    def counted(k, p):
+        nonlocal dh
+        dh += 1
+        return real(k, p)
+    gi.x_dh = counted
+    try:
+        r.read(gi.PATTERNS[pattern][1][0], msg1[1:len(msg1) - (24 if psk else 0)])
+        verdict = "accept"
+    except InvalidTag:
+        verdict = "noise_handshake_failed"
+    finally:
+        gi.x_dh = real
+    return verdict, dh
+
+
+# Each first message is accepted under its own challenge and refused under another: an IKpsk2
+# one at the MAC with no X25519, an IK one at the tag of its encrypted static key after `es`.
+assert replay_verdict("IKpsk2", MSG1, CHAL)[0] == "accept"
+assert replay_verdict("IKpsk2", MSG1, CHAL_OTHER) == ("noise_handshake_failed", 0)
+assert replay_verdict("IK", IK["outputs"]["msg1"], CHAL)[0] == "accept"
+assert replay_verdict("IK", IK["outputs"]["msg1"], CHAL_OTHER) == \
+    ("noise_handshake_failed", 1)
 
 
 class framer:
@@ -126,8 +164,9 @@ def messages(frames: list[dict], d: str) -> list[bytes]:
     return out
 
 
-def keys() -> dict:
-    return {"k_i2r": A["k_i2r"], "k_r2i": A["k_r2i"], "handshake_hash": A["handshake_hash"]}
+def keys(o: dict = O) -> dict:
+    return {"k_i2r": o["k_i2r"].hex(), "k_r2i": o["k_r2i"].hex(),
+            "handshake_hash": o["handshake_hash"].hex()}
 
 
 def case(name: str, summary: str, frames: list[dict], expected: dict, **inputs) -> dict:
@@ -159,7 +198,7 @@ def build() -> dict[str, dict]:
         "frame, client frames masked",
         fr, {"c2s_messages": [MSG1.hex(), CONF.hex(), PING.hex()],
              "s2c_messages": [CHAL.hex(), MSG2.hex(), ACK.hex(), PANG.hex()], **keys()},
-        challenge=CHAL.hex())
+        challenge=CHAL.hex(), prologue=(gi.PROLOGUE + CHAL).hex())
 
     f = framer()
     fr = (f.split("s2c", CHAL, [1]) + f.split("c2s", MSG1, [1, 33]) + f.split("s2c", MSG2, [25])
@@ -240,6 +279,32 @@ def build() -> dict[str, dict]:
         fr, {"c2s_messages": [MSG1.hex()], "s2c_messages": [CHAL.hex(), MSG2.hex()],
              "pong": fr[4]["bytes"]},
         challenge=CHAL.hex())
+
+    f = framer()
+    ik1 = IK["outputs"]["msg1"]
+    fr = [f.frame("s2c", CHAL), f.frame("c2s", ik1), f.frame("s2c", IK["outputs"]["msg2"])]
+    assert messages(fr, "c2s") == [ik1]
+    cases["ws-ik-transcript"] = case(
+        "ws-ik-transcript",
+        "ik-browser-session's handshake over WebSocket: the challenge in the prologue",
+        fr, {"c2s_messages": [ik1.hex()],
+             "s2c_messages": [CHAL.hex(), IK["outputs"]["msg2"].hex()], **keys(IK["outputs"])},
+        challenge=CHAL.hex(), prologue=(gi.PROLOGUE + CHAL).hex())
+    cases["ws-ik-transcript"]["based_on"] = "noise/ik-browser-session"
+
+    f = framer()
+    fr = [f.frame("s2c", CHAL_OTHER), f.frame("c2s", ik1)]
+    cases["ws-challenge-replay-ik"] = case(
+        "ws-challenge-replay-ik",
+        "an IK first message made under one connection's challenge fails to decrypt on another",
+        fr, {"c2s_messages": [ik1.hex()], "s2c_messages": [CHAL_OTHER.hex()],
+             "responder": {"noise_handshake_failed": 1, "x25519": 1,
+                           "handshake_slots_drawn": 0, "verifier_calls": 0,
+                           "sent": [CHAL_OTHER.hex()], "connection_open": True}},
+        challenge=CHAL_OTHER.hex(), recorded_under_challenge=CHAL.hex(),
+        note="the first message is ws-ik-transcript's; the responder runs es, the one X25519 "
+             "before the encrypted static key, whose tag fails because the prologue differs")
+    cases["ws-challenge-replay-ik"]["based_on"] = "noise/ik-browser-session"
 
     f = framer()
     fr = [f.frame("s2c", CHAL_OTHER), f.frame("c2s", MSG1)]

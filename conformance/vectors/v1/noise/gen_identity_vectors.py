@@ -169,13 +169,13 @@ def nonce(n: int) -> bytes:
 
 class Side:
     def __init__(self, name: str, initiator: bool, s: bytes, e: bytes, rs: bytes | None,
-                 psk: bytes = PSK):
+                 psk: bytes = PSK, prologue: bytes = PROLOGUE):
         full = f"Noise_{name}_25519_ChaChaPoly_SHA256".encode()
         self.h = full.ljust(32, b"\0") if len(full) <= 32 else hashlib.sha256(full).digest()
         self.ck, self.k, self.n = self.h, None, 0
         self.psk, self.psk_bytes = "psk" in name, psk
         self.init, self.s, self.e, self.rs, self.re = initiator, s, e, rs, None
-        self.mix_hash(PROLOGUE)
+        self.mix_hash(prologue)
         if PATTERNS[name][0]:
             self.mix_hash(x_pub(s) if not initiator else rs)
 
@@ -249,12 +249,12 @@ class Side:
 
 # ---- noiseprotocol, the third-party derivation --------------------------------------------------
 
-def lib_side(name, initiator, s, e, rs, psk=PSK):
+def lib_side(name, initiator, s, e, rs, psk=PSK, prologue=PROLOGUE):
     c = NoiseConnection.from_name(f"Noise_{name}_25519_ChaChaPoly_SHA256".encode())
     c.set_as_initiator() if initiator else c.set_as_responder()
     if "psk" in name:
         c.set_psks(psk=psk)
-    c.set_prologue(PROLOGUE)
+    c.set_prologue(prologue)
     c.set_keypair_from_private_bytes(Keypair.STATIC, s)
     c.set_keypair_from_private_bytes(Keypair.EPHEMERAL, e)
     if rs is not None:
@@ -265,11 +265,12 @@ def lib_side(name, initiator, s, e, rs, psk=PSK):
 
 # ---- RFC-0038 framing ----------------------------------------------------------------------------
 
-def mac_trailer(body: bytes, counter: int, psk: bytes = PSK) -> bytes:
-    """RFC-0038 §7.2: a PSK pattern's first message ends in the counter and a 16-byte MAC."""
+def mac_trailer(body: bytes, counter: int, psk: bytes = PSK, challenge: bytes = b"") -> bytes:
+    """RFC-0038 §7.2: a PSK pattern's first message ends in the counter and a 16-byte MAC. On the
+    WebSocket carrier the MAC input begins with the connection's challenge (Amendment 2)."""
     k = hmac.new(psk, MAC_LABEL, hashlib.sha256).digest()
     c = struct.pack("<Q", counter)
-    return c + hmac.new(k, body + c, hashlib.sha256).digest()[:16]
+    return c + hmac.new(k, challenge + body + c, hashlib.sha256).digest()[:16]
 
 
 def seal(key: bytes, phase: int, n: int, pt: bytes) -> bytes:
@@ -277,14 +278,19 @@ def seal(key: bytes, phase: int, n: int, pt: bytes) -> bytes:
         nonce(n), pt, b"")
 
 
-def handshake(name, i_s, r_s, payloads, counter, e_i=E_I, e_r=E_R, phase=0, psk=PSK):
-    """Both derivations of one handshake and its four transport datagrams. Returns the case."""
+def handshake(name, i_s, r_s, payloads, counter, e_i=E_I, e_r=E_R, phase=0, psk=PSK,
+              challenge=b""):
+    """Both derivations of one handshake and its four transport datagrams. Returns the case.
+
+    A non-empty `challenge` is the WebSocket carrier's (RFC-0038 Amendment 2): it follows the
+    prologue bytes in the prologue, and begins the first-message MAC's input."""
     pre, msgs, types = PATTERNS[name]
     r_pub = x_pub(r_s)
-    ours = (Side(name, True, i_s, e_i, r_pub if pre else None, psk),
-            Side(name, False, r_s, e_r, None, psk))
-    lib = (lib_side(name, True, i_s, e_i, r_pub if pre else None, psk),
-           lib_side(name, False, r_s, e_r, None, psk))
+    prologue = PROLOGUE + challenge
+    ours = (Side(name, True, i_s, e_i, r_pub if pre else None, psk, prologue),
+            Side(name, False, r_s, e_r, None, psk, prologue))
+    lib = (lib_side(name, True, i_s, e_i, r_pub if pre else None, psk, prologue),
+           lib_side(name, False, r_s, e_r, None, psk, prologue))
     datagrams = []
     for idx, tokens in enumerate(msgs):
         w = idx % 2  # 0: the initiator writes
@@ -294,7 +300,7 @@ def handshake(name, i_s, r_s, payloads, counter, e_i=E_I, e_r=E_R, phase=0, psk=
         assert bytes(lib[1 - w].read_message(m)) == payloads[idx], (name, idx, "read")
         d = bytes([types[idx]]) + m
         if idx == 0 and "psk" in name:
-            d += mac_trailer(d, counter, psk)
+            d += mac_trailer(d, counter, psk, challenge)
         datagrams.append(d)
     assert ours[0].h == ours[1].h == bytes(lib[0].get_handshake_hash())
     k1, k2 = ours[0].split()
@@ -313,7 +319,7 @@ def handshake(name, i_s, r_s, payloads, counter, e_i=E_I, e_r=E_R, phase=0, psk=
     outputs.update({"handshake_hash": ours[0].h, "k_i2r": k1, "k_r2i": k2,
                     "confirmation": t[0], "datagram_i2r": t[1], "acknowledgement": t[2],
                     "datagram_r2i": t[3]})
-    inputs = {"prologue": PROLOGUE, "initiator_static_private": i_s,
+    inputs = {"prologue": prologue, "initiator_static_private": i_s,
               "responder_static_private": r_s, "initiator_ephemeral_private": e_i,
               "responder_ephemeral_private": e_r}
     if "psk" in name:
