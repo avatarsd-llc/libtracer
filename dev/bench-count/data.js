@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798844355184,
+  "lastUpdate": 1798844896481,
   "repoUrl": "https://github.com/avatarsd-llc/libtracer",
   "entries": {
     "libtracer instructions per operation (counted in software, smaller is better)": [
@@ -17355,6 +17355,516 @@ window.BENCHMARK_DATA = {
           "url": "https://github.com/avatarsd-llc/libtracer/commit/768b29ef37b67dd83f14ef1d70e374a942d47f41"
         },
         "date": 1798844353874,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "chain-forward/16384/1/1 instructions/op",
+            "value": 1203.01,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 80.4 ns, within 27% in the fit: the count x 66.8 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "chain-forward/64/1/1 instructions/op",
+            "value": 1203.01,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 79.9 ns, within 26% in the fit: the count x 66.4 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "chain-terminus/64/1/1 instructions/op",
+            "value": 3597.01,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 256.1 ns, within 11% in the fit: the count x 71.2 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "cliff-alloc-heap/1000/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/1008/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/1016/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/1024/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/1032/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/1040/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/1048/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/1056/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/1064/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/1072/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/1080/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/1088/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/1096/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/112/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/128/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/16/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/16336/1/1 instructions/op",
+            "value": 237.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/16384/1/1 instructions/op",
+            "value": 219.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/16432/1/1 instructions/op",
+            "value": 219.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/176/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/2000/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/2048/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/208/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/2096/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/256/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/304/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/32720/1/1 instructions/op",
+            "value": 223.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/32768/1/1 instructions/op",
+            "value": 237.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/32816/1/1 instructions/op",
+            "value": 237.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/4048/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/4096/1/1 instructions/op",
+            "value": 237.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/4144/1/1 instructions/op",
+            "value": 237.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/464/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/512/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/560/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/64/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/65488/1/1 instructions/op",
+            "value": 223.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/65536/1/1 instructions/op",
+            "value": 223.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/65584/1/1 instructions/op",
+            "value": 476.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/80/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/8144/1/1 instructions/op",
+            "value": 219.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/8192/1/1 instructions/op",
+            "value": 221.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/8240/1/1 instructions/op",
+            "value": 221.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/960/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/968/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/976/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/984/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/985/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "cliff-alloc-heap/992/1/1 instructions/op",
+            "value": 96.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "eptype-stream/16384/1/1 instructions/op",
+            "value": 17943.045,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 238.6 ns, within 5% in the fit: the count x 13.3 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "eptype-stream/64/1/1 instructions/op",
+            "value": 1438.022,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 126.7 ns, within 8% in the fit: the count x 88.1 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "fold-b4/512/1/1 instructions/op",
+            "value": 137.018,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 4.8 ns, within 21% in the fit: the count x 34.7 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "fwd-demux-fixed/61/1/1 instructions/op",
+            "value": 1752.016,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 94.8 ns, within 12% in the fit: the count x 54.1 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "fwd-demux-scan/61/64/64 instructions/op",
+            "value": 3175.016,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 152.4 ns, within 6% in the fit: the count x 48.0 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "fwd-demux-value/16384/1/1 instructions/op",
+            "value": 1752.016,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 95.3 ns, within 13% in the fit: the count x 54.4 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "inproc-borrow/16384/1/1 instructions/op",
+            "value": 1298.042,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 104.8 ns, within 10% in the fit: the count x 80.7 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "inproc-borrow/64/1/1 instructions/op",
+            "value": 1298.021,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 104.8 ns, within 10% in the fit: the count x 80.7 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "inproc-path/64/1/8192 instructions/op",
+            "value": 1873.814,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 140.5 ns, within 9% in the fit: the count x 75.0 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "inproc-target-handler/64/8/1 instructions/op",
+            "value": 3486.168,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 256.9 ns, within 17% in the fit: the count x 73.7 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "inproc-target-stored/64/8/1 instructions/op",
+            "value": 3758.168,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 383.0 ns, within 9% in the fit: the count x 101.9 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "inproc/16384/1/1 instructions/op",
+            "value": 1185.492,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 94.5 ns, within 12% in the fit: the count x 79.7 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "inproc/64/1/1 instructions/op",
+            "value": 1341.021,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 104.7 ns, within 9% in the fit: the count x 78.1 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "inproc/64/1024/1 instructions/op",
+            "value": 57257.414,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 6893.8 ns, within 4% in the fit: the count x 120.4 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "lkv-alloc-heap/1024/1/1 instructions/op",
+            "value": 104.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 3.7 ns, within 22% in the fit: the count x 35.9 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "lkv-store-heap/1024/1/1 instructions/op",
+            "value": 380.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 13.9 ns, within 10% in the fit: the count x 36.7 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "lkv-store-heap/16384/1/1 instructions/op",
+            "value": 1943.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 112.1 ns, within 3% in the fit: the count x 57.7 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "lkv-store-heap/64/1/1 instructions/op",
+            "value": 250.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 9.4 ns, within 10% in the fit: the count x 37.4 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "lkv-store-pool/16384/1/1 instructions/op",
+            "value": 1803.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 108.5 ns, within 4% in the fit: the count x 60.2 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "lkv-store-pool/64/1/1 instructions/op",
+            "value": 233.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 8.9 ns, within 5% in the fit: the count x 38.1 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "mixed/0/6/128 instructions/op",
+            "value": 3117.242,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)\nestimated 128.4 ns, within 7% in the fit: the count x 41.2 ps per instruction, NOT a measured time"
+          },
+          {
+            "name": "store-lat-narrow-full/32/1/1 instructions/op",
+            "value": 7945.019,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "store-lat-narrow-graph-read/32/1/1 instructions/op",
+            "value": 3013.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "store-lat-narrow-graph-write/32/1/1 instructions/op",
+            "value": 838.018,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "store-lat-narrow-net-fwd/32/1/1 instructions/op",
+            "value": 4038.019,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "store-lat-wide-full/32/1/1 instructions/op",
+            "value": 9934.019,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "store-lat-wide-graph-read/32/1/1 instructions/op",
+            "value": 4405.017,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "store-lat-wide-graph-write/32/1/1 instructions/op",
+            "value": 1180.018,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          },
+          {
+            "name": "store-lat-wide-net-fwd/32/1/1 instructions/op",
+            "value": 4209.019,
+            "unit": "instructions/op",
+            "extra": "counted in software (callgrind)"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "15184545+AvatarSD@users.noreply.github.com",
+            "name": "avatarsd",
+            "username": "AvatarSD"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "da0cd583ef198296efcec18fea795f8e6d088e18",
+          "message": "Merge pull request #3682 from avatarsd-llc/bench/3562-control-loop-arms\n\nbench: control-loop arms for the C6 delivery_bench, with a per-step split",
+          "timestamp": "2027-01-02T00:54:36+02:00",
+          "tree_id": "d7a247b374cefd65f335b443f9ca20f6ccc4a904",
+          "url": "https://github.com/avatarsd-llc/libtracer/commit/da0cd583ef198296efcec18fea795f8e6d088e18"
+        },
+        "date": 1798844895194,
         "tool": "customSmallerIsBetter",
         "benches": [
           {
