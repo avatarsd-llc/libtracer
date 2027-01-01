@@ -2997,6 +2997,8 @@ class graph_t {
      * of `:subscribers[N]`. It reads the slot's generation under the vertex's lock and draws
      * nothing. A slot that holds
      * no edge answers `NOT_FOUND` to every operation on the handle, as a default handle does.
+     * A slot past `%pub_edge_t::kMaxSlot` can hold none, so it answers a default handle: a
+     * consumer that keeps the slot in 16 bits never reads it as a lower slot.
      *
      * The handle names the edge the slot holds when it is built, by its generation (#3429), so
      * once that edge is gone it names nothing, a later edge in the slot included.
@@ -3006,7 +3008,7 @@ class graph_t {
      */
     [[nodiscard]] subscription_t subscription_at(vertex_handle_t producer, std::size_t slot) const {
         vertex_t* const v = producer.get();
-        if (v == nullptr) return {};
+        if (v == nullptr || slot > pub_edge_t::kMaxSlot) return {};
         return {v, {static_cast<std::uint32_t>(slot), v->edge_generation(slot)}};
     }
 

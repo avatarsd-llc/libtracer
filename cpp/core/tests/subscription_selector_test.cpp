@@ -64,6 +64,7 @@ namespace {
 
 using tr::graph::graph_t;
 using tr::graph::path_t;
+using tr::graph::pub_edge_t;
 using tr::graph::result_t;
 using tr::graph::role_t;
 using tr::graph::selector_ref_state_t;
@@ -529,6 +530,12 @@ void test_target_form() {
     check(sel.add("a", sa) && sel.add("b", sb) && sel.select("b"), "select b");
     (void)g.write(in, byte_value(7));
     check(!g.read(ta) && g.read(tb).has_value(), "only /out/b received the write");
+    const subscription_t past = g.subscription_at(in, pub_edge_t::kMaxSlot + 2);
+    const auto past_state = sel.state(past);
+    const auto past_remove = sel.remove(past);
+    check(!past_state && past_state.error() == status_t::NOT_FOUND && !past_remove &&
+              past_remove.error() == status_t::NOT_FOUND,
+          "a slot past 16 bits is not found; it is not read as slot 1");
     check(g.unsubscribe(sa).has_value(), "the handle unsubscribes the target-form edge");
     const auto gone = g.is_suspended(g.subscription_at(in, 0));
     check(!gone && gone.error() == status_t::NOT_FOUND, "after which its slot is not found");
