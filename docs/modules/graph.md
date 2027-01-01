@@ -140,6 +140,7 @@ class graph_t {
                                                   vertex_policy_t policy = {});
     result_t<void> retire(vertex_handle_t, std::size_t reserved = 0);  // logical absence, subtree-wide
     std::uint32_t  retire_generation(vertex_handle_t) const noexcept;  // the vertex's stamp now (diagnostic)
+    void           restamp(vertex_handle_t);     // bump the stamp alone, nothing emptied (RFC-0029 §8.2)
     void           collect();                    // free seams parked before the last call — CALLER-timed
     std::size_t    parked_seam_count() const;    // how many await a collect()
     std::size_t    park_capacity() const;        // slots the park's block holds; the collect() after a burst's gives it back

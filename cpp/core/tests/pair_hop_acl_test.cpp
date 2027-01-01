@@ -296,14 +296,17 @@ void vertexless_mount_refused() {
           "add_child refuses a mount whose connection vertex does not exist");
     check(!n.g.find(path_t("/net/tcp/x").key()).has_value(), "and registers no vertex");
     check(!n.lands("p0", name_dst, at_p2p), "the NAME hop has no link to cross");
-    const vertex_handle_t v = n.g.register_vertex(path_t("/net/tcp/x"), role_t::STORED_VALUE);
+    (void)n.g.register_vertex(path_t("/net/tcp/x"), role_t::STORED_VALUE);
     check(n.router.add_child(std::string(kP2p), n.p2p),
           "with the vertex in place the same add_child succeeds (the control)");
     check(n.lands("p0", name_dst, at_p2p), "and the NAME hop crosses it");
     check(n.lands("p0", b_pair_path(n.p2p_vertex(), {"foo"}), at_p2p), "and so does the PAIR hop");
-    // A re-add after the vertex retires is refused the same way: the door went with it.
+    // A re-add after the vertex retires is refused the same way: the door went with it. The
+    // removal restamped the vertex (RFC-0029 §8.2, #3569), so a handle from before it names
+    // nothing; the vertex is found again by its path.
     (void)n.router.remove_child(kP2p);
-    check(n.g.retire(v).has_value(), "the connection vertex retires");
+    const std::optional<vertex_handle_t> v = n.g.find(path_t("/net/tcp/x").key());
+    check(v && n.g.retire(*v).has_value(), "the connection vertex retires");
     check(!n.router.add_child(std::string(kP2p), n.p2p),
           "a re-add with the connection vertex retired is refused too");
     check(!n.lands("p0", name_dst, at_p2p), "and nothing crosses the removed mount");

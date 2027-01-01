@@ -2961,6 +2961,20 @@ class vertex_t {
     }
 
     /**
+     * @brief Advance this vertex's generation and change nothing else (RFC-0029 §8.2 rule 3).
+     *
+     * The bump @ref revert_to_placeholder makes, alone: a holder of an element or a handle
+     * minted before stops matching, and the vertex keeps its `:acl`, `:settings`, fields and
+     * registration. At the ceiling the counter stops (RFC-0024 §4.4 rule 3). The caller MUST
+     * hold the graph map lock, unique: it is the only writer, so a load and a store are the
+     * whole bump, and readers acquire the store.
+     */
+    void restamp() noexcept {
+        retire_gen_.store(saturating_next_generation(retire_gen_.load(std::memory_order_relaxed)),
+                          std::memory_order_release);
+    }
+
+    /**
      * @brief Restore this vertex to the state an unregistered PLACEHOLDER carries — the
      *        `unregistered ⇒ carries no state` invariant retirement re-establishes
      *        (RFC-0009
@@ -3000,18 +3014,11 @@ class vertex_t {
         // SATURATING, never wrapping (RFC-0024 §4.4 rule 3, normative in §9.3). A wrapped
         // generation is #603's misroute with the guard instead of the address: a stale
         // bound-path element would compare EQUAL again and the operation would land on the
-        // vertex's successor. The CAS loop is the whole of the rule — at the ceiling the
-        // counter stops, the vertex becomes permanently unbindable, and every mint for it
-        // falls back to the canonical form (the same degrade the label allocator takes at
-        // exhaustion). Contended only against another retire of the SAME vertex, which the
-        // map lock already excludes, so the loop is uncontended in practice.
-        for (std::uint32_t g = retire_gen_.load(std::memory_order_relaxed);
-             g != kGenerationSaturated;) {
-            if (retire_gen_.compare_exchange_weak(g, saturating_next_generation(g),
-                                                  std::memory_order_release,
-                                                  std::memory_order_relaxed))
-                break;
-        }
+        // vertex's successor. `restamp`'s saturating bump is the whole of the rule — at the
+        // ceiling the counter stops, the vertex becomes permanently unbindable, and every mint
+        // for it falls back to the canonical form (the same degrade the label allocator takes at
+        // exhaustion). The unique map lock, held here, makes this the generation's only writer.
+        restamp();
         set_flag(flag_t::OWN_ACES, false);
         // The hide bit is part of the retiring occupant's identity, not of the address: the
         // next registration at this key is a different vertex kind and must be listed unless
