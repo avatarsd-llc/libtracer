@@ -81,6 +81,43 @@ jobs:
             -DSTM32_FAMILY=${{ matrix.family }}
       - name: Build and link the node and the seam contract image
         run: cmake --build cpp/platform/stm32-freertos/tests/cubemx/build -j 2 --target app seam_contract
+      - name: A hazard_slot_t binding is refused without atomic_flag::wait
+        # newlib's libstdc++ has no atomic_flag::wait, which the hazard domain's overflow lock
+        # blocks in, so vertex.hpp refuses binding hazard_slot_t here (#3262). The probe is core's
+        # spin_slot_guard probe, compiled with app's own flags: as shipped it must compile, and with
+        # the tests/hazard_refused fragment first on the include path it must fail on that
+        # assertion's wording, not on anything else.
+        run: |
+          python3 -I - <<'PY'
+          import json, os, shlex, subprocess, sys
+          root = os.getcwd()
+          db = json.load(open("cpp/platform/stm32-freertos/tests/cubemx/build/compile_commands.json"))
+          e = next(x for x in db if x["file"].endswith("Core/Src/main.cpp"))
+          argv = e["arguments"] if "arguments" in e else shlex.split(e["command"])
+          cmd, skip = [], False
+          for a in argv:
+              if skip:
+                  skip = False
+              elif a in ("-o", "-c", "-MF", "-MT", "-MQ"):
+                  skip = True
+              elif a != e["file"]:
+                  cmd.append(a)
+          probe = os.path.join(root, "cpp/core/tests/spin_slot_guard_probe.cpp")
+          fixture = os.path.join(root, "cpp/platform/stm32-freertos/tests/hazard_refused")
+          def run(extra):
+              r = subprocess.run([cmd[0], *extra, *cmd[1:], "-fsyntax-only", probe],
+                                 cwd=e["directory"], capture_output=True, text=True)
+              return r.returncode, r.stdout + r.stderr
+          rc, log = run([])
+          if rc != 0:
+              sys.exit("the probe does not compile as shipped:\n" + log)
+          rc, log = run(["-I" + fixture])
+          if rc == 0:
+              sys.exit("a build binding hazard_slot_t COMPILED without atomic_flag::wait")
+          if "no atomic_flag::wait to block the overflow lock on" not in log:
+              sys.exit("the hazard_slot_t build failed, but not on the refusal:\n" + log)
+          print("hazard_slot_t refused, by its own assertion")
+          PY
       - name: Sizes
         run: arm-none-eabi-size cpp/platform/stm32-freertos/tests/cubemx/build/*.elf
       - name: Clean this job's workspace off the host runner

@@ -110,11 +110,6 @@
 #include "libtracer/core/guard.hpp"
 #include "libtracer/core/guard_mutex.hpp"
 #include "libtracer/core/value.hpp"
-#if !defined(__cpp_lib_atomic_wait)
-#include <chrono>
-
-#include "libtracer/platform/sync.hpp"
-#endif
 
 namespace tr::graph {
 
@@ -431,15 +426,16 @@ inline constexpr std::size_t kOverflowIndex = kHazardReaderSlots;
 struct alignas(kDomainAlign) overflow_lock_t {
     std::atomic_flag flag{}; /**< @brief Set while some thread is using `%kOverflowIndex`. */
 
-    /** @brief Take the lock, sleeping while another thread has it. A standard library built
-     *         without threads (newlib's for `arm-none-eabi`) has no `atomic_flag::wait`; there
-     *         the platform's nap sleeps between looks (#3262). */
+    /** @brief Take the lock, blocking in `atomic_flag::wait` while another thread has it.
+     *
+     * A standard library built without threads (newlib's for `arm-none-eabi`) has no
+     * `atomic_flag::wait`. The guard keeps this header parseable there, for the builds that
+     * never bind `%hazard_slot_t`; `%vertex.hpp` refuses the build that does (#3262), so no
+     * build ever runs this loop without the wait, and the domain adds no sleep of its own. */
     void lock() noexcept {
         while (flag.test_and_set(std::memory_order_acquire)) {
 #if defined(__cpp_lib_atomic_wait)
             flag.wait(true, std::memory_order_relaxed);
-#else
-            tr::nap_thread(std::chrono::microseconds{1});
 #endif
         }
     }
