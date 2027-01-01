@@ -10,7 +10,8 @@
  *
  * The node is the one a browser client meets: a `graph_t` behind a `fwd_router_t`, with a
  * `ws_server_transport_t` attached as its only link. The client is the core WebSocket client,
- * so every frame crosses a real socket, masked one way and unmasked the other. Three cases:
+ * so every frame crosses a real socket, masked one way and unmasked the other. Both ends are
+ * driven on the test's own thread (#3489). Three cases:
  *
  * - **accepted**: a canonical write's acknowledgement carries the target's PAIR in its `src`;
  *   a write whose `dst` is that one PAIR is applied and acknowledged, and a read reads it back;
@@ -25,12 +26,9 @@
  * delivers the frame.
  */
 
-#include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -44,14 +42,12 @@
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/ws/transport_ws.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
-
-using namespace std::chrono_literals;
 
 using tr::graph::fwd_op_t;
 using tr::graph::reply_kind_t;
@@ -59,31 +55,18 @@ using tr::testing::b_fwd;
 using tr::testing::b_path;
 using tr::testing::b_path_pair;
 using tr::testing::check;
+using tr::testing::pump;
 using tr::wire::type_t;
 
 /** @brief `tr::path::not_found`'s registered wire code (RFC-0002 §C), from the library. */
 constexpr auto kNotFound = static_cast<std::uint16_t>(tr::wire::err_t::PATH_NOT_FOUND);
 
-/** @brief Every frame the client receives, in arrival order, with a deadline wait. */
+/** @brief Every frame the client receives, in arrival order. */
 struct reply_sink_t {
-    std::mutex m;
-    std::condition_variable cv;
     std::vector<std::vector<std::byte>> frames;
 
     /** @brief The receiver callable (bound by address). */
-    void operator()(std::span<const std::byte> f) {
-        {
-            const std::lock_guard lock(m);
-            frames.emplace_back(f.begin(), f.end());
-        }
-        cv.notify_all();
-    }
-    /** @brief Frame @p n (0-based), once it arrived within 2 s; else nothing. */
-    std::optional<std::vector<std::byte>> at(std::size_t n) {
-        std::unique_lock lock(m);
-        if (!cv.wait_for(lock, 2s, [&] { return frames.size() > n; })) return std::nullopt;
-        return frames[n];
-    }
+    void operator()(std::span<const std::byte> f) { frames.emplace_back(f.begin(), f.end()); }
 };
 
 /** @brief What one reply says: its kind, its error code, its `src` PAIR and token, its value. */
@@ -134,9 +117,10 @@ std::vector<std::byte> token_body(std::string_view token) {
 
 /** @brief The node and one connected client, as a browser session meets it. */
 struct rig_t {
+    tr::net::wait_module_t io;
     tr::graph::graph_t graph;
     tr::net::fwd_router_t router{graph};
-    tr::net::ws_server_transport_t server{0};
+    tr::net::ws_server_transport_t server{0, {.wait = &io}};
     reply_sink_t sink;
     std::optional<tr::net::ws_client_transport_t> client;
     std::size_t sent = 0;
@@ -144,11 +128,18 @@ struct rig_t {
     rig_t() {
         check(server.ok(), "the WebSocket server bound");
         check(router.attach_link("session", server), "the server is the node's link");
-        client.emplace("127.0.0.1", server.local_port());
+        client.emplace("127.0.0.1", server.local_port(), tr::net::ws_client_config_t{.wait = &io});
         client->set_receiver(sink);
         client->start_receiving();
         // A send before the dial completes is a counted drop (#2857): the session is up first.
-        check(tr::testing::wait_until_up(*client), "the client completed the opening handshake");
+        check(pump(io, [&] { return client->link_up(); }),
+              "the client completed the opening handshake");
+    }
+
+    /** @brief Frame @p n (0-based) the client received, once it arrived; else nothing. */
+    std::optional<std::vector<std::byte>> reply_at(std::size_t n) {
+        if (!pump(io, [&] { return sink.frames.size() > n; })) return std::nullopt;
+        return sink.frames[n];
     }
 
     /** @brief Send one request from `client/<token>` and return its reply. */
@@ -156,7 +147,7 @@ struct rig_t {
                 std::span<const std::byte> payload = {}) {
         const auto src = b_path({"client", token});
         (void)client->send(b_fwd(op, dst, src, {}, payload));
-        const reply_t r = read_reply(sink.at(sent++));
+        const reply_t r = read_reply(reply_at(sent++));
         check(r.decoded && r.dst_body == token_body(token),
               "the reply is routed home by the request's own src");
         return r;
@@ -248,7 +239,6 @@ void test_unknown_index() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_accepted_element();
     test_stale_generation();
     test_unknown_index();

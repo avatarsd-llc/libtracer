@@ -1232,7 +1232,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS)
     # RFC-0025 §4.2.1 clause 4: it binds `stream/tf1-reserved`'s relay arm — a TF=1 root
     # crossing live hops verbatim.
     add_test(NAME fwd_multihop COMMAND fwd_multihop_test)
-    libtracer_skips_own_thread_links(fwd_multihop)
 endif()
 
 if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS)
@@ -1244,7 +1243,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(orchestrate_depart_test PRIVATE libtracer)
     libtracer_test_warnings(orchestrate_depart_test)
     add_test(NAME orchestrate_depart COMMAND orchestrate_depart_test)
-    libtracer_skips_own_thread_links(orchestrate_depart)
 endif()
 
 if(LIBTRACER_NET_PLANE)
@@ -1646,7 +1644,6 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_libraries(ws_compact_path_test PRIVATE libtracer)
     libtracer_test_warnings(ws_compact_path_test)
     add_test(NAME ws_compact_path COMMAND ws_compact_path_test)
-    libtracer_skips_own_thread_links(ws_compact_path)
 endif()
 
 if(LIBTRACER_TRANSPORT_WS)
@@ -1688,9 +1685,7 @@ if(LIBTRACER_TRANSPORT_WS)
     target_link_libraries(ws_dial_nonblocking_test PRIVATE libtracer)
     libtracer_test_warnings(ws_dial_nonblocking_test)
     add_test(NAME ws_dial_nonblocking COMMAND ws_dial_nonblocking_test)
-    libtracer_skips_own_thread_links(ws_dial_nonblocking)
     set_tests_properties(ws_dial_nonblocking PROPERTIES TIMEOUT 60)
-
 endif()
 
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_UDP AND LIBTRACER_TRANSPORT_WS)
@@ -1929,7 +1924,6 @@ if(LIBTRACER_NET_PLANE AND LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     target_link_libraries(bus_module_test PRIVATE libtracer Threads::Threads)
     libtracer_test_warnings(bus_module_test)
     add_test(NAME bus_module COMMAND bus_module_test)
-    libtracer_skips_own_thread_links(bus_module)
 endif()
 
 # #2911 — a terminus reply on a link that carries several sessions (a flat TCP or WS

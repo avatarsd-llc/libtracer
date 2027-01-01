@@ -17,6 +17,8 @@
  *   `MSG_MORE` and the last without it, in both directions, and every frame arrives: the last
  *   write sends what the socket held.
  * - The hint nests, restores what it found, and holds only the thread it is on.
+ *
+ * Both links are driven on the test's own thread (#3489), so every write recorded is made there.
  */
 
 #include <arpa/inet.h>
@@ -26,23 +28,20 @@
 #include <sys/uio.h>
 
 #include <array>
-#include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <mutex>
 #include <span>
 #include <thread>
 #include <vector>
 
 #include "libtracer/common/egress.hpp"
 #include "libtracer/ws/transport_ws.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 using tr::testing::check;
-using namespace std::chrono_literals;
+using tr::testing::pump;
 
 namespace {
 
@@ -53,7 +52,6 @@ struct write_seen_t {
     bool more;    /**< @brief The call carried `MSG_MORE`. */
 };
 
-std::mutex g_m;                   /**< @brief Guards the two below. */
 std::uint16_t g_port = 0;         /**< @brief The server's port: 0 records nothing. */
 std::vector<write_seen_t> g_seen; /**< @brief The writes seen, in call order. */
 
@@ -68,7 +66,6 @@ std::uint16_t port_of(int fd, bool peer) {
 
 /** @brief Record a write on @p fd with @p flags when it is on the connection under test. */
 void record(int fd, int flags) {
-    const std::lock_guard lock(g_m);
     if (g_port == 0) return;
     const bool server = port_of(fd, false) == g_port;
     if (!server && port_of(fd, true) != g_port) return;
@@ -99,30 +96,16 @@ ssize_t __wrap_sendmsg(int fd, const msghdr* msg, int flags) {
 
 namespace {
 
-/** @brief A collecting span sink with a deadline wait. */
+/** @brief A collecting span sink. */
 struct frame_sink_t {
-    std::mutex m;                               /**< @brief Guards @ref frames. */
-    std::condition_variable cv;                 /**< @brief Signalled per frame. */
     std::vector<std::vector<std::byte>> frames; /**< @brief The frames, in arrival order. */
 
     /** @brief The receiver callable (bound by address via set_receiver(F&)). */
-    void operator()(std::span<const std::byte> f) {
-        {
-            const std::lock_guard lock(m);
-            frames.emplace_back(f.begin(), f.end());
-        }
-        cv.notify_all();
-    }
-    /** @brief True once at least @p n frames arrived before @p timeout. */
-    bool wait_count(std::size_t n, std::chrono::milliseconds timeout) {
-        std::unique_lock lock(m);
-        return cv.wait_for(lock, timeout, [&] { return frames.size() >= n; });
-    }
+    void operator()(std::span<const std::byte> f) { frames.emplace_back(f.begin(), f.end()); }
 };
 
 /** @brief The writes seen so far by one end (@p server), in call order. */
 std::vector<write_seen_t> seen_by(bool server) {
-    const std::lock_guard lock(g_m);
     std::vector<write_seen_t> out;
     for (const write_seen_t& w : g_seen)
         if (w.server == server) out.push_back(w);
@@ -153,22 +136,22 @@ void test_nodelay_and_held_bursts() {
     std::printf("ws link — Nagle off on every socket; a burst held for its last write:\n");
     frame_sink_t at_server;
     frame_sink_t at_client;
-    tr::net::ws_server_transport_t server(0);
+    tr::net::wait_module_t io;
+    tr::net::ws_server_transport_t server(0, {.wait = &io});
     check(server.ok(), "server listening");
-    {
-        const std::lock_guard lock(g_m);
-        g_port = server.local_port();
-    }
+    g_port = server.local_port();
     server.set_receiver(at_server);
-    tr::net::ws_client_transport_t client("127.0.0.1", server.local_port());
+    tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(), {.wait = &io});
     client.set_receiver(at_client);
-    check(client.start_receiving() && tr::testing::wait_until_up(client), "client up");
+    check(client.start_receiving() && pump(io, [&] { return client.link_up(); }), "client up");
 
     constexpr std::size_t kBurst = 8;
     burst(kBurst, [&](std::span<const std::byte> f) { client.send(f); });
-    check(at_server.wait_count(kBurst, 3s), "every client frame of the burst arrives");
+    check(pump(io, [&] { return at_server.frames.size() >= kBurst; }),
+          "every client frame of the burst arrives");
     burst(kBurst, [&](std::span<const std::byte> f) { server.send(f); });
-    check(at_client.wait_count(kBurst, 3s), "every server frame of the burst arrives");
+    check(pump(io, [&] { return at_client.frames.size() >= kBurst; }),
+          "every server frame of the burst arrives");
 
     const std::vector<write_seen_t> srv = seen_by(true);
     const std::vector<write_seen_t> cli = seen_by(false);
@@ -181,7 +164,6 @@ void test_nodelay_and_held_bursts() {
     check(!srv.front().more && !cli.front().more, "the handshake writes are not held");
     check(held_but_last(cli, kBurst), "the client holds each frame of its burst but the last");
     check(held_but_last(srv, kBurst), "the server holds each frame of its burst but the last");
-    const std::lock_guard lock(g_m);
     g_port = 0;
 }
 
@@ -207,7 +189,6 @@ void test_hint_scope() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     test_hint_scope();
     test_nodelay_and_held_bursts();
     return tr::testing::summary("ws_more_follows");
