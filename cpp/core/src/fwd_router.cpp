@@ -1088,15 +1088,19 @@ bool fwd_router_t::remove_child(std::string_view name) {
             ctx->link_token.store(0, std::memory_order_relaxed);
             if (ctx->peer_tokens_own != nullptr) ctx->peer_tokens_own->clear();
         }
+        // The tenancy changed, so the connection vertex's generation moves (RFC-0029 §8.2 rule
+        // 1): a PAIR minted for it before this call is refused NOT_FOUND, and the origin falls
+        // back to the canonical route, even when a same-named `add_child` keeps the vertex. After
+        // the tombstone, which `hop_mint` tests again once it has the generation, so a mint that
+        // straddles this call issues the old generation or nothing. Inside the `ctl_m_` hold
+        // that pairs with `add_child`, so a re-add cannot publish its egress before the
+        // generation has moved: a delivery that loads the new egress then sees the new
+        // generation (#3564). A bus mount's door is no egress and mints nothing (§10); its
+        // sessions' anchors are retired below.
+        if (const std::optional<graph::vertex_handle_t> door =
+                graph_.registered_vertex_at(p2p_door))
+            graph_.restamp(*door);
     }
-    // The tenancy changed, so the connection vertex's generation moves (RFC-0029 §8.2 rule
-    // 1): a PAIR minted for it before this call is refused NOT_FOUND, and the origin falls
-    // back to the canonical route, even when a same-named `add_child` keeps the vertex. After
-    // the tombstone, which `hop_mint` tests again once it has the generation, so a mint that
-    // straddles this call issues the old generation or nothing. A bus mount's door is no
-    // egress and mints nothing (§10); its sessions' anchors are retired below.
-    if (const std::optional<graph::vertex_handle_t> door = graph_.registered_vertex_at(p2p_door))
-        graph_.restamp(*door);
     // A bus mount's sessions leave with it. Each one still holding a slot's tenancy word gets
     // its own departure, the one its link would have announced: its edges, deferred AWAITs,
     // index entry and anchor go, as at a session's hangup. The mount-level eviction below
