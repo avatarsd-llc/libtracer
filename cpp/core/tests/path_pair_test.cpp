@@ -19,7 +19,9 @@
  *   its own value); a tail below an ordinary vertex is `INVALID_PATH`;
  * - §5.3: the retired `PATH_REF` (`0x14`) is refused as a `dst`;
  * - §6.4: the hop's authorization is the same verdict whether the hop is spelled as a NAME
- *   run or as a PAIR — the one gate, `bound_egress`, reached from both arms.
+ *   run or as a PAIR — the one gate, `bound_egress`, reached from both arms;
+ * - the egress load: a hop held there while its connection is removed and re-added under the
+ *   same name forwards nothing, because the generation is checked again after the load.
  *
  * Topology — one node, two links, because a hop and a terminus both happen at ONE node:
  *
@@ -686,6 +688,47 @@ void authorization() {
     check(n.b.sent.size() == 3, "a NAME-routed REPLY still crosses a hop the ACL gates");
 }
 
+/**
+ * @brief What the seam at the egress load runs, once: remove the egress connection, retire its
+ *        vertex and re-add it under the same name, over @ref next.
+ */
+struct readd_at_load_t {
+    static inline node_t* node = nullptr;      /**< @brief The node whose hop is held. */
+    static inline span_sink_t* next = nullptr; /**< @brief The link the re-add binds. */
+    /** @brief The seam's body; it disarms itself, so the re-add's own frames pass. */
+    static void run() noexcept {
+        tr::detail::pair_egress_load_hook_t::hook = nullptr;
+        check(node->r.remove_child(kOutLink), "the held hop's connection is removed");
+        node->retire("/net/uplink/b");
+        check(node->r.attach_link(kOutLink, *next), "…and re-added under the same name");
+    }
+};
+
+void generation_after_egress_load() {
+    std::printf("\n9) the generation is checked again after the egress load (#3683)\n");
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seams\n");
+    } else {
+        node_t n;
+        span_sink_t next;
+        const path_pair_t conn = n.pair_of("/net/uplink/b");
+        readd_at_load_t::node = &n;
+        readd_at_load_t::next = &next;
+        tr::detail::pair_egress_load_hook_t::hook = readd_at_load_t::run;
+        n.in(b_fwd_raw_op(kRead, b_chain({pr(conn), nm("sensor"), nm("temp")}), reply_ep()));
+        tr::detail::pair_egress_load_hook_t::hook = nullptr;
+        const path_pair_t now = n.pair_of("/net/uplink/b");
+        check(now.index == conn.index && now.generation != conn.generation,
+              "the re-added connection keeps its slot under a new generation");
+        check(next.sent.empty(), "the held hop forwards nothing on the re-added connection");
+        check(n.b.sent.empty(), "…nor on the removed one");
+        check(n.cli.sent.size() == 1 && frame_is_error(n.cli.sent[0], kNotFound),
+              "…and is answered NOT_FOUND, as a stale element is");
+        n.in(b_fwd_raw_op(kRead, b_chain({pr(now), nm("sensor"), nm("temp")}), reply_ep()));
+        check(next.sent.size() == 1, "an element of the new generation crosses the re-added link");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -696,5 +739,6 @@ int main() {
     hop();
     refusals();
     authorization();
+    generation_after_egress_load();
     return tr::testing::summary("path_pair");
 }
