@@ -1,0 +1,53 @@
+{
+  "name": "@avatarsd-llc/libtracer-mcp",
+  "version": "0.25.1",
+  "description": "An MCP server (stdio) over the libtracer TypeScript client: list, read, write, subscribe and measure any libtracer graph from an MCP-capable tool. Read-only unless started with --allow-write; bounded subscription buffers; credentials never travel in tool arguments. Ships an agent skill (SKILL.md).",
+  "author": "avatarsd LLC",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/avatarsd-llc/libtracer.git",
+    "directory": "typescript/packages/mcp"
+  },
+  "homepage": "https://github.com/avatarsd-llc/libtracer#readme",
+  "bugs": {
+    "url": "https://github.com/avatarsd-llc/libtracer/issues"
+  },
+  "keywords": ["protocol", "iot", "graph", "mcp", "model-context-protocol", "websocket"],
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "libtracer-mcp": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist", "README.md", "SKILL.md", "LICENSE"],
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@avatarsd-llc/libtracer": ">=0.25.1 <0.26.0",
+    "@avatarsd-llc/libtracer-client": ">=0.25.1 <0.26.0",
+    "@avatarsd-llc/libtracer-ws": ">=0.25.1 <0.26.0",
+    "ws": "^8.16.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test test/*.test.mjs",
+    "prepublishOnly": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/ws": "^8.5.0",
+    "typescript": "^5.4.0"
+  }
+}
