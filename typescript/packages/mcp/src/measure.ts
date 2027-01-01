@@ -160,8 +160,8 @@ export interface BurstArgs {
   count: number;
   /** @brief Payload sizes in bytes, one row each, at least 8 (the run tag and sequence number). */
   sizes: number[];
-  /** @brief Target rate in messages per second; absent = as fast as the in-flight cap and backpressure allow. */
-  rate?: number;
+  /** @brief Target rate in whole messages per second, at most the server's rate cap. Required. */
+  rate: number;
   /** @brief Window per size in seconds; default and maximum is the server cap. */
   durationS?: number;
   /** @brief Subscribe here for the run and count deliveries of this run's writes. */
@@ -191,7 +191,8 @@ export async function burst(client: LibtracerClient, caps: Caps, args: BurstArgs
     capped('size', s, Math.min(caps.maxSize, caps.maxInFlightBytes), 'LIBTRACER_MCP_MAX_SIZE / LIBTRACER_MCP_MAX_IN_FLIGHT_BYTES');
     if (s < 8) throw new CapError(`size ${s} is under 8 bytes: each write carries a 4-byte run tag and a 4-byte sequence number`);
   }
-  if (args.rate !== undefined) capped('rate', args.rate, caps.maxRate, 'LIBTRACER_MCP_MAX_RATE');
+  if (args.rate === undefined) throw new CapError(`rate is required: a whole number of messages per second, at most ${caps.maxRate} (LIBTRACER_MCP_MAX_RATE)`);
+  capped('rate', args.rate, caps.maxRate, 'LIBTRACER_MCP_MAX_RATE');
   const durationS = args.durationS ?? caps.maxDurationS;
   capped('durationS', durationS, caps.maxDurationS, 'LIBTRACER_MCP_MAX_DURATION_S');
 
@@ -206,7 +207,7 @@ export async function burst(client: LibtracerClient, caps: Caps, args: BurstArgs
   return {
     path: args.path,
     returnPath: args.returnPath ?? null,
-    rate: args.rate ?? 'as fast as backpressure and the in-flight cap allow',
+    rate: args.rate,
     durationS,
     inFlightCapBytes: caps.maxInFlightBytes,
     clock: CLOCK,
@@ -270,11 +271,9 @@ async function burstOne(
       stopped = refusal.path;
       break;
     }
-    if (args.rate !== undefined) {
-      const due = start + BigInt(Math.round((sent / args.rate) * 1e9));
-      const ahead = due - now();
-      if (ahead > 0n) await sleep(Number(ahead / 1_000_000n));
-    }
+    const due = start + BigInt(Math.round((sent / args.rate) * 1e9));
+    const ahead = due - now();
+    if (ahead > 0n) await sleep(Number(ahead / 1_000_000n));
     while (inFlight >= perWindow) await new Promise<void>((r) => (wake = r));
     if (now() - start >= windowNs) {
       stopped = `window of ${durationS} s elapsed`;

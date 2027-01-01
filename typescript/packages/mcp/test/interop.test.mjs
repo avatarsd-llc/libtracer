@@ -123,7 +123,7 @@ test(
       // probe and a three-size burst.
       const p = await call('probe', { connection: 'a', path: '/sensor/temp', count: 20, size: 16 });
       assert.equal(p.body.succeeded, 20, JSON.stringify(p.body));
-      const b = await call('burst', { connection: 'a', path: '/sensor/temp', count: 50, sizes: [16, 64, 1024], returnPath: '/sensor/temp' });
+      const b = await call('burst', { connection: 'a', path: '/sensor/temp', count: 50, sizes: [16, 64, 1024], rate: 1000, returnPath: '/sensor/temp' });
       assert.equal(b.isError, false, JSON.stringify(b.body));
       assert.equal(b.body.rows.length, 3);
       for (const r of b.body.rows) {
@@ -131,7 +131,7 @@ test(
         assert.equal(r.sent, r.acknowledged + r.refused, JSON.stringify(r));
         assert.ok(r.received <= r.acknowledged);
       }
-      const locked = await call('burst', { connection: 'a', path: '/locked', count: 10, sizes: [16, 64] });
+      const locked = await call('burst', { connection: 'a', path: '/locked', count: 10, sizes: [16, 64], rate: 1000 });
       assert.equal(locked.body.rows.length, 1, 'the run stops at the first refusal of the path');
       assert.equal(locked.body.rows[0].refusedBy.PERMISSION_DENIED >= 1, true);
       assert.equal(locked.body.rows[0].sent, locked.body.rows[0].acknowledged + locked.body.rows[0].refused + locked.body.rows[0].failed);

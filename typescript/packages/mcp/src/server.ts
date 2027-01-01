@@ -142,13 +142,17 @@ export class LibtracerMcpServer {
  * @brief Serve @p server on a newline-delimited JSON-RPC stream until @p input ends.
  *
  * Requests run concurrently, so a slow call on one connection never holds up another; each
- * response is written when it is ready. A line longer than {@link MAX_LINE_BYTES} is refused and
- * discarded, so the input buffer stays bounded.
+ * response is written when it is ready. A `notifications/cancelled` naming a request still in
+ * flight suppresses its response (MCP cancellation); the client call it started runs to its own
+ * end, since one sent frame cannot be recalled. A line longer than {@link MAX_LINE_BYTES} is
+ * refused and discarded, so the input buffer stays bounded.
  */
 export function serveStdio(server: LibtracerMcpServer, input: Readable, output: Writable): Promise<void> {
   const send = (msg: object) => output.write(JSON.stringify(msg) + '\n');
   let buf = '';
   let discarding = false;
+  // Requests in flight, by JSON-encoded id: an entry exists only while its request runs.
+  const inFlight = new Map<string, { cancelled: boolean }>();
   const onLine = (line: string) => {
     if (line.trim() === '') return;
     let msg: JsonRpcMessage;
@@ -158,9 +162,21 @@ export function serveStdio(server: LibtracerMcpServer, input: Readable, output: 
       send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } });
       return;
     }
-    server.handle(msg).then(
-      (r) => r && send(r),
-      (err) => send({ jsonrpc: '2.0', id: msg.id ?? null, error: { code: -32603, message: String(err) } }),
+    if (msg !== null && typeof msg === 'object' && msg.method === 'notifications/cancelled') {
+      const state = inFlight.get(JSON.stringify(msg.params?.requestId ?? null));
+      if (state) state.cancelled = true;
+      return;
+    }
+    const hasId = msg !== null && typeof msg === 'object' && msg.id !== undefined && msg.id !== null;
+    const key = hasId ? JSON.stringify(msg.id) : null;
+    const state = { cancelled: false };
+    if (key !== null && msg.method !== 'initialize') inFlight.set(key, state);
+    const done = (r: object | null) => {
+      if (key !== null && inFlight.get(key) === state) inFlight.delete(key);
+      if (r && !state.cancelled) send(r);
+    };
+    server.handle(msg).then(done, (err) =>
+      done({ jsonrpc: '2.0', id: hasId ? msg.id : null, error: { code: -32603, message: String(err) } }),
     );
   };
   return new Promise((resolve) => {

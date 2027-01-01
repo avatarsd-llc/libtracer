@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
+#
+# The TypeScript lockfile is regenerated here, never on a developer host (#3687). A pull request
+# that changes a workspace manifest or the lockfile runs `npm install --package-lock-only` over
+# the committed tree: no install scripts run and no node_modules is written, only the lockfile is
+# resolved against the registry. If the result differs from the committed lockfile the job fails
+# and uploads the regenerated `package-lock.json` as the `package-lock` artifact, which the
+# author commits as it is. An unchanged lockfile passes.
+#
+# Standalone and path-filtered, like ts.yml, so it is never a required check that fails to queue.
+name: ts-lockfile
+
+on:
+  pull_request:
+    paths:
+      - "typescript/package.json"
+      - "typescript/packages/*/package.json"
+      - "typescript/package-lock.json"
+      - ".github/workflows/ts-lockfile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regenerate:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    # One registry resolution, no install. 10 = the short-job floor with registry headroom.
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: typescript
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Resolve the lockfile from the manifests (no scripts, no node_modules)
+        timeout-minutes: 8
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Upload the regenerated lockfile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-lock
+          path: typescript/package-lock.json
+          retention-days: 7
+      - name: The committed lockfile matches the manifests
+        run: |
+          if ! git diff --quiet -- package-lock.json; then
+            git diff --stat -- package-lock.json
+            echo "::error::typescript/package-lock.json is out of date with the manifests; commit the package-lock artifact of this run"
+            exit 1
+          fi
+
+concurrency:
+  group: ts-lockfile-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref_name }}
+  cancel-in-progress: true
