@@ -21,7 +21,7 @@
 
 namespace {
 /** @brief The text, in static storage. Sized in cpp/bench/README.md ("The text buffer"). */
-char g_table[49152];
+char g_table[81920];
 }  // namespace
 
 extern "C" void app_main() {

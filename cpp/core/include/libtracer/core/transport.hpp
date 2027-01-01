@@ -1055,7 +1055,10 @@ class transport_t {
      * and writes it from another thread overrides this: it copies the head (header-sized) into
      * its queue slot and RETAINS the value (`value_ref_t::keep` — one refcount for a published
      * block), so the payload is written from the block it was published in and never
-     * gathered. That is the difference between a queued fan-out to K peers costing K payload
+     * gathered. A relayed value in the relay's stack storage is kept under the class test
+     * (#3563): a small value still in its large receive block is copied once into a
+     * right-sized block, so a waiting frame never holds the receive block (RAM at rest; the
+     * receiver pays). That is the difference between a queued fan-out to K peers costing K payload
      * copies and costing K refcounts.
      *
      * Same best-effort contract as @ref send(std::span<const std::byte>): `void`, and a frame

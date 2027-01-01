@@ -43,8 +43,10 @@
  * served), so a zero on the default root is not the zero of a path that never ran.
  */
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
@@ -224,10 +226,12 @@ int main() {
         check(root.draws == before + 1, "its control block is one draw from the graph's source");
         check(g.write(v, tr::view::view_t::over(std::move(seg))).has_value(), "the write lands");
         const auto stored = g.read(v);
-        check(stored.has_value() && (*stored)->link_count() == 1 &&
-                  (*stored)->only().owner->backend == &borrowed &&
-                  (*stored)->only().bytes().data() == kFour,
-              "the vertex holds the borrowed bytes in place");
+        // A slot never holds lent bytes (#3563): the store copied them once, into one block
+        // drawn from the same injected source.
+        check(stored.has_value() && (*stored)->link_count() == 1 && (*stored)->is_inline() &&
+                  std::equal((*stored)->only().bytes().begin(), (*stored)->only().bytes().end(),
+                             std::begin(kFour), std::end(kFour)),
+              "the vertex holds one inline copy of the borrowed bytes");
         report_default_root();
         check(default_root_peak() == 0, "and the borrow took nothing from the default root");
 
@@ -239,14 +243,14 @@ int main() {
               "a refused control block is a null segment");
         const auto kept = g.read(v);
         check(kept.has_value() && (*kept)->link_count() == 1 &&
-                  (*kept)->only().bytes().data() == kFour,
+                  std::equal((*kept)->only().bytes().begin(), (*kept)->only().bytes().end(),
+                             std::begin(kFour), std::end(kFour)),
               "and the vertex keeps its value");
     }
 
     // (e) A writable borrow written to a vertex: its control block is the graph's draw too.
     std::printf("(e) a borrow write draws its control block from the graph's source:\n");
     {
-        // Static: the vertex still holds these bytes when the graph tears down.
         static std::byte live[3] = {std::byte{5}, std::byte{6}, std::byte{7}};
         const auto v = g.register_vertex(at("/c/w"), role_t::STORED_VALUE);
         before = root.draws;
@@ -255,10 +259,12 @@ int main() {
         check(root.draws == before + 1, "its control block is one draw from the graph's source");
         check(g.write(v, tr::view::view_t::over(std::move(seg))).has_value(), "the write lands");
         const auto stored = g.read(v);
-        check(stored.has_value() && (*stored)->link_count() == 1 &&
-                  (*stored)->only().owner->backend == &borrowed &&
-                  (*stored)->only().bytes().data() == live,
-              "the vertex holds the borrowed bytes in place");
+        // A slot never holds lent bytes (#3563): the store copied them once, into one block
+        // drawn from the same injected source.
+        check(stored.has_value() && (*stored)->link_count() == 1 && (*stored)->is_inline() &&
+                  std::equal((*stored)->only().bytes().begin(), (*stored)->only().bytes().end(),
+                             std::begin(live), std::end(live)),
+              "the vertex holds one inline copy of the borrowed bytes");
         report_default_root();
         check(default_root_peak() == 0, "and the borrow took nothing from the default root");
 
@@ -268,7 +274,8 @@ int main() {
               "a refused control block is a null segment");
         const auto kept = g.read(v);
         check(kept.has_value() && (*kept)->link_count() == 1 &&
-                  (*kept)->only().bytes().data() == live,
+                  std::equal((*kept)->only().bytes().begin(), (*kept)->only().bytes().end(),
+                             std::begin(live), std::end(live)),
               "and the vertex keeps its value");
     }
     return tr::testing::summary("injected_scratch");

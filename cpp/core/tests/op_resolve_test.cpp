@@ -800,11 +800,76 @@ void test_non_canonical_dst() {
           "the len==0 escape in KEY context answers tr::path::invalid (RFC-0018 §5.4)");
 }
 
+/** @brief A block source that counts what it is asked for. */
+struct draw_counting_source_t final : tr::mem::block_source_t {
+    draw_counting_source_t() noexcept : block_source_t("op-resolve-test") {}
+    void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
+        ++draws;
+        return ::operator new(bytes, std::align_val_t{align}, std::nothrow);
+    }
+    void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
+        ::operator delete(p, bytes, std::align_val_t{align});
+    }
+    int draws = 0;
+};
+
+/**
+ * @brief #3563 — the copy-or-share rule applies only where the value is retained. A 64 B value
+ *        received in a 1 473 B UDP receive block (`max_frame` + 1), written to a
+ *        `retention_t::NONE` vertex:
+ *        - released after the write: a subscriber that keeps nothing is handed the receive
+ *          block's own bytes, the graph's value source sees 0 draws, and the block is free
+ *          (only the frame's own reference left) when the write returns;
+ *        - kept: a subscriber that keeps the value (`value_ref_t::keep`) holds one right-sized
+ *          inline copy (1 draw), never the receive block, which is again free on return.
+ */
+void test_non_retaining_write_is_zero_copy() {
+    std::printf("a non-retaining WRITE target: released 0 draws, kept one right-sized copy:\n");
+    const std::vector<std::byte> tlv = b_value(std::vector<std::byte>(64, std::byte{0x5A}));
+    const auto fwd =
+        b_fwd(fwd_op_t::WRITE, b_path({"sensor", "relay"}), b_path({"reply-ep"}), {}, tlv);
+    constexpr std::size_t kUdpBlock = 1473;
+    for (const bool keeps : {false, true}) {
+        draw_counting_source_t src;
+        graph_t g(src);
+        op_resolver_t resolver(g);
+        (void)g.register_vertex(path_t("/sensor/relay"), role_t::STORED_VALUE, {},
+                                {.retention = tr::graph::retention_t::NONE});
+        const std::byte* seen = nullptr;
+        std::size_t seen_len = 0;
+        tr::graph::value_ref_t kept;
+        auto cb = [&](const tr::graph::value_t& val) {
+            seen = val.links()[0].bytes().data();
+            seen_len = val.total_length();
+            if (keeps) kept = tr::graph::value_ref_t::keep(val);
+        };
+        check(g.subscribe(path_t("/sensor/relay"), cb).has_value(), "the observer subscribes");
+        tr::view::view_t udp{tr::view::heap_alloc(kUdpBlock), 0, fwd.size()};
+        std::memcpy(udp.owner->bytes.data(), fwd.data(), fwd.size());
+        const auto arena = tr::wire::decode_into(udp.bytes(), tr::mem::heap_source());
+        const int before = src.draws;
+        check(arena.has_value() && resolver.resolve(*arena, {}, &udp).has_value(),
+              "the WRITE replied");
+        const std::byte* const lo = udp.owner->bytes.data();
+        check(seen_len == tlv.size() && seen >= lo && seen < lo + kUdpBlock,
+              "0 copies on delivery: the subscriber is handed the receive block's own bytes");
+        check(udp.owner.use_count() == 1, "the receive block is free when the write returns");
+        if (!keeps) {
+            check(src.draws == before, "released: 0 draws from the graph's value source");
+        } else {
+            check(src.draws - before == 1 && kept && kept->is_inline() &&
+                      kept->block_bytes() == tr::graph::value_t::inline_bytes_for(tlv.size()) &&
+                      std::memcmp(kept->only().bytes().data(), tlv.data(), tlv.size()) == 0,
+                  "kept: 1 draw, one right-sized inline copy, not the receive block");
+        }
+    }
+}
+
 /**
  * @brief RFC-0022 Amendment 3, conformance vector `store/share-hint`: a `COPY` vertex stores a
  *        copy, a `SHARE` vertex stores a reference to its receive block, and a default vertex
- *        follows the build's block source (arena and heap root: shared; slab pool: shared on a
- *        class fit, copied otherwise). A trailered payload and a borrowed frame are copied
+ *        takes the class test on every build (shared on a class fit, copied otherwise, #3563).
+ *        A trailered payload and a borrowed frame are copied
  *        whatever the hint; a copy lands INLINE in the value's own block (RFC-0028 §5.1).
  */
 void test_share_hint_store() {
@@ -852,11 +917,9 @@ void test_share_hint_store() {
     }
     {
         const auto rd = store(fwd_big, &loose);
-        check(rd.has_value() &&
-                  ((*rd)->only().owner.get() == loose.owner.get()) == !tr::mem::kSlabPool,
-              "DEFAULT, oversized block => copied on the slab pool, shared elsewhere");
-        if constexpr (tr::mem::kSlabPool)
-            check(copied_inline(rd, big_tlv.size()), "... the slab copy is one inline block");
+        check(rd.has_value() && (*rd)->only().owner.get() != loose.owner.get(),
+              "DEFAULT, oversized block => copied on every build (#3563)");
+        check(copied_inline(rd, big_tlv.size()), "... the copy is one inline block");
         check(holds(rd, big_tlv), "... holding the payload TLV bytes");
     }
 
@@ -1825,6 +1888,7 @@ int main() {
     test_subscribers_field();
     test_write_trailer_sliced();
     test_share_hint_store();
+    test_non_retaining_write_is_zero_copy();
     test_store_ref_concurrent();
     test_non_canonical_dst();
     test_wildcard_and_not_local();

@@ -12,4 +12,5 @@ void tr::bench::shared_arm_sets(table_t& out) {
     spelling_arms(out);
     field_write_arms(out);
     plain_value_arms(out);
+    control_arms(out);
 }

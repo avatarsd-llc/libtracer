@@ -135,6 +135,7 @@
 #include "libtracer/core/graph.hpp"
 #include "libtracer/core/link_kind.hpp"
 #include "libtracer/core/pair.hpp"
+#include "libtracer/core/park.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/noise/security_noise.hpp"
@@ -278,8 +279,9 @@ struct boot_counter_t {
 /**
  * @brief The datagram link a Noise link runs over (reference/23 §Terms, the carrier).
  *
- * One datagram is delivered to the borrowed-span receiver, and its span is the carrier's own
- * receive buffer, writable for the call, which the Noise link decrypts in place (§8):
+ * One datagram is delivered OWNING to the rope receiver, as one host window of a segment the
+ * carrier drew from its own receive memory and holds no other reference to; the Noise link
+ * decrypts it in place (§8) and hands its frame up as a window of the same segment (#3563):
  * @ref tr::net::udp_transport_t states that contract. Addresses are opaque packed values, 0
  * meaning none: `inbound_source()` is the in-flight datagram's source (valid in the
  * callback), `peer_address()` the configured peer a DIAL link sends to, and `send_to` sends
@@ -436,9 +438,17 @@ struct noise_link_test_door_t;
  * @note Thread-safety: the carrier's receive thread, senders, `sweep` and `revoke` may run
  *       concurrently. One lock guards the session state; a datagram is decrypted under it. A
  *       frame is delivered with the lock released, so a receiver may send (an echo, a reply)
- *       from inside its callback. The lock is the build's `tr::mutex_t`: on a single-executor
- *       build (`%tr::kSingleExecutor`, `tr::inline_sync_t`) it is an empty type and the link
- *       holds no byte of it.
+ *       from inside its callback. The lock is one 4-byte word (`%tr::park_lock_t`): a contended
+ *       locker sleeps on the park table, and the link holds no RTOS semaphore of its own. On a
+ *       single-executor build (`%tr::kSingleExecutor`, `%tr::inline_sync_t`) it is an empty type
+ *       and the link holds no byte of it.
+ *
+ * @note The lock is held across a handshake step's crypto, for now: up to about three X25519
+ *       operations and the verifier's credential check (Ed25519) per step, not only one frame's
+ *       AEAD. That hold is temporary; #3600 moves the Diffie-Hellman and the verify out of the
+ *       lock. Unlike the FreeRTOS mutex it replaces, `%tr::park_lock_t` has no priority
+ *       inheritance: a high-priority sender waiting on a low-priority receive executor in the
+ *       middle of a handshake can be delayed by medium-priority tasks until the step ends.
  */
 template <noise::crypto_backend B, class Host, noise::datagram_carrier Carrier>
     requires noise::link_host<Host, B>
@@ -491,7 +501,7 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
             if (role_ == conn_role_t::LISTEN) mark_ = host_.restore_mark(ref_);
         }
         this->join(host_.link_list(), &revoke_step);
-        carrier_->set_receiver(&on_carrier, this);
+        carrier_->set_rope_receiver(&on_carrier, this);
     }
 
     noise_link_t(const noise_link_t&) = delete;
@@ -742,6 +752,10 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     /** @brief The carrier receives from its constructor; a later start is passed on. */
     bool start_receiving() override { return carrier_ ? carrier_->start_receiving() : true; }
 
+    /** @brief Every frame is handed up OWNING (#3563): decrypted in place in the carrier's own
+     *         receive segment, so a stored value can share it rather than copy it. */
+    [[nodiscard]] bool delivers_ropes() const override { return true; }
+
    private:
     /** @brief What a transport datagram adds to its frame: type, nonce and tag. */
     static constexpr std::size_t kOverhead = noise::kTransportOverhead;
@@ -864,9 +878,9 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         return {buf + noise::kTransportHeaderBytes, len};
     }
 
-    /** @brief The carrier's receive callback: one datagram, on the carrier's thread. */
-    static void on_carrier(void* ctx, std::span<const std::byte> datagram) {
-        static_cast<noise_link_t*>(ctx)->on_datagram(datagram);
+    /** @brief The carrier's receive callback: one OWNING datagram, on the carrier's thread. */
+    static void on_carrier(void* ctx, view::rope_t datagram) {
+        static_cast<noise_link_t*>(ctx)->on_datagram(std::move(datagram));
     }
 
     /** @brief The @ref tr::net::noise::revocable_link_t::revoke_fn_t this link joins its list with.
@@ -907,10 +921,18 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     }
 
     /** @brief Handle one datagram under the lock, then deliver its frame without it. */
-    void on_datagram(std::span<const std::byte> in) {
-        // The carrier's own receive buffer, writable for this call (noise::datagram_carrier):
-        // a transport message, or a handshake payload, is decrypted in place in it (§8).
-        const std::span<std::byte> datagram(const_cast<std::byte*>(in.data()), in.size());
+    void on_datagram(view::rope_t in) {
+        // The carrier's own receive segment, drawn from its `memory.rx` and handed up whole
+        // (noise::datagram_carrier): a transport message, or a handshake payload, is decrypted
+        // in place in it (§8), and the frame goes up as a window of that same segment — owning,
+        // with no copy and no draw of its own (#3563). A datagram a carrier could not hand up
+        // as one host window is not one this link can read.
+        if (in.link_count() != 1 || !in.all_host()) {
+            drops_.count_malformed_rx();
+            return;
+        }
+        view::view_t whole = std::move(in.links()[0]);
+        const std::span<std::byte> datagram(whole.owner->bytes.data() + whole.offset, whole.length);
         std::span<std::byte> frame;
         edges_t edges;
         noise::subject_t arrived{};
@@ -927,7 +949,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         // Saved and restored, so a delivery re-entered on this thread from inside the callback
         // leaves the outer frame's subject in place when it returns.
         const noise::subject_t* const outer = std::exchange(delivering_, &arrived);
-        rx_.deliver_borrowed(frame);
+        const auto off = static_cast<std::size_t>(frame.data() - whole.owner->bytes.data());
+        rx_.deliver(view::view_t{std::move(whole.owner), off, frame.size()});
         delivering_ = outer;
     }
 
@@ -1555,11 +1578,11 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
 
     // The layout is the per-link RAM budget's (NARROW: 256 B per link at rest on rv32, #3412):
     // the one-byte state first, so it shares a word with the role, then the 4-byte words, then
-    // the 8-byte ones. On rv32 psa the 4-byte run ends 8-aligned with the 84-byte blocking lock
-    // and leaves 4 bytes of padding before the 8-byte run on a single-executor build, whose lock
-    // is empty (`tr::inline_sync_t`). The deadlines' spans are the
-    // host's (noise::timing_t); the current session and the slot's are reached through `st_`
-    // and `hs_`, never by pointers of their own.
+    // the 8-byte ones. On rv32 psa the 4-byte run ends 8-aligned with the 4-byte lock word, and
+    // leaves 4 bytes of padding before the 8-byte run on a single-executor build, whose lock is
+    // empty (`tr::inline_sync_t`): the link is the same size either way. The deadlines' spans
+    // are the host's (noise::timing_t); the current session and the slot's are reached through
+    // `st_` and `hs_`, never by pointers of their own.
     conn_role_t role_;              /**< @brief DIAL initiates, LISTEN answers. */
     stage_t stage_ = stage_t::IDLE; /**< @brief The handshake's stage (under `mu_`). */
     bool peer_fresh_ : 1 = false;   /**< @brief The handshake's peer started with no session. */
@@ -1579,9 +1602,12 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
     mem::block_source_t* io_src_;    /**< @brief `memory.io`: the per-send seal block's store. */
     std::size_t max_frame_ = 0;      /**< @brief The largest frame a send accepts. */
 
-    /** @brief Guards the stage and the flags above and everything below. Empty, and no byte of
-     *         the link, on a single-executor build (`tr::inline_sync_t`, #2596). */
-    [[no_unique_address]] mutable tr::mutex_t mu_;
+    /** @brief Guards the stage and the flags above and everything below. One word that sleeps
+     *         on the park table when contended (`%tr::park_lock_t`, #3550), not a semaphore of
+     *         the link's own. Empty, and no byte of the link, on a single-executor build
+     *         (`tr::inline_sync_t`, #2596). */
+    [[no_unique_address]] mutable std::conditional_t<tr::kSingleExecutor, tr::mutex_t,
+                                                     tr::park_lock_t> mu_;
     state_t* st_ = nullptr;    /**< @brief The block at rest; null when the link is inert. */
     hs_block_t* hs_ = nullptr; /**< @brief The handshake slot; null when none is drawn. */
     const noise::psk_t* psk_ = nullptr; /**< @brief The key store's PSK, borrowed. */

@@ -13,6 +13,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -67,6 +68,20 @@ inline const char* heap_name() noexcept { return "multi_heap"; }
 
 /** @brief One RTOS tick, so the idle task runs. */
 inline void yield() noexcept { vTaskDelay(1); }
+
+/** @brief Platform-heap draws so far, counted by the `esp_heap_trace_alloc_hook` esp-idf/run.cpp
+ *         defines when the image sets `CONFIG_HEAP_USE_HOOKS`. */
+inline std::atomic<std::uint32_t> g_heap_draws{0};
+/** @brief Whether this image counts platform-heap draws (`CONFIG_HEAP_USE_HOOKS=y`). */
+inline bool heap_counted() noexcept {
+#if CONFIG_HEAP_USE_HOOKS
+    return true;
+#else
+    return false;
+#endif
+}
+/** @brief Platform-heap draws since boot; 0 when @ref heap_counted is false. */
+inline std::uint64_t heap_draws() noexcept { return g_heap_draws.load(std::memory_order_relaxed); }
 
 /** @brief Free bytes of the default heap now. */
 inline std::size_t heap_free() noexcept { return heap_caps_get_free_size(MALLOC_CAP_DEFAULT); }

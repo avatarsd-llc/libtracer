@@ -973,7 +973,7 @@ struct vertex_ext_t {
      */
     std::uint32_t retention_depth = 1;
     /**
-     * @brief This vertex's copy-or-share hint (RFC-0022 Amendment 3), a @ref share_hint_t.
+     * @brief This vertex's copy-or-share hint (RFC-0022 Amendments 3 and 4), a @ref share_hint_t.
      *
      * Owner-side like @ref retention_depth, and for the same reason: it is a deployment
      * copy/share trade, not a quality-of-service property, so it has no wire surface.
@@ -1117,7 +1117,7 @@ class vertex_t {
     }
 
     /**
-     * @brief This vertex's copy-or-share hint (RFC-0022 Amendment 3): the build's
+     * @brief This vertex's copy-or-share hint (RFC-0022 Amendments 3 and 4): the build's
      *        @ref default_config_t::kDefaultShareHint unless it declared `SHARE` or `COPY`.
      *
      * ONE inline load and nothing more: it is read on EVERY view-delivered write
@@ -3654,7 +3654,7 @@ class vertex_t {
     }
 
     /**
-     * @brief Set this vertex's copy-or-share hint (RFC-0022 Amendment 3) — owner-side, never
+     * @brief Set this vertex's copy-or-share hint (RFC-0022 Amendments 3 and 4) — owner-side, never
      *        over the wire.
      *
      * Published under the vertex mutex; the write-path reader (@ref share_hint) takes no

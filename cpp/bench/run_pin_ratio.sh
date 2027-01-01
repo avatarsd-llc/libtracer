@@ -10,8 +10,8 @@
 # here does that.
 #
 # THE CONTROL ARM IS B-copy (the `COPY` hint), in this same binary: the one-copy store branch,
-# on the same binary as every sharing arm. The other arms are the RFC-0022 Amendment 3 hints:
-# D-default (the build's block-source trait) and C-share (`SHARE`). collate_pin.py takes every
+# on the same binary as every sharing arm. The other arms are the RFC-0022 Amendment 3/4 hints:
+# D-default (the class test on every link, Amendment 4) and C-share (`SHARE`). collate_pin.py takes every
 # other arm's verdict as a paired per-round delta against B-copy.
 #
 #   run_pin_ratio.sh <bench-dir> [rounds] > raw.tsv

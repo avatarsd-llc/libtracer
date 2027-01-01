@@ -249,7 +249,6 @@ is a knob the fragment does not state at all (#1244).
 | `kThreadStackArenaBytes` (`config.hpp:default_config_t::kThreadStackArenaBytes`) | size | 0 — none; otherwise the static thread-stack region behind `tr::mem::stack_source()` on a build whose `kSlabPool` is `false` (#2288) | derived: menuconfig `CONFIG_LIBTRACER_THREAD_STACKS` (on a chip 1 when `CONFIG_LIBTRACER_TRANSPORT_CAN` compiles the TWAI link, else 0; 0 on `linux` or with the heap root) × (the pthread default stack + 640 B) (`cpp/platform/esp-idf/libtracer/CMakeLists.txt:math(EXPR LIBTRACER_THREAD_STACK_ARENA_BYTES`) |
 | `kLinkIoBytes` (`config.hpp:default_config_t::kLinkIoBytes`) | size | 0 — none, and `tr::mem::io_source()` is `tr::mem::net_source()`; otherwise a multiple of 64 bytes carved off the front of the static arena into the link I/O pool behind `tr::mem::io_source()`, the default of every link's `memory.io` and egress store, on a build whose `kSlabPool` is `false` (#3093). It is split between its size classes at build time (`kLinkIoCounts`), so no class can starve another; a draw wider than the largest class (`tr::mem::kLinkIoBlockBytes`) is refused. A WebSocket client masks a published value of any length through one block of it | menuconfig `CONFIG_LIBTRACER_LINK_IO_BYTES`, default 0 (off) (`cpp/platform/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_LINK_IO_BYTES ${CONFIG_LIBTRACER_LINK_IO_BYTES})`) |
 | `kLinkIoCounts` (`config.hpp:default_config_t::kLinkIoCounts`) | table | all 0 — derived from `kLinkIoBytes` by `tr::mem::link_io_split`: the largest class is at most a quarter of the pool and each takes half of what the larger ones left (4,096 B: 4 × 64, 2 each of 128, 256, 512 and 1024); otherwise the blocks of 64, 128, 256, 512, 1024, 2048 and 4096 B, each at most 65,535, which add up to exactly `kLinkIoBytes` (`static_assert`) (#3505) | override fragment |
-| `kUdpStackScratchBytes` (`config.hpp:default_config_t::kUdpStackScratchBytes`) | size | 0 — never; otherwise the largest `max_frame` a borrowing UDP link receives on its thread's stack (#2142) | inherited — 0 |
 | `kMaxTlvBytes` (`config.hpp:default_config_t::kMaxTlvBytes`) | size | 16 MiB — the largest TLV `length` a header may declare; above it is `tr::frame::invalid` on every header. A NARROW build may lower it, never below `0xFFFF` | inherited — 16 MiB |
 | `kPathChainBytes` (`config.hpp:default_config_t::kPathChainBytes`) | size | 40 — a path object's chain cache, in bytes of packed chain body (RFC-0030 §5.4) | inherited — 40 |
 | `kWsPendingMaxMessage` (`config.hpp:default_config_t::kWsPendingMaxMessage`) | size | 4,096 — most a WebSocket server session not yet admitted may assemble as one message | menuconfig `CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE`, default 4,096 (`cpp/platform/esp-idf/libtracer/CMakeLists.txt:set(LIBTRACER_WS_PENDING_MAX_MESSAGE ${CONFIG_LIBTRACER_WS_SERVER_PENDING_MAX_MESSAGE})`) |
@@ -323,10 +322,10 @@ Copy-or-share is no longer a knob
 ([RFC-0022](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md)
 Amendment 3, #2143). The byte threshold `kShareThresholdBytes` was deleted: whether a trailer-less
 written value is stored as a subview of its inbound receive block (shared, zero copy) or copied
-into the value's own block is a trait of the block source the build composes, read from
-`kSlabPool`, `kArenaBytes` and `kSizeClasses` (`tr::mem::share_fits`). The static arena and the
-heap root always share; the slab pool shares when a copy would draw a block no smaller than the one
-the value already sits in (above the last class row, where blocks are exact, no fewer bytes). An owner whose value is long-lived declares
+into the value's own block is a class test read from
+`kSizeClasses` (`tr::mem::share_fits`), the same on every build: a value is shared when a copy of
+each of its links would draw a block no smaller than the one that link already sits in (above the
+last class row, where blocks are exact, no fewer bytes), and copied once otherwise (#3563). An owner whose value is long-lived declares
 `vertex_policy_t::share_hint = COPY` (or `SHARE`), the one per-vertex say in it.
 
 The ESP-IDF component exposes exactly six options — `LIBTRACER_TRANSPORT_{UDP,TCP,CAN}`,

@@ -379,13 +379,20 @@ endif()
 add_executable(bench_arms
     tr_bench_arms/host/bench_arms.cpp tr_bench_arms/sets.cpp tr_bench_arms/delivery_arms.cpp
     tr_bench_arms/spelling_arms.cpp tr_bench_arms/field_write_arms.cpp
-    tr_bench_arms/plain_value_arms.cpp)
+    tr_bench_arms/plain_value_arms.cpp tr_bench_arms/control_arms.cpp)
 target_include_directories(bench_arms PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tr_bench_arms
     ${CMAKE_CURRENT_SOURCE_DIR}/tr_bench_arms/host)
 target_compile_definitions(bench_arms PRIVATE LIBTRACER_BENCH_REV="${tr_bench_rev}")
 target_link_libraries(bench_arms PRIVATE libtracer)
 target_compile_options(bench_arms PRIVATE -Wall -Wextra)
+# #3562: the result line's self-test: one draw in a row's timed writes fails its hard limit.
+add_executable(test_result_line test_result_line.cpp)
+target_include_directories(test_result_line PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tr_bench_arms
+    ${CMAKE_CURRENT_SOURCE_DIR}/tr_bench_arms/host)
+target_link_libraries(test_result_line PRIVATE libtracer)
+target_compile_options(test_result_line PRIVATE -Wall -Wextra)
 
 # What target_binding_t buys the LOCAL target edge (#830, shipped in #1174): the depth A/B
 # between `deref_vertex_slot` and the `find_ptr` fallback, its A/A null, and the
