@@ -21,7 +21,9 @@ def _table(*entries) -> bytes:
     return (blob + b"\xeb\xeb" + b"\xff" * 30).ljust(0xC00, b"\xff")
 
 
-def _image(root: Path, app_size: int, *entries) -> Path:
+def _image(root: Path, app_size: int, *entries, sdkconfig=None) -> Path:
+    if sdkconfig is not None:
+        (root / "sdkconfig").write_text(sdkconfig, encoding="utf-8")
     (root / "partition_table").mkdir(parents=True)
     (root / "partition_table" / "partition-table.bin").write_bytes(_table(*entries))
     (root / "app.bin").write_bytes(b"\0" * app_size)
@@ -34,9 +36,9 @@ def _image(root: Path, app_size: int, *entries) -> Path:
 
 
 class CheckTest(unittest.TestCase):
-    def run_check(self, app_size, *entries, nm=""):
+    def run_check(self, app_size, *entries, nm="", sdkconfig=None):
         with tempfile.TemporaryDirectory() as t:
-            return cbi.check(_image(Path(t), app_size, *entries), nm)
+            return cbi.check(_image(Path(t), app_size, *entries, sdkconfig=sdkconfig), nm)
 
     def assert_one_error(self, errors, needle):
         self.assertEqual(len(errors), 1, errors)
@@ -79,6 +81,11 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(len(errors), 3, errors)
         self.assertTrue(all("the image may not touch NVS" in e for e in errors))
         self.assertIn("nvs_flash_init", " ".join(errors))
+
+    def test_phy_init_data_in_a_partition_fails(self):
+        self.assertEqual(self.run_check(0x1000, FACTORY, sdkconfig="# CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION is not set\n")[0], [])
+        errors, _ = self.run_check(0x1000, FACTORY, sdkconfig="CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION=y\n")
+        self.assert_one_error(errors, "CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION=y")
 
 
 if __name__ == "__main__":

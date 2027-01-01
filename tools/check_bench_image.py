@@ -13,7 +13,9 @@ alone, so this tool fails the job when:
   declares an entry overlapping a `FORBIDDEN` range, an `nvs` or `phy_init` entry, or a
   factory app anywhere but `APP_OFFSET` or ending past `APP_LIMIT`;
 - the app ELF links `nvs_flash_init` or any other `nvs_*` symbol (read with the toolchain's
-  `nm`, from the ELF the build already produced).
+  `nm`, from the ELF the build already produced);
+- the staged `sdkconfig` keeps PHY init data in a partition (`CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION=y`),
+  which would read the `phy_init` partition the table must not declare.
 
 On success it records `app_end`, `nvs: none` and the declared partitions in the staged
 `image.json`, so a hand-flash request can quote them.
@@ -39,6 +41,7 @@ MAGIC = b"\xaa\x50"
 TYPE_APP, TYPE_DATA = 0, 1
 SUBTYPE_FACTORY, SUBTYPE_PHY, SUBTYPE_NVS = 0, 1, 2
 NVS_SYMBOL = re.compile(r"^(nvs_|nvs::)")
+PHY_IN_PARTITION = "CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION=y"
 
 
 def parse_partitions(blob: bytes) -> list[dict]:
@@ -88,6 +91,9 @@ def check(image_dir: Path, nm_text: str) -> tuple[list[str], dict]:
     errors = [] if end < APP_LIMIT else [f"the app ends at {end:#x}, at or past the limit {APP_LIMIT:#x}"]
     errors += partition_errors(parts)
     errors += [f"the app ELF links {s}; the image may not touch NVS" for s in nvs_symbols(nm_text)]
+    cfg = image_dir / "sdkconfig"
+    if cfg.is_file() and PHY_IN_PARTITION in cfg.read_text(encoding="utf-8").splitlines():
+        errors.append(f"the sdkconfig sets {PHY_IN_PARTITION}; PHY init data must not need a phy_init partition")
     ranges = [{"name": p["name"], "type": p["type"], "offset": hex(p["offset"]), "size": hex(p["size"])} for p in parts]
     return errors, {"app_end": hex(end), "nvs": "none", "partitions": ranges}
 

@@ -1768,7 +1768,9 @@ job fails, naming the limit and the figure, when either is broken (`tools/check_
 #3720). The app ends below `0x1e0000`: `0x10000` plus the size of `delivery_bench.bin`. And no
 image touches NVS: the example's own table (`partitions.csv`) declares the app alone at
 `0x10000`, with no `nvs` or `phy_init` partition and nothing in `0x9000`–`0xefff` or from
-`0x1e0000` up, and the app ELF links no `nvs_*` symbol. `image.json` records `app_end`,
+`0x1e0000` up, and the app ELF links no `nvs_*` symbol. The example is a minimal IDF build
+(`MINIMAL_BUILD`), so `nvs_flash` is not a build component and mbedTLS keeps no PSA key
+storage in NVS. `image.json` records `app_end`,
 `nvs: none` and the declared partitions, so a flash request can quote them.
 
 **The text buffer.** 80 KiB (81,920 B), in `main/app_main.cpp` and `host/bench_arms.cpp`. It is
