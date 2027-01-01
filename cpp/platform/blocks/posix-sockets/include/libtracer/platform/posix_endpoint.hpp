@@ -570,6 +570,10 @@ class stream_endpoint_t : protected posix_endpoint_t {
     /**
      * @brief A shared frame of the gathered record @p rec: what comes before @p value's links
      *        is copied, and @p value (whose non-empty links end @p rec) is kept by reference.
+     * @pre @p value has at most `%kMaxInlineIov` links (a staged frame, two spans, is exempt):
+     *      each write turn gathers the frame, its copied head and those links, into a stack
+     *      table of `%kMaxInlineIov` + 1 entries (@ref write_frame). A record laid out by
+     *      @ref retained_parts keeps to it; a wider one is sent with no value kept.
      * @return The frame, or null when the egress store refused it.
      */
     [[nodiscard]] egress_frame_t* frame_of(std::span<const ::iovec> rec,
@@ -579,7 +583,7 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * @brief Lay a retained send's record out as spans: @p head, then @p value's links.
      *
      * At most `%kMaxInlineIov` spans, so a kept frame fits the stack table @ref write_frame
-     * gathers it into; `egress_frame_t::make` refuses a value of more links.
+     * gathers it into (the precondition of @ref frame_of).
      * @return The span count, or `parts.size() + 1` when it does not fit (the caller takes
      *         the base's copy path, `transport_t::send(head, value, lane)`).
      */
@@ -1519,7 +1523,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *
      * @param rec   The whole record (framing first, payload after), for the direct writes.
      * @param value The value whose links end @p rec, kept by reference in a shared frame
-     *              (@ref frame_of), or null: the frame copies all of @p rec.
+     *              (@ref frame_of), or null: the frame copies all of @p rec. At most
+     *              `%kMaxInlineIov` links, the precondition of @ref frame_of.
      * @param lane  The vertex the record comes from, or the control lane.
      * @param epoch The link's epoch the record is for (`link_epoch_t::of`, read at the send's
      *              entry): asked per session inside its egress; once the epoch has moved, the
@@ -1596,7 +1601,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
 
     /**
      * @brief Send one record to ONE session through its egress — the directed facades'
-     *        door. Parameters as @ref broadcast; a departed session sheds, counted.
+     *        door. Parameters as @ref broadcast, @p value of at most `%kMaxInlineIov` links
+     *        included; a departed session sheds, counted.
      * @param tenancy The generation of the session the record is for (#2911). Once the
      *                slot holds another generation the record is shed, counted.
      * @param counters @p s 's traffic counters, or null (see @ref broadcast).
