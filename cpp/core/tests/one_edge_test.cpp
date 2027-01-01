@@ -14,10 +14,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include "libtracer/core/fwd_router.hpp"
@@ -161,10 +163,54 @@ void test_a_held_delivery_ends_with_its_connection() {
     (void)router.remove_child("net/tcp/x");
 }
 
+/**
+ * @brief A fan-out racing the destruction of the router whose sends its routed edges name
+ *        (#3564): no delivery may reach the router's storage once it is gone, whether it was
+ *        in flight when the destructor started or starts after it returned. Run under ASan.
+ */
+void test_a_fan_out_racing_router_destruction() {
+    std::printf("a fan-out racing the router's destruction touches nothing freed:\n");
+    constexpr int kRounds = 256;
+    int clean = 0;
+    for (int round = 0; round < kRounds; ++round) {
+        count_link_t link;  // outlives the router, as a transport does
+        graph_t g;
+        auto router = std::make_unique<fwd_router_t>(g);
+        const bool attached = router->attach_link("net/tcp/x", link);
+        const auto src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
+        // A wide fan-out, so a write is mid-loop over routed edges for most of its time.
+        bool subscribed = true;
+        for (int i = 0; i < 32; ++i)
+            subscribed &=
+                g.subscribe(path_t("/src"), path_t(("/net/tcp/x/far" + std::to_string(i)).c_str()))
+                    .has_value();
+        std::atomic<bool> stop{false};
+        std::atomic<int> writes{0};
+        std::thread writer([&] {
+            while (!stop.load(std::memory_order_relaxed)) {
+                (void)g.write(src, make_value({0x01}));
+                writes.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+        while (writes.load(std::memory_order_relaxed) < 8) std::this_thread::yield();
+        router.reset();  // the writer keeps writing through it
+        const int after = writes.load(std::memory_order_relaxed);
+        while (writes.load(std::memory_order_relaxed) < after + 8) std::this_thread::yield();
+        stop.store(true, std::memory_order_relaxed);
+        writer.join();
+        const std::size_t sent = link.sent;
+        (void)g.write(src, make_value({0x02}));
+        clean += static_cast<int>(attached && subscribed && sent != 0 && link.sent == sent);
+    }
+    check(clean == kRounds,
+          "every round delivered while the router lived and nothing once it was gone");
+}
+
 }  // namespace
 
 int main() {
     test_three_ways_one_loop();
     test_a_held_delivery_ends_with_its_connection();
+    test_a_fan_out_racing_router_destruction();
     return tr::testing::summary("one_edge");
 }
