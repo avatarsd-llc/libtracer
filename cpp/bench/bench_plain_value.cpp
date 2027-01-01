@@ -19,7 +19,9 @@
  * show that. Every arm is checked outside its timed window to return the payload the frame
  * holds, else a `WARN` line says so. The `NOTE` line carries the retired instructions per read
  * (`instr_count.hpp`; absent where the host refuses the counter), which is load-independent;
- * the two arms are `noinline` so callgrind attributes each read to one function.
+ * the two arms are `noinline` so callgrind attributes each read to one function. The reads are
+ * `tr_bench_arms/plain_value_scene.hpp`'s, the same functions every target times per read through
+ * `tr_bench_arms/plain_value_arms.cpp` (#3560).
  * Read the RESULT rows with best-of-rounds (`best_of_rounds.py`), never a median of rounds.
  */
 
@@ -31,24 +33,13 @@
 
 #include "bench_common.hpp"
 #include "instr_count.hpp"
-#include "libtracer/core/frame.hpp"
-#include "libtracer/core/tlv_emit.hpp"
+#include "tr_bench_arms/plain_value_scene.hpp"
 
 namespace {
 
-using bytes_view = std::span<const std::byte>;
-
-/** @brief The `over` arm: validate the frame as a node, then take its payload. */
-[[nodiscard, gnu::noinline]] bytes_view via_over(bytes_view in) {
-    const auto node = tr::wire::tlv_node_t::over(in);
-    return node ? node->payload() : bytes_view{};
-}
-
-/** @brief The accessor arm. */
-[[nodiscard, gnu::noinline]] bytes_view via_accessor(bytes_view in) {
-    const auto p = tr::wire::plain_value_payload(in);
-    return p ? *p : bytes_view{};
-}
+using tr::bench::plain_value::bytes_view;
+using tr::bench::plain_value::via_accessor;
+using tr::bench::plain_value::via_over;
 
 /** @brief Reads per instruction-count sample. */
 constexpr std::size_t kInstrReads = 100'000;
@@ -56,8 +47,7 @@ constexpr std::size_t kInstrReads = 100'000;
 /** @brief Time and report one arm at one payload size. */
 template <typename Read>
 void run_arm(const char* mode, bytes_view frame, std::size_t payload, Read read) {
-    const bytes_view got = read(frame);
-    if (got.size() != payload || got.data() != frame.data() + (frame.size() - payload))
+    if (!tr::bench::plain_value::reads_payload(frame, read(frame), payload))
         std::printf("WARN mode=%s size=%zu read the wrong payload\n", mode, payload);
 
     const auto op = [&] {
@@ -84,13 +74,12 @@ void run_arm(const char* mode, bytes_view frame, std::size_t payload, Read read)
 int main() {
     for (const std::size_t payload : {std::size_t{4}, std::size_t{64}, std::size_t{1024},
                                       std::size_t{4096}, std::size_t{16384}}) {
-        const std::vector<std::byte> body(payload, std::byte{0xAB});
-        std::vector<std::byte> frame;
-        tr::wire::emit_tlv(frame, tr::wire::type_t::VALUE, {}, body);
+        tr::mem::bytes_t frame(tr::mem::heap_source());
+        if (!tr::bench::plain_value::value_frame(frame, payload)) return 1;
         // Alternate the arms at each point, so a drifting machine drifts through all three.
-        run_arm("plain-value-over", frame, payload, via_over);
-        run_arm("plain-value-accessor", frame, payload, via_accessor);
-        run_arm("plain-value-over-aa", frame, payload, via_over);
+        run_arm("plain-value-over", tr::mem::as_span(frame), payload, via_over);
+        run_arm("plain-value-accessor", tr::mem::as_span(frame), payload, via_accessor);
+        run_arm("plain-value-over-aa", tr::mem::as_span(frame), payload, via_over);
     }
     return 0;
 }

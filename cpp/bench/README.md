@@ -1528,8 +1528,8 @@ cmake --build cpp/bench/build --target bench_publish_leg bench_writer_fanin -j
   definitional confusion the erratum corrects. Two more `write` rows deliver to one local
   target vertex instead of a callback (#3185 (on-chip per-delivery profile)):
   `publish-target` with ACL enforcement off and `publish-target-acl` with it on; the second
-  minus the first is the gate's price per delivery. They are the host twin of the ESP32-C6
-  `delivery_bench` example (`cpp/platform/esp-idf/examples/delivery_bench`).
+  minus the first is the gate's price per delivery. They share their graph set-up
+  (`tr_bench_arms/delivery_scene.hpp`) with the per-write arms every target runs, below.
 - **`bench_writer_fanin`** runs 1/2/4/8 writers at one vertex, plain against a STREAM with a
   bounded history, the two arms back to back at each width so the ratio is same-run. It prices
   **today's** receiving-vertex retention, not the producer-side ring §4.6.2 priced and PR #1490
@@ -1613,6 +1613,123 @@ done' | python3 cpp/bench/best_of_rounds.py
 time with the verifier call included, and the RAM a link holds at rest and per handshake slot)
 are the Noise arm of `cpp/platform/esp-idf/examples/delivery_bench`, built and run by
 `esp-idf.yml`. **Diagnostic, not a gate.**
+
+### `tr_bench_arms/` — one arm source for every target (#3560)
+
+The per-operation arm sets (delivery, write spelling, field write, plain value) are written once,
+in `tr_bench_arms/`, and run unchanged on the host (`bench_arms`) and on an MCU (the
+`tr_bench_arms` ESP-IDF component, which the `delivery_bench` example prints). Two layers:
+
+- **Scenes** (`*_scene.hpp`): the graph set-up, requests and checks of one operation. The host
+  benches that time the same operation in batches (`bench_publish_leg`, `bench_write_spelling`,
+  `bench_field_write`, `bench_plain_value`) include the same scene, so the two harnesses cannot
+  drift apart, and their RESULT rows are unchanged.
+- **Arm sets** (`*_arms.cpp`): one operation bracketed by two reads of the target's counter,
+  p50, p99 and both maxima per row (`sampler.hpp`), written as a Markdown table plus one result
+  line per row into a caller's buffer (`table.hpp`). The sets run in the order `sets.cpp` lists.
+
+**The shim** (`target.hpp`, one `target_impl.hpp` per target on the include path) is everything
+an arm set knows about the machine:
+
+| Function | Host (`host/`) | ESP-IDF (`esp-idf/`) |
+| --- | --- | --- |
+| `read()` | PMU `cycles:u` read with `rdpmc` from the perf mmap page (`pmu_read.hpp`) when the kernel allows it, otherwise the TSC | `esp_cpu_get_cycle_count()` (RISC-V `mcycle` on the C6) |
+| `unit()` | `cyc` (PMU), or `tsc` (TSC ticks, a reference clock, NOT core cycles) | `cyc` |
+| `ticks_per_us()` | 0: the host prints no ns (`-`) and never reads the wall clock, so #3558's clock check cannot end a run | the CPU MHz the ROM reports |
+| `cpu_mhz()` | 0: no trustworthy CPU clock (headers print `cpu MHz -`, budgets read `inconclusive`) | the CPU MHz the ROM reports |
+| `chip()`, `platform()`, `heap_name()` | `x86_64-host` (one token, as the result line needs), the compiler, `malloc` | `ESP32-C6`, `ESP-IDF <version>`, `multi_heap` |
+| `placement()` | `n/a` | `iram` or `flash`: where libtracer's core code runs, read from a function's address |
+| `yield()` | `sched_yield()` | `vTaskDelay(1)` |
+| `heap_free()`, `heap_min_free()` | 0 | `heap_caps_get_free_size` / `_minimum_free_size` |
+
+A Cortex-M target supplies the same functions over DWT `CYCCNT`. The instruction count is not in
+the shim: the C6 counts one performance event at a time, and the host's per-batch
+`instructions:u` already comes from `instr_count.hpp`.
+
+**The result line.** Every row prints one line in one format on every target, so two runs
+compare line by line and a parser reads nothing else:
+
+```text
+TRB1 target=ESP32-C6 rev=<commit> placement=flash mhz=160 set=plain-value row=over-1024 unit=cyc p50=<n> p99=<n> max=<n> allocs=0.00 frees=0.00 copies=0.00 limit=zero-alloc-copy verdict=pass
+...
+TRB1-END target=ESP32-C6 rev=<commit> mhz=160 rows=<n> fail=<n>
+```
+
+`rev` is stamped when the component is configured: a preset `-D LIBTRACER_BENCH_REV=<sha>` on
+the `idf.py` or `cmake` line wins (CI passes the commit it checked out, because git refuses a
+checkout another user owns inside a container), else `git -C` on its directory: with a
+submodule that is the pinned libtracer commit; with a copy vendored into the consumer's own
+repository it is the consumer's commit, and `unknown` without git. It goes stale if HEAD moves
+without a reconfigure. `max` is the slowest operation of every round. `allocs`, `frees` and `copies` are per
+operation, `-` where a set does not measure them. **The limits ship with the rows**, and the run
+judges them itself:
+
+- `zero-alloc` (the two call arms of the delivery set) and `zero-alloc-copy` (every plain-value
+  row) are hard: any allocation, free or copy, or a figure not measured, is `verdict=fail`.
+- A refused row fails always. A delivery row whose proof columns (`tick_resolve`,
+  `ancestor_walks`, `dropped`) are not 0 counts as refused.
+- `budget-<N>cyc` is a design budget on `max`, in CPU cycles: the row's budget in µs times the
+  CPU clock, which the run reads (`mhz=` on every line). Perf is reported in cycles, not time.
+  `chain-4`, one write relayed through four callback edges, carries one 125 µs pass at 8 kHz,
+  so it prints `budget-20000cyc` on a 160 MHz ESP32-C6, and the right figure on any other clock.
+  Where the counter is not core cycles at a known clock (TSC ticks, or a host's PMU cycles,
+  whose clock boosts), the row prints `budget-125us verdict=inconclusive` instead of inventing a
+  cycle figure.
+- `-` is reported only (`verdict=report`), until the row has a history.
+
+`bench_arms` exits 1 when any row fails, and the core-ci `census-gate` job runs it. Its cycle
+figures are printed, never gated.
+
+**Running the arms on your own board.** A consuming ESP-IDF project builds the bench from a pinned
+libtracer checkout, with its own `sdkconfig` and memory placement, and copies no bench source.
+Name the two component directories in the project's top-level `CMakeLists.txt`:
+
+```cmake
+set(LIBTRACER_SRC "${CMAKE_CURRENT_LIST_DIR}/third_party/libtracer")  # pinned: a submodule at a tag
+set(EXTRA_COMPONENT_DIRS
+    "${LIBTRACER_SRC}/cpp/platform/esp-idf/libtracer"
+    "${LIBTRACER_SRC}/cpp/bench/tr_bench_arms")
+```
+
+then call `tr_bench_delivery_run(buf, sizeof buf)` (`include/tr_bench_delivery.h`) from a task
+with an 8 KiB stack and write `buf` to the console, as the example's `main/app_main.cpp` does.
+Or build the example itself against your own configuration:
+
+```sh
+idf.py -C third_party/libtracer/cpp/platform/esp-idf/examples/delivery_bench -B build-bench \
+    -D SDKCONFIG="$PWD/build-bench/sdkconfig" \
+    -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;$PWD/my_board.defaults" set-target esp32c6 build
+```
+
+The bench prints only to the serial console, needs no network (the Noise set talks over lwIP's
+loopback interface), and never writes NVS or any other flash partition. Set
+`CONFIG_LIBTRACER_INSTRUMENT_COUNTERS=y`: without it the delivery rows' proof columns read 0 by
+construction and prove nothing, and the table says so. The Noise set needs
+`CONFIG_LIBTRACER_NOISE_CRYPTO_PSA` and the PSA key-slot sizing the example's top-level
+`CMakeLists.txt` adds (`main/psa_slots.h`); without them its rows are refused.
+
+**Flashing the images CI builds.** A project that builds nothing can flash the images CI
+builds. esp-idf.yml's `delivery-bench-images` job builds the `delivery_bench` example for
+esp32c6 twice per commit: once with libtracer's write and delivery path in flash (the default),
+and once in IRAM (`CONFIG_TR_BENCH_LIBTRACER_IRAM`, the example's own linker fragment
+`main/libtracer_iram.lf`). It uploads them as `delivery-bench-esp32c6-flash` and
+`delivery-bench-esp32c6-iram` (kept 30 days). Each artifact holds `bootloader/bootloader.bin`,
+`partition_table/partition-table.bin`, `delivery_bench.bin`, `flasher_args.json` (the
+offsets), the `sdkconfig` it was built with, `libtracer-commit.txt` and `image.json`. The job
+runs on every push to `main` that touches the image's sources, and on an image-build dispatch
+of the example. Flash an artifact with `python3 tools/hil/hil_flash.py flash --image <dir>
+--port <port>`, or with esptool and `flasher_args.json`. The `placement=` field of every
+`TRB1` line says which variant ran.
+
+**The text buffer.** 48 KiB (49,152 B), in `main/app_main.cpp` and `host/bench_arms.cpp`. It is
+an upper bound, computed rather than guessed: every `out.put` format with each number at its
+widest (10 digits) and each name at 24 characters (the Noise set's refusal reason at its own
+length), times the rows that print it, is 46,693 B for the five sets (delivery 15,740, field
+write 8,978, plain value 9,269, spelling 6,732, Noise 5,840, end line 134). The 48 `TRB1` lines
+are 27,310 B of it at their widest; a real line is about 230 B. 48 KiB leaves 2,459 B (5.3 %)
+over the bound, so no figure can truncate the text. Against the 12 KiB buffer before #3560 the
+example's `.bss` grows by 36,864 B; the buffer is the bench image's, not the library's. A set that adds rows restates this paragraph; a smaller
+buffer still works, and its text ends with a `[TRUNCATED: ...]` line saying the size it needed.
 
 ## What is measured
 
