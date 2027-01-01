@@ -160,15 +160,18 @@ step's alone. A `revoke`, a `replace_psk` or an expired deadline that reaches th
 ends the step, whatever its key: it publishes nothing, sends nothing, and returns its slot. The
 module counts the steps a `revoke` ended this way, once for all its links, in
 `link_list_t::steps_cancelled()`; a rising count is revokes racing handshakes, each of which
-costs its peer a new attempt. A
+costs its peer a new attempt. A step a `revoke` ended does not hold a DIAL link refused, and
+`revoke` leaves the ended session's public key and subject in place until a promotion replaces
+them; nothing answers them without a live session. A
 sender that arrives during a step does not wait for it. With no session its frame is dropped,
 counted in `dropped_tx`, and counts as a demand, as it would between handshakes; during a rekey
 it goes out on the current session. The longest hold is one AEAD over the largest frame,
 `kMaxFrameBytes` (65,519 B), as a send's seal or a receive's open. A handshake message costs the
-lock only its MAC or hash and the slot's bookkeeping. The host's mark store (`persist_mark`) and
-the carrier's `send_to` also run under the lock, at their own cost. The ESP32-C6 cycle count of
-that AEAD is the `delivery_bench` Noise arm's `noise-aead-seal-max` and `noise-aead-open-max`
-rows.
+lock only its MAC or hash and the slot's bookkeeping. The host's mark store (`persist_mark`),
+`psk`, `peer_key` and `timing`, the state source's `try_alloc` and `release`, and the carrier's
+`send_to` also run under the lock, at their own cost. The ESP32-C6 cycle count of that
+AEAD comes from the `delivery_bench` Noise arm's `noise-aead-seal-max` and `noise-aead-open-max`
+rows: figure pending a board run.
 
 **Counters.** Reference/23 §11's ten `noise_*` nouns, and RFC-0038's `noise_identity_refused`,
 follow the universal three in the link's `:stats.link.<child>` block (`transport_t::kind_stats`).

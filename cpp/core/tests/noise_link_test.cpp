@@ -196,6 +196,8 @@ key32_t key(std::string_view s) {
 /** @brief The fleet PSK of the RFC-0038 vectors, `00 01 … 1f`. */
 const key32_t kPsk = key("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
 
+/** @brief How many of the next hashes fail: a case's backend failure. */
+std::atomic<int> g_hash_fails{0};
 /** @brief X25519 operations (key generation and agreement) since process start. */
 std::atomic<std::size_t> g_x25519{0};
 /** @brief Successful ChaCha20-Poly1305 opens since process start. */
@@ -244,6 +246,12 @@ class key_slot_t {
 struct count_crypto_t : noise::default_crypto_t {
     /** @brief The wrapped backend. */
     using base_t = noise::default_crypto_t;
+    /** @brief Hash, unless a case asked the next @ref g_hash_fails hashes to fail. */
+    [[nodiscard]] static bool hash(std::span<const std::byte> a, std::span<const std::byte> b,
+                                   key32_t& out) {
+        if (g_hash_fails.load() > 0 && g_hash_fails.fetch_sub(1) > 0) return false;
+        return base_t::hash(a, b, out);
+    }
     /** @brief A key pair whose every operation is counted. */
     struct dh_key_t : base_t::dh_key_t {
         /** @brief Count, then take a key slot and generate the public key. */
@@ -2885,6 +2893,55 @@ void steps_run_unlocked() {
         check(n.sink_b.frames.size() == got + 1 && n.a.link_up() && n.b.link_up() &&
                   n.host_b.asks() == asks && n.b.count(counter_t::HANDSHAKE_FAILED) == 0,
               "  ... it goes out on the current session, and the rekey completes");
+    }
+    {
+        // B's first step waits in its verifier while the application replaces the PSK.
+        mem_pair_t n;
+        n.host_a.peer = b_pub;
+        gate_t g;
+        n.host_b.on_verify = [&g] { g.wait(); };
+        n.a.dial();
+        std::thread rx([&n] { n.b.carrier().pump_one(); });
+        check(g.reached(), "  (setup: B's step waits in its verifier)");
+        bool replaced = false;
+        check(returns_while_held(g, [&] { replaced = n.b.replace_psk("link-psk"); }),
+              "  replace_psk does not wait for a step in flight");
+        rx.join();
+        check(replaced && sent_by(n.wire, 1) == 0 && !n.b.link_up() && n.host_b.asks() == 1,
+              "  ... which publishes nothing: no second message and no session");
+    }
+    {
+        // A's second step (it verifies B) waits in its verifier while its attempt deadline
+        // passes.
+        mem_pair_t n;
+        (void)n.a.sweep(0, 0);  // the first sweep: deadlines count from now = 0
+        gate_t g;
+        n.host_a.on_verify = [&g] { g.wait(); };
+        n.a.dial();
+        n.b.carrier().pump();  // B's second message, queued for A
+        std::thread rx([&n] { n.a.carrier().pump_one(); });
+        check(g.reached(), "  (setup: A's step waits in its verifier)");
+        const std::size_t sent = sent_by(n.wire, 0);
+        check(returns_while_held(g, [&] { (void)n.a.sweep(kMemTiming.attempt + 1, 0); }),
+              "  a sweep past the attempt deadline does not wait for a step in flight");
+        rx.join();
+        check(sent_by(n.wire, 0) == sent && !n.a.link_up() && n.a.state() == link_state_t::DORMANT,
+              "  ... the attempt ends, and the step publishes nothing: no third message, no "
+              "confirmation");
+    }
+    {
+        // An IKpsk2 attempt whose handshake does not start: its backend fails the first hash.
+        mem_pair_t n;
+        n.host_a.peer = b_pub;
+        g_hash_fails = 1;
+        n.a.dial();
+        g_hash_fails = 0;
+        check(n.a.count(counter_t::HANDSHAKE_FAILED) == 1 && n.wire.log.empty() &&
+                  n.a.state() == link_state_t::DORMANT,
+              "  a handshake that does not start fails its step, counted, and returns its slot");
+        n.a.dial();
+        n.settle();
+        check(sent_by(n.wire, 0) >= 1 && n.a.link_up(), "  ... and the link dials again");
     }
     {
         counting_source_t state_b;

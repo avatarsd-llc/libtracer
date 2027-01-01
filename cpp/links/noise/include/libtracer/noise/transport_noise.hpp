@@ -86,7 +86,10 @@
  * held remote static key (or the key a handshake in flight has already proven) is the revoked
  * one, every session and the handshake slot, under that link's lock (RFC-0038 §6.10). A
  * handshake step whose Diffie-Hellman or verifier call is running, with the lock released,
- * when `revoke` reaches its link ends whatever its key and publishes nothing. The
+ * when `revoke` reaches its link ends whatever its key and publishes nothing; it does not hold a
+ * DIAL link refused, and its module counts it (@ref tr::net::noise::link_list_t::steps_cancelled).
+ * `revoke` leaves the ended session's public key and subject in place until a promotion
+ * replaces them: no accessor answers them without a live session. The
  * receive path decrypts under the same lock, so no frame of a revoked key is decrypted after
  * `revoke` returns; a frame decrypted before it may still be delivered, since no lock is held
  * across delivery to the router (maintainer decision 2026-12-25, recorded on #3336). The next
@@ -458,8 +461,9 @@ struct noise_link_test_door_t;
  *       with the lock released, and publishes the result under it in one place. The longest
  *       hold is one AEAD over the largest frame (`%tr::net::noise::kMaxFrameBytes`, 65,519 B), a
  * send's seal or a receive's open; a handshake message costs the lock only its MAC or hash and the
- * slot's bookkeeping. The host's mark store (`persist_mark`) and the carrier's `send_to` also run
- *       under it, at their own cost. A sender that arrives while a handshake step runs does not
+ * slot's bookkeeping. These also run under it, at their own cost: the host's `psk`, `peer_key`,
+ * `timing` and mark store (`persist_mark`), the state source's `try_alloc` and `release`, and the
+ *       carrier's `send_to`. A sender that arrives while a handshake step runs does not
  *       wait for it: with no session its frame is dropped (`dropped_tx`) and counts as a
  *       demand, and during a rekey it goes out on the current session.
  */
@@ -952,7 +956,8 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
         {
             const std::lock_guard lock(mu_);
             if (st_ == nullptr) return 0;
-            cancelled = busy_;
+            // Counted once: a second revoke that reaches a step already cancelled adds none.
+            cancelled = busy_ && !hs_->cancel;
             const bool session = st_->current.live && st_->remote == key;
             // Only what is bound to the key ends: another key's handshake in flight, or another
             // key's live session, is untouched (identity is bound at promotion). A step running
@@ -1182,6 +1187,9 @@ class noise_link_t final : public transport_t, private noise::revocable_link_t {
      * the responder reads without it, the initiator seals it.
      */
     verdict_t work(hs_block_t& h, std::span<std::byte> in) {
+        // A handshake that did not start (its backend failed, or the node key is gone) is past
+        // its end: the step fails, and its slot goes back (#3600).
+        if (h.hs.done()) return verdict_t::FAILED;
         const bool opening = h.hs.index() == 0;
         if (!h.hs.writes_next()) {
             const auto payload =
