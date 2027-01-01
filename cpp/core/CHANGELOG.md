@@ -34,6 +34,21 @@ changelogs. Several entries below do part of an issue that stays open for 0.26.0
 placement ships opt-in; the defaults wait for board cycle counts), #3413 (per-link RAM), #3489
 (suites on wait modules), #3505 (the pool stays off by default), #3170 and #3261.
 
+**Speed against 0.25.0.** Counted in software (callgrind, x86-64), tag against this release, no
+gated row costs more: of 81 rows, 27 take fewer instructions and 54 are within 0.5 %.
+
+- Forwarding a frame one hop (`chain-forward`, 64 B and 16 KiB): 1,324 to 1,169 instructions,
+  -11.7 %.
+- A write fanning out to target vertices: -7 % to -9 %. A single local write: about -5 % at 64 B and
+  16 KiB. A forwarded value (`fwd-demux-value`, 16 KiB): -4.6 %.
+- On the bench host's PMU, against the last point measured before the 0.25.0 tag, forwarding takes
+  about 4 % to 6 % fewer cycles at 64 B, 1 KiB, 4 KiB and 16 KiB.
+- One row is worse and not yet explained: the one-thread pool allocation row (`poolalloc-mt1`)
+  counts about 3,280 instructions per operation, against 516 before the tag, while the two- and
+  four-thread rows count about 170. The 0.25.0 code shows the same count, so it is not from this
+  release's changes; #3675 tracks it and #3674 gates the row.
+- Not claimed: wall-clock time, whose bench point for this release is marked contaminated.
+
 ### Added
 
 - **An example and a recipe for enrolling boards from a laptop (#1996).**
