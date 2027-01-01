@@ -407,7 +407,10 @@ function assigns(line: string, name: string): boolean {
   return new RegExp(`(^|[^A-Za-z0-9_-])${pattern}\\s*=`).test(line);
 }
 
-/** @brief Whether @p v is the temporary file an element names for itself: `<tmpdir>/qtmux<digits>`. */
+/**
+ * @brief Whether @p v is the temporary file an element names for itself: `<tmpdir>/qtmux<n>`,
+ * where n is a random `%d` (so it may carry a minus sign).
+ */
 function isGenerated(v: string, tmpdir: string): boolean {
-  return v.startsWith(`${tmpdir}/qtmux`) && /^[0-9]+$/.test(v.slice(tmpdir.length + 6));
+  return v.startsWith(`${tmpdir}/qtmux`) && /^-?[0-9]+$/.test(v.slice(tmpdir.length + 6));
 }

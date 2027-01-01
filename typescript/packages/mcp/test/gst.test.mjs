@@ -77,7 +77,7 @@ test('pipeline refusals through GStreamer\'s own parser: each by name, before an
     [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', 'sink::location=/tmp/x'], /child property/, 'a child:: assignment'],
     [['-q', 'videotestsrc', '!', 'fdsink', 'mp4mux', 'faststart=true', 'faststart_file=/tmp/lt-victim'], /property faststart-file is the element's own and refused when set/, 'faststart_file= on a default mp4mux'],
     [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', 'muxer_properties=props,location=/tmp/lt-x'], /property muxer-properties is an unclassified boxed value/, 'muxer_properties='],
-    [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink.(', 'muxer-properties=props,location=/tmp/lt-x', ')'], /property muxer-properties is an unclassified boxed value/, 'splitmuxsink.(muxer-properties=…)'],
+    [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink.(', 'muxer-properties=props,location=/tmp/lt-x', 'queue', ')'], /property muxer-properties is an unclassified boxed value/, 'splitmuxsink.(muxer-properties=…)'],
     [['-q', 'videotestsrc', '!', 'fdsink', 'splitmuxsink', '@preset=evil'], /a preset/, '@preset='],
   ];
   for (const [args, re, what] of more) {
