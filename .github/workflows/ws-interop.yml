@@ -150,6 +150,12 @@ jobs:
         env:
           LIBTRACER_WS_INTEROP_SERVER: ${{ github.workspace }}/cpp/core/build/links_ws_tests/ws_interop_server
         run: npm test
+      # The MCP server drives every tool against two of the same nodes (#3687).
+      - name: Run the libtracer-mcp tools against two C++ FWD nodes over real sockets
+        working-directory: typescript/packages/mcp
+        env:
+          LIBTRACER_FWD_NODE_SERVER: ${{ github.workspace }}/cpp/core/build/tests/fwd_node_server
+        run: npm test
       - name: Save the compiler cache (hosted)
         if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
         uses: actions/cache/save@v4
