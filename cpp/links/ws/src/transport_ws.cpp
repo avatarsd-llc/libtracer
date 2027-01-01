@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -133,8 +132,98 @@ constexpr std::string_view kUpgradeHead =
     "Sec-WebSocket-Accept: ";
 constexpr std::string_view kUpgradeTail = "\r\n\r\n";
 
+/** @brief The header that selects a sealed end's subprotocol. */
+constexpr std::string_view kProtocolHead = "\r\nSec-WebSocket-Protocol: ";
+
+/** @brief The longest subprotocol a sealed server selects. */
+constexpr std::size_t kMaxProtocolChars = 32;
+
+/** @brief The one close code a sealed end sends, whatever ended the connection: a reason
+ *         would tell a peer that has proven nothing what its message met (reference/23 §13.8). */
+constexpr std::uint16_t kCloseSealed = 1000;
+
 /** @brief The `101` reply's buffer, sized from exactly its pieces, so it cannot come up short. */
-using upgrade_reply_t = text_buf_t<kUpgradeHead.size() + ws::kAcceptKeyChars + kUpgradeTail.size()>;
+using upgrade_reply_t = text_buf_t<kUpgradeHead.size() + ws::kAcceptKeyChars + kUpgradeTail.size() +
+                                   (kWsSeal ? kProtocolHead.size() + kMaxProtocolChars : 0)>;
+
+// A sealed end's half of this file compiles to nothing in a build without the seam, so that such
+// a build's objects, and what each is charged for, are those of a build that never had it.
+
+/**
+ * @brief One binary frame of @p bytes from @p src: its header, then what @p fill writes in place.
+ * @param key   A client's masking key; null: a server's frame.
+ * @param whole False leaves the masking to `ws_seal_t::finish`, after what it still changes.
+ */
+egress_frame_t* framed(mem::block_source_t& src, std::size_t bytes, const std::uint32_t* key,
+                       bool whole, ws_fill_t fill) {
+    if constexpr (kWsSeal) {
+        std::array<std::byte, ws::kMaxServerFrameHeader> header{};
+        const std::size_t n = ws::encode_frame_header(header, ws::opcode_t::BINARY, bytes);
+        std::array<std::uint8_t, 4> mask{};
+        if (key != nullptr) {
+            header[1] |= std::byte{0x80};
+            std::memcpy(mask.data(), key, mask.size());
+        }
+        const std::size_t head = n + (key != nullptr ? mask.size() : 0);
+        return egress_frame_t::make(src, head + bytes, [&](std::span<std::byte> out) {
+            std::memcpy(out.data(), header.data(), n);
+            std::memcpy(out.data() + n, mask.data(), head - n);
+            if (!fill(out.subspan(head))) return std::size_t{0};
+            if (whole && key != nullptr) ws::detail::xor_mask(out.subspan(head), mask);
+            return out.size();
+        });
+    }
+    return nullptr;
+}
+
+/**
+ * @brief The frame of @p parts , @p total bytes, for the connection of @p slot .
+ * @param now True inside the connection's writer role, with nothing ahead of the frame: it is
+ *            sealed here, one of a single part straight out of the caller's bytes. False: it
+ *            waits as it is, and is sealed where it lies when it is written.
+ */
+egress_frame_t* sealed_frame(mem::block_source_t& src, ws_seal_t& seal, ws_seal_slot_t& slot,
+                             std::span<const std::span<const std::byte>> parts, std::size_t total,
+                             const std::uint32_t* key, bool now) {
+    egress_frame_t* const f =
+        framed(src, total + ws_seal_t::kSealBytes, key, now, [&](std::span<std::byte> body) {
+            if (now && parts.size() == 1) return seal.seal(slot, parts[0], body);
+            std::size_t at = ws_seal_t::kSealHead;
+            for (const std::span<const std::byte>& p : parts) {
+                if (!p.empty()) std::memcpy(body.data() + at, p.data(), p.size());
+                at += p.size();
+            }
+            return !now || seal.seal(slot, body.subspan(ws_seal_t::kSealHead, total), body);
+        });
+    if (f != nullptr && !now) f->owe(seal, &slot);
+    return f;
+}
+
+/** @brief Whether the upgrade @p verdict admits may go on. A sealed server selects its
+ *         subprotocol in @p reply , and refuses a request that does not offer it: such a peer is
+ *         never served in the clear. */
+template <bool On>
+bool agree(const detail::ws_seal_ref_t<On>& seal, ws_admission_t verdict, std::string_view request,
+           upgrade_reply_t& reply) {
+    if (verdict == ws_admission_t::REFUSE) return false;
+    if (seal.get() == nullptr) return true;
+    reply << kProtocolHead << seal.protocol;
+    return reply.ok &&
+           ws::has_token(ws::header_value(request, "sec-websocket-protocol").value_or(""),
+                         seal.protocol);
+}
+
+/** @brief Whether the connection @p at is served at its 101: as @p serve says on a plain
+ *         server. A sealed one is served by the message that proves it, and once its upgrade is
+ *         @p agreed its seal is told of it here, ahead of the reply: the peer's first message may
+ *         be read by the pass that wrote it. */
+template <bool On>
+bool served_at_upgrade(const detail::ws_seal_ref_t<On>& seal, std::uint32_t at,
+                       detail::ws_seal_state_t<On>& state, bool agreed, bool serve) {
+    if (seal.get() == nullptr) return serve;
+    if (agreed) seal.get()->opened(at, state.slot());
+    return false;
+}
 
 /** @brief The most one handshake read asks for: a browser's Upgrade request fits, and the
  *         request buffer grows by no more than this past what has arrived. */
@@ -179,9 +268,9 @@ std::ptrdiff_t read_header_block(int fd, mem::bytes_t& buf, std::size_t budget,
 constexpr std::size_t kMaxServerIov = kMaxInlineIov;
 
 /**
- * @brief Build the scatter-gather iovec for one server→client frame: entry 0 is the
- *        pre-encoded frame @p header (its first @p header_len bytes), the payload
- *        @p iov spans follow (empty spans skipped).
+ * @brief Build the scatter-gather iovec for one server→client frame: entry 0 is the frame
+ *        @p header , encoded here, the payload @p iov spans follow, then @p value 's links
+ *        (empty spans skipped).
  *
  * Server frames are UNMASKED (RFC 6455 §5.1), so the payload bytes ride straight to
  * the wire with no copy. The entry storage comes from @p table — the caller's stack array
@@ -189,30 +278,45 @@ constexpr std::size_t kMaxServerIov = kMaxInlineIov;
  * @p header must outlive the write, since the returned iovec aliases them.
  *
  * @param table      The entry store (its inline array is the no-allocation fast path).
- * @param header     The already-encoded frame header buffer (its bytes are aliased).
- * @param header_len The number of valid header bytes in @p header.
+ * @param header     Room for the frame header (its bytes are aliased).
  * @param iov        The payload spans to gather after the header.
- * @retval {nullptr, 0} The overflow store refused — the caller DROPS the frame. The entry
- *                      count is `link count x region count`, chosen by the SENDING peer
- *                      (`fwd_router.cpp`'s rope arm), so this is peer-reachable; a
- *                      truncated frame on the wire would be worse than none (#848).
- * @return `{vec, count}` — the assembled iovec array and its entry count.
+ * @param value      A retained value whose links end the payload, or null.
+ * @return The assembled gather, or an empty one when the overflow store refused: the caller
+ *         DROPS the frame. The entry count is `link count x region count`, chosen by the
+ *         SENDING peer (`fwd_router.cpp`'s rope arm), so this is peer-reachable; a
+ *         truncated frame on the wire would be worse than none (#848).
  */
-std::pair<::iovec*, std::size_t> build_server_iov(
-    iov_table_t<::iovec>& table, std::array<std::byte, ws::kMaxServerFrameHeader>& header,
-    std::size_t header_len, std::span<const std::span<const std::byte>> iov) {
-    ::iovec* vec = table.acquire(iov.size() + 1);
-    if (vec == nullptr) return {nullptr, 0};
-    vec[0] = ::iovec{header.data(), header_len};
-    std::size_t n = 1;
-    for (const std::span<const std::byte>& s : iov) {
-        if (s.empty()) continue;  // no empty entry, as socket_send takes them (#3235)
-        vec[n++] = ::iovec{const_cast<std::byte*>(s.data()), s.size()};
-    }
-    return {vec, n};
+std::span<const ::iovec> build_server_iov(iov_table_t<::iovec>& table,
+                                          std::array<std::byte, ws::kMaxServerFrameHeader>& header,
+                                          std::span<const std::span<const std::byte>> iov,
+                                          const graph::value_t* value) {
+    ::iovec* vec = table.acquire(iov.size() + 1 + (value != nullptr ? value->link_count() : 0));
+    if (vec == nullptr) return {};
+    std::size_t total = 0;
+    ::iovec* at = vec + 1;
+    const auto put = [&](std::span<const std::byte> s) {
+        if (s.empty()) return;  // no empty entry, as socket_send takes them (#3235)
+        *at++ = ::iovec{const_cast<std::byte*>(s.data()), s.size()};
+        total += s.size();
+    };
+    for (const std::span<const std::byte>& s : iov) put(s);
+    if (value != nullptr)
+        for (const view::view_t& l : value->links()) put(l.bytes());
+    vec[0] = ::iovec{header.data(), ws::encode_frame_header(header, ws::opcode_t::BINARY, total)};
+    return {vec, at};
 }
 
 }  // namespace
+
+bool ws_seal_t::finish(void* at, std::span<std::byte> frame) {
+    const ws::header_t h = ws::detail::decode_header(frame, false, ws::kNoPayloadCap);
+    const std::span<std::byte> body = frame.subspan(h.size);
+    if (!seal(*static_cast<ws_seal_slot_t*>(at), body.subspan(kSealHead, body.size() - kSealBytes),
+              body))
+        return false;
+    if (h.masked) ws::detail::xor_mask(body, h.mask_key);
+    return true;
+}
 
 /**
  * @brief One peer slot: the WebSocket half of a single inbound client's connection
@@ -245,6 +349,8 @@ struct ws_server_transport_t::session_t : slot_server_t::session_base_t {
     ws_assembler_t assembler;    /**< @brief RFC 6455 fragment reassembly. */
     peer_endpoint_t endpoint;    /**< @brief The directed facade `peer_link` returns. */
     session_counters_t counters; /**< @brief This tenancy's traffic (#2152). */
+    /** @brief The server's seal's state of this connection, when the build carries the seam. */
+    [[no_unique_address]] detail::ws_seal_state_t<kWsSeal> sealed;
 };
 
 /**
@@ -272,6 +378,12 @@ struct ws_server_transport_t::framing_t {
                    ? std::min<std::size_t>(link.max_frame_, kWsPendingMaxMessage)
                    : link.max_frame_;
     }
+    /** @brief The largest message a sealed connection accepts now; 0 on a plain server. */
+    [[nodiscard]] std::size_t sealed_bound() const {
+        return link.seal_.get() == nullptr ? 0 : s.sealed.slot().bound;
+    }
+    /** @brief The receive source. */
+    [[nodiscard]] mem::mem_backend_t& rx() const { return *link.backend_; }
     /** @brief Count a frame that broke the rules (#872, #1060). */
     void malformed() const { link.drops_.count_malformed_rx(); }
     /** @brief Count a frame or message of @p bytes over @ref cap (#3534): malformed past
@@ -327,6 +439,14 @@ struct ws_server_transport_t::framing_t {
         // A shut link delivers nothing (#2813): a message behind the one whose callback was in
         // flight across shut_down is framed by this same pass, and dropped here, counted (#3199).
         if (link.shut()) return link.drops_.count_dropped_rx();
+        // A sealed connection's messages reach its seal, which serves the session on the
+        // message that proves it; what comes back is the frame, in the segment it arrived in.
+        if (ws_seal_t* const seal = link.seal_.get()) {
+            if (s.condemned.load(std::memory_order_relaxed)) return link.drops_.count_dropped_rx();
+            message = tr::view::rope_t(
+                seal->open(s.handle.index, s.sealed.slot(), std::move(message.links()[0])));
+            if (message.links()[0].empty()) return;
+        }
         // A pending session's messages reach its auth hook, and nothing else (#2152); once it
         // is closing (answered busy, rejected or expired) they reach nothing, counted (#3199).
         if (s.pending.load(std::memory_order_relaxed))
@@ -365,13 +485,22 @@ ws_server_transport_t::ws_server_transport_t(std::uint16_t bind_port,
                 .verdict = ws_admission_t::ADMIT, .subject = {}, .name = {}};
         };
     auth_ = config.auth;
+    seal_.set(config.seal, config.subprotocol);
     max_sockets_ = config.max_sockets;
     busy_ = config.busy_response.data();
     busy_len_ = static_cast<std::uint16_t>(config.busy_response.size());
     // A busy response past the 16-bit length refuses the configuration: never cut short.
     if (config.busy_response.size() > UINT16_MAX || !bind_listen(bind_port)) return;
+    // A sealed server is served by its owner's constructor, once the seal can be called.
+    if (seal_.get() != nullptr) return;
     // A refused poll-loop spawn (#2288) leaves the listener inert: ok() false.
     if (!serve(config.recv_stack, config.memory.stack_or_default())) close_listen();
+}
+
+bool ws_server_transport_t::serve_sealed(const ws_server_config_t& config) {
+    if (serve(config.recv_stack, config.memory.stack_or_default())) return true;
+    close_listen();
+    return false;
 }
 
 ws_server_transport_t::~ws_server_transport_t() {
@@ -418,6 +547,7 @@ void ws_server_transport_t::on_slot_reset(session_base_t& base) {
     s.hs_buf = mem::bytes_t(s.hs_buf.source());
     s.ingress.reset();
     s.assembler.reset();
+    if (ws_seal_t* const seal = seal_.get()) seal->gone(s.sealed.slot());
 }
 
 bool ws_server_transport_t::mid_frame(const session_base_t& base) const {
@@ -455,39 +585,141 @@ void ws_server_transport_t::send_to(std::uint64_t to,
                                     std::span<const std::span<const std::byte>> head,
                                     const graph::value_t& value,
                                     const graph::delivery_lane_t& lane) {
-    send_delivery(*this, nullptr, head, value, lane, epoch_.of(to));
+    send_record(nullptr, head, &value, lane, epoch_.of(to));
 }
 
 void ws_server_transport_t::send_record(session_base_t* to,
                                         std::span<const std::span<const std::byte>> parts,
                                         const graph::value_t* value,
                                         const graph::delivery_lane_t& lane, std::uint32_t tenancy) {
+    if (ws_seal_t* const seal = seal_.get()) {
+        if (value == nullptr) return send_sealed(*seal, to, parts, lane, tenancy);
+        bool gathered = false;  // false after a refused gather table: the frame is lost, count it
+        lower_retained(egress_source(), parts, *value,
+                       [&](std::span<const std::span<const std::byte>> iov) {
+                           gathered = true;
+                           send_sealed(*seal, to, iov, lane, tenancy);
+                       });
+        if (!gathered) drops_.count_dropped_tx();
+        return;
+    }
     // Encode the ONE server frame header for the whole gathered payload, then hand
     // [header, span0, span1, ...] to every open peer (@p to null) or to the one session as a
     // single gathered write — no flatten, no re-copy (server frames are UNMASKED, RFC 6455
     // §5.1), each peer through its own egress (ADR-0087 §2).
-    std::size_t total = 0;
-    for (const std::span<const std::byte>& s : parts) total += s.size();
     std::array<std::byte, ws::kMaxServerFrameHeader> header{};
-    const std::size_t hlen = ws::encode_frame_header(header, ws::opcode_t::BINARY, total);
-
     std::array<::iovec, kMaxServerIov + 1> gather_inline;
     iov_table_t<::iovec> gather_table(gather_inline, egress_source());
-    const auto [vec, n] = build_server_iov(gather_table, header, hlen, parts);
-    if (vec == nullptr) {  // gather store exhausted => drop the frame, and count it (#932)
+    const std::span<const ::iovec> rec = build_server_iov(gather_table, header, parts, value);
+    if (rec.empty()) {  // gather store exhausted => drop the frame, and count it (#932)
         drops_.count_dropped_tx();
         return;
     }
 
     // Every idle peer writes this ONE gather (read-only, #932), and a peer that has to wait
     // gets one shared frame of it in that vertex's ring; sheds and stalls are counted.
-    const std::span<const ::iovec> rec(vec, n);
     // Every session here is a session_t: its counters are named with no dispatch.
     const auto counters = [](session_base_t& s) { return &static_cast<session_t&>(s).counters; };
     if (to == nullptr)
         broadcast(rec, value, lane, tenancy, counters);
     else  // shed unless it is still this generation
         send_session(*to, rec, value, lane, tenancy, counters(*to));
+}
+
+void ws_server_transport_t::send_sealed(ws_seal_t& seal, session_base_t* to,
+                                        std::span<const std::span<const std::byte>> parts,
+                                        const graph::delivery_lane_t& lane, std::uint32_t tenancy) {
+    // Each receiver has its own keys, so a broadcast seals once per open session, and no
+    // frame is shared.
+    std::size_t total = 0;
+    for (const std::span<const std::byte>& s : parts) total += s.size();
+    if (!seal.admits(total)) return;
+    const auto one = [&](session_base_t& s, const std::atomic<std::uint32_t>& word) {
+        seal_to(static_cast<session_t&>(s), parts, total, lane, word, tenancy);
+    };
+    if (to != nullptr) return one(*to, to->gen_seq);
+    std::size_t unopened = 0;
+    for (session_base_t* s = first_.load(std::memory_order_acquire); s != nullptr;
+         s = s->next.load(std::memory_order_acquire)) {
+        if (s->open.load(std::memory_order_acquire))
+            one(*s, epoch_.word());
+        else
+            unopened += s->fd.load(std::memory_order_relaxed) >= 0;
+    }
+    if (unopened != 0) drops_.count_dropped_tx(unopened);
+}
+
+void ws_server_transport_t::seal_to(session_t& s, std::span<const std::span<const std::byte>> parts,
+                                    std::size_t total, const graph::delivery_lane_t& lane,
+                                    const std::atomic<std::uint32_t>& word, std::uint32_t want) {
+    if constexpr (kWsSeal) {
+        bool now = false;
+        egress_once_t once([&] {
+            return sealed_frame(*io_src_, *seal_.get(), s.sealed.slot(), parts, total, nullptr,
+                                now);
+        });
+        send_with(
+            s, once,
+            [&](int fd, function_ref_t<egress_frame_t*()> built) {
+                now = true;
+                const egress_frame_t* const f = built();
+                return f == nullptr ? egress_step_t{0, false, true} : write_frame(fd, *f, 0);
+            },
+            total + ws_seal_t::kSealBytes, lane, word, want, &s.counters);
+    }
+}
+
+egress_frame_t* ws_server_transport_t::make_message(std::size_t bytes, ws_fill_t fill) {
+    return framed(*io_src_, bytes, nullptr, true, fill);
+}
+
+void ws_server_transport_t::send_message(std::uint32_t at, egress_frame_t* f) {
+    if constexpr (kWsSeal) {
+        if (f == nullptr) return;
+        session_t& s = static_cast<session_t&>(*slots_[at]);
+        egress_once_t once([f] { return f; });
+        (void)once();  // owned from here
+        send_with(
+            s, once,
+            [&](int fd, function_ref_t<egress_frame_t*()> /*built*/) {
+                return write_frame(fd, *f, 0);
+            },
+            f->size(), {}, s.gen_seq, s.gen_seq.load(std::memory_order_relaxed), &s.counters);
+    }
+}
+
+void ws_server_transport_t::send_empty(std::uint32_t at) {
+    session_t& s = static_cast<session_t&>(*slots_[at]);
+    seal_to(s, {}, 0, {}, s.gen_seq, s.gen_seq.load(std::memory_order_relaxed));
+}
+
+void ws_server_transport_t::prove(std::uint32_t at, std::uint32_t bound) {
+    session_t& s = static_cast<session_t&>(*slots_[at]);
+    s.sealed.slot().bound = bound;
+    const std::lock_guard lock(peers_m_);
+    s.live_since = UINT64_MAX;
+}
+
+bool ws_server_transport_t::serve_as(std::uint32_t at, std::string_view subject) {
+    session_t& s = static_cast<session_t&>(*slots_[at]);
+    if (!bind_subject(s.hs_buf, subject, true)) return false;
+    publish_peer_up(s, open_session(s, {}, true));
+    return true;
+}
+
+void ws_server_transport_t::close_sealed(std::uint32_t at) {
+    const std::lock_guard lock(peers_m_);
+    session_t& s = static_cast<session_t&>(*slots_[at]);
+    // A slot torn down meanwhile is un-named: there is nothing left to close.
+    if (s.handle.valid()) close_with(s, kCloseSealed);
+}
+
+void ws_server_transport_t::each_sealed(function_ref_t<bool(ws_seal_slot_t&)> fn) {
+    const std::lock_guard lock(peers_m_);
+    for (session_base_t* const base : slots_) {
+        session_t& s = static_cast<session_t&>(*base);
+        if (fn(s.sealed.slot()) && s.handle.valid()) close_with(s, kCloseSealed);
+    }
 }
 
 void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::byte> frame) {
@@ -510,8 +742,8 @@ void ws_server_transport_t::peer_endpoint_t::send_to(
 void ws_server_transport_t::peer_endpoint_t::send_to(
     std::uint64_t to, std::span<const std::span<const std::byte>> head, const graph::value_t& value,
     const graph::delivery_lane_t& lane) {
-    send_delivery(static_cast<ws_server_transport_t&>(server_of(*slot_)), slot_, head, value, lane,
-                  generation_for(slot_->gen_seq, to));
+    static_cast<ws_server_transport_t&>(server_of(*slot_))
+        .send_record(slot_, head, &value, lane, generation_for(slot_->gen_seq, to));
 }
 
 void ws_server_transport_t::peer_endpoint_t::send(std::span<const std::span<const std::byte>> head,
@@ -593,19 +825,24 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     // Built on the stack, before the subject is bound, which gives back the request the key is
     // read from.
     upgrade_reply_t resp;
-    resp << kUpgradeHead << ws::accept_key(key) << kUpgradeTail;
-    const std::span<const std::byte> bytes = resp.bytes();
+    resp << kUpgradeHead << ws::accept_key(key);
     // The admission hook sees the request before any reply; unset, every handshake is admitted.
     // The request leaves the slot's buffer before the session opens: an open session's buffer
     // holds only the subject a credential binds, which peer_subject reads off this thread. A
     // subject that fails the check refuses the handshake as REFUSE does.
     const ws_admission_result_t admitted =
         admission_.fn(admission_.ctx, fd, std::span<const std::byte>(s.hs_buf.data(), hdr_end + 4));
-    // Served at its 101 unless it owes a credential, or is refused after the upgrade. Only a
-    // session served now takes its name now.
-    const bool serve = admitted.verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
-                       (admitted.verdict == ws_admission_t::ADMIT && auth_.fn == nullptr);
-    if (!bind_identity(s, admitted, admitted.verdict != ws_admission_t::REFUSE, serve)) {
+    const bool agreed =
+        agree(seal_, admitted.verdict, as_text(s.hs_buf).substr(0, hdr_end + 4), resp);
+    resp << kUpgradeTail;
+    const std::span<const std::byte> bytes = resp.bytes();
+    // Served at its 101 unless it owes a credential, is refused after the upgrade, or is sealed.
+    // Only a session served now takes its name now.
+    const bool serve =
+        served_at_upgrade(seal_, s.handle.index, s.sealed, agreed,
+                          admitted.verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
+                              (admitted.verdict == ws_admission_t::ADMIT && auth_.fn == nullptr));
+    if (!bind_identity(s, admitted, agreed, serve)) {
         refused_.fetch_add(1, std::memory_order_relaxed);
         return read_end_t::CLOSED;
     }
@@ -749,7 +986,8 @@ void ws_server_transport_t::on_closing(session_base_t& base, bool expired) {
     // whose egress has not opened has not completed its request: the request window (#3199).
     (base.egress.closed() ? unasked_ : expired_)
         .fetch_add(expired ? 1U : 0U, std::memory_order_relaxed);
-    close_with(static_cast<session_t&>(base), expired ? kCloseAuthTimeout : kCloseRevoked, false);
+    const std::uint16_t code = expired ? kCloseAuthTimeout : kCloseRevoked;
+    close_with(static_cast<session_t&>(base), seal_.get() == nullptr ? code : kCloseSealed, false);
 }
 
 template <class Result>
@@ -847,6 +1085,16 @@ struct ws_client_transport_t::rx_t {
     frame_ingress_t<ws::kMaxClientFrameHeader> ingress;
 };
 
+bool ws_client_config_t::request_ok() const noexcept {
+    const auto text = [](std::string_view v, bool name) {
+        return v.size() <= kMaxRequestChars && std::ranges::all_of(v, [name](char c) {
+                   return c > ' ' && c < '\x7F' && c != '#' &&
+                          !(name && (c == '/' || c == '?' || c == '@'));
+               });
+    };
+    return text(server_name, true) && text(path, false) && (path.empty() || path.front() == '/');
+}
+
 ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_t port,
                                              const ws_client_config_t& config)
     // Every masked frame this link sends is egress store (#1661, #2267): drawn from
@@ -864,6 +1112,7 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     // One home for the resolution, shared with the accept side (#934): a dialled server is
     // no more trusted with our pre-auth memory than a peer that dialled us.
     max_handshake_ = ws_server_transport_t::handshake_cap(config.max_handshake);
+    seal_.set(config.seal, config.subprotocol);
     // Seed the per-frame masking-key stream with something that varies between
     // connections: one read of the platform's RNG per dial, mixed with this address (#2305). Not
     // crypto-strong — RFC 6455 masking exists for proxy/cache safety, not to defend against
@@ -879,7 +1128,7 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     sockaddr_in peer{};
     peer.sin_family = AF_INET;
     peer.sin_port = htons(port);
-    if (!rx_state_ || !parse_ipv4(host, peer.sin_addr)) return;
+    if (!rx_state_ || !config.request_ok() || !parse_ipv4(host, peer.sin_addr)) return;
 
     // A fresh 16-byte nonce (RFC 6455 §4.1) base64'd into Sec-WebSocket-Key.
     std::array<std::byte, 16>& nonce = rx_state_->hs.nonce;
@@ -890,28 +1139,37 @@ ws_client_transport_t::ws_client_transport_t(std::string_view host, std::uint16_
     }
     std::array<char, ws::base64_len(16)> key_text{};
     const std::string_view key(key_text.data(), ws::base64_into(nonce, key_text));
-    // Built on the stack (#1780): `host` is an IPv4 literal (it parsed as one above), so the
-    // request is fixed text plus at most 15 + 5 + 24 characters; 192 holds the worst case
-    // (160) with room.
     std::array<char, 8> port_text{};
     const std::string_view port_view(
         port_text.data(),
         static_cast<std::size_t>(
             std::to_chars(port_text.data(), port_text.data() + port_text.size(), port).ptr -
             port_text.data()));
-    text_buf_t<192> req;
-    req << "GET / HTTP/1.1\r\nHost: " << host << ":" << port_view
-        << "\r\nUpgrade: websocket\r\n"
-           "Connection: Upgrade\r\n"
-           "Sec-WebSocket-Key: "
-        << key << "\r\nSec-WebSocket-Version: 13\r\n\r\n";
-    assert(req.ok);  // the worst case fits (above)
     // The request is the connection's FIRST frame, as the server's 101 is its own: the egress
     // opens with it held, and the turn the connect completes on writes it. Every send before
     // the 101 is a counted drop (`egress_send`), so no frame goes ahead of it or before the
-    // reply (RFC 6455 §4.1).
-    const ::iovec v{const_cast<std::byte*>(req.bytes().data()), req.bytes().size()};
-    egress_frame_t* const first = frame_of(std::span<const ::iovec>(&v, 1));
+    // reply (RFC 6455 §4.1). Gathered from its pieces into that one frame, so neither the path
+    // nor the name is copied anywhere else, and neither is bounded by a buffer here.
+    const auto piece = [](std::string_view t) {
+        return ::iovec{const_cast<char*>(t.data()), t.size()};
+    };
+    constexpr std::string_view kEnd = "\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    std::array<::iovec, 9 + 2 * std::size_t{kWsSeal}> req{
+        piece("GET "),
+        piece(config.path.empty() ? std::string_view("/") : config.path),
+        piece(" HTTP/1.1\r\nHost: "),
+        piece(config.server_name.empty() ? host : config.server_name),
+        piece(":"),
+        piece(port_view),
+        piece("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: "),
+        piece(key),
+        piece(kEnd)};
+    if constexpr (kWsSeal) {
+        req[8] = piece(kProtocolHead.substr(0, seal_.protocol.empty() ? 0 : kProtocolHead.size()));
+        req[9] = piece(seal_.protocol);
+        req[10] = piece(kEnd);
+    }
+    egress_frame_t* const first = frame_of(req);
     const int fd = first != nullptr ? ::socket(AF_INET, SOCK_STREAM, 0) : -1;
     egress_.open(peer_, first);
     // No Nagle (#3225), as on an accepted session; a refused socket (-1) takes no option.
@@ -975,36 +1233,75 @@ void ws_client_transport_t::send(std::span<const std::span<const std::byte>> iov
 void ws_client_transport_t::send(std::span<const std::span<const std::byte>> head,
                                  const graph::value_t& value, const graph::delivery_lane_t& lane) {
     // The record's spans on the stack, masked as they are gathered (#2145): never flattened
-    // first. An unusually wide record takes the base's general lowering (the copy path).
+    // first, or, past a link I/O pool block, as the socket takes them (#3505). An unusually wide
+    // record takes the base's general lowering (the copy path).
     std::array<std::span<const std::byte>, kMaxInlineIov> parts;
     const std::size_t n = retained_parts(parts, head, value);
     if (n > parts.size()) {
         transport_t::send(head, value, lane);
         return;
     }
-    send_masked(std::span<const std::span<const std::byte>>(parts.data(), n), lane);
+    send_masked(std::span<const std::span<const std::byte>>(parts.data(), n), lane, &value);
 }
 
+namespace {
+
+/** @brief Masks a kept value's bytes on their way out (`egress_frame_t::stage_t`): the key and
+ *         where the payload starts are read back from the frame's own header. */
+[[maybe_unused]] void mask_stage(std::byte* out, std::span<const std::byte> in,
+                                 std::span<const std::byte> head, std::size_t at) noexcept {
+    const ws::header_t h = ws::decode_header(head, ws::kNoPayloadCap);
+    (void)ws::detail::mask_copy(out, in, h.mask_key, at - h.size);
+}
+
+}  // namespace
+
 void ws_client_transport_t::send_masked(std::span<const std::span<const std::byte>> frame,
-                                        const graph::delivery_lane_t& lane) {
+                                        const graph::delivery_lane_t& lane,
+                                        const graph::value_t* value) {
     // One MASKED record per frame, through the link's egress (ADR-0087 §2). A client frame
-    // MUST be masked (RFC 6455 §5.1), so unlike every server-side send this one cannot gather
-    // the caller's bytes by reference: its wire bytes are written once, gathered and masked in
-    // ONE pass (`ws::detail::mask_copy`, #2145), into the one frame `once` draws from the
-    // link's own egress source (#2267). The idle writer writes that frame and lets it go; a
-    // write the socket holds keeps the SAME frame on the wire, never a second masked copy; a
-    // publisher that arrives while a write is in flight shares it. So the link keeps no
-    // buffer between sends, and exhaustion drops the frame (#848, #932) instead of aborting
-    // under -fno-exceptions. The writer never waits (#2252).
+    // MUST be masked (RFC 6455 §5.1), so unlike every server-side send this one cannot write
+    // the caller's bytes by reference: they are gathered and masked in ONE pass
+    // (`ws::detail::mask_copy`, #2145) into the one frame `once` draws from the link's own
+    // egress source (#2267). On a build with a link I/O pool, a published value too long for the
+    // pool's widest block (#3505) is kept by reference instead, and masked through what the block
+    // has left as the socket takes it: its vertex and other subscribers share those bytes, so
+    // they are only read. Either way the draw comes before the first byte is written, so a
+    // refused one drops the frame whole (#848, #932) and the stream never holds half a frame for
+    // want of memory. A write the socket holds keeps the SAME frame on the wire, and a publisher
+    // that arrives while a write is in flight shares it, so the link keeps no buffer between
+    // sends. The writer never waits (#2252).
     const std::uint32_t epoch = epoch_.of(0);  // before anything is drawn
-    const std::uint32_t key = next_mask_key();
     std::size_t len = 0;
     for (const std::span<const std::byte>& part : frame) len += part.size();
-    egress_once_t once([&] {
-        return egress_frame_t::make(
-            *io_src_, ws::detail::client_frame_bytes(len), [&](std::span<std::byte> out) {
-                return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, frame, key, true);
-            });
+    // A sealed frame is one block of its own bytes, never the staged form below: its cipher runs
+    // over the whole message, at the frame's first write, and the mask goes on after it.
+    if (ws_seal_t* const seal = seal_.get()) {
+        if (seal->admits(len)) seal_to(frame, len, lane, epoch);
+        return;
+    }
+    const std::uint32_t key = next_mask_key();
+    egress_once_t once([&]() -> egress_frame_t* {
+        const std::size_t wire = ws::detail::client_frame_bytes(len);
+        // A pool of 64 B blocks alone has no room for a header, a head and a window to mask in.
+        if constexpr (mem::kLinkIoBytes != 0 && mem::kLinkIoBlockBytes >= 128) {
+            constexpr std::size_t kRoom = mem::kLinkIoBlockBytes - sizeof(egress_frame_t);
+            // At least half the block is left to mask the value through; a head that long has no
+            // business in front of a value, and takes the copy.
+            if (value != nullptr && wire > kRoom && wire - value->total_length() <= kRoom / 2) {
+                const auto head = frame.first(frame.size() - value->link_count());
+                return egress_frame_t::make(
+                    *io_src_, kRoom,
+                    [&](std::span<std::byte> out) {
+                        return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, head, key,
+                                                            true, value->total_length());
+                    },
+                    value, &mask_stage);
+            }
+        }
+        return egress_frame_t::make(*io_src_, wire, [&](std::span<std::byte> out) {
+            return ws::detail::put_client_frame(out, ws::opcode_t::BINARY, frame, key, true);
+        });
     });
     egress_send(
         once,
@@ -1015,6 +1312,81 @@ void ws_client_transport_t::send_masked(std::span<const std::span<const std::byt
             return write_frame(fd, *f, 0);
         },
         epoch, lane);
+}
+
+void ws_client_transport_t::seal_to(std::span<const std::span<const std::byte>> parts,
+                                    std::size_t total, const graph::delivery_lane_t& lane,
+                                    std::uint32_t epoch) {
+    if constexpr (kWsSeal) {
+        const std::uint32_t key = next_mask_key();
+        bool now = false;
+        egress_once_t once([&] {
+            return sealed_frame(*io_src_, *seal_.get(), seal_state_.slot(), parts, total, &key,
+                                now);
+        });
+        egress_send(
+            once,
+            [&](int fd, function_ref_t<egress_frame_t*()> built) {
+                now = true;
+                const egress_frame_t* const f = built();
+                return f == nullptr ? egress_step_t{0, false, true} : write_frame(fd, *f, 0);
+            },
+            epoch, lane);
+    }
+}
+
+egress_frame_t* ws_client_transport_t::make_message(std::size_t bytes, ws_fill_t fill) {
+    const std::uint32_t key = next_mask_key();
+    return framed(*io_src_, bytes, &key, true, fill);
+}
+
+void ws_client_transport_t::send_message(std::uint32_t /*at*/, egress_frame_t* f) {
+    if constexpr (kWsSeal) {
+        if (f == nullptr) return;
+        egress_once_t once([f] { return f; });
+        (void)once();  // owned from here
+        egress_send(
+            once,
+            [&](int fd, function_ref_t<egress_frame_t*()> /*built*/) {
+                return write_frame(fd, *f, 0);
+            },
+            epoch_.of(0));
+    }
+}
+
+void ws_client_transport_t::send_empty(std::uint32_t /*at*/) { seal_to({}, 0, {}, epoch_.of(0)); }
+
+std::uint64_t ws_client_transport_t::packed_address(std::string_view host,
+                                                    std::uint16_t port) noexcept {
+    in_addr ip{};
+    (void)parse_ipv4(host, ip);
+    return (std::uint64_t{ip.s_addr} << 16) | port;
+}
+
+bool ws_client_transport_t::close_sealed() {
+    if constexpr (kWsSeal) {
+        const std::uint32_t epoch = epoch_.of(0);
+        std::array<std::byte, ws::kMaxClientControlFrame> bytes{};
+        const std::array<std::byte, 2> code{std::byte(kCloseSealed >> 8),
+                                            std::byte(kCloseSealed & 0xFFU)};
+        const ::iovec v{bytes.data(), ws::encode_client_control(bytes, ws::opcode_t::CLOSE, code,
+                                                                next_mask_key())};
+        const std::span<const ::iovec> rec(&v, 1);
+        egress_once_t once([&] { return frame_of(rec); });
+        egress_send(
+            once,
+            [&](int fd, function_ref_t<egress_frame_t*()> built) {
+                return write_gather(fd, rec, built);
+            },
+            epoch);
+        // Shut down inside the writer role, as the liveness check does it: the driving thread's
+        // next pass reads the end and runs the ordinary teardown.
+        return egress_.condemn_held(
+            peer_, [this] { condemn_fd(conn_fd_.load(std::memory_order_acquire)); }, true,
+            [&] { return epoch_.word().load(std::memory_order_acquire) == epoch; },
+            [this] { arm_write(src_); });
+    }
+    return true;
 }
 
 /**
@@ -1033,6 +1405,12 @@ struct ws_client_transport_t::framing_t {
     [[nodiscard]] std::size_t cap() const {
         return length_prefix_framer_t::effective_cap(*link.backend_, link.max_frame_);
     }
+    /** @brief The largest message a sealed link accepts; 0 on a plain one. */
+    [[nodiscard]] std::size_t sealed_bound() const {
+        return link.seal_.get() == nullptr ? 0 : link.seal_state_.slot().bound;
+    }
+    /** @brief The receive source. */
+    [[nodiscard]] mem::mem_backend_t& rx() const { return *link.backend_; }
     /** @brief Count a frame that broke the rules (#872, #1060). */
     void malformed() const { link.drops_.count_malformed_rx(); }
     /** @brief Count a frame or message of @p bytes over @ref cap (#3534): malformed past
@@ -1080,6 +1458,11 @@ struct ws_client_transport_t::framing_t {
         // the link down, or was in flight across it, is framed by this same pass, and dropped,
         // counted (#3199).
         if (link.shut()) return link.drops_.count_dropped_rx();
+        if (ws_seal_t* const seal = link.seal_.get()) {
+            message = tr::view::rope_t(
+                seal->open(0, link.seal_state_.slot(), std::move(message.links()[0])));
+            if (message.links()[0].empty()) return;
+        }
         link.drops_.count_dropped_rx(
             static_cast<std::size_t>(!link.rx_.deliver_rope(std::move(message), *link.backend_)));
     }
@@ -1096,8 +1479,11 @@ bool ws_client_transport_t::read_upgrade(int fd) {
     const auto hdr_end = static_cast<std::size_t>(hdr_len);
     std::array<char, ws::base64_len(16)> key{};
     const std::size_t key_len = ws::base64_into(rx.hs.nonce, key);
-    if (!ws::upgrade_accepted(as_text(rx.hs.buf).substr(0, hdr_end),
-                              std::string_view(key.data(), key_len)) ||
+    const std::string_view header = as_text(rx.hs.buf).substr(0, hdr_end);
+    ws_seal_t* const seal = seal_.get();
+    if (!ws::upgrade_accepted(header, std::string_view(key.data(), key_len)) ||
+        (seal != nullptr && (ws::header_value(header, "sec-websocket-protocol") != seal_.protocol ||
+                             ws::header_value(header, "sec-websocket-extensions").has_value())) ||
         finish_dial(fd) != dial_turn_t::UP)
         return false;
     // The phase switch: the reply leaves the handshake half, which ends, and the frame half
@@ -1107,7 +1493,11 @@ bool ws_client_transport_t::read_upgrade(int fd) {
     const mem::bytes_t reply = std::move(rx.hs.buf);
     rx.open(*backend_);
     phase_.store(kOpen, std::memory_order_relaxed);
-    notify_up();
+    // A sealed link is up once its session is, which its seal reports.
+    if (seal == nullptr)
+        notify_up();
+    else
+        seal->opened(0, seal_state_.slot());
     framing_t end{*this, rx.op.frame, rx.op.assembler};
     ws_framing_t<framing_t> framing{end};
     return rx.ingress.feed(
@@ -1139,6 +1529,7 @@ void ws_client_transport_t::on_conn(void* ctx, wait_source_t& /*self*/, std::uin
     // reports only if the liveness check has not abandoned it, and so reported it, first.
     const bool report = !link.dial_pending() || link.finish_dial(-1) == dial_turn_t::FAILED;
     link.depart();  // off the wait, then close the egress, reset and close
+    if (ws_seal_t* const seal = link.seal_.get()) seal->gone(link.seal_state_.slot());
     if (report) link.notify_down();
 }
 

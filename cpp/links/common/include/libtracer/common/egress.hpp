@@ -72,6 +72,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <span>
 #include <type_traits>
@@ -79,6 +80,7 @@
 
 #include "libtracer/core/config.hpp"
 #include "libtracer/core/function_ref.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/park.hpp"
 #include "libtracer/core/value.hpp"
@@ -223,6 +225,48 @@ class more_follows_t {
 };
 
 /**
+ * @brief What completes a frame at its first write (`config_t::kWsSeal`): a cipher whose nonces
+ *        and keys must follow the order on the wire, which the lanes choose.
+ */
+class egress_finisher_t {
+   public:
+    /** @brief Complete @p frame in place for @p at , inside the peer's writer role; false drops
+     *         it. It must not wait for a writer role. */
+    [[nodiscard]] virtual bool finish(void* at, std::span<std::byte> frame) = 0;
+
+   protected:
+    /** @brief Destroyed only as what it is part of. */
+    ~egress_finisher_t() = default;
+};
+
+namespace detail {
+/** @brief What a frame still owes its first write, when the build has a finisher. */
+template <bool On>
+struct egress_owed_t {
+    egress_finisher_t* by = nullptr; /**< @brief Who completes the frame; null: nobody. */
+    void* at = nullptr;              /**< @brief What @ref by is told. */
+    /** @brief Owe the frame's completion to @p b , told @p a . */
+    void owe(egress_finisher_t& b, void* a) noexcept {
+        by = &b;
+        at = a;
+    }
+    /** @brief Have @p frame completed, once. */
+    [[nodiscard]] bool pay(std::span<std::byte> frame) {
+        // A frame that owes nothing may be shared by several writers: it is only read.
+        return by == nullptr || std::exchange(by, nullptr)->finish(at, frame);
+    }
+};
+/** @brief A build without a finisher: nothing is owed. */
+template <>
+struct egress_owed_t<false> {
+    /** @brief Named only by a send that such a build never makes. */
+    static void owe(egress_finisher_t&, void*) noexcept {}
+    /** @brief Always true. */
+    [[nodiscard]] static constexpr bool pay(std::span<std::byte>) noexcept { return true; }
+};
+}  // namespace detail
+
+/**
  * @brief One outbound frame, built once and shared by every peer it reaches.
  *
  * One block from the link's egress source: this header, then the copied head bytes. A frame
@@ -236,6 +280,17 @@ class egress_frame_t {
     egress_frame_t& operator=(const egress_frame_t&) = delete;
 
     /**
+     * @brief Writes @p in into @p out as it goes on the wire: how a staged frame's value is
+     *        transformed (a WebSocket client's mask).
+     * @param out  `in.size()` bytes of the frame's own block.
+     * @param in   Bytes of the kept value, which others may share: only read.
+     * @param head The frame's copied part.
+     * @param at   Where the first byte of @p in lies in the frame.
+     */
+    using stage_t = void (*)(std::byte* out, std::span<const std::byte> in,
+                             std::span<const std::byte> head, std::size_t at) noexcept;
+
+    /**
      * @brief Draw a frame of @p head_bytes copied bytes and let @p fill write them.
      *
      * @param src        The link's egress source.
@@ -243,13 +298,22 @@ class egress_frame_t {
      * @param fill       Writes the copied part into the span it is given and returns the
      *                   byte count it wrote; `0` refuses (nothing could be encoded).
      * @param value      A payload to keep by reference after the copied part, or null.
+     * @param stage      With @p value : the value does not go out as it is but through this,
+     *                   a piece at a time, in the room @p fill left of @p head_bytes (#3505).
+     *                   The published block, which its vertex and the other subscribers share,
+     *                   is only read, and each of its bytes is staged once however many write
+     *                   turns it takes. The room is the peer's writer's, so such a frame is for
+     *                   one peer, never shared by a fan-out. Null: the value goes out as it is.
+     *                   Only a build with a link I/O pool stages (`%mem::kLinkIoBytes`). The
+     *                   block, header included, is then a multiple of 8 bytes, and @p fill leaves
+     *                   the room at least a window's record and one byte.
      * @return The frame with one reference (the caller's), or null when @p src refused the
      *         block, @p fill refused, or @p value could not be kept.
      */
     [[nodiscard]] static egress_frame_t* make(
         mem::block_source_t& src, std::size_t head_bytes,
         function_ref_t<std::size_t(std::span<std::byte>)> fill,
-        const graph::value_t* value = nullptr) noexcept {
+        const graph::value_t* value = nullptr, stage_t stage = nullptr) noexcept {
         const std::size_t bytes = sizeof(egress_frame_t) + head_bytes;
         void* const mem = src.try_alloc(bytes, alignof(egress_frame_t));
         if (mem == nullptr) return nullptr;
@@ -259,6 +323,10 @@ class egress_frame_t {
         if ((f->head_len_ == 0 && value == nullptr) || (value != nullptr && !f->value_)) {
             release(f);
             return nullptr;
+        }
+        if (kStages && stage != nullptr) {
+            new (f->window()) window_t{stage};
+            f->staged_ = 1;
         }
         return f;
     }
@@ -282,6 +350,14 @@ class egress_frame_t {
             value);
     }
 
+    /** @brief Leave the copied part to be completed by @p by at the first write. The frame is
+     *         one peer's alone. */
+    void owe(egress_finisher_t& by, void* at) noexcept { owed_.owe(by, at); }
+
+    /** @brief Complete the frame, once; inside the writer role, before a byte of it is written.
+     *  @return False when it cannot be, and is dropped. */
+    [[nodiscard]] bool finish() noexcept { return owed_.pay({head_data(), head_len_}); }
+
     /** @brief One more reference (a peer's ring entry). */
     void retain() noexcept { refs_.fetch_add(1, std::memory_order_relaxed); }
 
@@ -304,15 +380,21 @@ class egress_frame_t {
     [[nodiscard]] std::size_t size() const noexcept {
         return head_len_ + (value_ ? value_->total_length() : 0);
     }
-    /** @brief Spans the frame is written from: the head, then one per value link. */
+    /** @brief The most spans the frame is written from: the head, then one per value link. */
     [[nodiscard]] std::size_t span_count() const noexcept {
         return 1 + (value_ ? value_->link_count() : 0);
     }
+    /** @brief Whether the value goes out through a stage, a window at a time: never on a build
+     *         without a link I/O pool, whose egress draws have no ceiling. */
+    [[nodiscard]] bool staged() const noexcept { return kStages && staged_ != 0; }
 
     /**
      * @brief Write the frame's spans that lie past its first @p off bytes into @p out.
      *
-     * @p out must hold @ref span_count entries. Empty spans are skipped.
+     * @p out must hold @ref span_count entries. Empty spans are skipped. With a value longer
+     * than its stage's window, the entries hold the frame's next bytes and not all of them: the
+     * caller writes them and asks again. A staged value's bytes are the frame's own and stand until
+     * the next call, which only the peer's writer makes.
      * @tparam Entry `std::span<const std::byte>`, or a `{pointer, length}` aggregate such as
      *               `iovec`, filled straight from each span so a writer needs no second table.
      * @return The number of spans written.
@@ -334,7 +416,9 @@ class egress_frame_t {
             off = 0;
         };
         put(head());
-        if (value_)
+        if (staged())
+            put(stage_from(std::exchange(off, 0)));
+        else if (value_)
             for (const view::view_t& l : value_->links()) put(l.bytes());
         return n;
     }
@@ -344,6 +428,47 @@ class egress_frame_t {
         : src_(&src), block_bytes_(bytes) {}
     ~egress_frame_t() = default;
 
+    /** @brief Whether this build stages values: its egress draws have a ceiling. */
+    static constexpr bool kStages = mem::kLinkIoBytes != 0;
+
+    /** @brief A staged frame's window: which of the value's bytes its room holds, so a write the
+     *         socket cut short resumes from bytes already staged. */
+    struct window_t {
+        stage_t stage;        /**< @brief How the value goes out. */
+        std::size_t from = 0; /**< @brief The value's byte the room starts with. */
+        std::size_t len = 0;  /**< @brief The staged bytes in the room. */
+    };
+    /** @brief Where a staged frame keeps its window: the last bytes of its block. */
+    [[nodiscard]] window_t* window() const noexcept {
+        auto* const block = reinterpret_cast<std::byte*>(const_cast<egress_frame_t*>(this));
+        return reinterpret_cast<window_t*>(block + block_bytes_) - 1;
+    }
+
+    /** @brief The value's bytes from its byte @p off : the rest of the window, or, past it, the
+     *         next window put through the stage into the room. */
+    [[nodiscard]] std::span<const std::byte> stage_from(std::size_t off) const noexcept {
+        window_t& w = *window();
+        // The room is no part of what the frame says: it is its one writer's scratch.
+        std::byte* const out = const_cast<egress_frame_t*>(this)->head_data() + head_len_;
+        if (off - w.from >= w.len) {
+            const std::size_t room =
+                static_cast<std::size_t>(reinterpret_cast<std::byte*>(&w) - out);
+            w = {w.stage, off, 0};
+            std::size_t at = 0;  // where the link starts in the value
+            for (const view::view_t& l : value_->links()) {
+                if (w.len == room) break;
+                const std::span<const std::byte> all = l.bytes();
+                const std::size_t skip = std::min(off + w.len - at, all.size());
+                const std::span<const std::byte> in =
+                    all.subspan(skip, std::min(all.size() - skip, room - w.len));
+                w.stage(out + w.len, in, head(), head_len_ + at + skip);
+                w.len += in.size();
+                at += all.size();
+            }
+        }
+        return std::span<const std::byte>(out, w.len).subspan(off - w.from);
+    }
+
     [[nodiscard]] std::byte* head_data() noexcept { return reinterpret_cast<std::byte*>(this + 1); }
     [[nodiscard]] const std::byte* head_data() const noexcept {
         return reinterpret_cast<const std::byte*>(this + 1);
@@ -352,8 +477,12 @@ class egress_frame_t {
     std::atomic<std::uint32_t> refs_{1}; /**< @brief Peers and senders holding the frame. */
     std::uint32_t head_len_ = 0;         /**< @brief Copied bytes after this header. */
     mem::block_source_t* src_;           /**< @brief Where the block goes back to. */
-    std::size_t block_bytes_;            /**< @brief The block's size, for the sized release. */
-    graph::value_ref_t value_;           /**< @brief The kept payload, or empty. */
+    std::size_t block_bytes_ : std::numeric_limits<std::size_t>::digits -
+                               1; /**< @brief The block's size, for the sized release. */
+    std::size_t staged_ : 1 = 0;  /**< @brief The value goes out through its window record. */
+    graph::value_ref_t value_;    /**< @brief The kept payload, or empty. */
+    /** @brief What the first write completes; nothing in a build without a finisher. */
+    [[no_unique_address]] detail::egress_owed_t<kWsSeal> owed_{};
 };
 
 /** @brief How one write turn on one frame ended — the link's write callback answers this. */

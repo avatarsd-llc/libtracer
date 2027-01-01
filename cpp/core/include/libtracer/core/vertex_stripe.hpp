@@ -151,11 +151,13 @@ static_assert(alignof(vertex_stripe_t) == kStripeAlign,
  *        makes the ctor constexpr only when its gthreads port supports static mutex
  *        init (`__GTHREAD_MUTEX_INIT`) — ESP-IDF's does NOT — and libc++'s always is;
  *        the fallback is a guarded function-local static (one predicted branch per
- *        verb — the MCU's constraint is RAM, not that branch). The condvars live in a
+ *        verb — the MCU's constraint is RAM, not that branch). A libstdc++ built without
+ *        threads has no `std::mutex` at all, so there `tr::mutex_t` is the platform's own
+ *        type and takes the fallback too (#3262). The condvars live in a
  *        separate guarded table (`vertex_stripe_cv`) because `std::condition_variable`
  *        can never be constant-initialized — only the cold await/wake paths reach it.
  */
-#if defined(__GTHREAD_MUTEX_INIT) || defined(_LIBCPP_VERSION)
+#if (defined(__GTHREAD_MUTEX_INIT) && defined(_GLIBCXX_HAS_GTHREADS)) || defined(_LIBCPP_VERSION)
 inline constinit std::array<vertex_stripe_t, kVertexLockStripes> vertex_stripes{};
 
 /** @brief The stripe at table slot @p idx (guard-free constant-initialized table). */

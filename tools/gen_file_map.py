@@ -22,7 +22,8 @@ HEADER_GLOBS = ("cpp/core/include/libtracer/core/*.hpp", "cpp/links/*/include/li
                 "cpp/platform/*/include/libtracer/platform/*.hpp",
                 "cpp/platform/linux/*/include/libtracer/*/*.hpp",
                 "cpp/platform/blocks/*/include/libtracer/platform/*.hpp",
-                "cpp/platform/esp-idf/*/include/libtracer/*/*.hpp")
+                "cpp/platform/esp-idf/*/include/libtracer/*/*.hpp",
+                "cpp/platform/stm32-freertos/*/include/libtracer/*/*.hpp")
 # A platform header is named in PAGES by its folder under cpp/platform (#3253): every platform
 # answers the same seam header names, so a file name alone names several headers there. A
 # platform's own module is named the same way (`linux/quic/transport_quic.hpp`, #3257).
@@ -54,7 +55,7 @@ PAGES = {
         "rope_decode.hpp", "byteorder.hpp", "crc.hpp", "batch.hpp",
         "packed_path.hpp", "path_element.hpp", "path_ref.hpp", "path_pair.hpp", "pair.hpp",
         "key_view.hpp",
-        "length_prefix_framer.hpp",
+        "length_prefix_framer.hpp", "ws_seal.hpp",
     ],
     "path.md": ["path.hpp"],
     "graph.md": [
@@ -66,6 +67,7 @@ PAGES = {
     "security-acl.md": ["security_acl.hpp", "acl_ace.hpp"],
     "security-noise.md": [
         "security_noise.hpp", "security_noise_crypto.hpp", "transport_noise.hpp",
+        "transport_noise_ws.hpp",
         "identity_key.hpp", "verifier.hpp", "ed25519.hpp",
         "blocks/openssl/crypto.hpp", "blocks/sodium/crypto.hpp", "blocks/psa-crypto/crypto.hpp",
     ],
@@ -87,9 +89,11 @@ PAGES = {
     "platform.md": [
         "blocks/std/sync.hpp", "blocks/inline/inline_sync.hpp",
         "linux/thread_id.hpp", "linux/random.hpp", "blocks/freertos/thread_id.hpp",
-        "blocks/freertos/sync.hpp", "esp-idf/critical_guard.hpp", "esp-idf/critical_pool.hpp",
-        "esp-idf/random.hpp",
+        "blocks/freertos/sync.hpp", "blocks/freertos/critical_guard.hpp",
+        "blocks/freertos/critical_pool.hpp", "esp-idf/random.hpp",
         "esp-idf/twai/twai_link.hpp",
+        "stm32-freertos/random.hpp", "stm32-freertos/stm32_config.hpp",
+        "stm32-freertos/can/stm32_can_link.hpp",
         "blocks/posix-sockets/socket.hpp", "blocks/posix-sockets/wait.hpp",
     ],
     "connection-config.md": ["conn_spec.hpp", "config_reader.hpp", "linux/quic/tls_profile.hpp"],

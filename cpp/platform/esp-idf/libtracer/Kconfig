@@ -115,6 +115,20 @@ menu "libtracer"
             still gets the busy response. OFF by default: the code is not
             compiled. Binds tr::graph::config_t::kWsBusyUpgrade.
 
+    config LIBTRACER_WS_SEAL
+        bool "WebSocket links: carry the Noise link (reference/23 section 13)"
+        depends on LIBTRACER_WS_SERVER || LIBTRACER_WS_CLIENT
+        default n
+        help
+            Compiles the seam the Noise link over a WebSocket needs
+            (libtracer/noise/transport_noise_ws.hpp) into the WebSocket client
+            and server: they can hand each message to a binding that seals it.
+            The Noise link itself also needs LIBTRACER_NOISE_CRYPTO_PSA, or
+            another crypto backend. OFF by default: a plain WebSocket link
+            then carries no sealing code and no byte per connection. ON, every
+            queued frame of every stream link is 8 bytes larger. Binds
+            tr::graph::config_t::kWsSeal.
+
     config LIBTRACER_BUS_LINKS
         bool "Carry the bus tier (peer-named links, per-peer addressing)"
         default n
@@ -540,16 +554,26 @@ menu "libtracer"
             as before. Enabling it adds no .bss: the arena keeps its size
             and the default root gets the rest.
 
-            What enabling it means today. The pool's classes are powers of
-            two from 64 B up to the largest that fits; a frame needs one
-            block, so the largest class (or what is still uncarved of the
-            region) is the per-frame ceiling, and a draw beyond it is
-            refused: that frame is dropped, counted in the link's dropped_tx
-            and in io_source().stats().refused. A block stays in the class
-            it was first carved for and never merges with others, so once
-            the region is carved a draw of another class is refused even
-            with every block free. A WebSocket client copies each whole
-            frame into one block to mask it, so its large sends drop.
+            What enabling it means. The pool is split at build time between
+            blocks of 64, 128, 256, 512, 1024, 2048 and 4096 B (libtracer
+            #3505). The largest class is at most a quarter of the pool, and
+            each class takes half of what the larger ones left: 4096 gives
+            2 blocks each of 1024, 512, 256 and 128 B and 4 of 64 B. No
+            class can starve another: a draw takes a block of the smallest
+            class that holds it, and is refused when that class has none
+            free. A draw wider than the largest class is always refused. A
+            refused draw drops that frame, counted in the link's dropped_tx
+            and in io_source().stats().refused.
+
+            A WebSocket client masks a published value through one block of
+            the largest class, whatever the value's length. Any other frame
+            that is copied (a forwarded request or a reply from a WebSocket
+            client, a frame of borrowed bytes that has to wait on a TCP link
+            or a WebSocket server) needs one block as wide as the frame, and
+            is dropped when no class holds it.
+
+            To choose the counts, bind config_t::kLinkIoCounts in a config
+            fragment.
 
             Binds tr::graph::config_t::kLinkIoBytes.
 
@@ -627,5 +651,68 @@ menu "libtracer"
             can move a parked word. Delivered as
             tr::graph::default_config_t::kParkStripes in the generated
             config fragment.
+
+    config LIBTRACER_IRAM_HOT_PATH
+        bool "Place the hot path in IRAM"
+        default n
+        depends on !IDF_TARGET_LINUX
+        help
+            Place functions a write, a delivery and a received frame run in
+            IRAM (#3288). The groups below pick which; each is a linker
+            fragment in the component's iram/ folder that names its
+            functions. Only the named functions move: a function they call
+            that no group names still runs from flash and can wait on the
+            flash cache. CI prints, for each chip and group, the bytes placed
+            and the functions in flash that the placed ones call.
+
+            Every group is off by default, even with this option on. Whether
+            one becomes a default is decided on #3288 from cycle counts
+            measured on an ESP32-C6 board beside these bytes.
+
+            It costs RAM: on ESP32-C6 and the other chips whose IRAM and DRAM
+            are one memory, every byte placed is a byte less heap. Measure
+            your own image with it on and off (examples/delivery_bench)
+            before you keep it. OFF by default, and off, the image is the one
+            a build without the option makes.
+
+            Only code moves. Constants and jump tables stay in flash, so the
+            functions still cannot run while the flash cache is disabled. The
+            Noise link is a header-only template compiled into your
+            application's objects, which no group places.
+
+    config LIBTRACER_IRAM_DELIVERY
+        bool "The write path and the fan-out"
+        default n
+        depends on LIBTRACER_IRAM_HOT_PATH
+        help
+            graph_t's write, store and fan-out to the subscribers, and the
+            lookups they call (iram/delivery.lf). Binds
+            tr::graph::config_t::kHotPathIram, which makes the read-side entry
+            one function a fragment can place. OFF by default until board
+            cycle counts decide it; about 5 KB on esp32c6.
+
+    config LIBTRACER_IRAM_ROUTER
+        bool "The router terminus"
+        default n
+        depends on LIBTRACER_IRAM_DELIVERY
+        help
+            A received frame addressed to this node, from fwd_router_t's
+            receive entry to the operation it resolves to, and a delivery to a
+            remote subscriber (iram/router.lf). OFF by default, since it is by
+            far the largest group: about 19 KB on esp32c6 against 5 KB for the
+            write path and 1,680 B for UDP. Most of it is the operation
+            resolver, which is built twice, once per frame layout. Turn it on
+            when your own cycle counts earn that RAM. It needs the delivery
+            group, which places the vertex lookups both groups call.
+
+    config LIBTRACER_IRAM_UDP
+        bool "The UDP link's send and receive"
+        default n
+        depends on LIBTRACER_IRAM_HOT_PATH && LIBTRACER_TRANSPORT_UDP
+        help
+            udp_transport_t's send and receive, the socket write and the wait
+            module's pass (iram/udp.lf). lwIP's own code is placed by
+            CONFIG_LWIP_IRAM_OPTIMIZATION. OFF by default until board cycle
+            counts decide it; about 1.7 KB on esp32c6.
 
 endmenu

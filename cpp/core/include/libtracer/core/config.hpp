@@ -607,17 +607,17 @@ struct default_config_t {
      * `transport_t::egress_source()`: what a link draws while an outbound frame is in flight
      * (a waiting frame's head block, a gather table's overflow, a masked or sealed copy). A
      * nonzero value carves that many bytes off the front of the arena into a recycling pool
-     * of power-of-two classes from 64 B, so a burst of sends cannot starve the value, table
-     * and net sub-pools, and the reverse. The arena keeps its size and the root gets the rest,
-     * so no static byte is added. At 0, `io_source()` is `tr::mem::net_source()`.
+     * of power-of-two classes from 64 B to 4 KiB, so a burst of sends cannot starve the value,
+     * table and net sub-pools, and the reverse. The arena keeps its size and the root gets the
+     * rest, so no static byte is added. At 0, `io_source()` is `tr::mem::net_source()`.
      *
-     * **What a nonzero value means today.** A frame needs one block, so the largest class (or
-     * what is still uncarved of the region) is the per-frame ceiling, and a draw beyond it is
-     * refused: the frame is dropped, counted in the link's `dropped_tx` and in the pool's
-     * `stats().refused` and `largest_refused`. A block stays in the class it was first carved
-     * for and never merges with others, so once the region is carved a draw of another class
-     * is refused even with every block free. A WebSocket client copies each whole frame into
-     * one block to mask it, so its large sends drop.
+     * The pool is split between its classes at build time (@ref kLinkIoCounts), so no class can
+     * starve another (#3505): a draw whose class has no free block is refused even while other
+     * classes have some. A draw wider than the largest class is always refused. A refused draw
+     * drops the frame, counted in the link's `dropped_tx` and in the pool's `stats().refused`
+     * and `largest_refused`. A WebSocket client sends a published value of any length through
+     * one block of the largest class (`tr::mem::kLinkIoBlockBytes`), masking it as it goes. A
+     * frame of borrowed bytes still needs one block as wide as the frame.
      *
      * Not read where @ref kSlabPool is `true` or @ref kArenaBytes is 0. A multiple of 64 that
      * leaves the arena at least its smallest size class. The ESP-IDF component binds
@@ -625,6 +625,18 @@ struct default_config_t {
      * `static constexpr std::size_t kLinkIoBytes = 4096;`.
      */
     static constexpr std::size_t kLinkIoBytes = 0;
+
+    /**
+     * @brief Blocks per size class of the link I/O pool (#3505): 64, 128, 256, 512, 1024, 2048
+     *        and 4096 bytes, in that order.
+     *
+     * All 0, the default, derives them from @ref kLinkIoBytes (`tr::mem::link_io_split`): the
+     * largest class is at most a quarter of the pool, and each class takes half of what the
+     * larger ones left. A build that names its own counts names all of them, each at most
+     * 65535, and they add up to exactly @ref kLinkIoBytes. Not read where that is 0. Override
+     * fragment: `static constexpr std::array<std::size_t, 7> kLinkIoCounts{8, 4, 2, 1, 2, 0, 0};`.
+     */
+    static constexpr std::array<std::size_t, 7> kLinkIoCounts{};
 
     /**
      * @brief The slab the host slab pool draws for a class, in bytes: the smallest unit it asks
@@ -1276,6 +1288,20 @@ struct default_config_t {
     static constexpr bool kWsBusyUpgrade = false;
 
     /**
+     * @brief Whether a WebSocket link can carry a sealed binding (`%tr::net::ws_seal_t`): the
+     *        Noise link over a WebSocket of reference/23 §13 (#2296).
+     *
+     * With it, a WebSocket client or server built with a seal hands every whole message to it
+     * and sends only what it sealed. An end built with no seal behaves as before.
+     *
+     * **Default `false`**: a plain WebSocket link then holds no byte of its state and none of the
+     * sealing code. What stays is the shared send and receive paths' new shape, 62 to 78 bytes of
+     * flash on an ESP32-C6. With it, every queued frame of every stream link is 8 bytes larger on
+     * a 32-bit target. Override fragment: `static constexpr bool kWsSeal = true;`
+     */
+    static constexpr bool kWsSeal = false;
+
+    /**
      * @brief Whether @ref tr::graph::graph_t carries its two INSTRUMENTATION counters —
      *        `ancestor_walks()` and `target_canonical_resolves()` (#1664).
      *
@@ -1893,5 +1919,13 @@ inline constexpr std::uint64_t kWsRequestWindow = tr::graph::config_t::kWsReques
  * carries the rationale. Its one consumer is `ws_server_transport_t`.
  */
 inline constexpr bool kWsBusyUpgrade = tr::graph::config_t::kWsBusyUpgrade;
+
+/**
+ * @brief Whether a WebSocket link can carry a sealed binding.
+ *
+ * The transport plane's spelling of @ref tr::graph::default_config_t::kWsSeal, which carries the
+ * rationale. Its consumers are the two WebSocket links and the framing they share.
+ */
+inline constexpr bool kWsSeal = tr::graph::config_t::kWsSeal;
 
 }  // namespace tr::net

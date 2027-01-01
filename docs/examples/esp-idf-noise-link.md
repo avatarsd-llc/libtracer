@@ -73,6 +73,13 @@ $ idf.py set-target esp32c6 build
 $ idf.py flash monitor        # board-only
 ```
 
-CI builds it for `esp32c6`, and also builds and runs it on the ESP-IDF `linux` target, where the
-two links bind host UDP ports. See also: [the Noise module](../modules/security-noise.md) ·
+The same request over a WebSocket, with both ends in the image, is a second build of it:
+
+```console
+$ idf.py -B build/ws -D SDKCONFIG=build/ws/sdkconfig \
+    -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.websocket" set-target esp32c6 build
+```
+
+CI builds both for `esp32c6`, and also builds and runs both on the ESP-IDF `linux` target, where the
+links bind host ports. See also: [the Noise module](../modules/security-noise.md) ·
 [one link, and its `max_frame`](esp-idf-one-link.md).

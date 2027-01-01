@@ -7,8 +7,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <utility>
 
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/placement.hpp"
 #include "libtracer/core/rope.hpp"
@@ -139,6 +141,37 @@ struct ws_assembler_t {
             for (view::view_t& link : chain) done.message.append(std::move(link));
             done.status = status_t::COMPLETE;
         }
+        reset();
+        return done;
+    }
+
+    /**
+     * @brief The fragment step of a sealed message (`config_t::kWsSeal`), whose cipher needs it
+     *        in one piece: a fragmented one is copied, once, into one segment of @p bound
+     *        bytes drawn at its first fragment.
+     *
+     * So a message of one-byte fragments costs what one whole message costs, and @ref charged
+     * is its payload total, which the framing holds to @p bound off each header before it
+     * calls this. An unfragmented message passes through as the view it arrived in.
+     * @param rx The receive source the segment is drawn from.
+     */
+    result_t on_sealed_piece(ws::opcode_t op, bool fin, view::view_t piece, std::size_t bound,
+                             mem::mem_backend_t& rx) {
+        if (op == ws::opcode_t::BINARY) {
+            reset();
+            if (fin) return {status_t::COMPLETE, view::rope_t{std::move(piece)}};
+            view::rx_block_t whole = view::alloc_rx(rx, bound);
+            if (!whole.seg || !chain.push_back(whole.take(bound))) return {status_t::REFUSED, {}};
+        }
+        // The segment is this message's alone until it completes, so it is written through.
+        view::view_t& whole = chain[0];
+        if (!piece.empty())
+            std::memcpy(whole.owner->bytes.data() + whole.offset + charged, piece.bytes().data(),
+                        piece.length);
+        charged += piece.length;
+        if (!fin) return {};
+        whole.length = charged;
+        result_t done{status_t::COMPLETE, view::rope_t{std::move(whole)}};
         reset();
         return done;
     }

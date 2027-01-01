@@ -39,7 +39,8 @@ The mechanism is on [Noise links](../concepts/security/noise-link.md); the rules
 Every Noise link asks the application's verifier policy who a proven key is. There is no default
 policy, so a host without `verify` does not compile. The first two rows are a few lines of your
 own code; the third is the optional [CWT verifier](../modules/cwt-verifier.md) module, built with
-`LIBTRACER_CWT_VERIFIER=ON`. Pick one row:
+`LIBTRACER_CWT_VERIFIER=ON`; [A laptop enrols two boards](enrol-two-boards.md) shows the issuing
+side of it. Pick one row:
 
 | Policy | The app stores | A stolen board can | Revoke one device |
 | --- | --- | --- | --- |

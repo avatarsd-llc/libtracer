@@ -390,15 +390,31 @@ egress_step_t stream_endpoint_t::write_gather(int fd, std::span<const ::iovec> v
 }
 
 egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, std::size_t off) {
+    // What the frame still owes is paid at its first write, in the order of the wire.
+    if (kWsSeal && !const_cast<egress_frame_t&>(f).finish()) return {0, false, true};
     // One gathered write from byte off: the head the frame copied, then a kept value's
-    // links straight from the published block (RFC-0028 §6.9).
-    std::array<::iovec, kMaxInlineIov> inline_vec;
-    iov_table_t<::iovec> table(inline_vec, *io_src_);
-    ::iovec* const vec = table.acquire(f.span_count());
-    // Refused before a byte moved: a shed frame, never a desync (off == 0), or a condemned
-    // peer when the frame was already part-written.
-    if (vec == nullptr) return {0, false, true};
-    const std::span<const ::iovec> rec(vec, f.spans_from(off, vec));
+    // links straight from the published block (RFC-0028 §6.9). The stack table holds every
+    // frame, so nothing is drawn: a sender lays a kept value's record out on kMaxInlineIov
+    // spans (retained_parts) or copies it whole, and the frame is its copied head and at most
+    // that many links.
+    std::array<::iovec, kMaxInlineIov + 1> vec;
+    const std::size_t from = off;
+    // A staged value goes out a window at a time (#3505), each write but the last held for the
+    // next (#3225).
+    while (f.staged()) {
+        const std::size_t n = f.spans_from(off, vec.data());
+        std::size_t bytes = 0;
+        for (std::size_t i = 0; i < n; ++i) bytes += vec[i].iov_len;
+        if (off + bytes == f.size()) break;
+        const more_follows_t more;
+        write_result_t r = write_all_iov(fd, std::span<const ::iovec>(vec.data(), n));
+        off += r.moved;
+        if (r.outcome != write_outcome_t::COMPLETE) {
+            r.moved = off - from;
+            return step_of(r);
+        }
+    }
+    const std::span<const ::iovec> rec(vec.data(), f.spans_from(off, vec.data()));
     if constexpr (detail::kSendByRefMin != SIZE_MAX) {
         // A whole wire frame at the threshold (frame_of) goes by reference, pinned by the frame
         // (#3353): the socket layer holds it until the peer acknowledges it.
@@ -413,12 +429,14 @@ egress_step_t stream_endpoint_t::write_frame(int fd, const egress_frame_t& f, st
             return step_of(write_iov(fd, rec, pin));
         }
     }
-    return write_gather(fd, rec);
+    egress_step_t step = write_gather(fd, rec);
+    step.moved += off - from;
+    return step;
 }
 
-std::size_t stream_endpoint_t::retained_parts(std::span<std::span<const std::byte>> parts,
-                                              std::span<const std::span<const std::byte>> head,
-                                              const graph::value_t& value) noexcept {
+std::size_t stream_endpoint_t::retained_parts(
+    std::span<std::span<const std::byte>, kMaxInlineIov> parts,
+    std::span<const std::span<const std::byte>> head, const graph::value_t& value) noexcept {
     if (head.size() + value.link_count() > parts.size()) return parts.size() + 1;
     std::size_t i = 0;
     for (const std::span<const std::byte>& h : head) parts[i++] = h;
@@ -917,33 +935,15 @@ void slot_server_t::send_one(session_base_t& s, function_ref_t<egress_frame_t*()
                              std::span<const ::iovec> rec, const graph::delivery_lane_t& lane,
                              const std::atomic<std::uint32_t>& word, std::uint32_t want,
                              session_counters_t* counters) {
-    // The fd is read INSIDE the writer role: accept opens the egress only after publishing
-    // it, and teardown closes the egress (waiting the role out) before resetting it.
-    const auto fd = [&s] { return s.fd.load(std::memory_order_relaxed); };
-    // The arm runs inside the session's writer role, so its fd cannot be closed under it.
-    const egress_result_t r = egress_.send(
-        s.egress, lane, frame,
-        [&](function_ref_t<egress_frame_t*()> built) {
-            return note_moved(s.tx_moved, write_gather(fd(), rec, built));
+    std::size_t bytes = 0;
+    if (counters != nullptr)
+        for (const ::iovec& v : rec) bytes += v.iov_len;
+    send_with(
+        s, frame,
+        [&](int fd, function_ref_t<egress_frame_t*()> built) {
+            return write_gather(fd, rec, built);
         },
-        [&](const egress_frame_t& f, std::size_t off) {
-            return note_moved(s.tx_moved, write_frame(fd(), f, off));
-        },
-        [&] { condemn_fd(fd()); }, [&] { arm_write(s); },
-        // Asked inside the egress, where the session cannot close and reopen (#2911). A departure
-        // moves the epoch before it closes the egress, and an accept stores the generation before
-        // it opens one, whose release the role or lane lock held here pairs with.
-        [&] { return word.load(std::memory_order_acquire) == want; });
-    note_egress(r);
-    if (counters != nullptr) {
-        std::uint32_t bytes = 0;
-        for (const ::iovec& v : rec) bytes += static_cast<std::uint32_t>(v.iov_len);
-        const bool took = r.shed == r.displaced + r.abandoned;  // this call's own frame
-        counters->tx_frames.fetch_add(took ? 1U : 0U, std::memory_order_relaxed);
-        counters->tx_bytes.fetch_add(took ? bytes : 0U, std::memory_order_relaxed);
-        counters->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
-    }
-    settle(s);
+        bytes, lane, word, want, counters);
 }
 
 void slot_server_t::count_unopened(std::size_t n) noexcept { drops_.count_dropped_tx(n); }

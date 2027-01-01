@@ -35,6 +35,9 @@
  * happened: some send of one thread began AND returned inside the other thread's send, which
  * on the enqueue-then-write queue means it was queued (or refused) behind a write in flight.
  *
+ * Both ends are driven on the test's own thread (#3489), so the sink runs there and the driving
+ * thread resumes what the two publishers, on threads of their own, leave held.
+ *
  * Run under TSan (`setarch $(uname -m) -R`) and ASan+UBSan as well as plain: the queue's
  * slots and the writer role cross threads.
  *
@@ -47,12 +50,10 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <mutex>
 #include <new>
 #include <span>
 #include <string>
@@ -64,12 +65,13 @@
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/ws/transport_ws.hpp"
-#include "own_thread_links.hpp"
+#include "pumped_io.hpp"
 #include "test_support.hpp"
 
 namespace {
 
 using tr::testing::check;
+using tr::testing::pump;
 using namespace std::chrono_literals;
 using clock_t_ = std::chrono::steady_clock;
 
@@ -84,8 +86,9 @@ constexpr std::array<std::size_t, 6> kSizes = {48, 1500, 70000, 300000, 17 + kHe
 constexpr std::uint32_t kFramesPerThread = 96;
 /** @brief Rounds per arm: more if the race has not been observed yet, never fewer. */
 constexpr int kMinRounds = 3;
-/** @brief Upper bound on rounds while waiting to observe the race (client arm). */
-constexpr int kMaxRounds = 12;
+/** @brief Upper bound on rounds while waiting to observe the race (client arm). Far past what a
+ *         run needs: on a starved host the two publishers may take turns for a dozen rounds. */
+constexpr int kMaxRounds = 200;
 
 /** @brief The body byte at @p off of frame (@p thread, @p seq) — its identity, spread out. */
 [[nodiscard]] std::byte body_byte(std::uint8_t thread, std::uint32_t seq, std::size_t off) {
@@ -120,21 +123,19 @@ void put_u32(std::byte* p, std::uint32_t v) {
 
 /**
  * @brief The receiving end of one arm: validates each frame as it lands, keeps only the
- *        verdict, and reads slowly now and then so the sender's queue fills.
+ *        verdict, and reads slowly now and then so the sender's queue fills. Written and read
+ *        on the driving thread alone.
  */
 struct race_sink_t {
-    std::mutex m;               /**< @brief Guards every field below. */
-    std::condition_variable cv; /**< @brief Signalled on every frame. */
-    std::size_t frames = 0;     /**< @brief Frames received this round. */
-    std::size_t torn = 0;       /**< @brief Frames whose header or body was not their own. */
-    std::size_t reordered = 0;  /**< @brief Frames that arrived behind a later one of the
-                                            same thread. */
+    std::size_t frames = 0;    /**< @brief Frames received this round. */
+    std::size_t torn = 0;      /**< @brief Frames whose header or body was not their own. */
+    std::size_t reordered = 0; /**< @brief Frames that arrived behind a later one of the
+                                           same thread. */
     std::array<std::int64_t, 2> last_seq{-1, -1}; /**< @brief Last seq seen, per thread. */
     std::array<std::size_t, 2> per_thread{0, 0};  /**< @brief Frames received, per thread. */
 
     /** @brief Reset for a new round. */
     void reset() {
-        const std::lock_guard lock(m);
         frames = torn = reordered = 0;
         last_seq = {-1, -1};
         per_thread = {0, 0};
@@ -149,34 +150,17 @@ struct race_sink_t {
         whole = whole && seq < kFramesPerThread && f.size() == kSizes[seq % kSizes.size()];
         for (std::size_t i = kHeaderBytes; whole && i < f.size(); ++i)
             whole = f[i] == body_byte(thread, seq, i);
-        std::size_t n = 0;
-        {
-            const std::lock_guard lock(m);
-            n = ++frames;
-            if (!whole) {
-                ++torn;
-            } else {
-                if (static_cast<std::int64_t>(seq) <= last_seq[thread]) ++reordered;
-                last_seq[thread] = seq;
-                ++per_thread[thread];
-            }
+        ++frames;
+        if (!whole) {
+            ++torn;
+        } else {
+            if (static_cast<std::int64_t>(seq) <= last_seq[thread]) ++reordered;
+            last_seq[thread] = seq;
+            ++per_thread[thread];
         }
-        cv.notify_all();
         // A slow reader every few frames: the sender's socket buffer fills, its write stays in
         // flight longer, and the other thread's frames have to queue behind it.
-        if (n % 8 == 0) std::this_thread::sleep_for(300us);
-    }
-
-    /** @brief Wait until frames received + @p dropped() reach @p total, or @p timeout. */
-    template <class Dropped>
-    bool wait_accounted(std::size_t total, Dropped&& dropped, std::chrono::milliseconds timeout) {
-        const auto deadline = clock_t_::now() + timeout;
-        std::unique_lock lock(m);
-        while (frames + dropped() < total) {
-            if (cv.wait_until(lock, deadline) == std::cv_status::timeout)
-                return frames + dropped() >= total;
-        }
-        return true;
+        if (frames % 8 == 0) std::this_thread::sleep_for(300us);
     }
 };
 
@@ -212,13 +196,14 @@ struct span_t {
 }
 
 /**
- * @brief Two threads publish into one link concurrently; returns the nested-call count.
+ * @brief Two threads publish into one link concurrently, both ends driven on @p io ; returns the
+ * nested-call count.
  *
  * @param send_a Thread 0's send door.
  * @param send_b Thread 1's send door.
  */
 template <class SendA, class SendB>
-std::size_t publish_round(SendA&& send_a, SendB&& send_b) {
+std::size_t publish_round(tr::net::wait_module_t& io, SendA&& send_a, SendB&& send_b) {
     // Frames are built before the start line, so the two threads race on the link alone.
     std::array<std::vector<std::vector<std::byte>>, 2> frames;
     for (std::uint8_t t = 0; t < 2; ++t)
@@ -238,10 +223,11 @@ std::size_t publish_round(SendA&& send_a, SendB&& send_b) {
             spans[t].push_back(s);
         }
     };
-    std::thread ta([&] { body(0, send_a); });
-    std::thread tb([&] { body(1, send_b); });
-    ta.join();
-    tb.join();
+    tr::testing::pump_beside(io, [&] {
+        std::thread ta([&] { body(0, send_a); });
+        body(1, send_b);
+        ta.join();
+    });
     return nested_calls(spans[0], spans[1]) + nested_calls(spans[1], spans[0]);
 }
 
@@ -253,8 +239,7 @@ std::size_t publish_round(SendA&& send_a, SendB&& send_b) {
  * can push out the other thread's waiting one, so the counter cannot be split by thread.
  * Arriving in order means each thread's frames arrived at most once each.
  */
-void check_round(race_sink_t& sink, std::uint64_t dropped, const char* arm) {
-    const std::lock_guard lock(sink.m);
+void check_round(const race_sink_t& sink, std::uint64_t dropped, const char* arm) {
     const std::size_t sent = 2u * kFramesPerThread;
     const std::array<std::size_t, 2> lost{kFramesPerThread - sink.per_thread[0],
                                           kFramesPerThread - sink.per_thread[1]};
@@ -304,16 +289,17 @@ class live_count_source_t final : public tr::mem::block_source_t {
 void test_client_queue_race() {
     std::printf("client -> server: two publishers, one queued link, frames stay whole:\n");
     live_count_source_t egress;  // outlives the client, which returns its blocks on the way out
-    race_sink_t sink;  // before the transports: they join their recv threads before it dies
+    race_sink_t sink;            // before the transports, which deliver into it
     tr::mem::source_backend_t rx(tr::mem::heap_source());  // serves every size (file header)
-    tr::net::ws_server_transport_t server(0, {.memory = {.rx = &rx}});
+    tr::net::wait_module_t io;
+    tr::net::ws_server_transport_t server(0, {.memory = {.rx = &rx}, .wait = &io});
     check(server.ok(), "server listening");
     server.set_receiver(sink);
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(),
-                                          {.memory = {.io = &egress}});
+                                          {.memory = {.io = &egress}, .wait = &io});
     check(client.ok(), "client dialled");
     client.start_receiving();
-    check(tr::testing::wait_until_up(client), "client connected");
+    check(pump(io, [&] { return client.link_up(); }), "client connected");
     if (!server.ok() || !client.link_up()) return;
 
     std::size_t nested = 0;
@@ -321,9 +307,10 @@ void test_client_queue_race() {
         sink.reset();
         const std::uint64_t dropped0 = client.drop_stats().dropped_tx;
         auto send = [&](std::span<const std::byte> f) { client.send(f); };
-        nested += publish_round(send, send);
+        nested += publish_round(io, send, send);
         auto dropped = [&] { return client.drop_stats().dropped_tx - dropped0; };
-        check(sink.wait_accounted(2u * kFramesPerThread, dropped, 30s),
+        check(pump(
+                  io, [&] { return sink.frames + dropped() >= 2u * kFramesPerThread; }, 30s),
               "the round drained: every frame arrived or was counted");
         check_round(sink, dropped(), "client->server");
     }
@@ -351,27 +338,30 @@ void test_server_two_doors_race() {
     // on a loaded runner that can hold its socket full past 100 ms: the link closed, the frames
     // still in flight were lost, and the round never drained. This suite has one peer and
     // tests frame integrity, not liveness, so the cap of 1 gives each door the whole window.
-    tr::net::ws_server_transport_t server(0, {.max_peers = 1, .peer_named = tr::net::kBusLinks});
+    tr::net::wait_module_t io;
+    tr::net::ws_server_transport_t server(
+        0, {.max_peers = 1, .peer_named = tr::net::kBusLinks, .wait = &io});
     check(server.ok(), "server listening");
     tr::mem::source_backend_t rx(tr::mem::heap_source());  // serves every size (file header)
     tr::net::ws_client_transport_t client("127.0.0.1", server.local_port(),
-                                          {.memory = {.rx = &rx}});
+                                          {.memory = {.rx = &rx}, .wait = &io});
     check(client.ok(), "client dialled");
     client.set_receiver(sink);
     client.start_receiving();
-    check(tr::testing::wait_until_up(client), "client connected");
+    check(pump(io, [&] { return client.link_up(); }), "client connected");
     if (!server.ok() || !client.link_up()) return;
 
     // The directed door, where the build has one: the one peer's own endpoint.
     tr::net::transport_t* directed = &server;
     if constexpr (tr::net::kBusLinks) {
         std::string name;
-        const auto deadline = clock_t_::now() + 2s;
-        while (name.empty() && clock_t_::now() < deadline) {
-            server.bus()->enumerate_peers([&](std::string_view p) { name = std::string(p); });
-            if (name.empty()) std::this_thread::sleep_for(5ms);
-        }
-        check(!name.empty(), "the server sees its one peer");
+        check(pump(io,
+                   [&] {
+                       server.bus()->enumerate_peers(
+                           [&](std::string_view p) { name = std::string(p); });
+                       return !name.empty();
+                   }),
+              "the server sees its one peer");
         if (tr::net::transport_t* const l = server.bus()->peer_link(name); l != nullptr)
             directed = l;
     }
@@ -381,9 +371,10 @@ void test_server_two_doors_race() {
         const std::uint64_t dropped0 = server.drop_stats().dropped_tx;
         auto broadcast = [&](std::span<const std::byte> f) { server.send(f); };
         auto direct = [&](std::span<const std::byte> f) { directed->send(f); };
-        (void)publish_round(broadcast, direct);
+        (void)publish_round(io, broadcast, direct);
         auto dropped = [&] { return server.drop_stats().dropped_tx - dropped0; };
-        check(sink.wait_accounted(2u * kFramesPerThread, dropped, 30s),
+        check(pump(
+                  io, [&] { return sink.frames + dropped() >= 2u * kFramesPerThread; }, 30s),
               "the round drained: every frame arrived or was counted");
         check_round(sink, dropped(), "server->client");
     }
@@ -393,7 +384,6 @@ void test_server_two_doors_race() {
 }  // namespace
 
 int main() {
-    if constexpr (!tr::net::kLinkThreads) return tr::testing::skip_own_thread_links();
     std::printf("== RFC-0028 §6.9: two frames racing onto one WS peer arrive whole ==\n");
     test_client_queue_race();
     test_server_two_doors_race();

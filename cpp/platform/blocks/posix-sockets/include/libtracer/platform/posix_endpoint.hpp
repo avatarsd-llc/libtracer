@@ -454,8 +454,8 @@ class stream_endpoint_t : protected posix_endpoint_t {
     /**
      * @brief Constructs with no peer connected, the egress drawing from @p tx_src.
      *
-     * @param tx_src The link's egress store: every shared frame, each (peer, vertex) ring,
-     *               and a frame's gather overflow (@ref write_frame).
+     * @param tx_src The link's egress store: every shared frame and each (peer, vertex)
+     *               ring.
      * @param dials  This endpoint dials its one peer: the peer opens here, its one open, and
      *               a send before the dial is up, or after it failed, sheds, counted. A
      *               listener passes false and its peer stays closed until there is a
@@ -524,9 +524,12 @@ class stream_endpoint_t : protected posix_endpoint_t {
      * @brief One egress write turn: @p f from its byte @p off, gathered as one write — the
      *        copied head, then a kept value's links straight from the published block.
      *
-     * The gather table is inline; its overflow comes from @ref io_src_ and is refused rather
-     * than thrown, which writes nothing and reports a failed turn (a shed frame, never a
-     * desync).
+     * The gather table is on the stack and holds every frame, so a write turn draws nothing
+     * and no full source can refuse a frame that is part-written: a sender lays a kept value's
+     * record out on `%kMaxInlineIov` spans or copies it whole, so a frame is its copied head
+     * and at most that many links. A staged frame, on a build with a link I/O pool
+     * (`%mem::kLinkIoBytes`), goes out a window at a time, each write but the last held for
+     * the next (@ref more_follows_t, #3505).
      *
      * @param fd  The destination fd.
      * @param f   The frame.
@@ -567,6 +570,10 @@ class stream_endpoint_t : protected posix_endpoint_t {
     /**
      * @brief A shared frame of the gathered record @p rec: what comes before @p value's links
      *        is copied, and @p value (whose non-empty links end @p rec) is kept by reference.
+     * @pre @p value has at most `%kMaxInlineIov` links (a staged frame, two spans, is exempt):
+     *      each write turn gathers the frame, its copied head and those links, into a stack
+     *      table of `%kMaxInlineIov` + 1 entries (@ref write_frame). A record laid out by
+     *      @ref retained_parts keeps to it; a wider one is sent with no value kept.
      * @return The frame, or null when the egress store refused it.
      */
     [[nodiscard]] egress_frame_t* frame_of(std::span<const ::iovec> rec,
@@ -574,11 +581,14 @@ class stream_endpoint_t : protected posix_endpoint_t {
 
     /**
      * @brief Lay a retained send's record out as spans: @p head, then @p value's links.
+     *
+     * At most `%kMaxInlineIov` spans, so a kept frame fits the stack table @ref write_frame
+     * gathers it into (the precondition of @ref frame_of).
      * @return The span count, or `parts.size() + 1` when it does not fit (the caller takes
      *         the base's copy path, `transport_t::send(head, value, lane)`).
      */
     [[nodiscard]] static std::size_t retained_parts(
-        std::span<std::span<const std::byte>> parts,
+        std::span<std::span<const std::byte>, kMaxInlineIov> parts,
         std::span<const std::span<const std::byte>> head, const graph::value_t& value) noexcept;
 
     /**
@@ -855,8 +865,8 @@ class stream_endpoint_t : protected posix_endpoint_t {
     /** @brief The application's `now` at the last liveness check that found the ONE peer
      *         moving or owing nothing (#2198). Written only by @ref sweep_one. */
     std::uint64_t live_since_ = 0;
-    /** @brief This link's egress store: shared frames, rings, a frame's gather overflow
-     *         (@ref write_frame), and a derived class's own link buffers (#1780). */
+    /** @brief This link's egress store: shared frames, rings, and a derived class's own link
+     *         buffers (#1780). */
     mem::block_source_t* io_src_;
     /** @brief The egress module (ADR-0087 §2): the rings and frames, from @ref io_src_. */
     egress_t egress_;
@@ -1513,7 +1523,8 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
      *
      * @param rec   The whole record (framing first, payload after), for the direct writes.
      * @param value The value whose links end @p rec, kept by reference in a shared frame
-     *              (@ref frame_of), or null: the frame copies all of @p rec.
+     *              (@ref frame_of), or null: the frame copies all of @p rec. At most
+     *              `%kMaxInlineIov` links, the precondition of @ref frame_of.
      * @param lane  The vertex the record comes from, or the control lane.
      * @param epoch The link's epoch the record is for (`link_epoch_t::of`, read at the send's
      *              entry): asked per session inside its egress; once the epoch has moved, the
@@ -1547,8 +1558,51 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
                    const graph::delivery_lane_t& lane, std::uint32_t epoch);
 
     /**
+     * @brief One record of @p bytes to @p s through its egress, every write nonblocking:
+     *        @p direct when @p s is idle, else the frame @p frame builds, in @p lane. Shed
+     *        unless @p word, the session's generation or the link's epoch, still holds @p want.
+     *        What it did is counted into @p counters when there are any.
+     * @tparam Direct Callable `egress_step_t(int fd, function_ref_t<egress_frame_t*()> frame)`, as
+     *                @ref egress_send takes it.
+     */
+    template <class Direct>
+    void send_with(session_base_t& s, function_ref_t<egress_frame_t*()> frame, Direct&& direct,
+                   std::size_t bytes, const graph::delivery_lane_t& lane,
+                   const std::atomic<std::uint32_t>& word, std::uint32_t want,
+                   session_counters_t* counters) {
+        // The fd is read INSIDE the writer role: accept opens the egress only after publishing
+        // it, and teardown closes the egress (waiting the role out) before resetting it.
+        const auto fd = [&s] { return s.fd.load(std::memory_order_relaxed); };
+        // The arm runs inside the session's writer role, so its fd cannot be closed under it.
+        const egress_result_t r = egress_.send(
+            s.egress, lane, frame,
+            [&](function_ref_t<egress_frame_t*()> built) {
+                return note_moved(s.tx_moved, direct(fd(), built));
+            },
+            [&](const egress_frame_t& f, std::size_t off) {
+                return note_moved(s.tx_moved, write_frame(fd(), f, off));
+            },
+            [&] { condemn_fd(fd()); }, [&] { arm_write(s); },
+            // Asked inside the egress, where the session cannot close and reopen (#2911). A
+            // departure moves the epoch before it closes the egress, and an accept stores the
+            // generation before it opens one, whose release the role or lane lock held here pairs
+            // with.
+            [&] { return word.load(std::memory_order_acquire) == want; });
+        note_egress(r);
+        if (counters != nullptr) {
+            const bool took = r.shed == r.displaced + r.abandoned;  // this call's own frame
+            counters->tx_frames.fetch_add(took ? 1U : 0U, std::memory_order_relaxed);
+            counters->tx_bytes.fetch_add(took ? static_cast<std::uint32_t>(bytes) : 0U,
+                                         std::memory_order_relaxed);
+            counters->tx_drops.fetch_add(r.shed, std::memory_order_relaxed);
+        }
+        settle(s);
+    }
+
+    /**
      * @brief Send one record to ONE session through its egress — the directed facades'
-     *        door. Parameters as @ref broadcast; a departed session sheds, counted.
+     *        door. Parameters as @ref broadcast, @p value of at most `%kMaxInlineIov` links
+     *        included; a departed session sheds, counted.
      * @param tenancy The generation of the session the record is for (#2911). Once the
      *                slot holds another generation the record is shed, counted.
      * @param counters @p s 's traffic counters, or null (see @ref broadcast).

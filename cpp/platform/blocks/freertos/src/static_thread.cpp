@@ -4,8 +4,12 @@
  */
 /**
  * @file
- * @brief `tr::static_thread_t` as an ESP-IDF chip spawns it (#2288): a static FreeRTOS task whose
+ * @brief `tr::static_thread_t` as a FreeRTOS chip spawns it (#2288): a static FreeRTOS task whose
  *        control record, `StaticTask_t` and stack are one block from the caller's source.
+ *
+ * The esp-idf and stm32-freertos platforms compile it. It calls the kernel by ESP-IDF's names
+ * (the pinned static creator); the stm32-freertos platform's `freertos/task.h` answers them on the
+ * plain kernel.
  */
 
 #include <atomic>
@@ -19,7 +23,9 @@
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/sync.hpp"
 #include "libtracer/platform/sync.hpp"
-#include "sdkconfig.h"
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"  // ESP-IDF's; the defaults below stand where there is none
+#endif
 
 namespace tr {
 
@@ -58,11 +64,13 @@ struct ctl_t {
 };
 
 constexpr std::size_t kCtlBytes = (sizeof(ctl_t) + kAlign - 1) / kAlign * kAlign;
+#if __has_include("sdkconfig.h")
 // The ESP component sizes its thread-stack region at 640 B of task block per stack
 // (cpp/platform/esp-idf/libtracer/CMakeLists.txt, CONFIG_LIBTRACER_THREAD_STACKS).
 static_assert(kCtlBytes + 64 <= 640,
               "the thread-stack region's per-stack budget no longer "
               "holds a task block; raise it in the ESP CMakeLists.txt");
+#endif
 
 /** @brief Detached blocks not yet reaped, edited under @ref g_parked_m. Atomic only so that
  *         @ref reap_parked can see an empty list without taking the lock. */
@@ -144,8 +152,9 @@ bool static_thread_t::start(entry_t fn, void* arg, std::size_t stack, const char
     c->done = xSemaphoreCreateBinaryStatic(&c->done_buf);
     auto* const stack_base =
         reinterpret_cast<StackType_t*>(static_cast<std::byte*>(block) + kCtlBytes);
-    c->task = xTaskCreateStaticPinnedToCore(&task_entry, name, stack_bytes, c, kPriority,
-                                            stack_base, &c->tcb, kCore);
+    // The depth is counted in stack elements: bytes on ESP-IDF, words on the plain kernel.
+    c->task = xTaskCreateStaticPinnedToCore(&task_entry, name, stack_bytes / sizeof(StackType_t), c,
+                                            kPriority, stack_base, &c->tcb, kCore);
     if (c->task == nullptr) {
         c->~ctl_t();
         src.release(block, bytes, kAlign);

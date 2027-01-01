@@ -26,4 +26,14 @@ target_link_libraries(ed25519_test PRIVATE libtracer_noise)
 libtracer_test_warnings(ed25519_test)
 add_test(NAME ed25519 COMMAND ed25519_test)
 
+# noise_ws_test: the Noise link over a WebSocket (reference/23 §13, #2296), against the published
+# ws-* vectors and §13.12's behaviours, over the loopback.
+if(TARGET libtracer_ws)
+    add_executable(noise_ws_test noise_ws_test.cpp)
+    target_link_libraries(noise_ws_test PRIVATE libtracer_noise libtracer_ws)
+    libtracer_test_warnings(noise_ws_test)
+    add_test(NAME noise_ws COMMAND noise_ws_test)
+    libtracer_skips_own_thread_links(noise_ws)
+endif()
+
 libtracer_link_module_tests(noise)
