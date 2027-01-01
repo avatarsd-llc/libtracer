@@ -126,7 +126,7 @@ inline constexpr std::size_t kHmacPrefixMax = 32;
  * @param hash   `bool(std::span<const std::byte> a, std::span<const std::byte> b, key32_t& out)`,
  *               SHA-256 of `a || b`.
  * @param key    The key, at most 64 bytes.
- * @param prefix Bytes the message starts with, at most @ref kHmacPrefixMax: the WebSocket
+ * @param prefix Bytes the message starts with, at most @ref kHmacPrefixMax , the WebSocket
  *               carrier's challenge before a first message (reference/23 §2); empty otherwise.
  * @param data   The rest of the message.
  * @param out    The MAC.

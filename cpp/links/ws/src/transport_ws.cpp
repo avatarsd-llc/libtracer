@@ -220,13 +220,14 @@ bool served_at_upgrade(const detail::ws_seal_ref_t<On>& seal, bool serve) {
     return seal.get() == nullptr && serve;
 }
 
-/** @brief Tell a sealed connection's seal that its upgrade is complete, once its 101 is out, so
- *         that the seal's first message follows the 101 and precedes any the peer may send. */
+/** @brief Tell a sealed connection's seal that its upgrade, once @p agreed , is complete and its
+ *         101 is out, so that the seal's first message follows the 101 and precedes any the peer
+ *         may send. */
 template <bool On>
 void tell_opened(const detail::ws_seal_ref_t<On>& seal, peer_handle_t handle,
-                 detail::ws_seal_state_t<On>& state) {
-    if (ws_seal_t* const sealed = seal.get())
-        sealed->opened(handle.index, handle.generation, state.slot());
+                 detail::ws_seal_state_t<On>& state, bool agreed) {
+    ws_seal_t* const sealed = seal.get();
+    if (sealed != nullptr && agreed) sealed->opened(handle.index, handle.generation, state.slot());
 }
 
 /** @brief The most one handshake read asks for: a browser's Upgrade request fits, and the
@@ -869,7 +870,7 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
         close_with(s, admission_.refusal_close_code, true, admission_.refusal_close_reason);
         return read_end_t::DRAINED;  // torn down once the 101 and the CLOSE are out
     }
-    if (agreed) tell_opened(seal_, s.handle, s.sealed);
+    tell_opened(seal_, s.handle, s.sealed, agreed);
     return read_end_t::DRAINED;
 }
 
