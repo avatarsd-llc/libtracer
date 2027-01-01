@@ -1056,7 +1056,7 @@ class fwd_router_t {
         /** @brief The link and session the request left by, null for one resolved in process:
          *         the only arrival its reply is accepted on. Written under the lock. */
         peer_route_t egress_{};
-        /** @brief The connection of @ref egress_'s link the request was sent in
+        /** @brief The connection of `egress_`'s link the request was sent in
          *         (`transport_t::link_epoch`), not valid for a link with no epoch. */
         peer_handle_t epoch_{};
         /** @brief The connection-vertex slot of the mount the request's `dst` names, the key
