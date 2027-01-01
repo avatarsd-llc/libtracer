@@ -15,13 +15,21 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { WebSocketServer } from 'ws';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { EmptyResultSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { standInNode } from '../../../examples/stand-in-node.mjs';
+import { DEFAULT_CAPS, dialWs } from '../dist/index.js';
 
 const CLI = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+
+/** @brief A --config file that allows the loopback address the test servers listen on. */
+const CONFIG = join(mkdtempSync(join(tmpdir(), 'mcp-conf-')), 'config.json');
+writeFileSync(CONFIG, JSON.stringify({ allowedEndpoints: ['127.0.0.1'] }));
 
 /** @brief A ws server fronting a fresh stand-in node; resolves `{ url, close }`. */
 function wsNode() {
@@ -57,7 +65,7 @@ function silentListener() {
 test('the reference MCP client: initialize, tools/list, tools/call, errors', async () => {
   const node = await wsNode();
   const client = new Client({ name: 'conformance', version: '0.0.0' });
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, '--allow-write'], stderr: 'inherit' }));
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, '--allow-write', '--config', CONFIG], stderr: 'inherit' }));
   try {
     assert.equal(client.getServerVersion().name, 'libtracer-mcp');
     assert.ok(client.getServerCapabilities().tools, 'the server declares tools');
@@ -94,7 +102,7 @@ test('the reference MCP client: initialize, tools/list, tools/call, errors', asy
 test('the reference MCP client: a cancelled call rejects, and the server carries on', async () => {
   const silent = await silentListener();
   const client = new Client({ name: 'conformance', version: '0.0.0' });
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI], stderr: 'inherit' }));
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, '--config', CONFIG], stderr: 'inherit' }));
   try {
     const ac = new AbortController();
     const pending = client.callTool({ name: 'connect', arguments: { name: 'x', url: silent.url } }, undefined, { signal: ac.signal });
@@ -110,7 +118,7 @@ test('the reference MCP client: a cancelled call rejects, and the server carries
 
 test('a cancelled request gets no response on the wire', async () => {
   const silent = await silentListener();
-  const child = spawn(process.execPath, [CLI], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn(process.execPath, [CLI, '--config', CONFIG], { stdio: ['pipe', 'pipe', 'inherit'] });
   const lines = [];
   let buf = '';
   child.stdout.setEncoding('utf8');
@@ -141,5 +149,25 @@ test('a cancelled request gets no response on the wire', async () => {
     await new Promise((r) => child.once('exit', r));
     clearTimeout(killer);
     await silent.close();
+  }
+});
+
+test('the default dial closes a link whose node sends a message over the inbound cap, and offers no compression', async () => {
+  let offered = null;
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, perMessageDeflate: true });
+  wss.on('headers', (_h, req) => (offered = req.headers['sec-websocket-extensions'] ?? null));
+  wss.on('connection', (sock) => sock.on('message', () => sock.send(new Uint8Array(4096))));
+  await new Promise((r) => wss.on('listening', r));
+  try {
+    const link = await dialWs(`ws://127.0.0.1:${wss.address().port}`, { ...DEFAULT_CAPS, maxInboundFrameBytes: 1024 });
+    assert.equal(offered, null, 'no permessage-deflate offer');
+    const closed = new Promise((resolve) => link.onClose(resolve));
+    let got = 0;
+    link.onFrame(() => got++);
+    link.send(Uint8Array.of(1));
+    await closed;
+    assert.equal(got, 0, 'the oversized message was never delivered');
+  } finally {
+    await new Promise((r) => wss.close(r));
   }
 });

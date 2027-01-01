@@ -4,11 +4,11 @@
 # Publish the libtracer npm packages (ADR-0033, #98). The TypeScript workspace
 # (typescript) ships its publishable packages in lockstep: the cross-validated core
 # (@avatarsd-llc/libtracer), the WebSocket transport (@avatarsd-llc/libtracer-ws),
-# the experimental client SDK (@avatarsd-llc/libtracer-client, #56), the WebTransport
-# transport (@avatarsd-llc/libtracer-webtransport) and the MCP server
-# (@avatarsd-llc/libtracer-mcp, #3687). All are ESM, scoped, and publish with public
-# access; `npm publish --workspaces` takes every workspace package and skips the
-# private root.
+# the experimental client SDK (@avatarsd-llc/libtracer-client, #56) and the WebTransport
+# transport (@avatarsd-llc/libtracer-webtransport). All are ESM, scoped, and publish with
+# public access; `npm publish --workspaces` takes every workspace package and skips the
+# private ones: the root, and the MCP server (@avatarsd-llc/libtracer-mcp, #3687) until its
+# registry step is done (see the publish step).
 #
 # This is a SEPARATE, standalone workflow that VALIDATES a publish and uploads
 # nothing: it runs `npm publish --dry-run` on a manual `workflow_dispatch`, so the
@@ -61,4 +61,9 @@ jobs:
 
       # Validate the manifests and tarballs only; nothing is uploaded.
       - name: Publish (dry run)
+        # NOT PUBLISHED YET: @avatarsd-llc/libtracer-mcp is `"private": true` until its npm
+        # Trusted Publisher (release.yml) is configured on the registry, a one-time
+        # step by the package owner. `npm publish --workspaces` skips a private workspace, so a
+        # tag publishes the other packages whole and never half of this one. Remove the flag in
+        # the same PR that records the registry step.
         run: npm publish --workspaces --access public --dry-run

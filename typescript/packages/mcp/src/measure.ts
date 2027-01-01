@@ -13,9 +13,10 @@
  */
 
 import { encodeValue, FWD_ERROR, FwdError } from '@avatarsd-llc/libtracer-client';
-import type { LibtracerClient, Subscription } from '@avatarsd-llc/libtracer-client';
+import type { Subscription } from '@avatarsd-llc/libtracer-client';
 import type { Caps } from './config.js';
-import { CapError } from './connections.js';
+import type { Connection, Release } from './connections.js';
+import { CapError } from './errors.js';
 
 /** @brief The clock every timing comes from, named in each result. */
 export const CLOCK = 'process.hrtime.bigint (monotonic, ns)';
@@ -73,8 +74,19 @@ function split(samples: readonly number[], k: number): SplitLatency {
 /** @brief Monotonic now, in ns. */
 const now = (): bigint => process.hrtime.bigint();
 
-/** @brief Resolve after @p ms. */
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** @brief Resolve after @p ms, or at once when @p signal aborts. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
 
 /** @brief Tally of failed operations by cause: a node's code name, or `client: <message>`. */
 type Failures = Record<string, number>;
@@ -92,64 +104,128 @@ function capped(what: string, value: number, cap: number, env: string): void {
   if (value > cap) throw new CapError(`${what} ${value} is over the server cap ${cap} (${env})`);
 }
 
+/**
+ * @brief The probe/burst budget of the whole server: the rate and the in-flight bytes of every run
+ * in progress, summed, stay within the caps. A run reserves its share synchronously, before its
+ * first `await`, and releases it when it ends.
+ */
+export class MeasureBudget {
+  private readonly caps: Caps;
+  private rate = 0;
+  private bytes = 0;
+
+  /**
+   * @brief A budget with nothing reserved.
+   * @param caps the caps it enforces
+   */
+  constructor(caps: Caps) {
+    this.caps = caps;
+  }
+
+  /** @brief In-flight bytes not reserved by a run in progress. */
+  get freeBytes(): number {
+    return this.caps.maxInFlightBytes - this.bytes;
+  }
+
+  /**
+   * @brief Reserve @p rate messages per second and @p bytes in flight.
+   * @throws {CapError} when either sum would pass its cap
+   */
+  reserve(rate: number, bytes: number): Release {
+    if (this.rate + rate > this.caps.maxRate) {
+      throw new CapError(`rate ${rate} on top of ${this.rate} already running is over the server cap ${this.caps.maxRate} (LIBTRACER_MCP_MAX_RATE)`);
+    }
+    if (this.bytes + bytes > this.caps.maxInFlightBytes) {
+      throw new CapError(`${bytes} bytes in flight on top of ${this.bytes} already reserved is over the server cap ${this.caps.maxInFlightBytes} (LIBTRACER_MCP_MAX_IN_FLIGHT_BYTES)`);
+    }
+    this.rate += rate;
+    this.bytes += bytes;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.rate -= rate;
+      this.bytes -= bytes;
+    };
+  }
+}
+
+/** @brief A path argument: a non-empty string starting with `/`. */
+function checkPath(path: unknown, what: string): string {
+  if (typeof path !== 'string' || !path.startsWith('/') || path.length < 2) throw new CapError(`${what} must be a vertex path such as /sensor/temp`);
+  return path;
+}
+
 /** @brief A `probe` request. */
 export interface ProbeArgs {
   /** @brief The vertex path. */
   path: string;
   /** @brief Operations, one at a time. */
   count: number;
-  /** @brief Payload bytes per write (ignored for reads). */
+  /** @brief Payload bytes per write; for reads, the bytes reserved against the in-flight cap. */
   size: number;
   /** @brief Acknowledged writes (default) or reads. */
   mode?: 'write' | 'read';
 }
 
 /**
- * @brief N acknowledged writes (or reads) of S bytes, one at a time.
- * @throws {CapError} when the request is over a cap
+ * @brief N acknowledged writes (or reads) of S bytes, one at a time. Stops at once when
+ * @p signal aborts (the call was cancelled).
+ * @throws {CapError} when the request is invalid or over a cap
  */
-export async function probe(client: LibtracerClient, caps: Caps, args: ProbeArgs): Promise<object> {
+export async function probe(conn: Connection, budget: MeasureBudget, caps: Caps, args: ProbeArgs, signal: AbortSignal): Promise<object> {
+  const path = checkPath(args.path, 'path');
   const mode = args.mode ?? 'write';
+  if (mode !== 'write' && mode !== 'read') throw new CapError('mode must be "write" or "read"');
   capped('count', args.count, caps.maxCount, 'LIBTRACER_MCP_MAX_COUNT');
-  if (mode === 'write') capped('size', args.size, Math.min(caps.maxSize, caps.maxInFlightBytes), 'LIBTRACER_MCP_MAX_SIZE / LIBTRACER_MCP_MAX_IN_FLIGHT_BYTES');
-  const value = encodeValue(new Uint8Array(mode === 'write' ? args.size : 0));
-  const windowNs = BigInt(caps.maxDurationS) * 1_000_000_000n;
-  const samples: number[] = [];
-  const failures: Failures = {};
-  let attempted = 0;
-  let stopped: string | null = null;
-  const start = now();
-  while (attempted < args.count) {
-    if (now() - start >= windowNs) {
-      stopped = `window of ${caps.maxDurationS} s (LIBTRACER_MCP_MAX_DURATION_S) elapsed`;
-      break;
-    }
-    attempted++;
-    const t0 = now();
-    try {
-      if (mode === 'write') await client.write(args.path, value);
-      else await client.read(args.path);
-      samples.push(Number(now() - t0));
-    } catch (err) {
-      if (tally(failures, err)) {
-        stopped = `the node refused the path (${err instanceof FwdError ? err.codeName : 'error'})`;
+  capped('size', args.size, caps.maxSize, 'LIBTRACER_MCP_MAX_SIZE');
+  const release = budget.reserve(0, args.size);
+  try {
+    const value = encodeValue(new Uint8Array(mode === 'write' ? args.size : 0));
+    const windowNs = BigInt(caps.maxDurationS) * 1_000_000_000n;
+    const samples: number[] = [];
+    const failures: Failures = {};
+    let attempted = 0;
+    let stopped: string | null = null;
+    const start = now();
+    while (attempted < args.count) {
+      if (signal.aborted) {
+        stopped = 'cancelled';
         break;
       }
+      if (now() - start >= windowNs) {
+        stopped = `window of ${caps.maxDurationS} s (LIBTRACER_MCP_MAX_DURATION_S) elapsed`;
+        break;
+      }
+      attempted++;
+      const t0 = now();
+      try {
+        if (mode === 'write') await conn.client.write(path, value);
+        else await conn.client.read(path);
+        samples.push(Number(now() - t0));
+      } catch (err) {
+        if (tally(failures, err)) {
+          stopped = `the node refused the path (${err instanceof FwdError ? err.codeName : 'error'})`;
+          break;
+        }
+      }
     }
+    return {
+      path,
+      mode,
+      size: args.size,
+      requested: args.count,
+      attempted,
+      succeeded: samples.length,
+      failures,
+      stopped,
+      clock: CLOCK,
+      span: SPAN,
+      latencyNs: split(samples, caps.warmupSamples),
+    };
+  } finally {
+    release();
   }
-  return {
-    path: args.path,
-    mode,
-    size: mode === 'write' ? args.size : null,
-    requested: args.count,
-    attempted,
-    succeeded: samples.length,
-    failures,
-    stopped,
-    clock: CLOCK,
-    span: SPAN,
-    latencyNs: split(samples, caps.warmupSamples),
-  };
 }
 
 /** @brief A `burst` request. */
@@ -160,7 +236,7 @@ export interface BurstArgs {
   count: number;
   /** @brief Payload sizes in bytes, one row each, at least 8 (the run tag and sequence number). */
   sizes: number[];
-  /** @brief Target rate in whole messages per second, at most the server's rate cap. Required. */
+  /** @brief Target rate in whole messages per second; with every other run, at most the server's rate cap. Required. */
   rate: number;
   /** @brief Window per size in seconds; default and maximum is the server cap. */
   durationS?: number;
@@ -177,13 +253,19 @@ function benchRow(mode: string, size: number, fanout: number, msgPerS: number, d
  * @brief N writes of each size S to a path, paced at rate R over a window of at most D seconds,
  * with an optional subscription on a return path that counts deliveries.
  *
+ * Its rate and in-flight bytes are reserved from the server-wide {@link MeasureBudget}, and the
+ * return-path subscription from the connection's subscription cap, before anything is sent. It
+ * stops writing at once when @p signal aborts.
+ *
  * Each row satisfies `sent = acknowledged + refused + failed`: `refused` counts the node's ERROR
  * replies (BACKPRESSURE among them, never retried), `failed` the writes that got no reply (a local
  * deadline or the link going down).
  *
- * @throws {CapError} when the request is over a cap
+ * @throws {CapError} when the request is invalid or over a cap
  */
-export async function burst(client: LibtracerClient, caps: Caps, args: BurstArgs): Promise<object> {
+export async function burst(conn: Connection, budget: MeasureBudget, caps: Caps, args: BurstArgs, signal: AbortSignal): Promise<object> {
+  const path = checkPath(args.path, 'path');
+  const returnPath = args.returnPath === undefined ? undefined : checkPath(args.returnPath, 'returnPath');
   capped('count', args.count, caps.maxCount, 'LIBTRACER_MCP_MAX_COUNT');
   if (!Array.isArray(args.sizes) || args.sizes.length === 0) throw new CapError('sizes must be a non-empty list');
   capped('number of sizes', args.sizes.length, caps.maxSizes, 'LIBTRACER_MCP_MAX_SIZES');
@@ -196,36 +278,62 @@ export async function burst(client: LibtracerClient, caps: Caps, args: BurstArgs
   const durationS = args.durationS ?? caps.maxDurationS;
   capped('durationS', durationS, caps.maxDurationS, 'LIBTRACER_MCP_MAX_DURATION_S');
 
-  const rows: object[] = [];
-  let stoppedRun: string | null = null;
-  for (const size of args.sizes) {
-    if (stoppedRun !== null) break;
-    const row = await burstOne(client, caps, args, size, durationS);
-    rows.push(row.row);
-    stoppedRun = row.pathRefused;
+  // Every reservation before the first await.
+  const largest = Math.max(...args.sizes);
+  const want = Math.min(Math.max(budget.freeBytes, largest), args.count * largest);
+  const releaseBudget = budget.reserve(args.rate, want);
+  let releaseSub: Release = () => undefined;
+  try {
+    if (returnPath !== undefined) releaseSub = conn.reserveSubscription();
+  } catch (err) {
+    releaseBudget();
+    throw err;
   }
-  return {
-    path: args.path,
-    returnPath: args.returnPath ?? null,
-    rate: args.rate,
-    durationS,
-    inFlightCapBytes: caps.maxInFlightBytes,
-    clock: CLOCK,
-    span: SPAN,
-    deliverySpan: args.returnPath ? 'write request encode on this host -> delivery callback on this host' : null,
-    stopped: stoppedRun,
-    rows,
-  };
+  try {
+    const rows: object[] = [];
+    let stoppedRun: string | null = null;
+    let returnPathClear: object | null = null;
+    for (const size of args.sizes) {
+      if (stoppedRun !== null) break;
+      if (signal.aborted) {
+        stoppedRun = 'cancelled';
+        break;
+      }
+      const one = await burstOne(conn, caps, { ...args, path, returnPath }, size, durationS, Math.max(1, Math.floor(want / size)), signal);
+      rows.push(one.row);
+      stoppedRun = one.stopped;
+      if (one.clear !== null) returnPathClear = one.clear;
+    }
+    return {
+      path,
+      returnPath: returnPath ?? null,
+      rate: args.rate,
+      durationS,
+      inFlightReservedBytes: want,
+      clock: CLOCK,
+      span: SPAN,
+      deliverySpan: returnPath ? 'write request encode on this host -> delivery callback on this host' : null,
+      returnPathClear,
+      stopped: stoppedRun,
+      rows,
+    };
+  } finally {
+    releaseSub();
+    releaseBudget();
+  }
 }
 
-/** @brief One size's row of a burst; `pathRefused` is set when the node refused the path. */
+/** @brief One size's row of a burst; `stopped` is set when the run stops (a path refusal, or cancelled). */
 async function burstOne(
-  client: LibtracerClient,
+  conn: Connection,
   caps: Caps,
   args: BurstArgs,
   size: number,
   durationS: number,
-): Promise<{ row: object; pathRefused: string | null }> {
+  perWindow: number,
+  signal: AbortSignal,
+): Promise<{ row: object; stopped: string | null; clear: object | null }> {
+  const client = conn.client;
   const tag = (Math.random() * 0x1_0000_0000) >>> 0;
   const sentAt: bigint[] = [];
   const ackNs: number[] = [];
@@ -252,7 +360,6 @@ async function burstOne(
     });
   }
 
-  const perWindow = Math.max(1, Math.floor(caps.maxInFlightBytes / size));
   let inFlight = 0;
   let wake: (() => void) | null = null;
   const settled = () => {
@@ -260,6 +367,12 @@ async function burstOne(
     wake?.();
     wake = null;
   };
+  // A cancellation also wakes a wait for an in-flight slot, so the loop stops at once.
+  const onAbort = () => {
+    wake?.();
+    wake = null;
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
   const windowNs = BigInt(durationS) * 1_000_000_000n;
   const start = now();
   let lastSettle = start;
@@ -271,12 +384,20 @@ async function burstOne(
       stopped = refusal.path;
       break;
     }
+    if (signal.aborted) {
+      stopped = 'cancelled';
+      break;
+    }
     const due = start + BigInt(Math.round((sent / args.rate) * 1e9));
     const ahead = due - now();
-    if (ahead > 0n) await sleep(Number(ahead / 1_000_000n));
-    while (inFlight >= perWindow) await new Promise<void>((r) => (wake = r));
+    if (ahead > 0n) await sleep(Number(ahead / 1_000_000n), signal);
+    while (inFlight >= perWindow && !signal.aborted) await new Promise<void>((r) => (wake = r));
+    if (signal.aborted) {
+      stopped = 'cancelled';
+      break;
+    }
     if (now() - start >= windowNs) {
-      stopped = `window of ${durationS} s elapsed`;
+      stopped = null;
       break;
     }
     const payload = new Uint8Array(size);
@@ -308,12 +429,20 @@ async function burstOne(
       ),
     );
   }
+  const windowElapsed = stopped === null && sent < args.count;
+  signal.removeEventListener('abort', onAbort);
   await Promise.all(pending);
-  // Deliveries may trail the last acknowledgement: wait for them, at most a second and never past
-  // the window. Whatever has not arrived then is reported as not received.
+  // Deliveries may trail the last acknowledgement: wait for them, at most a second. Whatever has
+  // not arrived then is reported as not received.
   const drainUntil = now() + 1_000_000_000n;
-  while (sub && received < acknowledged && now() < drainUntil && now() - start < windowNs + 1_000_000_000n) await sleep(5);
-  if (sub) await sub.unsubscribe().catch(() => undefined);
+  while (sub && received < acknowledged && now() < drainUntil && !signal.aborted) await sleep(5, signal);
+  let clear: object | null = null;
+  if (sub) {
+    clear = await sub.unsubscribe().then(
+      () => ({ ok: true }),
+      (err) => ({ ok: false, error: err instanceof FwdError ? { codeName: err.codeName, code: err.code } : { message: String(err) } }),
+    );
+  }
 
   const elapsedS = Number(lastSettle - start) / 1e9 || Number.EPSILON;
   const msgPerS = acknowledged / elapsedS;
@@ -329,7 +458,7 @@ async function burstOne(
     failed,
     failedBy,
     received: sub ? received : null,
-    stopped,
+    stopped: stopped ?? (windowElapsed ? `window of ${durationS} s elapsed` : null),
     elapsedS,
     msgPerS,
     bytesPerS,
@@ -337,5 +466,5 @@ async function burstOne(
     deliveryLatencyNs: sub ? split(deliveryNs, caps.warmupSamples) : null,
     bench: benchRow('ws-burst', size, sub ? 1 : 0, msgPerS, sub ? received / elapsedS : 0, bytesPerS, ack.steady ?? ack.warmup, mean),
   };
-  return { row, pathRefused: refusal.path };
+  return { row, stopped, clear };
 }
