@@ -2842,10 +2842,10 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
             .peer = peer_handle_t::from_bits(hit.session.bits() | hit.link->link_epoch().bits())}};
 }
 
-void fwd_router_t::deliver_thunk(const graph::link_send_t& self,
+bool fwd_router_t::deliver_thunk(const graph::link_send_t& self,
                                  const graph::remote_delivery_t& sub, const graph::value_t& val) {
     const auto& ctx = static_cast<const child_rx_ctx_t&>(self);
-    ctx.self->deliver_remote(ctx, sub, val);
+    return ctx.self->deliver_remote(ctx, sub, val);
 }
 
 const graph::link_send_t* fwd_router_t::link_send_of(void* ctx, graph::link_pair_t link) noexcept {
@@ -2859,7 +2859,7 @@ const graph::link_send_t* fwd_router_t::link_send_of(void* ctx, graph::link_pair
     return nullptr;
 }
 
-void fwd_router_t::deliver_remote(const child_rx_ctx_t& ctx, const graph::remote_delivery_t& sub,
+bool fwd_router_t::deliver_remote(const child_rx_ctx_t& ctx, const graph::remote_delivery_t& sub,
                                   const graph::value_t& val) {
     const frame_scope_t scope;
     // The edge's connection vertex carried this link's send (#3564), so the door is the one its
@@ -2873,17 +2873,26 @@ void fwd_router_t::deliver_remote(const child_rx_ctx_t& ctx, const graph::remote
         if (sub.link.named()) {
             const peer_names_t* const names = names_of(door);
             peer = names != nullptr ? names->session_of(peer) : peer_handle_t{};
-            if (!peer.valid()) return count_drop(delivery_iov_dropped_);
+            if (!peer.valid()) {
+                count_drop(delivery_iov_dropped_);
+                return false;
+            }
         }
     }
     // A test runs its removal and re-add of the connection here (#3564).
     ::tr::detail::fire_fault_hook<::tr::detail::routed_delivery_held_hook_t>();
     transport_t* const link = child_registry_t::resolve_peer(door, peer);
+    // The connection's generation, checked AFTER its egress was loaded (the #3684 order):
+    // `remove_child` tombstones the door before it restamps the connection vertex (RFC-0029
+    // §8.2), so an egress a re-add published comes with the new generation. A temporary edge
+    // ends with its connection (RFC-0021 Amendment 3); the graph counts what this answers.
+    if (!sub.permanent && !graph_.deref_vertex_slot(sub.element0.index, sub.element0.generation))
+        return true;
     // The link or its session is gone: an edge its departure has not reached yet. Counted, as
     // every delivery this router loses is.
     if (link == nullptr) {
         count_drop(delivery_iov_dropped_);
-        return;
+        return false;
     }
     const std::span<const std::byte> route = sub.return_route.bytes();  // the stored PATH TLV
 
@@ -2946,7 +2955,7 @@ void fwd_router_t::deliver_remote(const child_rx_ctx_t& ctx, const graph::remote
         // Unreachable for a head this size (the FWD header is at most 6 bytes), and counted
         // rather than silent if a future head ever outgrows its buffer.
         count_drop(delivery_iov_dropped_);
-        return;
+        return false;
     }
 
     // The retained send (RFC-0028 §6.9): head + dst + empty src as three spans on the stack,
@@ -2961,6 +2970,7 @@ void fwd_router_t::deliver_remote(const child_rx_ctx_t& ctx, const graph::remote
     // The edge's lane rides along (ADR-0087 §2): a link that queues per peer waits it in
     // that vertex's own ring, so one vertex's backlog never sheds another's.
     out->send_to(to, std::span<const std::span<const std::byte>>(head_iov), val, sub.lane);
+    return false;
 }
 
 // --- deferred remote AWAIT (ADR-0084) ------------------------------------------------

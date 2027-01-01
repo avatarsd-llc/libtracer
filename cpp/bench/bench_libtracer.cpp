@@ -512,6 +512,7 @@ void run_inproc_remote(std::size_t S, std::size_t F, const char* mode,
                                s->n->fetch_add(1, std::memory_order_relaxed);
                                s->link_bytes +=
                                    d.link.conn;  // READ the edge's link, don't just count
+                               return false;
                            }},
                       &sink_ctx};
     g.set_hook(&tr::graph::graph_hooks_t::link_send,

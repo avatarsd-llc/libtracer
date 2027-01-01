@@ -2203,31 +2203,31 @@ result_t<value_ref_t> graph_t::read(vertex_handle_t vh, std::string_view caller,
     graph_t& g = *r.graph;
     if (r.routed()) {
         // Element 0 is a CONNECTION vertex: it sends with the rest of the chain (RFC-0029 §6),
-        // by the send of its link the admission recorded. The send is loaded first and the
-        // connection's generation re-checked after it (the #3684 order), so a delivery that
-        // calls the send is one the connection it was admitted through still carries.
-        //
-        // A stale connection is the end of a TEMPORARY edge (RFC-0021 Amendment 3): it ends
-        // with the connection its target routes through, so the delivery finds no target and
-        // is counted as one. A PERMANENT edge resumes on the link's next connection: it keeps
-        // no reverse chain, so it is carried on the same link by its canonical route. An edge
-        // no router served (none installed at its admission) sends nothing and counts nothing.
+        // by the send of its link the admission recorded. The send loads the connection's
+        // egress and THEN checks the generation the edge was admitted under (the #3684 order):
+        // a removal tombstones the door before it restamps the vertex, so a send that loaded a
+        // re-added connection's egress sees the new generation. A TEMPORARY edge ends with its
+        // connection (RFC-0021 Amendment 3): the send reports it, and the delivery is counted
+        // as one to a missing target. A PERMANENT edge keeps no reverse chain and is carried on
+        // the link's next connection by its canonical route. An edge no router served (none
+        // installed at its admission) sends nothing and counts nothing.
         const edge_route_t& route = r.route();
         const link_send_t* const send = route.send;
-        const bool stale = g.slot_vertex(r.element0.index, r.element0.generation) == nullptr;
-        if (send == nullptr || (stale && !r.permanent))
-            return g.count_drop(drop_reason_t::NO_TARGET, send != nullptr);
+        if (send == nullptr) return;
         // The route is read straight off the SHARED record (#1448): the snapshot holds a
         // reference to it, so the caller `string_view` is valid for the whole call and the two
         // route clones are the refcount bumps `remote_delivery_t` always took.
-        send->fn(*send,
-                 remote_delivery_t{
-                     .link = r.link(),
-                     .return_route = route.return_route,
-                     .reverse_route = route.reverse_route,
-                     .caller = r.caller(),
-                     .lane = {.key = &r, .depth = r.lane_depth, .reliable = r.lane_reliable}},
-                 value);
+        if (send->fn(*send,
+                     remote_delivery_t{
+                         .link = r.link(),
+                         .return_route = route.return_route,
+                         .reverse_route = route.reverse_route,
+                         .caller = r.caller(),
+                         .lane = {.key = &r, .depth = r.lane_depth, .reliable = r.lane_reliable},
+                         .element0 = r.element0,
+                         .permanent = r.permanent},
+                     value))
+            g.count_drop(drop_reason_t::NO_TARGET, 1);
         return;
     }
     // The bound spelling first (#830): a slot deref is a bounds check, a slot load and a

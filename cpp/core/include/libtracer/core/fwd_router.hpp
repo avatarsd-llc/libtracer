@@ -2136,11 +2136,12 @@ class fwd_router_t {
      * §7.1). No hop holds state for the flow (#1951). Fires on the writer thread, outside the
      * vertex lock.
      */
-    void deliver_remote(const child_rx_ctx_t& ctx, const graph::remote_delivery_t& sub,
-                        const graph::value_t& val);
+    [[nodiscard]] bool deliver_remote(const child_rx_ctx_t& ctx,
+                                      const graph::remote_delivery_t& sub,
+                                      const graph::value_t& val);
     /** @brief The `graph::link_send_t` function of every link: @p self is the link's receive
      *         context (`child_rx_ctx_t`). */
-    static void deliver_thunk(const graph::link_send_t& self, const graph::remote_delivery_t& sub,
+    static bool deliver_thunk(const graph::link_send_t& self, const graph::remote_delivery_t& sub,
                               const graph::value_t& val);
     /** @brief `graph_hooks_t::link_send`: the send of the live link whose connection vertex is
      *         @p link's, or null. Asked at admission only. */

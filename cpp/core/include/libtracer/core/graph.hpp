@@ -132,6 +132,12 @@ struct remote_delivery_t {
     /** @brief The ring this delivery waits in toward its peer, keyed by the edge and shaped
      *         by the local vertex at subscribe time (ADR-0087 §2, #2144). */
     delivery_lane_t lane;
+    /** @brief The edge's element 0: its connection vertex's slot and the generation the edge
+     *         was admitted under, which the send checks after it has loaded its egress (#3564). */
+    target_binding_t element0{};
+    /** @brief The edge is permanent (RFC-0021 Amendment 3): it survives its connection and is
+     *         carried on the link's next one by its canonical route. */
+    bool permanent = false;
 };
 
 struct link_send_t;
@@ -140,9 +146,12 @@ struct link_send_t;
  * @brief The function half of a link's send (@ref link_send_t): it is handed the send itself,
  *        so the party that installed it reaches its own state from it.
  *
+ * @return True iff the edge's connection has ended since its admission (a TEMPORARY edge whose
+ *         element 0 no longer matches, checked after the egress was loaded): the graph counts
+ *         the delivery as a `no_target` drop. Every other loss is the send's own to count.
  * @note On the WRITE hot path: a routed edge's delivery is this one call.
  */
-using remote_delivery_fn_t = void (*)(const link_send_t& self, const remote_delivery_t& sub,
+using remote_delivery_fn_t = bool (*)(const link_send_t& self, const remote_delivery_t& sub,
                                       const value_t& value);
 
 /**

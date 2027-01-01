@@ -228,6 +228,7 @@ class remote_sink_guard_t {
                             [](const tr::graph::link_send_t& self,
                                const tr::graph::remote_delivery_t& d, const tr::graph::value_t& v) {
                                 static_cast<const send_t&>(self).guard->fn_(d, v);
+                                return false;  // the test's sink ends no connection
                             }},
                        this};
 };
