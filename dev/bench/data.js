@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798596679844,
+  "lastUpdate": 1798782590033,
   "repoUrl": "https://github.com/avatarsd-llc/libtracer",
   "entries": {
     "libtracer in-process latency (ns, smaller is better)": [
@@ -868585,6 +868585,9450 @@ window.BENCHMARK_DATA = {
           {
             "name": "stream-mt RSS delta",
             "value": 3428,
+            "unit": "KB"
+          },
+          {
+            "name": "forward-demux RSS delta",
+            "value": 0,
+            "unit": "KB"
+          },
+          {
+            "name": "chain-delivery RSS delta",
+            "value": 0,
+            "unit": "KB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "15184545+AvatarSD@users.noreply.github.com",
+            "name": "avatarsd",
+            "username": "AvatarSD"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "1de3b8fcfd600fce5479234bbf1a508a712606c4",
+          "message": "Merge pull request #3646 from avatarsd-llc/claude/project-thread-bkpilm-noise-ws\n\nfeat(noise): the Noise link over a WebSocket (#2296)",
+          "timestamp": "2026-12-31T03:31:46+02:00",
+          "tree_id": "3b3cca4185342c81062871f4efcbee2928a73729",
+          "url": "https://github.com/avatarsd-llc/libtracer/commit/1de3b8fcfd600fce5479234bbf1a508a712606c4"
+        },
+        "date": 1798782588316,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "inproc 64B/fan8/1ep p50 latency",
+            "value": 160,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan8/1ep p99 latency",
+            "value": 180,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan8/1ep ns/delivery",
+            "value": 16.64,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan8/1ep instructions/op",
+            "value": 1860.005,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 64B/fan8/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 64B/fan8/1ep p50 latency",
+            "value": 134.609,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 64B/fan8/1ep instructions/op",
+            "value": 1732.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 64B/fan8/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 64B/fan128/1ep p50 latency",
+            "value": 1030,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan128/1ep p99 latency",
+            "value": 1040,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan128/1ep ns/delivery",
+            "value": 7.969,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan128/1ep instructions/op",
+            "value": 8959.021,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 64B/fan128/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 64B/fan128/1ep p50 latency",
+            "value": 1002.484,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 64B/fan128/1ep instructions/op",
+            "value": 8833.408,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 64B/fan128/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 64B/fan1024/1ep p50 latency",
+            "value": 6940,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan1024/1ep p99 latency",
+            "value": 10280,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan1024/1ep ns/delivery",
+            "value": 6.895,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan1024/1ep instructions/op",
+            "value": 57144.073,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 64B/fan1024/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 64B/fan1024/1ep p50 latency",
+            "value": 6923.75,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 64B/fan1024/1ep instructions/op",
+            "value": 57035.285,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 64B/fan1024/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 64B/fan8192/1ep p50 latency",
+            "value": 54560,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan8192/1ep p99 latency",
+            "value": 68450,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan8192/1ep ns/delivery",
+            "value": 6.778,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan8192/1ep instructions/op",
+            "value": 444228.17,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 64B/fan8192/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 64B/fan8192/1ep p50 latency",
+            "value": 54500,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 64B/fan8192/1ep instructions/op",
+            "value": 444254.111,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 64B/fan8192/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 1B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 1B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 1B/fan1/1ep ns/delivery",
+            "value": 89.063,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 1B/fan1/1ep instructions/op",
+            "value": 1418.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 1B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 1B/fan1/1ep p50 latency",
+            "value": 84.57,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 1B/fan1/1ep instructions/op",
+            "value": 1290.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 1B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 8B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 8B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 8B/fan1/1ep ns/delivery",
+            "value": 89.445,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 8B/fan1/1ep instructions/op",
+            "value": 1416.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 8B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 8B/fan1/1ep p50 latency",
+            "value": 84.609,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 8B/fan1/1ep instructions/op",
+            "value": 1288.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 8B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 64B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan1/1ep ns/delivery",
+            "value": 87.803,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan1/1ep instructions/op",
+            "value": 1412.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 64B/fan1/1ep p50 latency",
+            "value": 84.902,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 64B/fan1/1ep instructions/op",
+            "value": 1284.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 1024B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 1024B/fan1/1ep p99 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 1024B/fan1/1ep ns/delivery",
+            "value": 78.991,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 1024B/fan1/1ep instructions/op",
+            "value": 1256.002,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 1024B/fan1/1ep p50 latency",
+            "value": 77.402,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 1024B/fan1/1ep instructions/op",
+            "value": 1120.186,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 8192B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 8192B/fan1/1ep p99 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 8192B/fan1/1ep ns/delivery",
+            "value": 78.71,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 8192B/fan1/1ep instructions/op",
+            "value": 1256.002,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 8192B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 8192B/fan1/1ep p50 latency",
+            "value": 77.383,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 8192B/fan1/1ep instructions/op",
+            "value": 1120.186,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 8192B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 984B/fan1/1ep p50 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 984B/fan1/1ep p99 latency",
+            "value": 140,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 984B/fan1/1ep ns/delivery",
+            "value": 96.455,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 984B/fan1/1ep instructions/op",
+            "value": 1475.501,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 984B/fan1/1ep p50 latency",
+            "value": 93.809,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 984B/fan1/1ep instructions/op",
+            "value": 1347.801,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 985B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 985B/fan1/1ep p99 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 985B/fan1/1ep ns/delivery",
+            "value": 96.138,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 985B/fan1/1ep instructions/op",
+            "value": 1477.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 985B/fan1/1ep p50 latency",
+            "value": 94.336,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 985B/fan1/1ep instructions/op",
+            "value": 1349.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 4096B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 4096B/fan1/1ep p99 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 4096B/fan1/1ep ns/delivery",
+            "value": 78.845,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 4096B/fan1/1ep instructions/op",
+            "value": 1256.002,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 4096B/fan1/1ep p50 latency",
+            "value": 77.354,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 4096B/fan1/1ep instructions/op",
+            "value": 1120.093,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 16384B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 16384B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 16384B/fan1/1ep ns/delivery",
+            "value": 77.606,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 16384B/fan1/1ep instructions/op",
+            "value": 1256.01,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 16384B/fan1/1ep p50 latency",
+            "value": 77.363,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 16384B/fan1/1ep instructions/op",
+            "value": 1120.093,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 65536B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 65536B/fan1/1ep p99 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 65536B/fan1/1ep ns/delivery",
+            "value": 78.787,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 65536B/fan1/1ep instructions/op",
+            "value": 1256.043,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 65536B/fan1/1ep p50 latency",
+            "value": 77.42,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 65536B/fan1/1ep instructions/op",
+            "value": 1120.186,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 2B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 2B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 2B/fan1/1ep ns/delivery",
+            "value": 88.638,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 2B/fan1/1ep instructions/op",
+            "value": 1418.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 2B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 2B/fan1/1ep p50 latency",
+            "value": 84.805,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 2B/fan1/1ep instructions/op",
+            "value": 1290.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 2B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 3B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 3B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 3B/fan1/1ep ns/delivery",
+            "value": 88.878,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 3B/fan1/1ep instructions/op",
+            "value": 1418.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 3B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 3B/fan1/1ep p50 latency",
+            "value": 84.746,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 3B/fan1/1ep instructions/op",
+            "value": 1290.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 3B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 4B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 4B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 4B/fan1/1ep ns/delivery",
+            "value": 89.344,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 4B/fan1/1ep instructions/op",
+            "value": 1416.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 4B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 4B/fan1/1ep p50 latency",
+            "value": 84.473,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 4B/fan1/1ep instructions/op",
+            "value": 1288.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 4B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 6B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 6B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 6B/fan1/1ep ns/delivery",
+            "value": 88.73,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 6B/fan1/1ep instructions/op",
+            "value": 1416.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 6B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 6B/fan1/1ep p50 latency",
+            "value": 84.59,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 6B/fan1/1ep instructions/op",
+            "value": 1288.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 6B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 11B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 11B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 11B/fan1/1ep ns/delivery",
+            "value": 89.344,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 11B/fan1/1ep instructions/op",
+            "value": 1416.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 11B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 11B/fan1/1ep p50 latency",
+            "value": 84.512,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 11B/fan1/1ep instructions/op",
+            "value": 1288.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 11B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 16B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 16B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 16B/fan1/1ep ns/delivery",
+            "value": 88.2,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 16B/fan1/1ep instructions/op",
+            "value": 1414.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 16B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 16B/fan1/1ep p50 latency",
+            "value": 84.688,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 16B/fan1/1ep instructions/op",
+            "value": 1286.302,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 16B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 23B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 23B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 23B/fan1/1ep ns/delivery",
+            "value": 87.522,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 23B/fan1/1ep instructions/op",
+            "value": 1414.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 23B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 23B/fan1/1ep p50 latency",
+            "value": 84.609,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 23B/fan1/1ep instructions/op",
+            "value": 1286.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 23B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 32B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 32B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 32B/fan1/1ep ns/delivery",
+            "value": 87.492,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 32B/fan1/1ep instructions/op",
+            "value": 1412.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 32B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 32B/fan1/1ep p50 latency",
+            "value": 84.648,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 32B/fan1/1ep instructions/op",
+            "value": 1284.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 32B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 45B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 45B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 45B/fan1/1ep ns/delivery",
+            "value": 87.432,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 45B/fan1/1ep instructions/op",
+            "value": 1412.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 45B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 45B/fan1/1ep p50 latency",
+            "value": 84.648,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 45B/fan1/1ep instructions/op",
+            "value": 1284.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 45B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 91B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 91B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 91B/fan1/1ep ns/delivery",
+            "value": 88.272,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 91B/fan1/1ep instructions/op",
+            "value": 1412.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 91B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 91B/fan1/1ep p50 latency",
+            "value": 85.176,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 91B/fan1/1ep instructions/op",
+            "value": 1284.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 91B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 128B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 128B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 128B/fan1/1ep ns/delivery",
+            "value": 88.561,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 128B/fan1/1ep instructions/op",
+            "value": 1422.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 128B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 128B/fan1/1ep p50 latency",
+            "value": 85.605,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 128B/fan1/1ep instructions/op",
+            "value": 1294.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 128B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 181B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 181B/fan1/1ep p99 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 181B/fan1/1ep ns/delivery",
+            "value": 90.043,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 181B/fan1/1ep instructions/op",
+            "value": 1422.002,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 181B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 181B/fan1/1ep p50 latency",
+            "value": 87.52,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 181B/fan1/1ep instructions/op",
+            "value": 1294.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 181B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 256B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 256B/fan1/1ep p99 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 256B/fan1/1ep ns/delivery",
+            "value": 90.628,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 256B/fan1/1ep instructions/op",
+            "value": 1430.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 256B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 256B/fan1/1ep p50 latency",
+            "value": 89.688,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 256B/fan1/1ep instructions/op",
+            "value": 1302.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 256B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 362B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 362B/fan1/1ep p99 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 362B/fan1/1ep ns/delivery",
+            "value": 90.766,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 362B/fan1/1ep instructions/op",
+            "value": 1430.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 362B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 362B/fan1/1ep p50 latency",
+            "value": 88.887,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 362B/fan1/1ep instructions/op",
+            "value": 1302.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 362B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 512B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 512B/fan1/1ep p99 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 512B/fan1/1ep ns/delivery",
+            "value": 91.381,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 512B/fan1/1ep instructions/op",
+            "value": 1453.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 512B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 512B/fan1/1ep p50 latency",
+            "value": 89.277,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 512B/fan1/1ep instructions/op",
+            "value": 1325.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 512B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 724B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 724B/fan1/1ep p99 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 724B/fan1/1ep ns/delivery",
+            "value": 92.326,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 724B/fan1/1ep instructions/op",
+            "value": 1465.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 724B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 724B/fan1/1ep p50 latency",
+            "value": 90.898,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 724B/fan1/1ep instructions/op",
+            "value": 1337.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 724B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 1448B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 1448B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 1448B/fan1/1ep ns/delivery",
+            "value": 78.213,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 1448B/fan1/1ep instructions/op",
+            "value": 1256.003,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 1448B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 1448B/fan1/1ep p50 latency",
+            "value": 77.402,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 1448B/fan1/1ep instructions/op",
+            "value": 1120.186,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 1448B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 2048B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 2048B/fan1/1ep p99 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 2048B/fan1/1ep ns/delivery",
+            "value": 78.742,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 2048B/fan1/1ep instructions/op",
+            "value": 1256.003,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 2048B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 2048B/fan1/1ep p50 latency",
+            "value": 77.383,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 2048B/fan1/1ep instructions/op",
+            "value": 1120.186,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 2048B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 2896B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 2896B/fan1/1ep p99 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 2896B/fan1/1ep ns/delivery",
+            "value": 78.154,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 2896B/fan1/1ep instructions/op",
+            "value": 1256.003,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 2896B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 2896B/fan1/1ep p50 latency",
+            "value": 77.383,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 2896B/fan1/1ep instructions/op",
+            "value": 1120.186,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 2896B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 5793B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 5793B/fan1/1ep p99 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 5793B/fan1/1ep ns/delivery",
+            "value": 78.871,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 5793B/fan1/1ep instructions/op",
+            "value": 1256.003,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 5793B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 5793B/fan1/1ep p50 latency",
+            "value": 77.402,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 5793B/fan1/1ep instructions/op",
+            "value": 1120.186,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 5793B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 11585B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 11585B/fan1/1ep p99 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 11585B/fan1/1ep ns/delivery",
+            "value": 78.169,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 11585B/fan1/1ep instructions/op",
+            "value": 1256.005,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 11585B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 11585B/fan1/1ep p50 latency",
+            "value": 77.363,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 11585B/fan1/1ep instructions/op",
+            "value": 1120.093,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 11585B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 23170B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 23170B/fan1/1ep p99 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 23170B/fan1/1ep ns/delivery",
+            "value": 79.056,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 23170B/fan1/1ep instructions/op",
+            "value": 1256.006,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 23170B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 23170B/fan1/1ep p50 latency",
+            "value": 77.383,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 23170B/fan1/1ep instructions/op",
+            "value": 1120.186,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 23170B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 32768B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 32768B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 32768B/fan1/1ep ns/delivery",
+            "value": 77.802,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 32768B/fan1/1ep instructions/op",
+            "value": 1256.011,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 32768B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 32768B/fan1/1ep p50 latency",
+            "value": 77.362,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 32768B/fan1/1ep instructions/op",
+            "value": 1120.093,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 32768B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 46341B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 46341B/fan1/1ep p99 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 46341B/fan1/1ep ns/delivery",
+            "value": 79.342,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 46341B/fan1/1ep instructions/op",
+            "value": 1256.007,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 46341B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 46341B/fan1/1ep p50 latency",
+            "value": 77.402,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 46341B/fan1/1ep instructions/op",
+            "value": 1120.186,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 46341B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow 1B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 1B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 1B/fan1/1ep ns/delivery",
+            "value": 86.282,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 1B/fan1/1ep instructions/op",
+            "value": 1380.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow 1B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow-batch 1B/fan1/1ep p50 latency",
+            "value": 83.748,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow-batch 1B/fan1/1ep instructions/op",
+            "value": 1254.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow-batch 1B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow 8B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 8B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 8B/fan1/1ep ns/delivery",
+            "value": 86.366,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 8B/fan1/1ep instructions/op",
+            "value": 1380.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow 8B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow-batch 8B/fan1/1ep p50 latency",
+            "value": 83.711,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow-batch 8B/fan1/1ep instructions/op",
+            "value": 1254.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow-batch 8B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow 64B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 64B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 64B/fan1/1ep ns/delivery",
+            "value": 86.312,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 64B/fan1/1ep instructions/op",
+            "value": 1380.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow-batch 64B/fan1/1ep p50 latency",
+            "value": 83.711,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow-batch 64B/fan1/1ep instructions/op",
+            "value": 1254.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow-batch 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow 1024B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 1024B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 1024B/fan1/1ep ns/delivery",
+            "value": 86.327,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 1024B/fan1/1ep instructions/op",
+            "value": 1380.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow-batch 1024B/fan1/1ep p50 latency",
+            "value": 83.691,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow-batch 1024B/fan1/1ep instructions/op",
+            "value": 1254.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow-batch 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow 8192B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 8192B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 8192B/fan1/1ep ns/delivery",
+            "value": 86.741,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 8192B/fan1/1ep instructions/op",
+            "value": 1380.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow 8192B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow-batch 8192B/fan1/1ep p50 latency",
+            "value": 83.281,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow-batch 8192B/fan1/1ep instructions/op",
+            "value": 1254.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow-batch 8192B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow 984B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 984B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 984B/fan1/1ep ns/delivery",
+            "value": 86.864,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 984B/fan1/1ep instructions/op",
+            "value": 1380.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow-batch 984B/fan1/1ep p50 latency",
+            "value": 83.34,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow-batch 984B/fan1/1ep instructions/op",
+            "value": 1254.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow-batch 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow 985B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 985B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 985B/fan1/1ep ns/delivery",
+            "value": 86.807,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 985B/fan1/1ep instructions/op",
+            "value": 1380.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow-batch 985B/fan1/1ep p50 latency",
+            "value": 83.262,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow-batch 985B/fan1/1ep instructions/op",
+            "value": 1254.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow-batch 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow 4096B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 4096B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 4096B/fan1/1ep ns/delivery",
+            "value": 86.562,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 4096B/fan1/1ep instructions/op",
+            "value": 1380.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow-batch 4096B/fan1/1ep p50 latency",
+            "value": 83.301,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow-batch 4096B/fan1/1ep instructions/op",
+            "value": 1254.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow-batch 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow 16384B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 16384B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 16384B/fan1/1ep ns/delivery",
+            "value": 87.331,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 16384B/fan1/1ep instructions/op",
+            "value": 1380.002,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow-batch 16384B/fan1/1ep p50 latency",
+            "value": 83.262,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow-batch 16384B/fan1/1ep instructions/op",
+            "value": 1254.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow-batch 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow 65536B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 65536B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 65536B/fan1/1ep ns/delivery",
+            "value": 86.297,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow 65536B/fan1/1ep instructions/op",
+            "value": 1380.005,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-borrow-batch 65536B/fan1/1ep p50 latency",
+            "value": 83.262,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-borrow-batch 65536B/fan1/1ep instructions/op",
+            "value": 1254.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-borrow-batch 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-path 64B/fan1/1ep p50 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/1ep p99 latency",
+            "value": 140,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/1ep ns/delivery",
+            "value": 105.955,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/1ep instructions/op",
+            "value": 1848.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-path 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/1ep p50 latency",
+            "value": 101.482,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/1ep instructions/op",
+            "value": 1719.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-path 64B/fan1/8ep p50 latency",
+            "value": 140,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/8ep p99 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/8ep ns/delivery",
+            "value": 108.306,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/8ep instructions/op",
+            "value": 1875.252,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-path 64B/fan1/8ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/8ep p50 latency",
+            "value": 104.375,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/8ep instructions/op",
+            "value": 1746.551,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/8ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-path 64B/fan1/128ep p50 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/128ep p99 latency",
+            "value": 180,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/128ep ns/delivery",
+            "value": 113.793,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/128ep instructions/op",
+            "value": 1926.781,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-path 64B/fan1/128ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/128ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/128ep instructions/op",
+            "value": 1798.082,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/128ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-path 64B/fan1/1024ep p50 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/1024ep p99 latency",
+            "value": 180,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/1024ep ns/delivery",
+            "value": 116.241,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/1024ep instructions/op",
+            "value": 1966.58,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-path 64B/fan1/1024ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/1024ep p50 latency",
+            "value": 111.504,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/1024ep instructions/op",
+            "value": 1837.89,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/1024ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-path 64B/fan1/8192ep p50 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/8192ep p99 latency",
+            "value": 190,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/8192ep ns/delivery",
+            "value": 122.868,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path 64B/fan1/8192ep instructions/op",
+            "value": 2007.28,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-path 64B/fan1/8192ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/8192ep p50 latency",
+            "value": 116.543,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/8192ep instructions/op",
+            "value": 1878.64,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-path-batch 64B/fan1/8192ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "mixed 0B/fan6/128ep p50 latency",
+            "value": 140,
+            "unit": "ns"
+          },
+          {
+            "name": "mixed 0B/fan6/128ep p99 latency",
+            "value": 320,
+            "unit": "ns"
+          },
+          {
+            "name": "mixed 0B/fan6/128ep ns/delivery",
+            "value": 23.095,
+            "unit": "ns"
+          },
+          {
+            "name": "mixed 0B/fan6/128ep instructions/op",
+            "value": 1579.443,
+            "unit": "instructions"
+          },
+          {
+            "name": "mixed 0B/fan6/128ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "path-parse 2B/fan1/1ep p50 latency",
+            "value": 21.597,
+            "unit": "ns"
+          },
+          {
+            "name": "path-parse 2B/fan1/1ep ns/delivery",
+            "value": 31.273,
+            "unit": "ns"
+          },
+          {
+            "name": "path-parse 2B/fan1/1ep instructions/op",
+            "value": 385.074,
+            "unit": "instructions"
+          },
+          {
+            "name": "path-parse 2B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "path-parse 12B/fan2/1ep p50 latency",
+            "value": 26.689,
+            "unit": "ns"
+          },
+          {
+            "name": "path-parse 12B/fan2/1ep ns/delivery",
+            "value": 36.495,
+            "unit": "ns"
+          },
+          {
+            "name": "path-parse 12B/fan2/1ep instructions/op",
+            "value": 557.074,
+            "unit": "instructions"
+          },
+          {
+            "name": "path-parse 12B/fan2/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "path-parse 23B/fan4/1ep p50 latency",
+            "value": 31.797,
+            "unit": "ns"
+          },
+          {
+            "name": "path-parse 23B/fan4/1ep ns/delivery",
+            "value": 41.607,
+            "unit": "ns"
+          },
+          {
+            "name": "path-parse 23B/fan4/1ep instructions/op",
+            "value": 749.074,
+            "unit": "instructions"
+          },
+          {
+            "name": "path-parse 23B/fan4/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "path-parse 16B/fan8/1ep p50 latency",
+            "value": 42.227,
+            "unit": "ns"
+          },
+          {
+            "name": "path-parse 16B/fan8/1ep ns/delivery",
+            "value": 61.65,
+            "unit": "ns"
+          },
+          {
+            "name": "path-parse 16B/fan8/1ep instructions/op",
+            "value": 861.149,
+            "unit": "instructions"
+          },
+          {
+            "name": "path-parse 16B/fan8/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "eptype-lean 64B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-lean 64B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-lean 64B/fan1/1ep ns/delivery",
+            "value": 87.546,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-lean 64B/fan1/1ep instructions/op",
+            "value": 1412.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "eptype-lean 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "eptype-lean-cached 64B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-lean-cached 64B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-lean-cached 64B/fan1/1ep ns/delivery",
+            "value": 86.248,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-lean-cached 64B/fan1/1ep instructions/op",
+            "value": 1380.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "eptype-lean-cached 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "eptype-stream 64B/fan1/1ep p50 latency",
+            "value": 140,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 64B/fan1/1ep p99 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 64B/fan1/1ep ns/delivery",
+            "value": 108.236,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 64B/fan1/1ep instructions/op",
+            "value": 1516.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "eptype-stream 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "eptype-stream 984B/fan1/1ep p50 latency",
+            "value": 140,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 984B/fan1/1ep p99 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 984B/fan1/1ep ns/delivery",
+            "value": 114.48,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 984B/fan1/1ep instructions/op",
+            "value": 1580.824,
+            "unit": "instructions"
+          },
+          {
+            "name": "eptype-stream 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "eptype-stream 985B/fan1/1ep p50 latency",
+            "value": 140,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 985B/fan1/1ep p99 latency",
+            "value": 160,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 985B/fan1/1ep ns/delivery",
+            "value": 115.262,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 985B/fan1/1ep instructions/op",
+            "value": 1580.648,
+            "unit": "instructions"
+          },
+          {
+            "name": "eptype-stream 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "eptype-stream 1024B/fan1/1ep p50 latency",
+            "value": 140,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 1024B/fan1/1ep p99 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 1024B/fan1/1ep ns/delivery",
+            "value": 114.594,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 1024B/fan1/1ep instructions/op",
+            "value": 1581.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "eptype-stream 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "eptype-stream 4096B/fan1/1ep p50 latency",
+            "value": 180,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 4096B/fan1/1ep p99 latency",
+            "value": 200,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 4096B/fan1/1ep ns/delivery",
+            "value": 140.782,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 4096B/fan1/1ep instructions/op",
+            "value": 1675.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "eptype-stream 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "eptype-stream 16384B/fan1/1ep p50 latency",
+            "value": 250,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 16384B/fan1/1ep p99 latency",
+            "value": 260,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 16384B/fan1/1ep ns/delivery",
+            "value": 213.662,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 16384B/fan1/1ep instructions/op",
+            "value": 1657.002,
+            "unit": "instructions"
+          },
+          {
+            "name": "eptype-stream 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "eptype-stream 65536B/fan1/1ep p50 latency",
+            "value": 700,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 65536B/fan1/1ep p99 latency",
+            "value": 970,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 65536B/fan1/1ep ns/delivery",
+            "value": 686.94,
+            "unit": "ns"
+          },
+          {
+            "name": "eptype-stream 65536B/fan1/1ep instructions/op",
+            "value": 1930.238,
+            "unit": "instructions"
+          },
+          {
+            "name": "eptype-stream 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "fold-b1 512B/fan1/1ep p50 latency",
+            "value": 1.909,
+            "unit": "ns"
+          },
+          {
+            "name": "fold-b1 512B/fan1/1ep ns/delivery",
+            "value": 1.81,
+            "unit": "ns"
+          },
+          {
+            "name": "fold-b1 512B/fan1/1ep instructions/op",
+            "value": 62.005,
+            "unit": "instructions"
+          },
+          {
+            "name": "fold-b1 512B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "fold-b2 512B/fan1/1ep p50 latency",
+            "value": 3.044,
+            "unit": "ns"
+          },
+          {
+            "name": "fold-b2 512B/fan1/1ep ns/delivery",
+            "value": 2.943,
+            "unit": "ns"
+          },
+          {
+            "name": "fold-b2 512B/fan1/1ep instructions/op",
+            "value": 89.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "fold-b2 512B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "fold-b4 512B/fan1/1ep p50 latency",
+            "value": 4.684,
+            "unit": "ns"
+          },
+          {
+            "name": "fold-b4 512B/fan1/1ep ns/delivery",
+            "value": 5.186,
+            "unit": "ns"
+          },
+          {
+            "name": "fold-b4 512B/fan1/1ep instructions/op",
+            "value": 143.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "fold-b4 512B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "fold-b8 512B/fan1/1ep p50 latency",
+            "value": 15.546,
+            "unit": "ns"
+          },
+          {
+            "name": "fold-b8 512B/fan1/1ep ns/delivery",
+            "value": 8.037,
+            "unit": "ns"
+          },
+          {
+            "name": "fold-b8 512B/fan1/1ep instructions/op",
+            "value": 251.019,
+            "unit": "instructions"
+          },
+          {
+            "name": "fold-b8 512B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-deliver 64B/fan1/1ep p50 latency",
+            "value": 80,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan1/1ep p99 latency",
+            "value": 90,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan1/1ep ns/delivery",
+            "value": 56.315,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan1/1ep instructions/op",
+            "value": 926.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-deliver 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-deliver 64B/fan8/1ep p50 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan8/1ep p99 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan8/1ep ns/delivery",
+            "value": 12.645,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan8/1ep instructions/op",
+            "value": 1374.005,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-deliver 64B/fan8/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-deliver 64B/fan128/1ep p50 latency",
+            "value": 970,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan128/1ep p99 latency",
+            "value": 980,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan128/1ep ns/delivery",
+            "value": 7.525,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan128/1ep instructions/op",
+            "value": 8150.06,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-deliver 64B/fan128/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-deliver 64B/fan1024/1ep p50 latency",
+            "value": 6910,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan1024/1ep p99 latency",
+            "value": 9580,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan1024/1ep ns/delivery",
+            "value": 6.846,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan1024/1ep instructions/op",
+            "value": 56554.073,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-deliver 64B/fan1024/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-deliver 64B/fan8192/1ep p50 latency",
+            "value": 54400,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan8192/1ep p99 latency",
+            "value": 68229,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan8192/1ep ns/delivery",
+            "value": 6.762,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-deliver 64B/fan8192/1ep instructions/op",
+            "value": 443808.226,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-deliver 64B/fan8192/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-heap 64B/fan1/1ep p50 latency",
+            "value": 3.716,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 64B/fan1/1ep ns/delivery",
+            "value": 3.493,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 64B/fan1/1ep instructions/op",
+            "value": 106.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-heap 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-pool 64B/fan1/1ep p50 latency",
+            "value": 4.425,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 64B/fan1/1ep ns/delivery",
+            "value": 4.501,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 64B/fan1/1ep instructions/op",
+            "value": 89.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-pool 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-heap 64B/fan1/1ep p50 latency",
+            "value": 9.366,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 64B/fan1/1ep ns/delivery",
+            "value": 9.604,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 64B/fan1/1ep instructions/op",
+            "value": 250.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-heap 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-pool 64B/fan1/1ep p50 latency",
+            "value": 9.1,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 64B/fan1/1ep ns/delivery",
+            "value": 9.204,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 64B/fan1/1ep instructions/op",
+            "value": 233.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-pool 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-heap 1024B/fan1/1ep p50 latency",
+            "value": 3.817,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 1024B/fan1/1ep ns/delivery",
+            "value": 3.953,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 1024B/fan1/1ep instructions/op",
+            "value": 106.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-heap 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-pool 1024B/fan1/1ep p50 latency",
+            "value": 4.421,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 1024B/fan1/1ep ns/delivery",
+            "value": 4.487,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 1024B/fan1/1ep instructions/op",
+            "value": 89.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-pool 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-heap 1024B/fan1/1ep p50 latency",
+            "value": 14.157,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 1024B/fan1/1ep ns/delivery",
+            "value": 14.254,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 1024B/fan1/1ep instructions/op",
+            "value": 286.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-heap 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-pool 1024B/fan1/1ep p50 latency",
+            "value": 18.286,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 1024B/fan1/1ep ns/delivery",
+            "value": 17.554,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 1024B/fan1/1ep instructions/op",
+            "value": 269.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-pool 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-heap 984B/fan1/1ep p50 latency",
+            "value": 3.893,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 984B/fan1/1ep ns/delivery",
+            "value": 3.955,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 984B/fan1/1ep instructions/op",
+            "value": 106.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-heap 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-pool 984B/fan1/1ep p50 latency",
+            "value": 4.423,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 984B/fan1/1ep ns/delivery",
+            "value": 4.439,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 984B/fan1/1ep instructions/op",
+            "value": 89.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-pool 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-heap 984B/fan1/1ep p50 latency",
+            "value": 13.474,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 984B/fan1/1ep ns/delivery",
+            "value": 13.664,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 984B/fan1/1ep instructions/op",
+            "value": 286.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-heap 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-pool 984B/fan1/1ep p50 latency",
+            "value": 17.517,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 984B/fan1/1ep ns/delivery",
+            "value": 17.473,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 984B/fan1/1ep instructions/op",
+            "value": 269.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-pool 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-heap 985B/fan1/1ep p50 latency",
+            "value": 3.893,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 985B/fan1/1ep ns/delivery",
+            "value": 3.958,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 985B/fan1/1ep instructions/op",
+            "value": 106.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-heap 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-pool 985B/fan1/1ep p50 latency",
+            "value": 4.421,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 985B/fan1/1ep ns/delivery",
+            "value": 4.503,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 985B/fan1/1ep instructions/op",
+            "value": 89.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-pool 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-heap 985B/fan1/1ep p50 latency",
+            "value": 13.459,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 985B/fan1/1ep ns/delivery",
+            "value": 13.601,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 985B/fan1/1ep instructions/op",
+            "value": 286.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-heap 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-pool 985B/fan1/1ep p50 latency",
+            "value": 17.512,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 985B/fan1/1ep ns/delivery",
+            "value": 17.931,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 985B/fan1/1ep instructions/op",
+            "value": 269.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-pool 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-heap 4096B/fan1/1ep p50 latency",
+            "value": 7.843,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 4096B/fan1/1ep ns/delivery",
+            "value": 7.97,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 4096B/fan1/1ep instructions/op",
+            "value": 247.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-heap 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-pool 4096B/fan1/1ep p50 latency",
+            "value": 4.166,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 4096B/fan1/1ep ns/delivery",
+            "value": 4.213,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 4096B/fan1/1ep instructions/op",
+            "value": 89.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-pool 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-heap 4096B/fan1/1ep p50 latency",
+            "value": 37.1,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 4096B/fan1/1ep ns/delivery",
+            "value": 37.379,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 4096B/fan1/1ep instructions/op",
+            "value": 617.071,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-heap 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-pool 4096B/fan1/1ep p50 latency",
+            "value": 28.457,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 4096B/fan1/1ep ns/delivery",
+            "value": 29.091,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 4096B/fan1/1ep instructions/op",
+            "value": 453.071,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-pool 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-heap 16384B/fan1/1ep p50 latency",
+            "value": 7.518,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 16384B/fan1/1ep ns/delivery",
+            "value": 7.343,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 16384B/fan1/1ep instructions/op",
+            "value": 229.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-heap 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-pool 16384B/fan1/1ep p50 latency",
+            "value": 4.164,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 16384B/fan1/1ep ns/delivery",
+            "value": 4.36,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 16384B/fan1/1ep instructions/op",
+            "value": 89.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-pool 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-heap 16384B/fan1/1ep p50 latency",
+            "value": 113.027,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 16384B/fan1/1ep ns/delivery",
+            "value": 114.645,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 16384B/fan1/1ep instructions/op",
+            "value": 409.286,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-heap 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-pool 16384B/fan1/1ep p50 latency",
+            "value": 109.492,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 16384B/fan1/1ep ns/delivery",
+            "value": 111.303,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 16384B/fan1/1ep instructions/op",
+            "value": 269.286,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-pool 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-heap 65536B/fan1/1ep p50 latency",
+            "value": 8.104,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 65536B/fan1/1ep ns/delivery",
+            "value": 8.178,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap 65536B/fan1/1ep instructions/op",
+            "value": 233.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-heap 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-pool 65536B/fan1/1ep p50 latency",
+            "value": 4.167,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 65536B/fan1/1ep ns/delivery",
+            "value": 4.2,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-pool 65536B/fan1/1ep instructions/op",
+            "value": 89.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-pool 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-heap 65536B/fan1/1ep p50 latency",
+            "value": 538.828,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 65536B/fan1/1ep ns/delivery",
+            "value": 546.467,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap 65536B/fan1/1ep instructions/op",
+            "value": 414.142,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-heap 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-pool 65536B/fan1/1ep p50 latency",
+            "value": 546.094,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 65536B/fan1/1ep ns/delivery",
+            "value": 555.551,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-pool 65536B/fan1/1ep instructions/op",
+            "value": 270.142,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-pool 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool 1B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 1B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 1B/fan1/1ep ns/delivery",
+            "value": 84.097,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 1B/fan1/1ep instructions/op",
+            "value": 1314.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool 1B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool 8B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 8B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 8B/fan1/1ep ns/delivery",
+            "value": 84.263,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 8B/fan1/1ep instructions/op",
+            "value": 1312.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool 8B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool 64B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 64B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 64B/fan1/1ep ns/delivery",
+            "value": 84.156,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 64B/fan1/1ep instructions/op",
+            "value": 1308.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool 1024B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 1024B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 1024B/fan1/1ep ns/delivery",
+            "value": 75.308,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 1024B/fan1/1ep instructions/op",
+            "value": 1152.003,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool 8192B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 8192B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 8192B/fan1/1ep ns/delivery",
+            "value": 75.587,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 8192B/fan1/1ep instructions/op",
+            "value": 1152.002,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool 8192B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-borrow 1B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 1B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 1B/fan1/1ep ns/delivery",
+            "value": 82.037,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 1B/fan1/1ep instructions/op",
+            "value": 1276.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-borrow 1B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-borrow 8B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 8B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 8B/fan1/1ep ns/delivery",
+            "value": 82.25,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 8B/fan1/1ep instructions/op",
+            "value": 1276.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-borrow 8B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-borrow 64B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 64B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 64B/fan1/1ep ns/delivery",
+            "value": 82.023,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 64B/fan1/1ep instructions/op",
+            "value": 1276.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-borrow 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-borrow 1024B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 1024B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 1024B/fan1/1ep ns/delivery",
+            "value": 82.384,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 1024B/fan1/1ep instructions/op",
+            "value": 1276.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-borrow 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-borrow 8192B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 8192B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 8192B/fan1/1ep ns/delivery",
+            "value": 81.949,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 8192B/fan1/1ep instructions/op",
+            "value": 1276.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-borrow 8192B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool 984B/fan1/1ep p50 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 984B/fan1/1ep p99 latency",
+            "value": 140,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 984B/fan1/1ep ns/delivery",
+            "value": 92.465,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 984B/fan1/1ep instructions/op",
+            "value": 1371.501,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool 985B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 985B/fan1/1ep p99 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 985B/fan1/1ep ns/delivery",
+            "value": 92.801,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 985B/fan1/1ep instructions/op",
+            "value": 1373.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool 4096B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 4096B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 4096B/fan1/1ep ns/delivery",
+            "value": 75.577,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 4096B/fan1/1ep instructions/op",
+            "value": 1152.002,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool 16384B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 16384B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 16384B/fan1/1ep ns/delivery",
+            "value": 75.524,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 16384B/fan1/1ep instructions/op",
+            "value": 1152.01,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool 65536B/fan1/1ep p50 latency",
+            "value": 100,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 65536B/fan1/1ep p99 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 65536B/fan1/1ep ns/delivery",
+            "value": 75.027,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool 65536B/fan1/1ep instructions/op",
+            "value": 1152.043,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-borrow 984B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 984B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 984B/fan1/1ep ns/delivery",
+            "value": 82.02,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 984B/fan1/1ep instructions/op",
+            "value": 1276.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-borrow 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-borrow 985B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 985B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 985B/fan1/1ep ns/delivery",
+            "value": 82.14,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 985B/fan1/1ep instructions/op",
+            "value": 1276.002,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-borrow 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-borrow 4096B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 4096B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 4096B/fan1/1ep ns/delivery",
+            "value": 82.992,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 4096B/fan1/1ep instructions/op",
+            "value": 1276.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-borrow 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-borrow 16384B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 16384B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 16384B/fan1/1ep ns/delivery",
+            "value": 82.713,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 16384B/fan1/1ep instructions/op",
+            "value": 1276.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-borrow 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-borrow 65536B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 65536B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 65536B/fan1/1ep ns/delivery",
+            "value": 82.523,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-borrow 65536B/fan1/1ep instructions/op",
+            "value": 1276.005,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-borrow 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan1/1ep p50 latency",
+            "value": 140,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan1/1ep p99 latency",
+            "value": 140,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan1/1ep ns/delivery",
+            "value": 109.671,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan1/1ep instructions/op",
+            "value": 1562.002,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan8/1ep p50 latency",
+            "value": 370,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan8/1ep p99 latency",
+            "value": 370,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan8/1ep ns/delivery",
+            "value": 43.447,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan8/1ep instructions/op",
+            "value": 3984.006,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan8/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan128/1ep p50 latency",
+            "value": 4480,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan128/1ep p99 latency",
+            "value": 4960,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan128/1ep ns/delivery",
+            "value": 35.271,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan128/1ep instructions/op",
+            "value": 44600.149,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan128/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan1024/1ep p50 latency",
+            "value": 34940,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan1024/1ep p99 latency",
+            "value": 47890,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan1024/1ep ns/delivery",
+            "value": 34.75,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan1024/1ep instructions/op",
+            "value": 345676.242,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan1024/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan8192/1ep p50 latency",
+            "value": 338370,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan8192/1ep p99 latency",
+            "value": 372999,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan8192/1ep ns/delivery",
+            "value": 41.917,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan8192/1ep instructions/op",
+            "value": 2754403.964,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-target-stored 64B/fan8192/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan1/1ep p99 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan1/1ep ns/delivery",
+            "value": 94.182,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan1/1ep instructions/op",
+            "value": 1528.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan8/1ep p50 latency",
+            "value": 240,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan8/1ep p99 latency",
+            "value": 240,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan8/1ep ns/delivery",
+            "value": 26.566,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan8/1ep instructions/op",
+            "value": 3712.005,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan8/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan128/1ep p50 latency",
+            "value": 2320,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan128/1ep p99 latency",
+            "value": 2660,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan128/1ep ns/delivery",
+            "value": 18.339,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan128/1ep instructions/op",
+            "value": 40248.116,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan128/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan1024/1ep p50 latency",
+            "value": 17670,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan1024/1ep p99 latency",
+            "value": 30180,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan1024/1ep ns/delivery",
+            "value": 17.537,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan1024/1ep instructions/op",
+            "value": 310860.094,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan1024/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan8192/1ep p50 latency",
+            "value": 201790,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan8192/1ep p99 latency",
+            "value": 234080,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan8192/1ep ns/delivery",
+            "value": 25.099,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan8192/1ep instructions/op",
+            "value": 2475875.4,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-target-handler 64B/fan8192/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 64B/fan16/1ep p50 latency",
+            "value": 210,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan16/1ep p99 latency",
+            "value": 220,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan16/1ep ns/delivery",
+            "value": 11.774,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan16/1ep instructions/op",
+            "value": 2320.01,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 64B/fan16/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 64B/fan16/1ep p50 latency",
+            "value": 177.539,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 64B/fan16/1ep instructions/op",
+            "value": 2192.602,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 64B/fan16/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 64B/fan32/1ep p50 latency",
+            "value": 320,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan32/1ep p99 latency",
+            "value": 320,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan32/1ep ns/delivery",
+            "value": 9.365,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan32/1ep instructions/op",
+            "value": 3184.02,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 64B/fan32/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 64B/fan32/1ep p50 latency",
+            "value": 293.125,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 64B/fan32/1ep instructions/op",
+            "value": 3056.602,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 64B/fan32/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 64B/fan64/1ep p50 latency",
+            "value": 540,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan64/1ep p99 latency",
+            "value": 540,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan64/1ep ns/delivery",
+            "value": 8.138,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan64/1ep instructions/op",
+            "value": 4912.039,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 64B/fan64/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 64B/fan64/1ep p50 latency",
+            "value": 506.562,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 64B/fan64/1ep instructions/op",
+            "value": 4785.204,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 64B/fan64/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 64B/fan256/1ep p50 latency",
+            "value": 1860,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan256/1ep p99 latency",
+            "value": 1880,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan256/1ep ns/delivery",
+            "value": 7.279,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan256/1ep instructions/op",
+            "value": 15880.064,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 64B/fan256/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 64B/fan256/1ep p50 latency",
+            "value": 1836.25,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 64B/fan256/1ep instructions/op",
+            "value": 15756.816,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 64B/fan256/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc 64B/fan512/1ep p50 latency",
+            "value": 3560,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan512/1ep p99 latency",
+            "value": 3730,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan512/1ep ns/delivery",
+            "value": 7.068,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc 64B/fan512/1ep instructions/op",
+            "value": 29685.098,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc 64B/fan512/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-batch 64B/fan512/1ep p50 latency",
+            "value": 3546.25,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-batch 64B/fan512/1ep instructions/op",
+            "value": 29566.621,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-batch 64B/fan512/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-heap-aged 64B/fan1/1ep p50 latency",
+            "value": 3.478,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap-aged 64B/fan1/1ep ns/delivery",
+            "value": 3.471,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap-aged 64B/fan1/1ep instructions/op",
+            "value": 106.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-heap-aged 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-heap-aged 64B/fan1/1ep p50 latency",
+            "value": 9.335,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap-aged 64B/fan1/1ep ns/delivery",
+            "value": 9.69,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap-aged 64B/fan1/1ep instructions/op",
+            "value": 250.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-heap-aged 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-alloc-heap-aged 1024B/fan1/1ep p50 latency",
+            "value": 3.464,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap-aged 1024B/fan1/1ep ns/delivery",
+            "value": 3.478,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-alloc-heap-aged 1024B/fan1/1ep instructions/op",
+            "value": 106.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-alloc-heap-aged 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "lkv-store-heap-aged 1024B/fan1/1ep p50 latency",
+            "value": 13.74,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap-aged 1024B/fan1/1ep ns/delivery",
+            "value": 14.355,
+            "unit": "ns"
+          },
+          {
+            "name": "lkv-store-heap-aged 1024B/fan1/1ep instructions/op",
+            "value": 286.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "lkv-store-heap-aged 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 16B/fan1/1ep p50 latency",
+            "value": 3.157,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 16B/fan1/1ep ns/delivery",
+            "value": 4.383,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 16B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 16B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 64B/fan1/1ep p50 latency",
+            "value": 3.153,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 64B/fan1/1ep ns/delivery",
+            "value": 4.375,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 64B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 80B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 80B/fan1/1ep ns/delivery",
+            "value": 4.39,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 80B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 80B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 112B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 112B/fan1/1ep ns/delivery",
+            "value": 4.366,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 112B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 112B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 128B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 128B/fan1/1ep ns/delivery",
+            "value": 4.368,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 128B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 128B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 176B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 176B/fan1/1ep ns/delivery",
+            "value": 4.38,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 176B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 176B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 208B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 208B/fan1/1ep ns/delivery",
+            "value": 4.36,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 208B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 208B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 256B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 256B/fan1/1ep ns/delivery",
+            "value": 4.363,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 256B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 256B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 304B/fan1/1ep p50 latency",
+            "value": 3.153,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 304B/fan1/1ep ns/delivery",
+            "value": 4.383,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 304B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 304B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 464B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 464B/fan1/1ep ns/delivery",
+            "value": 4.38,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 464B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 464B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 512B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 512B/fan1/1ep ns/delivery",
+            "value": 4.365,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 512B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 512B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 560B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 560B/fan1/1ep ns/delivery",
+            "value": 4.361,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 560B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 560B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 960B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 960B/fan1/1ep ns/delivery",
+            "value": 4.386,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 960B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 960B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 968B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 968B/fan1/1ep ns/delivery",
+            "value": 4.371,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 968B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 968B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 976B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 976B/fan1/1ep ns/delivery",
+            "value": 4.364,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 976B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 976B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 984B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 984B/fan1/1ep ns/delivery",
+            "value": 4.395,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 984B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 985B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 985B/fan1/1ep ns/delivery",
+            "value": 4.388,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 985B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 992B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 992B/fan1/1ep ns/delivery",
+            "value": 4.374,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 992B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 992B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1000B/fan1/1ep p50 latency",
+            "value": 3.16,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1000B/fan1/1ep ns/delivery",
+            "value": 5.552,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1000B/fan1/1ep instructions/op",
+            "value": 97.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1000B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1008B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1008B/fan1/1ep ns/delivery",
+            "value": 4.361,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1008B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1008B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1016B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1016B/fan1/1ep ns/delivery",
+            "value": 4.365,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1016B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1016B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1024B/fan1/1ep p50 latency",
+            "value": 3.153,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1024B/fan1/1ep ns/delivery",
+            "value": 4.388,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1024B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1032B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1032B/fan1/1ep ns/delivery",
+            "value": 4.37,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1032B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1032B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1040B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1040B/fan1/1ep ns/delivery",
+            "value": 4.366,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1040B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1040B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1048B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1048B/fan1/1ep ns/delivery",
+            "value": 4.388,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1048B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1048B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1056B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1056B/fan1/1ep ns/delivery",
+            "value": 4.373,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1056B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1056B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1064B/fan1/1ep p50 latency",
+            "value": 3.153,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1064B/fan1/1ep ns/delivery",
+            "value": 4.368,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1064B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1064B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1072B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1072B/fan1/1ep ns/delivery",
+            "value": 4.368,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1072B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1072B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1080B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1080B/fan1/1ep ns/delivery",
+            "value": 4.386,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1080B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1080B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1088B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1088B/fan1/1ep ns/delivery",
+            "value": 4.376,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1088B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1088B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 1096B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1096B/fan1/1ep ns/delivery",
+            "value": 4.375,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 1096B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 1096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 2000B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 2000B/fan1/1ep ns/delivery",
+            "value": 4.378,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 2000B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 2000B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 2048B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 2048B/fan1/1ep ns/delivery",
+            "value": 4.378,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 2048B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 2048B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 2096B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 2096B/fan1/1ep ns/delivery",
+            "value": 4.368,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 2096B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 2096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 4048B/fan1/1ep p50 latency",
+            "value": 3.152,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 4048B/fan1/1ep ns/delivery",
+            "value": 4.372,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 4048B/fan1/1ep instructions/op",
+            "value": 97.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 4048B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 4096B/fan1/1ep p50 latency",
+            "value": 7.76,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 4096B/fan1/1ep ns/delivery",
+            "value": 10.245,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 4096B/fan1/1ep instructions/op",
+            "value": 238.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 4144B/fan1/1ep p50 latency",
+            "value": 7.773,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 4144B/fan1/1ep ns/delivery",
+            "value": 10.258,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 4144B/fan1/1ep instructions/op",
+            "value": 238.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 4144B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 8144B/fan1/1ep p50 latency",
+            "value": 7.886,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 8144B/fan1/1ep ns/delivery",
+            "value": 10.25,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 8144B/fan1/1ep instructions/op",
+            "value": 220.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 8144B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 8192B/fan1/1ep p50 latency",
+            "value": 16.267,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 8192B/fan1/1ep ns/delivery",
+            "value": 17.951,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 8192B/fan1/1ep instructions/op",
+            "value": 222.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 8192B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 8240B/fan1/1ep p50 latency",
+            "value": 16.501,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 8240B/fan1/1ep ns/delivery",
+            "value": 18.137,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 8240B/fan1/1ep instructions/op",
+            "value": 222.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 8240B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 16336B/fan1/1ep p50 latency",
+            "value": 8.08,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 16336B/fan1/1ep ns/delivery",
+            "value": 10.716,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 16336B/fan1/1ep instructions/op",
+            "value": 238.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 16336B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 16384B/fan1/1ep p50 latency",
+            "value": 7.357,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 16384B/fan1/1ep ns/delivery",
+            "value": 9.875,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 16384B/fan1/1ep instructions/op",
+            "value": 220.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 16432B/fan1/1ep p50 latency",
+            "value": 7.361,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 16432B/fan1/1ep ns/delivery",
+            "value": 9.883,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 16432B/fan1/1ep instructions/op",
+            "value": 220.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 16432B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 32720B/fan1/1ep p50 latency",
+            "value": 7.678,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 32720B/fan1/1ep ns/delivery",
+            "value": 10.189,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 32720B/fan1/1ep instructions/op",
+            "value": 224.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 32720B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 32768B/fan1/1ep p50 latency",
+            "value": 9.034,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 32768B/fan1/1ep ns/delivery",
+            "value": 11.372,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 32768B/fan1/1ep instructions/op",
+            "value": 238.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 32768B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 32816B/fan1/1ep p50 latency",
+            "value": 8.964,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 32816B/fan1/1ep ns/delivery",
+            "value": 11.357,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 32816B/fan1/1ep instructions/op",
+            "value": 238.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 32816B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 65488B/fan1/1ep p50 latency",
+            "value": 7.837,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 65488B/fan1/1ep ns/delivery",
+            "value": 10.356,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 65488B/fan1/1ep instructions/op",
+            "value": 224.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 65488B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 65536B/fan1/1ep p50 latency",
+            "value": 8.25,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 65536B/fan1/1ep ns/delivery",
+            "value": 10.655,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 65536B/fan1/1ep instructions/op",
+            "value": 224.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-heap 65584B/fan1/1ep p50 latency",
+            "value": 17.244,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 65584B/fan1/1ep ns/delivery",
+            "value": 22.169,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-heap 65584B/fan1/1ep instructions/op",
+            "value": 477.037,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-heap 65584B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 16B/fan1/1ep p50 latency",
+            "value": 4.241,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 16B/fan1/1ep ns/delivery",
+            "value": 6.649,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 16B/fan1/1ep instructions/op",
+            "value": 80.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 16B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 64B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 64B/fan1/1ep ns/delivery",
+            "value": 5.469,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 64B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 80B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 80B/fan1/1ep ns/delivery",
+            "value": 5.471,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 80B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 80B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 112B/fan1/1ep p50 latency",
+            "value": 4.238,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 112B/fan1/1ep ns/delivery",
+            "value": 5.476,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 112B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 112B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 128B/fan1/1ep p50 latency",
+            "value": 4.238,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 128B/fan1/1ep ns/delivery",
+            "value": 5.47,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 128B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 128B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 176B/fan1/1ep p50 latency",
+            "value": 4.238,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 176B/fan1/1ep ns/delivery",
+            "value": 5.471,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 176B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 176B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 208B/fan1/1ep p50 latency",
+            "value": 4.238,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 208B/fan1/1ep ns/delivery",
+            "value": 5.472,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 208B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 208B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 256B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 256B/fan1/1ep ns/delivery",
+            "value": 5.503,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 256B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 256B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 304B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 304B/fan1/1ep ns/delivery",
+            "value": 5.471,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 304B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 304B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 464B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 464B/fan1/1ep ns/delivery",
+            "value": 5.473,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 464B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 464B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 512B/fan1/1ep p50 latency",
+            "value": 4.238,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 512B/fan1/1ep ns/delivery",
+            "value": 5.506,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 512B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 512B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 560B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 560B/fan1/1ep ns/delivery",
+            "value": 5.477,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 560B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 560B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 960B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 960B/fan1/1ep ns/delivery",
+            "value": 5.476,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 960B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 960B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 968B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 968B/fan1/1ep ns/delivery",
+            "value": 5.492,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 968B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 968B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 976B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 976B/fan1/1ep ns/delivery",
+            "value": 5.477,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 976B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 976B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 984B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 984B/fan1/1ep ns/delivery",
+            "value": 5.472,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 984B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 985B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 985B/fan1/1ep ns/delivery",
+            "value": 5.477,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 985B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 992B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 992B/fan1/1ep ns/delivery",
+            "value": 5.501,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 992B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 992B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1000B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1000B/fan1/1ep ns/delivery",
+            "value": 5.462,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1000B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1000B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1008B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1008B/fan1/1ep ns/delivery",
+            "value": 5.469,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1008B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1008B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1016B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1016B/fan1/1ep ns/delivery",
+            "value": 5.683,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1016B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1016B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1024B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1024B/fan1/1ep ns/delivery",
+            "value": 6.088,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1024B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1032B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1032B/fan1/1ep ns/delivery",
+            "value": 5.468,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1032B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1032B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1040B/fan1/1ep p50 latency",
+            "value": 4.238,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1040B/fan1/1ep ns/delivery",
+            "value": 5.497,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1040B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1040B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1048B/fan1/1ep p50 latency",
+            "value": 4.241,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1048B/fan1/1ep ns/delivery",
+            "value": 6.655,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1048B/fan1/1ep instructions/op",
+            "value": 80.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1048B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1056B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1056B/fan1/1ep ns/delivery",
+            "value": 5.476,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1056B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1056B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1064B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1064B/fan1/1ep ns/delivery",
+            "value": 5.482,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1064B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1064B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1072B/fan1/1ep p50 latency",
+            "value": 4.24,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1072B/fan1/1ep ns/delivery",
+            "value": 6.639,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1072B/fan1/1ep instructions/op",
+            "value": 80.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1072B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1080B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1080B/fan1/1ep ns/delivery",
+            "value": 5.493,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1080B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1080B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1088B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1088B/fan1/1ep ns/delivery",
+            "value": 5.468,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1088B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1088B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 1096B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1096B/fan1/1ep ns/delivery",
+            "value": 5.473,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 1096B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 1096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 2000B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 2000B/fan1/1ep ns/delivery",
+            "value": 5.47,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 2000B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 2000B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 2048B/fan1/1ep p50 latency",
+            "value": 4.241,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 2048B/fan1/1ep ns/delivery",
+            "value": 6.658,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 2048B/fan1/1ep instructions/op",
+            "value": 80.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 2048B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 2096B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 2096B/fan1/1ep ns/delivery",
+            "value": 5.481,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 2096B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 2096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 4048B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 4048B/fan1/1ep ns/delivery",
+            "value": 5.476,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 4048B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 4048B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 4096B/fan1/1ep p50 latency",
+            "value": 4.241,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 4096B/fan1/1ep ns/delivery",
+            "value": 6.665,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 4096B/fan1/1ep instructions/op",
+            "value": 80.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 4144B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 4144B/fan1/1ep ns/delivery",
+            "value": 5.481,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 4144B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 4144B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 8144B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 8144B/fan1/1ep ns/delivery",
+            "value": 5.475,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 8144B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 8144B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 8192B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 8192B/fan1/1ep ns/delivery",
+            "value": 5.469,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 8192B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 8192B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 8240B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 8240B/fan1/1ep ns/delivery",
+            "value": 5.47,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 8240B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 8240B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 16336B/fan1/1ep p50 latency",
+            "value": 4.24,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 16336B/fan1/1ep ns/delivery",
+            "value": 6.649,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 16336B/fan1/1ep instructions/op",
+            "value": 80.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 16336B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 16384B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 16384B/fan1/1ep ns/delivery",
+            "value": 5.469,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 16384B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 16432B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 16432B/fan1/1ep ns/delivery",
+            "value": 5.489,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 16432B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 16432B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 32720B/fan1/1ep p50 latency",
+            "value": 4.237,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 32720B/fan1/1ep ns/delivery",
+            "value": 5.471,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 32720B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 32720B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 32768B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 32768B/fan1/1ep ns/delivery",
+            "value": 5.471,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 32768B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 32768B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 32816B/fan1/1ep p50 latency",
+            "value": 4.24,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 32816B/fan1/1ep ns/delivery",
+            "value": 6.645,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 32816B/fan1/1ep instructions/op",
+            "value": 80.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 32816B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 65488B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 65488B/fan1/1ep ns/delivery",
+            "value": 5.47,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 65488B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 65488B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 65536B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 65536B/fan1/1ep ns/delivery",
+            "value": 5.466,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 65536B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "cliff-alloc-pool 65584B/fan1/1ep p50 latency",
+            "value": 4.236,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 65584B/fan1/1ep ns/delivery",
+            "value": 5.484,
+            "unit": "ns"
+          },
+          {
+            "name": "cliff-alloc-pool 65584B/fan1/1ep instructions/op",
+            "value": 80.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "cliff-alloc-pool 65584B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "stream-spill 64B/fan1/1ep p50 latency",
+            "value": 903.125,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-spill 64B/fan1/1ep ns/delivery",
+            "value": 173.802,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-spill 64B/fan1/1ep instructions/op",
+            "value": 12260.408,
+            "unit": "instructions"
+          },
+          {
+            "name": "stream-spill 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "stream-defer 64B/fan1/1ep p50 latency",
+            "value": 536.641,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-defer 64B/fan1/1ep ns/delivery",
+            "value": 174.165,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-defer 64B/fan1/1ep instructions/op",
+            "value": 7872.167,
+            "unit": "instructions"
+          },
+          {
+            "name": "stream-defer 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-class-c1 64B/fan1/1ep p50 latency",
+            "value": 3.396,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-class-c1 64B/fan1/1ep ns/delivery",
+            "value": 4.621,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-class-c1 64B/fan1/1ep instructions/op",
+            "value": 93.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-class-c1 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-class-c8 64B/fan1/1ep p50 latency",
+            "value": 3.638,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-class-c8 64B/fan1/1ep ns/delivery",
+            "value": 4.876,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-class-c8 64B/fan1/1ep instructions/op",
+            "value": 93.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-class-c8 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-class-c32 64B/fan1/1ep p50 latency",
+            "value": 3.638,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-class-c32 64B/fan1/1ep ns/delivery",
+            "value": 4.871,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-class-c32 64B/fan1/1ep instructions/op",
+            "value": 93.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-class-c32 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-direct 64B/fan1/1ep p50 latency",
+            "value": 3.638,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-direct 64B/fan1/1ep ns/delivery",
+            "value": 4.878,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-direct 64B/fan1/1ep instructions/op",
+            "value": 93.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-direct 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-fallback 64B/fan1/1ep p50 latency",
+            "value": 6.064,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-fallback 64B/fan1/1ep ns/delivery",
+            "value": 8.528,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-fallback 64B/fan1/1ep instructions/op",
+            "value": 129.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-fallback 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-values 64B/fan1/1ep p50 latency",
+            "value": 3.154,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 64B/fan1/1ep ns/delivery",
+            "value": 4.381,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 64B/fan1/1ep instructions/op",
+            "value": 83.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-values 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-values 984B/fan1/1ep p50 latency",
+            "value": 3.157,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 984B/fan1/1ep ns/delivery",
+            "value": 5.579,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 984B/fan1/1ep instructions/op",
+            "value": 83.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-values 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-values 985B/fan1/1ep p50 latency",
+            "value": 3.155,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 985B/fan1/1ep ns/delivery",
+            "value": 4.398,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 985B/fan1/1ep instructions/op",
+            "value": 83.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-values 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-values 1024B/fan1/1ep p50 latency",
+            "value": 3.155,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 1024B/fan1/1ep ns/delivery",
+            "value": 4.393,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 1024B/fan1/1ep instructions/op",
+            "value": 83.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-values 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-values 4096B/fan1/1ep p50 latency",
+            "value": 3.155,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 4096B/fan1/1ep ns/delivery",
+            "value": 4.402,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 4096B/fan1/1ep instructions/op",
+            "value": 83.009,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-values 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-values 16384B/fan1/1ep p50 latency",
+            "value": 8.247,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 16384B/fan1/1ep ns/delivery",
+            "value": 10.574,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 16384B/fan1/1ep instructions/op",
+            "value": 223.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-values 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-values 65536B/fan1/1ep p50 latency",
+            "value": 8.008,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 65536B/fan1/1ep ns/delivery",
+            "value": 10.445,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 65536B/fan1/1ep instructions/op",
+            "value": 209.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-values 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-values 65552B/fan1/1ep p50 latency",
+            "value": 8.491,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 65552B/fan1/1ep ns/delivery",
+            "value": 10.95,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 65552B/fan1/1ep instructions/op",
+            "value": 209.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-values 65552B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-values 65600B/fan1/1ep p50 latency",
+            "value": 17.522,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 65600B/fan1/1ep ns/delivery",
+            "value": 22.444,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-values 65600B/fan1/1ep instructions/op",
+            "value": 464.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-values 65600B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-tables 64B/fan1/1ep p50 latency",
+            "value": 14.067,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 64B/fan1/1ep ns/delivery",
+            "value": 18.965,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 64B/fan1/1ep instructions/op",
+            "value": 159.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-tables 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-tables 984B/fan1/1ep p50 latency",
+            "value": 14.07,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 984B/fan1/1ep ns/delivery",
+            "value": 18.991,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 984B/fan1/1ep instructions/op",
+            "value": 159.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-tables 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-tables 985B/fan1/1ep p50 latency",
+            "value": 14.07,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 985B/fan1/1ep ns/delivery",
+            "value": 18.976,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 985B/fan1/1ep instructions/op",
+            "value": 159.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-tables 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-tables 1024B/fan1/1ep p50 latency",
+            "value": 14.067,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 1024B/fan1/1ep ns/delivery",
+            "value": 18.997,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 1024B/fan1/1ep instructions/op",
+            "value": 159.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-tables 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-tables 4096B/fan1/1ep p50 latency",
+            "value": 14.067,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 4096B/fan1/1ep ns/delivery",
+            "value": 19.016,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 4096B/fan1/1ep instructions/op",
+            "value": 159.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-tables 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-tables 16384B/fan1/1ep p50 latency",
+            "value": 16.008,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 16384B/fan1/1ep ns/delivery",
+            "value": 20.918,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 16384B/fan1/1ep instructions/op",
+            "value": 302.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-tables 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-tables 65536B/fan1/1ep p50 latency",
+            "value": 15.522,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 65536B/fan1/1ep ns/delivery",
+            "value": 20.457,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 65536B/fan1/1ep instructions/op",
+            "value": 288.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-tables 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-tables 65552B/fan1/1ep p50 latency",
+            "value": 16.008,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 65552B/fan1/1ep ns/delivery",
+            "value": 20.958,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 65552B/fan1/1ep instructions/op",
+            "value": 288.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-tables 65552B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "seam-tables 65600B/fan1/1ep p50 latency",
+            "value": 18.42,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 65600B/fan1/1ep ns/delivery",
+            "value": 23.391,
+            "unit": "ns"
+          },
+          {
+            "name": "seam-tables 65600B/fan1/1ep instructions/op",
+            "value": 479.036,
+            "unit": "instructions"
+          },
+          {
+            "name": "seam-tables 65600B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-batch 1B/fan1/1ep p50 latency",
+            "value": 81.68,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-batch 1B/fan1/1ep instructions/op",
+            "value": 1186.302,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-batch 1B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-batch 8B/fan1/1ep p50 latency",
+            "value": 81.914,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-batch 8B/fan1/1ep instructions/op",
+            "value": 1184.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-batch 8B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-batch 64B/fan1/1ep p50 latency",
+            "value": 82.324,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-batch 64B/fan1/1ep instructions/op",
+            "value": 1180.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-batch 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-batch 1024B/fan1/1ep p50 latency",
+            "value": 76.484,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-batch 1024B/fan1/1ep instructions/op",
+            "value": 1016.093,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-batch 1024B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-batch 8192B/fan1/1ep p50 latency",
+            "value": 76.514,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-batch 8192B/fan1/1ep instructions/op",
+            "value": 1016.093,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-batch 8192B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-batch 984B/fan1/1ep p50 latency",
+            "value": 91.035,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-batch 984B/fan1/1ep instructions/op",
+            "value": 1245.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-batch 984B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-batch 985B/fan1/1ep p50 latency",
+            "value": 91.289,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-batch 985B/fan1/1ep instructions/op",
+            "value": 1245.301,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-batch 985B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-batch 4096B/fan1/1ep p50 latency",
+            "value": 76.494,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-batch 4096B/fan1/1ep instructions/op",
+            "value": 1016.093,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-batch 4096B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-batch 16384B/fan1/1ep p50 latency",
+            "value": 76.514,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-batch 16384B/fan1/1ep instructions/op",
+            "value": 1016.095,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-batch 16384B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-pool-batch 65536B/fan1/1ep p50 latency",
+            "value": 76.533,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-pool-batch 65536B/fan1/1ep instructions/op",
+            "value": 1016.093,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-pool-batch 65536B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "dce-canary 8B/fan1/1ep p50 latency",
+            "value": 9.7,
+            "unit": "ns"
+          },
+          {
+            "name": "dce-canary 8B/fan1/1ep instructions/op",
+            "value": 68.018,
+            "unit": "instructions"
+          },
+          {
+            "name": "dce-canary 8B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "dce-canary 64B/fan1/1ep p50 latency",
+            "value": 78.457,
+            "unit": "ns"
+          },
+          {
+            "name": "dce-canary 64B/fan1/1ep instructions/op",
+            "value": 460.29,
+            "unit": "instructions"
+          },
+          {
+            "name": "dce-canary 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "topics-bound 64B/fan1/1ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-bound 64B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-bound 64B/fan1/1ep ns/delivery",
+            "value": 87.794,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-bound 64B/fan1/1ep instructions/op",
+            "value": 1412.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "topics-bound 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "topics-addr 64B/fan1/1ep p50 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-addr 64B/fan1/1ep p99 latency",
+            "value": 140,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-addr 64B/fan1/1ep ns/delivery",
+            "value": 106.378,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-addr 64B/fan1/1ep instructions/op",
+            "value": 1848.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "topics-addr 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "topics-bound 64B/fan1/100ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-bound 64B/fan1/100ep p99 latency",
+            "value": 130,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-bound 64B/fan1/100ep ns/delivery",
+            "value": 88.116,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-bound 64B/fan1/100ep instructions/op",
+            "value": 1412.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "topics-bound 64B/fan1/100ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "topics-addr 64B/fan1/100ep p50 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-addr 64B/fan1/100ep p99 latency",
+            "value": 180,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-addr 64B/fan1/100ep ns/delivery",
+            "value": 115.953,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-addr 64B/fan1/100ep instructions/op",
+            "value": 1921.901,
+            "unit": "instructions"
+          },
+          {
+            "name": "topics-addr 64B/fan1/100ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "topics-bound 64B/fan1/10000ep p50 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-bound 64B/fan1/10000ep p99 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-bound 64B/fan1/10000ep ns/delivery",
+            "value": 90.428,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-bound 64B/fan1/10000ep instructions/op",
+            "value": 1412.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "topics-bound 64B/fan1/10000ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "topics-addr 64B/fan1/10000ep p50 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-addr 64B/fan1/10000ep p99 latency",
+            "value": 190,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-addr 64B/fan1/10000ep ns/delivery",
+            "value": 123.276,
+            "unit": "ns"
+          },
+          {
+            "name": "topics-addr 64B/fan1/10000ep instructions/op",
+            "value": 2011.346,
+            "unit": "instructions"
+          },
+          {
+            "name": "topics-addr 64B/fan1/10000ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-mt1 64B/fan1/1ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-mt1 64B/fan1/1ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-mt1 64B/fan1/1ep ns/delivery",
+            "value": 83.458,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-mt1 64B/fan1/1ep instructions/op",
+            "value": 1171.799,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-mt1 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-mt2 64B/fan1/2ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-mt2 64B/fan1/2ep p99 latency",
+            "value": 120,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-mt2 64B/fan1/2ep ns/delivery",
+            "value": 41.811,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-mt2 64B/fan1/2ep instructions/op",
+            "value": 1186.251,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-mt2 64B/fan1/2ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "inproc-mt4 64B/fan1/4ep p50 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-mt4 64B/fan1/4ep p99 latency",
+            "value": 110,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-mt4 64B/fan1/4ep ns/delivery",
+            "value": 21.211,
+            "unit": "ns"
+          },
+          {
+            "name": "inproc-mt4 64B/fan1/4ep instructions/op",
+            "value": 1194.799,
+            "unit": "instructions"
+          },
+          {
+            "name": "inproc-mt4 64B/fan1/4ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "acl-inherit-d4 64B/fan1/1ep p50 latency",
+            "value": 60,
+            "unit": "ns"
+          },
+          {
+            "name": "acl-inherit-d4 64B/fan1/1ep p99 latency",
+            "value": 70,
+            "unit": "ns"
+          },
+          {
+            "name": "acl-inherit-d4 64B/fan1/1ep ns/delivery",
+            "value": 30.906,
+            "unit": "ns"
+          },
+          {
+            "name": "acl-inherit-d4 64B/fan1/1ep instructions/op",
+            "value": 629.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "acl-inherit-d4 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "acl-inherit-d4-mt4 64B/fan1/4ep p50 latency",
+            "value": 70,
+            "unit": "ns"
+          },
+          {
+            "name": "acl-inherit-d4-mt4 64B/fan1/4ep p99 latency",
+            "value": 80,
+            "unit": "ns"
+          },
+          {
+            "name": "acl-inherit-d4-mt4 64B/fan1/4ep ns/delivery",
+            "value": 9.616,
+            "unit": "ns"
+          },
+          {
+            "name": "acl-inherit-d4-mt4 64B/fan1/4ep instructions/op",
+            "value": 603.069,
+            "unit": "instructions"
+          },
+          {
+            "name": "acl-inherit-d4-mt4 64B/fan1/4ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "poolalloc-mt1 64B/fan1/1ep p50 latency",
+            "value": 40,
+            "unit": "ns"
+          },
+          {
+            "name": "poolalloc-mt1 64B/fan1/1ep p99 latency",
+            "value": 50,
+            "unit": "ns"
+          },
+          {
+            "name": "poolalloc-mt1 64B/fan1/1ep ns/delivery",
+            "value": 76.51,
+            "unit": "ns"
+          },
+          {
+            "name": "poolalloc-mt1 64B/fan1/1ep instructions/op",
+            "value": 3246.259,
+            "unit": "instructions"
+          },
+          {
+            "name": "poolalloc-mt1 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "heapalloc-mt1 64B/fan1/1ep p50 latency",
+            "value": 30,
+            "unit": "ns"
+          },
+          {
+            "name": "heapalloc-mt1 64B/fan1/1ep p99 latency",
+            "value": 40,
+            "unit": "ns"
+          },
+          {
+            "name": "heapalloc-mt1 64B/fan1/1ep ns/delivery",
+            "value": 66.114,
+            "unit": "ns"
+          },
+          {
+            "name": "heapalloc-mt1 64B/fan1/1ep instructions/op",
+            "value": 138.435,
+            "unit": "instructions"
+          },
+          {
+            "name": "heapalloc-mt1 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "poolalloc-mt2 64B/fan1/1ep p50 latency",
+            "value": 80,
+            "unit": "ns"
+          },
+          {
+            "name": "poolalloc-mt2 64B/fan1/1ep p99 latency",
+            "value": 210,
+            "unit": "ns"
+          },
+          {
+            "name": "poolalloc-mt2 64B/fan1/1ep ns/delivery",
+            "value": 85.082,
+            "unit": "ns"
+          },
+          {
+            "name": "poolalloc-mt2 64B/fan1/1ep instructions/op",
+            "value": 168.079,
+            "unit": "instructions"
+          },
+          {
+            "name": "poolalloc-mt2 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "heapalloc-mt2 64B/fan1/1ep p50 latency",
+            "value": 30,
+            "unit": "ns"
+          },
+          {
+            "name": "heapalloc-mt2 64B/fan1/1ep p99 latency",
+            "value": 50,
+            "unit": "ns"
+          },
+          {
+            "name": "heapalloc-mt2 64B/fan1/1ep ns/delivery",
+            "value": 59.015,
+            "unit": "ns"
+          },
+          {
+            "name": "heapalloc-mt2 64B/fan1/1ep instructions/op",
+            "value": 138.422,
+            "unit": "instructions"
+          },
+          {
+            "name": "heapalloc-mt2 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "poolalloc-mt4 64B/fan1/1ep p50 latency",
+            "value": 80,
+            "unit": "ns"
+          },
+          {
+            "name": "poolalloc-mt4 64B/fan1/1ep p99 latency",
+            "value": 280,
+            "unit": "ns"
+          },
+          {
+            "name": "poolalloc-mt4 64B/fan1/1ep ns/delivery",
+            "value": 74.963,
+            "unit": "ns"
+          },
+          {
+            "name": "poolalloc-mt4 64B/fan1/1ep instructions/op",
+            "value": 177.906,
+            "unit": "instructions"
+          },
+          {
+            "name": "poolalloc-mt4 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "heapalloc-mt4 64B/fan1/1ep p50 latency",
+            "value": 30,
+            "unit": "ns"
+          },
+          {
+            "name": "heapalloc-mt4 64B/fan1/1ep p99 latency",
+            "value": 50,
+            "unit": "ns"
+          },
+          {
+            "name": "heapalloc-mt4 64B/fan1/1ep ns/delivery",
+            "value": 30.694,
+            "unit": "ns"
+          },
+          {
+            "name": "heapalloc-mt4 64B/fan1/1ep instructions/op",
+            "value": 138.418,
+            "unit": "instructions"
+          },
+          {
+            "name": "heapalloc-mt4 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "stream-w1 64B/fan1/1ep p50 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-w1 64B/fan1/1ep p99 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-w1 64B/fan1/1ep ns/delivery",
+            "value": 121.19,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-w1 64B/fan1/1ep instructions/op",
+            "value": 9.005,
+            "unit": "instructions"
+          },
+          {
+            "name": "stream-w1 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "stream-w2 64B/fan1/1ep p50 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-w2 64B/fan1/1ep p99 latency",
+            "value": 680,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-w2 64B/fan1/1ep ns/delivery",
+            "value": 224.371,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-w2 64B/fan1/1ep instructions/op",
+            "value": 9.002,
+            "unit": "instructions"
+          },
+          {
+            "name": "stream-w2 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "stream-w4 64B/fan1/1ep p50 latency",
+            "value": 150,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-w4 64B/fan1/1ep p99 latency",
+            "value": 34780,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-w4 64B/fan1/1ep ns/delivery",
+            "value": 176.865,
+            "unit": "ns"
+          },
+          {
+            "name": "stream-w4 64B/fan1/1ep instructions/op",
+            "value": 9.001,
+            "unit": "instructions"
+          },
+          {
+            "name": "stream-w4 64B/fan1/1ep cycles/op",
+            "value": 0,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan1/1ep p50 latency",
+            "value": 109.883,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan1/1ep ns/delivery",
+            "value": 144.575,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan1/1ep instructions/op",
+            "value": 1787.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan1/1ep cycles/op",
+            "value": 453.958,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan2/1ep p50 latency",
+            "value": 110.645,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan2/1ep ns/delivery",
+            "value": 145.396,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan2/1ep instructions/op",
+            "value": 1804.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan2/1ep cycles/op",
+            "value": 457.224,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan4/1ep p50 latency",
+            "value": 112.109,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan4/1ep ns/delivery",
+            "value": 146.866,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan4/1ep instructions/op",
+            "value": 1860.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan4/1ep cycles/op",
+            "value": 463.096,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan8/1ep p50 latency",
+            "value": 115.059,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan8/1ep ns/delivery",
+            "value": 149.86,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan8/1ep instructions/op",
+            "value": 1950.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan8/1ep cycles/op",
+            "value": 475.274,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan16/1ep p50 latency",
+            "value": 121.797,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan16/1ep ns/delivery",
+            "value": 157.149,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan16/1ep instructions/op",
+            "value": 2130.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan16/1ep cycles/op",
+            "value": 503.301,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan32/1ep p50 latency",
+            "value": 135.273,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan32/1ep ns/delivery",
+            "value": 170.364,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan32/1ep instructions/op",
+            "value": 2490.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan32/1ep cycles/op",
+            "value": 558.737,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan64/1ep p50 latency",
+            "value": 169.727,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan64/1ep ns/delivery",
+            "value": 238.39,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan64/1ep instructions/op",
+            "value": 3210.739,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-fixed 61B/fan64/1ep cycles/op",
+            "value": 701.839,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan1/1ep p50 latency",
+            "value": 110.215,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan1/1ep ns/delivery",
+            "value": 144.89,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan1/1ep instructions/op",
+            "value": 1787.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan1/1ep cycles/op",
+            "value": 455.312,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan2/2ep p50 latency",
+            "value": 110.447,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan2/2ep ns/delivery",
+            "value": 145.094,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan2/2ep instructions/op",
+            "value": 1804.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan2/2ep cycles/op",
+            "value": 456.156,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan4/4ep p50 latency",
+            "value": 113.613,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan4/4ep ns/delivery",
+            "value": 148.39,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan4/4ep instructions/op",
+            "value": 1860.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan4/4ep cycles/op",
+            "value": 469.456,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan8/8ep p50 latency",
+            "value": 115.684,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan8/8ep ns/delivery",
+            "value": 150.409,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan8/8ep instructions/op",
+            "value": 1950.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan8/8ep cycles/op",
+            "value": 478.05,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan16/16ep p50 latency",
+            "value": 122.012,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan16/16ep ns/delivery",
+            "value": 156.986,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan16/16ep instructions/op",
+            "value": 2130.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan16/16ep cycles/op",
+            "value": 504.258,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan32/32ep p50 latency",
+            "value": 135.527,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan32/32ep ns/delivery",
+            "value": 170.713,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan32/32ep instructions/op",
+            "value": 2490.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan32/32ep cycles/op",
+            "value": 559.892,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan64/64ep p50 latency",
+            "value": 170.039,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan64/64ep ns/delivery",
+            "value": 238.277,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan64/64ep instructions/op",
+            "value": 3210.739,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-scan 61B/fan64/64ep cycles/op",
+            "value": 703.158,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan1/1ep p50 latency",
+            "value": 131.387,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan1/1ep ns/delivery",
+            "value": 166.602,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan1/1ep instructions/op",
+            "value": 2394.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan1/1ep cycles/op",
+            "value": 542.937,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan2/1ep p50 latency",
+            "value": 131.914,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan2/1ep ns/delivery",
+            "value": 166.762,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan2/1ep instructions/op",
+            "value": 2411.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan2/1ep cycles/op",
+            "value": 545.07,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan4/1ep p50 latency",
+            "value": 133.965,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan4/1ep ns/delivery",
+            "value": 168.875,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan4/1ep instructions/op",
+            "value": 2467.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan4/1ep cycles/op",
+            "value": 553.496,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan8/1ep p50 latency",
+            "value": 136.66,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan8/1ep ns/delivery",
+            "value": 171.879,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan8/1ep instructions/op",
+            "value": 2557.37,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan8/1ep cycles/op",
+            "value": 564.655,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan16/1ep p50 latency",
+            "value": 143.242,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan16/1ep ns/delivery",
+            "value": 178.499,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan16/1ep instructions/op",
+            "value": 2737.37,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan16/1ep cycles/op",
+            "value": 591.972,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan32/1ep p50 latency",
+            "value": 156.797,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan32/1ep ns/delivery",
+            "value": 225.396,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan32/1ep instructions/op",
+            "value": 3097.739,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan32/1ep cycles/op",
+            "value": 648.459,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan64/1ep p50 latency",
+            "value": 192.344,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan64/1ep ns/delivery",
+            "value": 261.469,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan64/1ep instructions/op",
+            "value": 3817.741,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl 61B/fan64/1ep cycles/op",
+            "value": 795.574,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan1/1ep p50 latency",
+            "value": 91.23,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan1/1ep ns/delivery",
+            "value": 125.737,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan1/1ep instructions/op",
+            "value": 1342.37,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan1/1ep cycles/op",
+            "value": 377.189,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan2/2ep p50 latency",
+            "value": 91.055,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan2/2ep ns/delivery",
+            "value": 125.46,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan2/2ep instructions/op",
+            "value": 1348.37,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan2/2ep cycles/op",
+            "value": 376.475,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan4/4ep p50 latency",
+            "value": 91.055,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan4/4ep ns/delivery",
+            "value": 125.504,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan4/4ep instructions/op",
+            "value": 1356.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan4/4ep cycles/op",
+            "value": 376.403,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan8/8ep p50 latency",
+            "value": 91.602,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan8/8ep ns/delivery",
+            "value": 126.413,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan8/8ep instructions/op",
+            "value": 1376.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan8/8ep cycles/op",
+            "value": 378.633,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan16/16ep p50 latency",
+            "value": 92.07,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan16/16ep ns/delivery",
+            "value": 126.525,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan16/16ep instructions/op",
+            "value": 1416.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan16/16ep cycles/op",
+            "value": 380.515,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan32/32ep p50 latency",
+            "value": 94.004,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan32/32ep ns/delivery",
+            "value": 128.547,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan32/32ep instructions/op",
+            "value": 1496.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan32/32ep cycles/op",
+            "value": 388.546,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan64/64ep p50 latency",
+            "value": 101.895,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan64/64ep ns/delivery",
+            "value": 136.706,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan64/64ep instructions/op",
+            "value": 1656.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair 54B/fan64/64ep cycles/op",
+            "value": 420.974,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan1/1ep p50 latency",
+            "value": 111.326,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan1/1ep ns/delivery",
+            "value": 146.072,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan1/1ep instructions/op",
+            "value": 1949.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan1/1ep cycles/op",
+            "value": 459.903,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan2/2ep p50 latency",
+            "value": 111.502,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan2/2ep ns/delivery",
+            "value": 146.259,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan2/2ep instructions/op",
+            "value": 1955.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan2/2ep cycles/op",
+            "value": 460.602,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan4/4ep p50 latency",
+            "value": 111.504,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan4/4ep ns/delivery",
+            "value": 146.278,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan4/4ep instructions/op",
+            "value": 1963.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan4/4ep cycles/op",
+            "value": 460.666,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan8/8ep p50 latency",
+            "value": 111.836,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan8/8ep ns/delivery",
+            "value": 146.558,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan8/8ep instructions/op",
+            "value": 1983.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan8/8ep cycles/op",
+            "value": 462.021,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan16/16ep p50 latency",
+            "value": 113.281,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan16/16ep ns/delivery",
+            "value": 148.029,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan16/16ep instructions/op",
+            "value": 2023.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan16/16ep cycles/op",
+            "value": 467.934,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan32/32ep p50 latency",
+            "value": 116.348,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan32/32ep ns/delivery",
+            "value": 151.163,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan32/32ep instructions/op",
+            "value": 2103.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan32/32ep cycles/op",
+            "value": 480.586,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan64/64ep p50 latency",
+            "value": 125.662,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan64/64ep ns/delivery",
+            "value": 160.886,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan64/64ep instructions/op",
+            "value": 2263.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl 54B/fan64/64ep cycles/op",
+            "value": 518.995,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-resolve 61B/fan1/1ep p50 latency",
+            "value": 20.425,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-resolve 61B/fan1/1ep instructions/op",
+            "value": 398.096,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-resolve 61B/fan1/1ep cycles/op",
+            "value": 84.426,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-resolve-legacy 79B/fan1/1ep p50 latency",
+            "value": 21.23,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-resolve-legacy 79B/fan1/1ep instructions/op",
+            "value": 590.094,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-resolve-legacy 79B/fan1/1ep cycles/op",
+            "value": 87.724,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-rebuild 61B/fan1/1ep p50 latency",
+            "value": 17.929,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-rebuild 61B/fan1/1ep instructions/op",
+            "value": 406.048,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-rebuild 61B/fan1/1ep cycles/op",
+            "value": 74.099,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-value 64B/fan1/1ep p50 latency",
+            "value": 102.207,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 64B/fan1/1ep ns/delivery",
+            "value": 137.2,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 64B/fan1/1ep instructions/op",
+            "value": 1787.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-value 64B/fan1/1ep cycles/op",
+            "value": 422.503,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-value 984B/fan1/1ep p50 latency",
+            "value": 100.996,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 984B/fan1/1ep ns/delivery",
+            "value": 135.866,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 984B/fan1/1ep instructions/op",
+            "value": 1787.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-value 984B/fan1/1ep cycles/op",
+            "value": 417.531,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-value 985B/fan1/1ep p50 latency",
+            "value": 100.684,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 985B/fan1/1ep ns/delivery",
+            "value": 135.673,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 985B/fan1/1ep instructions/op",
+            "value": 1787.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-value 985B/fan1/1ep cycles/op",
+            "value": 416.23,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-value 1024B/fan1/1ep p50 latency",
+            "value": 100.938,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 1024B/fan1/1ep ns/delivery",
+            "value": 135.702,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 1024B/fan1/1ep instructions/op",
+            "value": 1787.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-value 1024B/fan1/1ep cycles/op",
+            "value": 417.356,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-value 4096B/fan1/1ep p50 latency",
+            "value": 101.855,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 4096B/fan1/1ep ns/delivery",
+            "value": 136.705,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 4096B/fan1/1ep instructions/op",
+            "value": 1787.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-value 4096B/fan1/1ep cycles/op",
+            "value": 421.191,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-value 16384B/fan1/1ep p50 latency",
+            "value": 100.957,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 16384B/fan1/1ep ns/delivery",
+            "value": 135.644,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 16384B/fan1/1ep instructions/op",
+            "value": 1787.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-value 16384B/fan1/1ep cycles/op",
+            "value": 417.538,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-value 65536B/fan1/1ep p50 latency",
+            "value": 102.869,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 65536B/fan1/1ep ns/delivery",
+            "value": 137.654,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-value 65536B/fan1/1ep instructions/op",
+            "value": 1801.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-value 65536B/fan1/1ep cycles/op",
+            "value": 425.587,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl-value 64B/fan1/1ep p50 latency",
+            "value": 121.25,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 64B/fan1/1ep ns/delivery",
+            "value": 156.218,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 64B/fan1/1ep instructions/op",
+            "value": 2394.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl-value 64B/fan1/1ep cycles/op",
+            "value": 500.768,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl-value 984B/fan1/1ep p50 latency",
+            "value": 119.219,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 984B/fan1/1ep ns/delivery",
+            "value": 154.21,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 984B/fan1/1ep instructions/op",
+            "value": 2394.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl-value 984B/fan1/1ep cycles/op",
+            "value": 492.431,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl-value 985B/fan1/1ep p50 latency",
+            "value": 119.512,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 985B/fan1/1ep ns/delivery",
+            "value": 154.46,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 985B/fan1/1ep instructions/op",
+            "value": 2394.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl-value 985B/fan1/1ep cycles/op",
+            "value": 493.692,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl-value 1024B/fan1/1ep p50 latency",
+            "value": 119.531,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 1024B/fan1/1ep ns/delivery",
+            "value": 154.499,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 1024B/fan1/1ep instructions/op",
+            "value": 2394.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl-value 1024B/fan1/1ep cycles/op",
+            "value": 493.805,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl-value 4096B/fan1/1ep p50 latency",
+            "value": 120.625,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 4096B/fan1/1ep ns/delivery",
+            "value": 155.521,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 4096B/fan1/1ep instructions/op",
+            "value": 2394.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl-value 4096B/fan1/1ep cycles/op",
+            "value": 498.41,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl-value 16384B/fan1/1ep p50 latency",
+            "value": 119.941,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 16384B/fan1/1ep ns/delivery",
+            "value": 154.899,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 16384B/fan1/1ep instructions/op",
+            "value": 2394.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl-value 16384B/fan1/1ep cycles/op",
+            "value": 495.568,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-acl-value 65536B/fan1/1ep p50 latency",
+            "value": 121.582,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 65536B/fan1/1ep ns/delivery",
+            "value": 156.418,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-acl-value 65536B/fan1/1ep instructions/op",
+            "value": 2408.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-acl-value 65536B/fan1/1ep cycles/op",
+            "value": 502.313,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 64B/fan1/1ep p50 latency",
+            "value": 97.012,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 64B/fan1/1ep ns/delivery",
+            "value": 131.443,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 64B/fan1/1ep instructions/op",
+            "value": 1949.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 64B/fan1/1ep cycles/op",
+            "value": 400.678,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 984B/fan1/1ep p50 latency",
+            "value": 97.07,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 984B/fan1/1ep ns/delivery",
+            "value": 131.495,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 984B/fan1/1ep instructions/op",
+            "value": 1949.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 984B/fan1/1ep cycles/op",
+            "value": 401.028,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 985B/fan1/1ep p50 latency",
+            "value": 97.051,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 985B/fan1/1ep ns/delivery",
+            "value": 131.658,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 985B/fan1/1ep instructions/op",
+            "value": 1949.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 985B/fan1/1ep cycles/op",
+            "value": 400.822,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 1024B/fan1/1ep p50 latency",
+            "value": 97.051,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 1024B/fan1/1ep ns/delivery",
+            "value": 131.551,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 1024B/fan1/1ep instructions/op",
+            "value": 1949.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 1024B/fan1/1ep cycles/op",
+            "value": 400.837,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 4096B/fan1/1ep p50 latency",
+            "value": 97.07,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 4096B/fan1/1ep ns/delivery",
+            "value": 131.507,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 4096B/fan1/1ep instructions/op",
+            "value": 1949.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 4096B/fan1/1ep cycles/op",
+            "value": 400.803,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 16384B/fan1/1ep p50 latency",
+            "value": 100.508,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 16384B/fan1/1ep ns/delivery",
+            "value": 135.083,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 16384B/fan1/1ep instructions/op",
+            "value": 1949.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 16384B/fan1/1ep cycles/op",
+            "value": 415.002,
+            "unit": "cycles"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 65536B/fan1/1ep p50 latency",
+            "value": 102.91,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 65536B/fan1/1ep ns/delivery",
+            "value": 137.407,
+            "unit": "ns"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 65536B/fan1/1ep instructions/op",
+            "value": 1963.369,
+            "unit": "instructions"
+          },
+          {
+            "name": "fwd-demux-pair-acl-value 65536B/fan1/1ep cycles/op",
+            "value": 424.677,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-terminus 4B/fan1/1ep p50 latency",
+            "value": 268.555,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 4B/fan1/1ep ns/delivery",
+            "value": 339.589,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 4B/fan1/1ep instructions/op",
+            "value": 3633.762,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-terminus 4B/fan1/1ep cycles/op",
+            "value": 1109.504,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-forward 4B/fan1/1ep p50 latency",
+            "value": 76.934,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 4B/fan1/1ep ns/delivery",
+            "value": 94.323,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 4B/fan1/1ep instructions/op",
+            "value": 1295.191,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-forward 4B/fan1/1ep cycles/op",
+            "value": 316.806,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-terminus 64B/fan1/1ep p50 latency",
+            "value": 267.969,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 64B/fan1/1ep ns/delivery",
+            "value": 337.936,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 64B/fan1/1ep instructions/op",
+            "value": 3629.762,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-terminus 64B/fan1/1ep cycles/op",
+            "value": 1106.49,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-forward 64B/fan1/1ep p50 latency",
+            "value": 76.814,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 64B/fan1/1ep ns/delivery",
+            "value": 110.924,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 64B/fan1/1ep instructions/op",
+            "value": 1295.381,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-forward 64B/fan1/1ep cycles/op",
+            "value": 317.205,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-terminus 512B/fan1/1ep p50 latency",
+            "value": 270.816,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 512B/fan1/1ep ns/delivery",
+            "value": 340.886,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 512B/fan1/1ep instructions/op",
+            "value": 3670.762,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-terminus 512B/fan1/1ep cycles/op",
+            "value": 1118.111,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-forward 512B/fan1/1ep p50 latency",
+            "value": 76.924,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 512B/fan1/1ep ns/delivery",
+            "value": 94.535,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 512B/fan1/1ep instructions/op",
+            "value": 1295.191,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-forward 512B/fan1/1ep cycles/op",
+            "value": 317.278,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-terminus 984B/fan1/1ep p50 latency",
+            "value": 273.711,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 984B/fan1/1ep ns/delivery",
+            "value": 343.59,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 984B/fan1/1ep instructions/op",
+            "value": 3694.762,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-terminus 984B/fan1/1ep cycles/op",
+            "value": 1129.066,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-forward 984B/fan1/1ep p50 latency",
+            "value": 76.885,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 984B/fan1/1ep ns/delivery",
+            "value": 94.417,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 984B/fan1/1ep instructions/op",
+            "value": 1295.191,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-forward 984B/fan1/1ep cycles/op",
+            "value": 317.141,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-terminus 985B/fan1/1ep p50 latency",
+            "value": 273.633,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 985B/fan1/1ep ns/delivery",
+            "value": 343.799,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 985B/fan1/1ep instructions/op",
+            "value": 3694.762,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-terminus 985B/fan1/1ep cycles/op",
+            "value": 1129.56,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-forward 985B/fan1/1ep p50 latency",
+            "value": 76.815,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 985B/fan1/1ep ns/delivery",
+            "value": 94.305,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 985B/fan1/1ep instructions/op",
+            "value": 1295.191,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-forward 985B/fan1/1ep cycles/op",
+            "value": 316.447,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-terminus 1024B/fan1/1ep p50 latency",
+            "value": 274.062,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 1024B/fan1/1ep ns/delivery",
+            "value": 344.459,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 1024B/fan1/1ep instructions/op",
+            "value": 3694.762,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-terminus 1024B/fan1/1ep cycles/op",
+            "value": 1132.896,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-forward 1024B/fan1/1ep p50 latency",
+            "value": 76.904,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 1024B/fan1/1ep ns/delivery",
+            "value": 94.475,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 1024B/fan1/1ep instructions/op",
+            "value": 1295.191,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-forward 1024B/fan1/1ep cycles/op",
+            "value": 317.169,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-terminus 4096B/fan1/1ep p50 latency",
+            "value": 315.938,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 4096B/fan1/1ep ns/delivery",
+            "value": 453.388,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 4096B/fan1/1ep instructions/op",
+            "value": 3788.524,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-terminus 4096B/fan1/1ep cycles/op",
+            "value": 1307.453,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-forward 4096B/fan1/1ep p50 latency",
+            "value": 76.934,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 4096B/fan1/1ep ns/delivery",
+            "value": 94.418,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 4096B/fan1/1ep instructions/op",
+            "value": 1295.191,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-forward 4096B/fan1/1ep cycles/op",
+            "value": 317.266,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-terminus 16384B/fan1/1ep p50 latency",
+            "value": 406.875,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 16384B/fan1/1ep ns/delivery",
+            "value": 545.632,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 16384B/fan1/1ep instructions/op",
+            "value": 3770.524,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-terminus 16384B/fan1/1ep cycles/op",
+            "value": 1681.748,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-forward 16384B/fan1/1ep p50 latency",
+            "value": 76.885,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 16384B/fan1/1ep ns/delivery",
+            "value": 94.314,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 16384B/fan1/1ep instructions/op",
+            "value": 1295.191,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-forward 16384B/fan1/1ep cycles/op",
+            "value": 316.068,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-terminus 65536B/fan1/1ep p50 latency",
+            "value": 841.562,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 65536B/fan1/1ep ns/delivery",
+            "value": 1120.973,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-terminus 65536B/fan1/1ep instructions/op",
+            "value": 4057.049,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-terminus 65536B/fan1/1ep cycles/op",
+            "value": 3481.196,
+            "unit": "cycles"
+          },
+          {
+            "name": "chain-forward 65536B/fan1/1ep p50 latency",
+            "value": 78.203,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 65536B/fan1/1ep ns/delivery",
+            "value": 112.116,
+            "unit": "ns"
+          },
+          {
+            "name": "chain-forward 65536B/fan1/1ep instructions/op",
+            "value": 1309.381,
+            "unit": "instructions"
+          },
+          {
+            "name": "chain-forward 65536B/fan1/1ep cycles/op",
+            "value": 322.474,
+            "unit": "cycles"
+          },
+          {
+            "name": "heap bytes per forward (probe)",
+            "value": 0,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap allocs per forward (probe)",
+            "value": 0,
+            "unit": "allocs"
+          },
+          {
+            "name": "heap bytes per terminus (probe)",
+            "value": 0,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap allocs per terminus (probe)",
+            "value": 0,
+            "unit": "allocs"
+          },
+          {
+            "name": "heap bytes per fanout_wide (probe)",
+            "value": 0,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap allocs per fanout_wide (probe)",
+            "value": 0,
+            "unit": "allocs"
+          },
+          {
+            "name": "heap bytes per vertex (probe)",
+            "value": 104,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap allocs per vertex (probe)",
+            "value": 1,
+            "unit": "allocs"
+          },
+          {
+            "name": "heap bytes per vertex_value (probe)",
+            "value": 0,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap allocs per vertex_value (probe)",
+            "value": 0,
+            "unit": "allocs"
+          },
+          {
+            "name": "heap bytes per session_anchor (probe)",
+            "value": 1552,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap allocs per session_anchor (probe)",
+            "value": 0,
+            "unit": "allocs"
+          },
+          {
+            "name": "heap bytes per session_anchor_churn (probe)",
+            "value": 0,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap allocs per session_anchor_churn (probe)",
+            "value": 0,
+            "unit": "allocs"
+          },
+          {
+            "name": "heap bytes per vertex_app5 (probe)",
+            "value": 528,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap allocs per vertex_app5 (probe)",
+            "value": 5,
+            "unit": "allocs"
+          },
+          {
+            "name": "heap bytes per vertex_app5_static (probe)",
+            "value": 232,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap allocs per vertex_app5_static (probe)",
+            "value": 3,
+            "unit": "allocs"
+          },
+          {
+            "name": "heap bytes per reg_escape (probe)",
+            "value": 0,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap allocs per reg_escape (probe)",
+            "value": 0,
+            "unit": "allocs"
+          },
+          {
+            "name": "live bytes per edge_callback (ramprobe)",
+            "value": 80.406,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap blocks per edge_callback (ramprobe)",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "live bytes per edge_wire (ramprobe)",
+            "value": 287.687,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap blocks per edge_wire (ramprobe)",
+            "value": 4,
+            "unit": "blocks"
+          },
+          {
+            "name": "live bytes per link (ramprobe)",
+            "value": 256.031,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap blocks per link (ramprobe)",
+            "value": 0.003,
+            "unit": "blocks"
+          },
+          {
+            "name": "live bytes per vertex_value_1k (ramprobe)",
+            "value": 1120,
+            "unit": "bytes"
+          },
+          {
+            "name": "heap blocks per vertex_value_1k (ramprobe)",
+            "value": 2,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per owned write 64B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per owned write 64B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per owned write 984B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per owned write 984B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per owned write 985B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per owned write 985B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per owned write 1024B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per owned write 1024B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per owned write 4096B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per owned write 4096B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per owned write 16384B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per owned write 16384B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per owned write 65536B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per owned write 65536B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per rope2 write 64B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per rope2 write 64B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per rope2 write 984B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per rope2 write 984B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per rope2 write 985B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per rope2 write 985B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per rope2 write 1024B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per rope2 write 1024B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per rope2 write 4096B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per rope2 write 4096B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per rope2 write 16384B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per rope2 write 16384B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "seam blocks per rope2 write 65536B",
+            "value": 1,
+            "unit": "blocks"
+          },
+          {
+            "name": "heap blocks per rope2 write 65536B",
+            "value": 0,
+            "unit": "blocks"
+          },
+          {
+            "name": "class bytes per write 64B (seamclass)",
+            "value": 160,
+            "unit": "bytes"
+          },
+          {
+            "name": "requested bytes per write 64B (seamclass)",
+            "value": 152,
+            "unit": "bytes"
+          },
+          {
+            "name": "class bytes per write 984B (seamclass)",
+            "value": 1200,
+            "unit": "bytes"
+          },
+          {
+            "name": "requested bytes per write 984B (seamclass)",
+            "value": 1072,
+            "unit": "bytes"
+          },
+          {
+            "name": "class bytes per write 985B (seamclass)",
+            "value": 1200,
+            "unit": "bytes"
+          },
+          {
+            "name": "requested bytes per write 985B (seamclass)",
+            "value": 1073,
+            "unit": "bytes"
+          },
+          {
+            "name": "class bytes per write 1024B (seamclass)",
+            "value": 1200,
+            "unit": "bytes"
+          },
+          {
+            "name": "requested bytes per write 1024B (seamclass)",
+            "value": 1112,
+            "unit": "bytes"
+          },
+          {
+            "name": "class bytes per write 4096B (seamclass)",
+            "value": 4656,
+            "unit": "bytes"
+          },
+          {
+            "name": "requested bytes per write 4096B (seamclass)",
+            "value": 4184,
+            "unit": "bytes"
+          },
+          {
+            "name": "class bytes per write 16384B (seamclass)",
+            "value": 18480,
+            "unit": "bytes"
+          },
+          {
+            "name": "requested bytes per write 16384B (seamclass)",
+            "value": 16472,
+            "unit": "bytes"
+          },
+          {
+            "name": "class bytes per write 65536B (seamclass)",
+            "value": 65632,
+            "unit": "bytes"
+          },
+          {
+            "name": "requested bytes per write 65536B (seamclass)",
+            "value": 65624,
+            "unit": "bytes"
+          },
+          {
+            "name": "stripe sections per STREAM write (w1)",
+            "value": 1,
+            "unit": "sections"
+          },
+          {
+            "name": "stripe sections per STREAM write (spill)",
+            "value": 1,
+            "unit": "sections"
+          },
+          {
+            "name": "stripe sections per STREAM write (defer)",
+            "value": 1,
+            "unit": "sections"
+          },
+          {
+            "name": "stripe sections per STREAM write (w4)",
+            "value": 1,
+            "unit": "sections"
+          },
+          {
+            "name": "stripe sections per STREAM write (w2)",
+            "value": 1,
+            "unit": "sections"
+          },
+          {
+            "name": "inproc-fan RSS delta",
+            "value": 1824,
+            "unit": "KB"
+          },
+          {
+            "name": "inproc-size RSS delta",
+            "value": 2756,
+            "unit": "KB"
+          },
+          {
+            "name": "inproc-borrow RSS delta",
+            "value": 1588,
+            "unit": "KB"
+          },
+          {
+            "name": "inproc-path RSS delta",
+            "value": 5888,
+            "unit": "KB"
+          },
+          {
+            "name": "mixed RSS delta",
+            "value": 1172,
+            "unit": "KB"
+          },
+          {
+            "name": "path-parse RSS delta",
+            "value": 28,
+            "unit": "KB"
+          },
+          {
+            "name": "eptype RSS delta",
+            "value": 2300,
+            "unit": "KB"
+          },
+          {
+            "name": "fold RSS delta",
+            "value": 0,
+            "unit": "KB"
+          },
+          {
+            "name": "deliver RSS delta",
+            "value": 4052,
+            "unit": "KB"
+          },
+          {
+            "name": "lkv RSS delta",
+            "value": 432,
+            "unit": "KB"
+          },
+          {
+            "name": "inproc-pool RSS delta",
+            "value": 6744,
+            "unit": "KB"
+          },
+          {
+            "name": "target RSS delta",
+            "value": 9056,
+            "unit": "KB"
+          },
+          {
+            "name": "inproc-fan-mid RSS delta",
+            "value": 164,
+            "unit": "KB"
+          },
+          {
+            "name": "lkv-aged RSS delta",
+            "value": 16704,
+            "unit": "KB"
+          },
+          {
+            "name": "cliff-heap RSS delta",
+            "value": 528,
+            "unit": "KB"
+          },
+          {
+            "name": "cliff-pool RSS delta",
+            "value": 0,
+            "unit": "KB"
+          },
+          {
+            "name": "stream RSS delta",
+            "value": 164,
+            "unit": "KB"
+          },
+          {
+            "name": "alloc-seam RSS delta",
+            "value": 44,
+            "unit": "KB"
+          },
+          {
+            "name": "inproc-pool-batch RSS delta",
+            "value": 5084,
+            "unit": "KB"
+          },
+          {
+            "name": "dce-canary RSS delta",
+            "value": 0,
+            "unit": "KB"
+          },
+          {
+            "name": "topics RSS delta",
+            "value": 6688,
+            "unit": "KB"
+          },
+          {
+            "name": "inproc-mt RSS delta",
+            "value": 13364,
+            "unit": "KB"
+          },
+          {
+            "name": "acl RSS delta",
+            "value": 6532,
+            "unit": "KB"
+          },
+          {
+            "name": "syncpool RSS delta",
+            "value": 12816,
+            "unit": "KB"
+          },
+          {
+            "name": "stream-mt RSS delta",
+            "value": 3380,
             "unit": "KB"
           },
           {
