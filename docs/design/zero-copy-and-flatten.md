@@ -26,7 +26,7 @@ byte source is the wrong shape:
 |---|---|---|
 | Ingress ownership | `rope_t::flatten` (`cpp/core/src/rope.cpp:rope_t::flatten_core`), frame ingress into the accepted segment (`cpp/links/tcp/src/transport_tcp.cpp:tcp_transport_t::on_conn`) | A transient recv buffer cannot be borrowed by a rope that outlives the receive call |
 | Mutation ownership | `own_wire` (`cpp/core/src/op_resolve_view.cpp:view_node::own_wire`) | A mutated multi-link value must own a contiguous, patchable, trailer-cleared segment |
-| WS client mask | the WebSocket dialer's send (`ws_client_transport_t`, on every target): the payload is gathered and masked in one pass | RFC 6455 §5.3 has a client mask every frame it sends, so the bytes on the wire are never the borrowed spans |
+| WS client mask | the WebSocket dialer's send (`ws_client_transport_t`, on every target): the payload is gathered and masked in one pass, or, on a build with a link I/O pool, for a published value longer than the pool's largest block, masked once through one such block as it is written (#3505) | RFC 6455 §5.3 has a client mask every frame it sends, so the bytes on the wire are never the borrowed spans |
 
 A fourth copy is bounded rather than structural: reply-route synthesis (`tlv_sliced`,
 `cpp/core/src/fwd_reply.hpp:emit_cursor_t::tlv_sliced`) emits rewritten route wires — tens of bytes,
@@ -352,8 +352,8 @@ section as a compile-time policy
 ([ADR-0047, build-time closed module sets](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md)
 §2): a host keeps `synchronized_pool_t<>` over its mutex guard, and a single-core priority-preemptive target — where
 a lower-priority slot-holder cannot run while a higher-priority task spins — takes the
-interrupt-disable `tr::mem::critical_pool_t` from the ESP-IDF component
-(`cpp/platform/esp-idf/include/libtracer/platform/critical_pool.hpp`; it needs FreeRTOS
+interrupt-disable `tr::mem::critical_pool_t` from the FreeRTOS block
+(`cpp/platform/blocks/freertos/include/libtracer/platform/critical_pool.hpp`; it needs FreeRTOS
 headers, so it is not in `cpp/core/`). It is opt-in construction: no seam defaults to a pool.
 
 ---

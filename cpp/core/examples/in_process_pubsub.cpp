@@ -32,7 +32,6 @@
 
 namespace {
 
-using namespace std::chrono_literals;
 using tr::graph::path_t;
 using tr::graph::role_t;
 
@@ -118,8 +117,8 @@ int main() {
     (void)g.subscribe(path_t("/sensor/temp"), path_t("/log/temp"));
 
     // subscriber_t 3 — a thread blocking in await().
-    // Its deadline is 2 s on this app's clock (libtracer reads none), so a write that lands
-    // before it parks costs a TIMEOUT, never a hang.
+    // Its deadline is 2 s on this app's clock (libtracer reads none), so a write that never
+    // comes costs a TIMEOUT, never a hang.
     std::atomic<bool> answered{false};
     std::thread waiter([&] {
         const std::uint64_t now = now_ms();
@@ -130,7 +129,11 @@ int main() {
         }
         answered.store(true, std::memory_order_release);
     });
-    std::this_thread::sleep_for(50ms);  // let the waiter park in await()
+    // Write only once that await has begun: from then on it answers any write. `expire_awaits`
+    // returns the earliest deadline still pending, 0 while there is none, and a `now` of 0 is
+    // past no deadline, so here it only asks.
+    while (g.expire_awaits(0) == 0 && !answered.load(std::memory_order_acquire))
+        std::this_thread::yield();
 
     std::printf("publisher: write /sensor/temp = %u\n", kSent);
     (void)g.write(temp, value_u32(kSent));

@@ -867,16 +867,20 @@ namespace detail {
  * fills is the caller's and this function allocates nothing at all.
  *
  * @param parts The payload, in order: its spans are one payload, masked as one.
- * @pre @p out.size() >= `client_frame_bytes(` the parts' total size `)`.
- * @return The number of bytes written (exactly `client_frame_bytes(` that total `)`).
+ * @param rest  Payload bytes that follow @p parts and that the caller masks itself, from the
+ *              phase @p parts end on (#3505): counted in the header, not written.
+ * @pre @p out.size() >= `client_frame_bytes(` the payload's size, @p rest included `)` less
+ *      @p rest.
+ * @return The number of bytes written (exactly that many).
  */
 inline std::size_t put_client_frame(std::span<std::byte> out, opcode_t op,
                                     std::span<const std::span<const std::byte>> parts,
-                                    std::uint32_t mask_key, bool fin) noexcept {
+                                    std::uint32_t mask_key, bool fin,
+                                    std::size_t rest = 0) noexcept {
     std::size_t n = 0;
     out[n++] = static_cast<std::byte>((fin ? 0x80u : 0x00u) | static_cast<std::uint8_t>(op));
 
-    std::size_t len = 0;
+    std::size_t len = rest;
     for (const std::span<const std::byte>& part : parts) len += part.size();
     if (len < 126) {
         out[n++] = static_cast<std::byte>(0x80u | static_cast<std::uint8_t>(len));  // MASK=1
@@ -899,7 +903,7 @@ inline std::size_t put_client_frame(std::span<std::byte> out, opcode_t op,
     std::size_t at = 0;
     for (const std::span<const std::byte>& part : parts)
         at = mask_copy(out.data() + n + at, part, mk, at);
-    return n + len;
+    return n + at;
 }
 
 /** @brief @ref put_client_frame over one contiguous @p payload. */
