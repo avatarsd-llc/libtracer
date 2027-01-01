@@ -642,4 +642,67 @@ menu "libtracer"
             tr::graph::default_config_t::kParkStripes in the generated
             config fragment.
 
+    config LIBTRACER_IRAM_HOT_PATH
+        bool "Place the hot path in IRAM"
+        default n
+        depends on !IDF_TARGET_LINUX
+        help
+            Place functions a write, a delivery and a received frame run in
+            IRAM (#3288). The groups below pick which; each is a linker
+            fragment in the component's iram/ folder that names its
+            functions. Only the named functions move: a function they call
+            that no group names still runs from flash and can wait on the
+            flash cache. CI prints, for each chip and group, the bytes placed
+            and the functions in flash that the placed ones call.
+
+            Every group is off by default, even with this option on. Whether
+            one becomes a default is decided on #3288 from cycle counts
+            measured on an ESP32-C6 board beside these bytes.
+
+            It costs RAM: on ESP32-C6 and the other chips whose IRAM and DRAM
+            are one memory, every byte placed is a byte less heap. Measure
+            your own image with it on and off (examples/delivery_bench)
+            before you keep it. OFF by default, and off, the image is the one
+            a build without the option makes.
+
+            Only code moves. Constants and jump tables stay in flash, so the
+            functions still cannot run while the flash cache is disabled. The
+            Noise link is a header-only template compiled into your
+            application's objects, which no group places.
+
+    config LIBTRACER_IRAM_DELIVERY
+        bool "The write path and the fan-out"
+        default n
+        depends on LIBTRACER_IRAM_HOT_PATH
+        help
+            graph_t's write, store and fan-out to the subscribers, and the
+            lookups they call (iram/delivery.lf). Binds
+            tr::graph::config_t::kHotPathIram, which makes the read-side entry
+            one function a fragment can place. OFF by default until board
+            cycle counts decide it; about 5 KB on esp32c6.
+
+    config LIBTRACER_IRAM_ROUTER
+        bool "The router terminus"
+        default n
+        depends on LIBTRACER_IRAM_DELIVERY
+        help
+            A received frame addressed to this node, from fwd_router_t's
+            receive entry to the operation it resolves to, and a delivery to a
+            remote subscriber (iram/router.lf). OFF by default, since it is by
+            far the largest group: about 19 KB on esp32c6 against 5 KB for the
+            write path and 1,680 B for UDP. Most of it is the operation
+            resolver, which is built twice, once per frame layout. Turn it on
+            when your own cycle counts earn that RAM. It needs the delivery
+            group, which places the vertex lookups both groups call.
+
+    config LIBTRACER_IRAM_UDP
+        bool "The UDP link's send and receive"
+        default n
+        depends on LIBTRACER_IRAM_HOT_PATH && LIBTRACER_TRANSPORT_UDP
+        help
+            udp_transport_t's send and receive, the socket write and the wait
+            module's pass (iram/udp.lf). lwIP's own code is placed by
+            CONFIG_LWIP_IRAM_OPTIMIZATION. OFF by default until board cycle
+            counts decide it; about 1.7 KB on esp32c6.
+
 endmenu

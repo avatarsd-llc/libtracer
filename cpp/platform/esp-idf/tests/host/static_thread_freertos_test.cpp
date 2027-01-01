@@ -6,7 +6,7 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * An ESP-IDF chip compiles the FreeRTOS `static_thread_t`,
- * `cpp/platform/esp-idf/src/static_thread.cpp`
+ * `cpp/platform/blocks/freertos/src/static_thread.cpp`
  * (#3256): the task's control record, `StaticTask_t` and stack are ONE block drawn from the
  * caller's source, and the task is created with `xTaskCreateStaticPinnedToCore`. Every host build
  * compiles the std block's POSIX one, so before this suite the FreeRTOS one ran only on silicon.
