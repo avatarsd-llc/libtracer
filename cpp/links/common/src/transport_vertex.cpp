@@ -5,6 +5,7 @@
 
 #include "libtracer/common/transport_vertex.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -548,20 +549,19 @@ transport_vertex_t::~transport_vertex_t() {
     // First: every connection goes below, and its last edges publish to nothing.
     router_.set_link_edge_observer(nullptr, nullptr);
     // The creator endpoints first, so no connection can be created while the rest goes. Each
-    // context is cut loose from this object under its own lock, after every call already
-    // inside `endpoint_write` has returned; a call that comes in afterwards finds no plane and
-    // answers NOT_FOUND. Only then is the endpoint retired, so `<net_root>/<module>/conn`
-    // stops resolving, and its context handed to the graph to free once no reader can still
-    // reach it (`graph_t::park_reserved`, into the entry reserved when the endpoint was
-    // declared, so it cannot be refused). If the retire is refused (counted in
-    // `graph_t::reclaim_refusals`), the context is left to the graph's lifetime rather than
-    // freed while the endpoint, or a reader, can still name it.
+    // context is cut loose from this object once every call already inside `endpoint_write`
+    // has returned; a call that comes in afterwards is turned away with NOT_FOUND. Only then
+    // is the endpoint retired, so `<net_root>/<module>/conn` stops resolving, and its context
+    // handed to the graph to free once no reader can still reach it (`graph_t::park_reserved`,
+    // into the entry reserved when the endpoint was declared, so it cannot be refused). If the
+    // retire is refused (counted in `graph_t::reclaim_refusals`), the context is left to the
+    // graph's lifetime rather than freed while the endpoint, or a reader, can still name it.
     for (endpoint_ctx_t* const e : endpoints_) {
-        {
-            std::unique_lock lock(e->m);
-            e->self = nullptr;
-            e->cv.wait(lock, [e] { return e->calls == 0; });
-        }
+        // A call that finds `kGone` never enters the plane; each call out wakes this wait.
+        constexpr std::uint32_t kGone = endpoint_ctx_t::kGone;
+        for (std::uint32_t n = e->calls.fetch_or(kGone, std::memory_order_acquire) | kGone;
+             n != kGone; n = e->calls.load(std::memory_order_acquire))
+            park_wait(e->calls, n, std::memory_order_acquire);
         // Into the entry reserved for its seam; a refused retire gives both entries back.
         if (!graph_.retire(*e->vertex, kEndpointSlots - 1)) {
             graph_.unreserve_park(kEndpointSlots);
@@ -788,15 +788,13 @@ result_t<void> transport_vertex_t::mint_module_locked(std::string_view module,
         // naming that same table is idempotent; naming any OTHER one would leave a
         // declaration whose keys the endpoint neither advertises nor enforces, so it is
         // refused by value, on the "already taken" convention `register_module` uses.
-        if (catalog.empty()) return {};
-        for (const auto& e : endpoints_) {
-            if (e->module == module)
-                return e->catalog.same_table(catalog) ? result_t<void>{}
-                                                      : std::unexpected(status_t::PATH_IN_USE);
-        }
-        // An endpoint this plane did not mint (another plane over the same graph and root).
-        // It serves no catalog of ours, so a catalog cannot be attached to it here.
-        return std::unexpected(status_t::PATH_IN_USE);
+        // An endpoint this plane did not mint (another plane over the same graph and root)
+        // serves no catalog of ours, so naming one there is refused the same way.
+        const auto at = std::ranges::find_if(
+            endpoints_, [module](const auto& e) { return e->module == module; });
+        const bool agrees =
+            catalog.empty() || (at != endpoints_.end() && (*at)->catalog.same_table(catalog));
+        return agrees ? result_t<void>{} : std::unexpected(status_t::PATH_IN_USE);
     }
 
     // `role_t::HANDLER` is what makes the endpoint WRITE-ONLY AND VALUELESS (RFC-0014 §2):
@@ -829,22 +827,20 @@ result_t<void> transport_vertex_t::mint_module_locked(std::string_view module,
         return std::unexpected(status_t::BACKPRESSURE);
     }
     graph::handlers_t handlers;
-    // Every call is counted in and out under the context's own lock, and a call that finds
-    // the plane gone answers as the absent path the endpoint now is: see `~transport_vertex_t`.
+    // Every call is counted in and out, and a call that finds the plane gone answers as the
+    // absent path the endpoint now is: see `~transport_vertex_t`.
     handlers.on_write = {
         [](void* c, const graph::value_t& value, const graph::write_ctx_t&) -> result_t<void> {
             auto* e = static_cast<endpoint_ctx_t*>(c);
-            std::unique_lock lock(e->m);
-            transport_vertex_t* const self = e->self;
-            if (self == nullptr) return std::unexpected(status_t::NOT_FOUND);
-            ++e->calls;
-            lock.unlock();
-            const result_t<void> out = self->endpoint_write(e->module, e->catalog, value);
-            lock.lock();
-            // Signalled under the lock, so the destructor cannot see the count fall and let
-            // the plane go before this call is done with the context's lock.
-            --e->calls;
-            e->cv.notify_all();
+            const std::uint32_t was = e->calls.fetch_add(1, std::memory_order_acquire);
+            const result_t<void> out = (was & endpoint_ctx_t::kGone) != 0
+                                           ? std::unexpected(status_t::NOT_FOUND)
+                                           : e->self->endpoint_write(e->module, e->catalog, value);
+            // Past the count's fall the plane may be gone. The context is not: the graph frees
+            // it only once this write has left its dispatch. Only the destructor waits, and only
+            // for the last call.
+            if (e->calls.fetch_sub(1, std::memory_order_release) == (endpoint_ctx_t::kGone | 1U))
+                park_wake(e->calls);
             return out;
         },
         ctx};

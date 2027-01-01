@@ -179,7 +179,8 @@ reads as `tr::kSingleExecutor`. With it, the park table may have no stripes, and
 given no wait module is refused instead of running a thread of its own (`tr::net::kLinkThreads`
 is false): a built-in factory answers `TYPE_MISMATCH` for it. On ESP-IDF,
 `CONFIG_LIBTRACER_INLINE_SYNC` binds it. The `sync=inline` leg of core-ci builds the whole tree
-under it and runs the core suite's single-threaded tests (`ctest -L core -LE threads`).
+under it and runs every test that starts no thread of its own, core's and the links'
+(`ctest -LE threads -E ^example_`; the examples show the default build).
 
 The CAN link's lap fence (`transport_can.cpp`, a wait with no predicate while frames are in
 flight) is reached on one executor only by a send re-entered during a send, which deadlocked
