@@ -369,10 +369,11 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
     /** @brief A server's challenge state (reference/23 §13.8), the driving thread's alone. */
     struct server_side_t {
         std::array<noise::key32_t, 2> seed{}; /**< @brief The seeds, indexed by epoch. */
-        std::uint32_t base = 0; /**< @brief The first generation served under the current seed. */
-        std::uint32_t span = 0; /**< @brief The largest id distance from `base` served under it. */
+        /** @brief Where the current seed's distances count from: 0 for the first seed, whose first
+         *         generation (never 0) lies past it; then the first generation served under it. */
+        std::uint32_t base = 0;
+        std::uint32_t span = 0; /**< @brief The largest distance from `base` served under it. */
         std::uint8_t epoch = 0; /**< @brief The current seed's index. */
-        bool based = false;     /**< @brief `base` is set. */
     };
     /** @brief A dialer's: the challenge its connection received; type byte 0 until one has. */
     struct dialer_side_t {
@@ -646,7 +647,7 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         if (!counter) return refuse(counter.error()), nullptr;
         // The counter is the connection's own: 0 before its first handshake (§13.8).
         const std::uint64_t last = c != nullptr ? c->counter : 0;
-        if (c != nullptr && *counter == last) return bump(noise::counter_t::RETRANSMITS), nullptr;
+        if (*counter == last) return bump(noise::counter_t::RETRANSMITS), nullptr;
         if (*counter <= last) return bump(noise::counter_t::HANDSHAKE_REPLAYED), nullptr;
         todo.prove = c == nullptr;
         if (c == nullptr) c = draw_conn(slot);
@@ -974,14 +975,13 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
     [[nodiscard]] bool take_id(const ws_seal_slot_t& slot, std::uint32_t gen) {
         const std::uint32_t d = gen - side_.base;
         const bool asked = reseed_asked_.exchange(false, std::memory_order_relaxed);
-        if (side_.based && d > side_.span && !asked) {
+        if (d > side_.span && !asked) {
             side_.span = d;
             return true;
         }
-        if (side_.based && !draw_seed(slot)) return false;
+        if (!draw_seed(slot)) return false;
         side_.base = gen;
         side_.span = 0;
-        side_.based = true;
         return true;
     }
 

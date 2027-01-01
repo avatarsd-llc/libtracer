@@ -63,6 +63,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstddef>
@@ -141,7 +142,7 @@ template <class Hash>
     bool ok = key.size() <= kBlock && prefix.size() <= kHmacPrefixMax;
     for (std::size_t i = 0; ok && i < kBlock; ++i)
         pad[i] = (i < key.size() ? key[i] : std::byte{0}) ^ std::byte{0x36};
-    for (std::size_t i = 0; ok && i < prefix.size(); ++i) pad[kBlock + i] = prefix[i];
+    std::copy_n(prefix.begin(), std::min(prefix.size(), kHmacPrefixMax), pad.begin() + kBlock);
     ok = ok && hash(std::span(pad).first(kBlock + prefix.size()), data, inner);
     for (std::size_t i = 0; ok && i < kBlock; ++i)
         pad[i] = (i < key.size() ? key[i] : std::byte{0}) ^ std::byte{0x5c};

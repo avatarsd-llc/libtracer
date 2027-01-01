@@ -67,6 +67,7 @@
 #include <string_view>
 #include <utility>
 
+#include "libtracer/core/pair.hpp"
 #include "libtracer/noise/identity_key.hpp"
 #include "libtracer/noise/security_noise_crypto.hpp"
 
@@ -410,12 +411,9 @@ struct psk_t {
 template <crypto_backend B>
 [[nodiscard]] bool derive_challenge(const key32_t& seed, std::uint32_t at, std::uint32_t gen,
                                     std::span<std::byte, kChallengeBytes> out) {
-    std::array<std::byte, kChallengeLabel.size() + 8> in{};
+    std::array<std::byte, kChallengeLabel.size() + wire::kPairBytes> in{};
     std::memcpy(in.data(), kChallengeLabel.data(), kChallengeLabel.size());
-    for (std::size_t i = 0; i < 4; ++i) {
-        in[kChallengeLabel.size() + i] = static_cast<std::byte>((at >> (8 * i)) & 0xFF);
-        in[kChallengeLabel.size() + 4 + i] = static_cast<std::byte>((gen >> (8 * i)) & 0xFF);
-    }
+    wire::pair_store_le(std::span(in).subspan(kChallengeLabel.size()), wire::pair_t{at, gen});
     key32_t mac{};
     const bool ok = hmac_sha256(&B::hash, seed, in, mac);
     out[0] = kChallengeType;
@@ -606,7 +604,8 @@ class handshake_t {
      * @param psk     The PSK of a PSK pattern (ignored by IK); it must outlive this handshake.
      * @param rs      An IK-pattern initiator's peer key (RFC-0038 §7.6); ignored otherwise.
      * @param challenge The WebSocket connection's challenge, which follows the prologue bytes in
-     *                the prologue (reference/23 §2); empty on UDP.
+     *                the prologue (reference/23 §2); empty on UDP. Bytes past
+     *                @ref kChallengeBytes are not read.
      */
     handshake_t(pattern_t pattern, role_t role, const node_key_t<B>& s, const key32_t& psk,
                 const key32_t& rs, std::span<const std::byte> challenge = {})
@@ -616,8 +615,8 @@ class handshake_t {
         std::array<std::byte, kPrologue.size() + kChallengeBytes> prologue{};
         std::memcpy(prologue.data(), kPrologue.data(), kPrologue.size());
         const std::size_t extra = std::min(challenge.size(), kChallengeBytes);
-        if (extra != 0) std::memcpy(prologue.data() + kPrologue.size(), challenge.data(), extra);
-        const bool started = s.installed() && challenge.size() <= kChallengeBytes &&
+        std::copy_n(challenge.begin(), extra, prologue.begin() + kPrologue.size());
+        const bool started = s.installed() &&
                              ss_.initialize(std::as_bytes(std::span(desc_->name))) &&
                              ss_.mix_hash(std::span(prologue).first(kPrologue.size() + extra)) &&
                              (!desc_->pre_responder_static || ss_.mix_hash(rs_));
