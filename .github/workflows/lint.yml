@@ -153,7 +153,7 @@ jobs:
           # Probe with the tree's own VERSION: mid-cycle that section does not exist yet, so
           # every package falls back to its [Unreleased] entries, exactly what the next real
           # cut will emit. On the release PR itself the section exists and the probe reads
-          # it. ANTHROPIC_API_KEY is deliberately absent here, so no model is called.
+          # it.
           python3 tools/gen_release_notes.py --version "$(cat VERSION)" > "${RUNNER_TEMP}/release-body.md"
           echo '----- release body (dry run) -----'
           cat "${RUNNER_TEMP}/release-body.md"

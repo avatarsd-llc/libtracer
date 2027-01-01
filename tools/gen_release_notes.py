@@ -3,10 +3,9 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 """Build the GitHub Release body for a libtracer tag.
 
-Emits (to stdout): an AI-written prose summary of the release, followed by the
-verbatim release section of **every package changelog in the tree** — core, the
-Rust binding, the TypeScript packages and the ESP-IDF component — each under its
-own heading. One tag publishes all of them in lockstep (`release.yml`), so one
+Emits (to stdout) the verbatim release section of **every package changelog in the
+tree** — core, the Rust binding, the TypeScript packages and the ESP-IDF component —
+each under its own heading. One tag publishes all of them in lockstep (`release.yml`), so one
 release body has to speak for all of them: before the 2026-08-01 ruling only
 ``cpp/core/CHANGELOG.md`` was read, which is why a TS-only BREAKING entry (#676) was
 invisible to the npm consumers it was written for.
@@ -17,20 +16,19 @@ is the last pre-tag commit and only core is expected to have had it, so a bindin
 whose entries are still under ``Unreleased`` at tag time is the normal case, not a
 mistake.
 
-The AI summary uses the Anthropic Messages API (key from ``ANTHROPIC_API_KEY``); if
-the key is absent or the call fails for any reason, it degrades gracefully to just
-the CHANGELOG sections — this script must NEVER fail a release.
-
 Usage::
 
   tools/gen_release_notes.py --version X.Y.Z \\
-      [--changelog cpp/core/CHANGELOG.md --changelog rust/CHANGELOG.md ...] \\
-      [--commits-file commits.txt] > body.md
+      [--changelog cpp/core/CHANGELOG.md --changelog rust/CHANGELOG.md ...] > body.md
+  tools/gen_release_notes.py --version X.Y.Z --existing-body old.md > merged.md
 
 ``--changelog`` is repeatable and also accepts several paths at once; it defaults to
-the four package changelogs. ``--commits-file`` is an optional plain list of commit
-subjects since the previous tag (the workflow produces it with ``git log``); it gives
-the model extra grounding.
+the four package changelogs.
+
+``--existing-body`` is for a tag whose release page already exists (written by hand,
+say). The output is that body, unchanged, followed by a separator and the CHANGELOG
+sections. The output is EMPTY when there is nothing to add: the body already carries this version's changelog heading, or no package has a
+section.
 
 The body is capped at ``--max-chars`` (see ``GITHUB_BODY_LIMIT``). A release body over
 GitHub's limit is rejected with ``HTTP 422: body is too long``, which is how the v0.9.0
@@ -39,21 +37,14 @@ un-retryable half-published state. The cap is therefore the script's job, not th
 workflow's: only the script knows where an entry ends.
 """
 import argparse
-import json
 import os
 import re
 import sys
-import urllib.error
-import urllib.request
-
-API_URL = "https://api.anthropic.com/v1/messages"
 
 # GitHub rejects a release body over 125 000 characters (HTTP 422). We stop short of
-# it: the AI summary is generated after the sections are measured, and a few hundred
-# characters of drift between what we count and what the API counts must not cost a
-# release. The margin is the only reason this is not simply 125000.
+# it: a few hundred characters of drift between what we count and what the API counts
+# must not cost a release.
 GITHUB_BODY_LIMIT = 120_000
-MODEL = os.environ.get("RELEASE_NOTES_MODEL", "claude-haiku-4-5-20251001")
 
 # Every publishable package's changelog. Keep in step with `release.yml`'s publish
 # jobs: a package that ships under the tag must speak in the release body.
@@ -206,51 +197,42 @@ def trim_to_entry_boundary(section, budget):
     return "\n".join(kept).rstrip(), True
 
 
-def ai_summary(version, changelog_section, commits):
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if not key:
-        return ""
-    prompt = (
-        f"Write a concise, friendly release announcement for libtracer {version}.\n"
-        "2-4 short paragraphs of prose, no markdown headings, no bullet lists. "
-        "Lead with what's most meaningful to users. Answer, in simple words, the "
-        "question a returning user asks first: what are the actual improvements — "
-        "the precise logic/behavior changes — over the previous release? Name what "
-        "the code now does differently, not just that files changed. Ground every "
-        "claim in the changelog and commits below — do NOT invent features or "
-        "numbers. "
-        "libtracer is a decentralized, zero-copy, graph-based pub/sub protocol "
-        "(C++ reference core plus native Rust and TypeScript codecs).\n"
-        "The changelog below is grouped per published package; when a change only "
-        "affects one package, say which.\n\n"
-        f"## Changelog for {version}, by package\n{changelog_section or '(none provided)'}\n\n"
-        f"## Commits since the previous release\n{commits or '(none provided)'}\n"
+def changelog_heading(version):
+    """Return the heading that marks a release body as carrying this changelog."""
+    return f"### Changelog — {version}"
+
+
+def changelog_block(sections, paths, version, max_chars):
+    """Return the headed changelog, trimmed (with a notice) to at most @p max_chars."""
+    heading = changelog_heading(version)
+    notice = (
+        "> **Truncated** — the full release body exceeded GitHub's 125 000-character "
+        "limit. Nothing is missing from the repository; the complete changelogs for "
+        "this tag: " + ", ".join(changelog_links(paths, version)) + "."
     )
-    payload = json.dumps(
-        {
-            "model": MODEL,
-            "max_tokens": 1024,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        API_URL,
-        data=payload,
-        headers={
-            "x-api-key": key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        },
-        method="POST",
+    budget = max_chars - len("\n".join([heading, "", "", notice, ""]))
+    section, truncated = render_sections(sections, max(budget, 0))
+    out = [heading, "", section]
+    if truncated:
+        out += ["", notice]
+        print("gen_release_notes: body over the cap — changelog truncated", file=sys.stderr)
+    return "\n".join(out)
+
+
+def merge_release_body(existing, sections, paths, version, max_chars=GITHUB_BODY_LIMIT):
+    """Return @p existing with the changelog appended, or None if there is nothing to add.
+
+    The existing text is kept as it is: only its trailing whitespace is replaced by
+    the separator. The cap applies to the merged body, so only the changelog is trimmed.
+    """
+    present = re.search(
+        r"^" + re.escape(changelog_heading(version)) + r"[ \t\r]*$", existing, re.MULTILINE
     )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.load(resp)
-        parts = [b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"]
-        return "".join(parts).strip()
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as exc:
-        print(f"gen_release_notes: AI summary skipped ({exc})", file=sys.stderr)
-        return ""
+    if present or not sections:
+        return None
+    kept = existing.rstrip()
+    prefix = kept + "\n\n---\n\n" if kept else ""
+    return prefix + changelog_block(sections, paths, version, max_chars - len(prefix) - 1) + "\n"
 
 
 def main():
@@ -263,7 +245,7 @@ def main():
         default=None,
         help="package changelog path(s); repeatable. Default: every package changelog.",
     )
-    ap.add_argument("--commits-file")
+    ap.add_argument("--existing-body", help="body of the release page that already exists")
     ap.add_argument(
         "--max-chars",
         type=int,
@@ -274,44 +256,17 @@ def main():
 
     paths = args.changelog or DEFAULT_CHANGELOGS
     sections = collect_sections(paths, args.version)
-    section = render_sections(sections)
-    commits = ""
-    if args.commits_file and os.path.exists(args.commits_file):
-        with open(args.commits_file, encoding="utf-8") as fh:
-            commits = fh.read().strip()
-
-    summary = ai_summary(args.version, section, commits)
-
-    out = []
-    if summary:
-        out.append(summary)
-        out.append("")
-        out.append("---")
-        out.append("")
-    if section:
-        heading = f"### Changelog — {args.version}"
-        notice = (
-            "> **Truncated** — the full release body exceeded GitHub's 125 000-character "
-            "limit. Nothing is missing from the repository; the complete changelogs for "
-            "this tag: " + ", ".join(changelog_links(paths, args.version)) + "."
-        )
-        # The summary is never trimmed: it is small, it is the part written FOR this
-        # page, and a reader who loses it loses the only thing the changelogs do not say.
-        budget = args.max_chars - len("\n".join(out + [heading, "", "", notice, ""]))
-        section, truncated = render_sections(sections, max(budget, 0))
-        out.append(heading)
-        out.append("")
-        out.append(section)
-        if truncated:
-            out.append("")
-            out.append(notice)
-            print(
-                f"gen_release_notes: body over {args.max_chars} chars — changelog truncated",
-                file=sys.stderr,
-            )
-    if not out:
-        out.append(f"libtracer {args.version}.")
-    sys.stdout.write("\n".join(out) + "\n")
+    if args.existing_body:
+        with open(args.existing_body, encoding="utf-8") as fh:
+            existing = fh.read()
+        merged = merge_release_body(existing, sections, paths, args.version, args.max_chars)
+        sys.stdout.write(merged or "")
+        return
+    if sections:
+        body = changelog_block(sections, paths, args.version, args.max_chars - 1)
+    else:
+        body = f"libtracer {args.version}."
+    sys.stdout.write(body + "\n")
 
 
 if __name__ == "__main__":
