@@ -213,16 +213,20 @@ bool agree(const detail::ws_seal_ref_t<On>& seal, ws_admission_t verdict, std::s
                          seal.protocol);
 }
 
-/** @brief Whether the connection @p at is served at its 101: as @p serve says on a plain
- *         server. A sealed one is served by the message that proves it, and once its upgrade is
- *         @p agreed its seal is told of it here, ahead of the reply: the peer's first message may
- *         be read by the pass that wrote it. */
+/** @brief Whether the connection is served at its 101: as @p serve says on a plain server. A
+ *         sealed one is served by the message that proves it. */
 template <bool On>
-bool served_at_upgrade(const detail::ws_seal_ref_t<On>& seal, std::uint32_t at,
-                       detail::ws_seal_state_t<On>& state, bool agreed, bool serve) {
-    if (seal.get() == nullptr) return serve;
-    if (agreed) seal.get()->opened(at, state.slot());
-    return false;
+bool served_at_upgrade(const detail::ws_seal_ref_t<On>& seal, bool serve) {
+    return seal.get() == nullptr && serve;
+}
+
+/** @brief Tell a sealed connection's seal that its upgrade is complete, once its 101 is out, so
+ *         that the seal's first message follows the 101 and precedes any the peer may send. */
+template <bool On>
+void tell_opened(const detail::ws_seal_ref_t<On>& seal, peer_handle_t handle,
+                 detail::ws_seal_state_t<On>& state) {
+    if (ws_seal_t* const sealed = seal.get())
+        sealed->opened(handle.index, handle.generation, state.slot());
 }
 
 /** @brief The most one handshake read asks for: a browser's Upgrade request fits, and the
@@ -443,8 +447,8 @@ struct ws_server_transport_t::framing_t {
         // message that proves it; what comes back is the frame, in the segment it arrived in.
         if (ws_seal_t* const seal = link.seal_.get()) {
             if (s.condemned.load(std::memory_order_relaxed)) return link.drops_.count_dropped_rx();
-            message = tr::view::rope_t(
-                seal->open(s.handle.index, s.sealed.slot(), std::move(message.links()[0])));
+            message = tr::view::rope_t(seal->open(s.handle.index, s.handle.generation,
+                                                  s.sealed.slot(), std::move(message.links()[0])));
             if (message.links()[0].empty()) return;
         }
         // A pending session's messages reach its auth hook, and nothing else (#2152); once it
@@ -838,10 +842,9 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
     const std::span<const std::byte> bytes = resp.bytes();
     // Served at its 101 unless it owes a credential, is refused after the upgrade, or is sealed.
     // Only a session served now takes its name now.
-    const bool serve =
-        served_at_upgrade(seal_, s.handle.index, s.sealed, agreed,
-                          admitted.verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
-                              (admitted.verdict == ws_admission_t::ADMIT && auth_.fn == nullptr));
+    const bool serve = served_at_upgrade(
+        seal_, admitted.verdict == ws_admission_t::ADMIT_AUTHENTICATED ||
+                   (admitted.verdict == ws_admission_t::ADMIT && auth_.fn == nullptr));
     if (!bind_identity(s, admitted, agreed, serve)) {
         refused_.fetch_add(1, std::memory_order_relaxed);
         return read_end_t::CLOSED;
@@ -866,6 +869,7 @@ read_end_t ws_server_transport_t::read_handshake(session_t& s, int fd) {
         close_with(s, admission_.refusal_close_code, true, admission_.refusal_close_reason);
         return read_end_t::DRAINED;  // torn down once the 101 and the CLOSE are out
     }
+    if (agreed) tell_opened(seal_, s.handle, s.sealed);
     return read_end_t::DRAINED;
 }
 
@@ -1497,7 +1501,7 @@ bool ws_client_transport_t::read_upgrade(int fd) {
     if (seal == nullptr)
         notify_up();
     else
-        seal->opened(0, seal_state_.slot());
+        seal->opened(0, 0, seal_state_.slot());
     framing_t end{*this, rx.op.frame, rx.op.assembler};
     ws_framing_t<framing_t> framing{end};
     return rx.ingress.feed(
