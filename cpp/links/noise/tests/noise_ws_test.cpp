@@ -143,6 +143,24 @@ struct host_t {
     std::uint32_t seed_ = 7;
 };
 
+/** @brief Device A's seams through one shared host, with a counter of its own: an initiator whose
+ *         counter has nothing in common with the others' (and no key imported again). */
+struct own_counter_t {
+    const noise::psk_t* psk(std::string_view ref) { return shared.psk(ref); }
+    [[nodiscard]] const noise::node_key_t<B>& node_key() const { return shared.node_key(); }
+    bool peer_key(std::uint64_t address, key32_t& out) { return shared.peer_key(address, out); }
+    std::optional<noise::subject_t> verify(const key32_t& k, std::span<const std::byte> cred) {
+        return shared.verify(k, cred);
+    }
+    noise::link_list_t& link_list() { return shared.link_list(); }
+    bool ephemeral(key32_t& out) { return shared.ephemeral(out); }
+    std::uint64_t next_counter() { return counter++; }
+    [[nodiscard]] const noise::timing_t& timing() const { return shared.timing(); }
+
+    host_t& shared;
+    std::atomic<std::uint64_t> counter;
+};
+
 using client_t = tr::net::noise_ws_link_t<B, host_t, tr::net::ws_client_transport_t>;
 using server_t = tr::net::noise_ws_link_t<B, host_t, tr::net::ws_server_transport_t>;
 
@@ -743,14 +761,14 @@ void test_replay_and_duplicate() {
 void test_shared_psk() {
     std::printf("three initiators under one PSK:\n");
     pair_t p;
-    std::array<std::unique_ptr<host_t>, 3> hosts;
-    std::array<std::unique_ptr<client_t>, 3> dialers;
+    using own_client_t = tr::net::noise_ws_link_t<B, own_counter_t, tr::net::ws_client_transport_t>;
     const std::array<std::uint64_t, 3> counters{1'000'000'000'000, 1, 4294967298};
+    std::array<std::unique_ptr<own_counter_t>, 3> hosts;
+    std::array<std::unique_ptr<own_client_t>, 3> dialers;
     for (std::size_t i = 0; i < 3; ++i) {
-        hosts[i] = std::make_unique<host_t>(true);
-        hosts[i]->counter = counters[i];
+        hosts[i] = std::make_unique<own_counter_t>(p.a, counters[i]);
         dialers[i] =
-            std::make_unique<client_t>(*hosts[i], "psk", "127.0.0.1", p.server.local_port());
+            std::make_unique<own_client_t>(*hosts[i], "psk", "127.0.0.1", p.server.local_port());
         check(dialers[i]->start_receiving() && tr::testing::wait_until_up(*dialers[i]),
               "an initiator comes up");
     }
