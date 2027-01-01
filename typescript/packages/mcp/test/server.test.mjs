@@ -302,7 +302,7 @@ test('a subscription buffer is bounded by bytes too, and collect returns what fi
   for (let i = 0; i < 4; i++) await call('write', { connection: 'a', path: '/big', type: 'bytes', value: 'ab'.repeat(600) });
   const first = await call('collect', { connection: 'a', subscription: sub.body.subscription });
   assert.equal(first.isError, false);
-  assert.equal(first.body.values.length, 1, '600-byte values, a 1000-byte budget: one fits');
+  assert.equal(first.body.values.length, 2, '600-byte values render to about 1.3 KB each: two fit a 3000-byte result');
   assert.equal(first.body.more, true);
   await call('write', { connection: 'a', path: '/huge', type: 'bytes', value: 'ab'.repeat(2000) });
   const big = await call('read', { connection: 'a', path: '/huge' });
