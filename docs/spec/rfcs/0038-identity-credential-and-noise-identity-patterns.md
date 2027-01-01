@@ -1417,6 +1417,13 @@ only, so no state has to outlive the connection to refuse a replay.
      responder makes the current seed the previous, draws a new current one, and derives later
      challenges with it; an open connection keeps its challenge, and its rekeys still verify.
      Dropping the previous seed closes, first, any connection whose epoch names it (§13.6).
+   - An open connection keeps its challenge until the seed it was derived with is dropped, at the
+     second reseed after the connection opened, so it lives at least one full id period of its
+     endpoint. The id period is counted per endpoint: the connections of another endpoint do not
+     advance it.
+   - A seed draw that fails leaves the endpoint without a usable seed: it does not start, or, at a
+     reseed, it sends no further challenge and accepts no new connection until a draw succeeds. It
+     never falls back to another source, a stored value or a seed it has used.
    - The seed does not depend on the PSK, so replacing the PSK changes no challenge already sent: a
      handshake on an open connection after the replacement is made under the same challenge and the
      new PSK.
@@ -1469,10 +1476,12 @@ only, so no state has to outlive the connection to refuse a replay.
 10. **The subprotocol is `tracer-noise-v2`** (reference/23 §13.3), replacing `tracer-noise-v1`, so a
     peer on the earlier form is refused at the upgrade (Am2.3).
 
-Nothing else moves: the transport messages, their nonces and replay window, the patterns and
-their tokens, the key schedule, the session boundaries, the slots and the connection lifetime. On
-this carrier the handshake hash, and with it every encrypted handshake byte and the transport keys,
-differs from the UDP binding's for the same inputs, because the prologue does.
+Nothing else moves: the transport messages, their nonces and replay window, the patterns and their
+tokens, the key schedule, the session boundaries, the slots and the connection lifetime. On this
+carrier the handshake hash, and with it every handshake tag, differs from the UDP binding's for the
+same inputs, and the first-message MAC differs because its input begins with the challenge. The
+chaining key, and so the transport keys and every transport datagram, is the same: Noise mixes the
+prologue into the handshake hash only, and the challenge binds each handshake through its tags.
 
 ### Am2.3 Security considerations (informative)
 
@@ -1559,8 +1568,8 @@ WebSocket carrier, and UDP keeps them.
 - **Vectors.** Every `ws-*` case is regenerated with the subprotocol `tracer-noise-v2`: each
   transcript begins with the server's challenge, with the fixed nonce `60 61 … 6F`, its handshake
   has the challenge in its prologue, and its first message carries the MAC over it. The Noise bytes
-  come from `ikpsk2-link-up`'s inputs through the same two derivations, so they differ from that
-  case's. New cases: `ws-xxpsk3-claim-transcript` (`xxpsk3-browser-claim`'s inputs on this
+  come from `ikpsk2-link-up`'s inputs through the same two derivations; their tags and MACs differ
+  from that case's, and their keys and transport datagrams equal them. New cases: `ws-xxpsk3-claim-transcript` (`xxpsk3-browser-claim`'s inputs on this
   carrier), `ws-ik-transcript` (`ik-browser-session`'s inputs on this carrier);
   `ws-challenge-replay`, an IKpsk2 first message made under one challenge and refused at the MAC,
   with no X25519, on a connection with another; and `ws-challenge-replay-ik`, the IK first message

@@ -1201,6 +1201,13 @@ speaks first on it, and a first message is valid only on the connection it was m
     responder makes the current seed the previous, draws a new current one, and derives later
     challenges with it; an open connection keeps its challenge, and its rekeys still verify.
     Dropping the previous seed closes, first, any connection whose epoch names it (§13.6).
+  - An open connection keeps its challenge until the seed it was derived with is dropped, at the
+    second reseed after the connection opened, so it lives at least one full id period of its
+    endpoint. The id period is counted per endpoint: the connections of another endpoint do not
+    advance it.
+  - A seed draw that fails leaves the endpoint without a usable seed: it does not start, or, at a
+    reseed, it sends no further challenge and accepts no new connection until a draw succeeds. It
+    never falls back to another source, a stored value or a seed it has used.
   - The seed does not depend on the PSK, so replacing the PSK changes no challenge already sent: a
     handshake on an open connection after the replacement is made under the same challenge and the
     new PSK.
@@ -1396,7 +1403,8 @@ copied: it is read where it was decrypted in place, during the verifier call.
 **Conformance vectors** (the `noise/` category). A conforming WebSocket-carrier Noise link MUST
 reproduce the following. The Noise bytes of every case are the `ikpsk2-link-up` case's
 (Appendix A) made with the connection's challenge in the prologue, by the same two derivations
-that gate that case; so they differ from its bytes (§2). Each case is a directory
+that gate that case; their tags and MACs differ from its bytes, and their keys and transport
+datagrams equal them (§2). Each case is a directory
 `conformance/vectors/v1/noise/<case>/` holding `ws.json` and its `description.md`.
 
 | Case | Inputs | Expected |
@@ -1411,6 +1419,7 @@ that gate that case; so they differ from its bytes (§2). Each case is a directo
 | `ws-preproof-bound` | before proof, a message one byte past `122 + C` (379 bytes at `C` = 256), whole and fragmented | refused at byte 379, `malformed_rx` |
 | `ws-ping-between-continuations` | a Ping between the continuation frames of a first message | identical reassembled datagram |
 | `ws-challenge-replay` | the transcript's first message, made under its challenge, sent on a second connection whose challenge differs | refused at the MAC, `noise_handshake_failed`, no second message, no Diffie-Hellman |
+| `ws-challenge-derivation` | endpoint seeds and connection ids, and the label in hex | each challenge nonce, known answers for the derivation above |
 | `ws-challenge-replay-ik` | `ws-ik-transcript`'s first message on a second connection whose challenge differs | refused at the static key's tag after `es`, `noise_handshake_failed`, one X25519, no verifier call, no slot |
 
 **Behaviour** an implementation demonstrates (over an in-memory WebSocket pair):

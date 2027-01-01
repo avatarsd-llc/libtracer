@@ -1,3 +1,4 @@
+ok  noise/ws-challenge-derivation: 0 frames
 ok  noise/ws-challenge-replay: 2 frames
 ok  noise/ws-challenge-replay-ik: 2 frames
 ok  noise/ws-fragmented: 17 frames

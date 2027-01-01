@@ -4,8 +4,9 @@
 """Generate the WebSocket-carrier Noise vectors (reference/23 §13.12, RFC-0038 §12 and Amendment 2).
 
 On this carrier the server's challenge follows the prologue bytes in the Noise prologue and begins
-the first-message MAC's input (RFC-0038 Amendment 2), so the Noise bytes differ from
-`ikpsk2-link-up`'s while its inputs (keys, ephemerals, payloads, counter) are the same. They come
+the first-message MAC's input (RFC-0038 Amendment 2), so the handshake tags and the MAC differ
+from `ikpsk2-link-up`'s while its inputs (keys, ephemerals, payloads, counter) and its transport
+keys are the same. They come
 from `gen_identity_vectors.handshake`, which derives each byte twice, with the third-party
 `noiseprotocol` library and from the Noise text, and must agree before anything is written. This
 script adds the challenge and RFC 6455 framing: a FIN bit, an opcode, a length and, on a client
@@ -22,6 +23,8 @@ of its own and checks the reassembled messages before it writes anything.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import pathlib
 import sys
@@ -340,7 +343,38 @@ def build() -> dict[str, dict]:
         challenge=CHAL_OTHER.hex(), recorded_under_challenge=CHAL.hex(),
         note="the first message is ws-handshake-transcript's, recorded on a connection whose "
              "challenge was recorded_under_challenge; this connection's challenge differs")
+    cases["ws-challenge-derivation"] = derivation_case()
     return cases
+
+
+CHALLENGE_LABEL = b"Tracer over Noise v1 challenge"  # 30 ASCII bytes (reference/23 §13.8)
+
+
+def derive_nonce(seed: bytes, slot: int, gen: int) -> bytes:
+    """reference/23 §13.8: the first 16 bytes of HMAC-SHA-256 keyed by the endpoint seed over the
+    label and the id, the slot index and its generation, each u32 LE."""
+    ident = slot.to_bytes(4, "little") + gen.to_bytes(4, "little")
+    return hmac.new(seed, CHALLENGE_LABEL + ident, hashlib.sha256).digest()[:16]
+
+
+def derivation_case() -> dict:
+    """Known answers for the challenge derivation: one seed across slots and generations, and a
+    second seed for the same id."""
+    assert len(CHALLENGE_LABEL) == 30
+    seeds = [bytes(range(0x90, 0xB0)), bytes(range(0xB0, 0xD0))]
+    rows = []
+    for seed, slot, gen in [(seeds[0], 0, 1), (seeds[0], 0, 2), (seeds[0], 7, 1),
+                            (seeds[0], 0xFFFFFFFF, 0xFFFFFFFF), (seeds[1], 0, 1)]:
+        rows.append({"seed": seed.hex(), "slot_decimal": str(slot), "gen_decimal": str(gen),
+                     "id": (slot.to_bytes(4, "little") + gen.to_bytes(4, "little")).hex(),
+                     "nonce": derive_nonce(seed, slot, gen).hex(),
+                     "challenge": bytes([CHALLENGE_TYPE, *derive_nonce(seed, slot, gen)]).hex()})
+    assert len({r["nonce"] for r in rows}) == len(rows)
+    return {"case": "noise/ws-challenge-derivation", "source": SOURCE,
+            "summary": "the challenge nonce derived from the endpoint seed and the connection's id",
+            "subprotocol": SUBPROTOCOL, "frames": [],
+            "inputs": {"label": CHALLENGE_LABEL.hex(), "label_ascii": CHALLENGE_LABEL.decode()},
+            "expected": {"rows": rows}}
 
 
 def main() -> int:
