@@ -4,7 +4,7 @@
 /**
  * @brief The stdio server against the reference MCP client (`@modelcontextprotocol/sdk`, a dev
  * dependency only): initialize, tools/list, tools/call (a result and an error result), a
- * JSON-RPC error for an unknown method, and cancellation (#3687, ruling 474).
+ * JSON-RPC error for an unknown method, and cancellation (#3687).
  *
  * The bin runs as a child process, as an MCP host runs it. A WebSocket server in this process
  * fronts the in-memory stand-in node, so a tools/call reaches a node with no C++ build.
