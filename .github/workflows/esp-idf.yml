@@ -64,6 +64,7 @@ on:
       - "cpp/platform/**"
       - "cpp/bench/tr_bench_arms/**"
       - "tools/hil/hil_flash.py"
+      - "tools/check_bench_image.py"
       - ".github/workflows/esp-idf.yml"
   schedule:
     - cron: "0 0 * * *"
@@ -88,6 +89,7 @@ on:
       - "tools/tests/test_esp_stack_gate.py"
       - "tools/tests/test_esp_size_gate.py"
       - "tools/check_no_heap.py"
+      - "tools/check_bench_image.py"
       - "cpp/core/tests/footprint/**"
       - "cpp/core/examples/first.cpp" # the ladder app compiles these (#3419)
       - "cpp/core/examples/ladder_*.cpp"
@@ -1587,6 +1589,12 @@ jobs:
                     done
                 done >"$out/debug/disasm.txt"
               fi
+              # A delivery_bench image is flashed onto boards that carry other data: the same
+              # limits as delivery-bench-images (#3720), on this entry's own build.
+              if [ "$ex" = cpp/platform/esp-idf/examples/delivery_bench ]; then
+                python3 "$GITHUB_WORKSPACE/tools/check_bench_image.py" --image "$out" \
+                  --elf build/delivery_bench.elf --sdkconfig sdkconfig
+              fi
               (cd "$out" && find . -type f | sed 's|^\./||' | sort | xargs sha256sum >"$RUNNER_TEMP/SHA256SUMS") && mv "$RUNNER_TEMP/SHA256SUMS" "$out/"
               {
                 echo "source_sha=$sha"
@@ -1965,6 +1973,12 @@ jobs:
               --out "$RUNNER_TEMP/delivery-bench-esp32c6-$placement" \
               --sdkconfig "$b/sdkconfig.$placement" --commit "$SOURCE_SHA" \
               --note "delivery_bench esp32c6, libtracer in $placement, espressif/idf pinned digest"
+            # The boards these images are flashed onto carry other data (#3720): the app ends
+            # below 0x1e0000, the built table declares no nvs or phy_init and nothing in
+            # 0x9000-0xefff or from 0x1e0000 up, and the ELF links no nvs_* symbol. Adds
+            # app_end, nvs and the declared partitions to image.json.
+            python3 tools/check_bench_image.py --image "$RUNNER_TEMP/delivery-bench-esp32c6-$placement" \
+              --elf "$b/$placement/delivery_bench.elf"
             rm -rf "${b:?}/$placement"  # room for the next build
             ls -lR "$RUNNER_TEMP/delivery-bench-esp32c6-$placement"
             echo "::endgroup::"

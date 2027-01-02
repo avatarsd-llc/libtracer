@@ -17,6 +17,13 @@ set(EXTRA_COMPONENT_DIRS
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
+# Build only main and what it requires (#3720). The images are flashed onto boards that carry
+# other data, so the app must link no NVS code. With every IDF component in the build, two pull
+# it in although the bench never opens NVS: mbedTLS backs PSA Internal Trusted Storage with NVS
+# whenever nvs_flash is a build component (psa_its_* call nvs_open), and nvs_sec_provider
+# force-links itself. Nothing main requires needs nvs_flash, so a minimal build drops both.
+idf_build_set_property(MINIMAL_BUILD ON)
+
 # The Noise arm (#2064): mbedTLS's PSA key-slot table is sized by the application, since every
 # PSA user in the image shares it (CONFIG_LIBTRACER_NOISE_CRYPTO_PSA's help). The sizes live in
 # main/psa_slots.h.
