@@ -1131,7 +1131,9 @@ of §9, made as §12 was folded into v1.
    reply (a matched reply carrying a result) teaches its chain to the request's path object when
    the object holds none, and re-teaches it when the object's chain differs from the reply's. A
    reply whose chain is the one held changes nothing, so a steady route costs a compare per reply
-   and no write. An `ERROR` reply teaches nothing.
+   and no write. An `ERROR` reply teaches nothing. Nor does a chain that holds a reply token (a NAME segment
+   beginning `~o`, rule 1) anywhere in it: a token names one request and no vertex, and a
+   chain that carried one would send every later request to it.
 
 **What does not change.** The token's three parts, the matching rule's four conditions, the
 arrival count of Amendment 2 and every frame shape. The reference spelling is recorded in §9.1.

@@ -652,7 +652,8 @@ Learning rides rule 2 on the reply:
   reply (§`0x0F` §matching a reply) then holds the complete forward chain, head-first, from the
   requester's root, and the requester caches it beside the canonical bytes, which it **never
   discards**. Subsequent requests spell the cached chain as `dst`. An unmatched reply teaches
-  nothing.
+  nothing, and neither does a chain that holds a reply token (a NAME segment beginning `~o`,
+  reference/03 §Reserved segment prefix) anywhere in it.
 
 Learning is post-auth by construction: the reply it rides exists only after the terminus's gates
 passed. **A PAIR is never load-bearing**: a host MUST behave correctly when no PAIR is ever issued
