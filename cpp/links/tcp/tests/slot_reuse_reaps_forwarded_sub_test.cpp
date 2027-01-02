@@ -39,6 +39,7 @@
 #include "libtracer/core/path.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/transport.hpp"
+#include "libtracer/platform/router_release.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "pumped_io.hpp"
 #include "test_support.hpp"
@@ -178,8 +179,8 @@ std::vector<std::string> peers_of(const tr::net::tcp_server_transport_t& s) {
 void run() {
     graph_t ga;
     graph_t gb;
-    fwd_router_t ra(ga);
-    fwd_router_t rb(gb);
+    tr::platform::released_router_t ra(ga);
+    tr::platform::released_router_t rb(gb);
     pipe_link_t a_to_b;
     pipe_link_t b_to_a;
     check(ra.attach_link("b", a_to_b), "A mounts B as b");

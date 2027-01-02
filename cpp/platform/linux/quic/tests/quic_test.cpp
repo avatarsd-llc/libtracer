@@ -49,6 +49,7 @@
 #include "fwd_frame_builder.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/platform/router_release.hpp"
 #include "libtracer/platform/wait.hpp"
 #include "libtracer/quic/transport_quic.hpp"
 #include "libtracer/tracer.hpp"
@@ -717,8 +718,8 @@ void test_two_nodes_over_quic() {
     // so they destruct FIRST — ~quic_transport_t drains msquic callbacks, so no
     // inbound frame can reach a router's child_registry_t after the router is gone.
     graph_t node_a, node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::platform::released_router_t router_a(node_a);
+    tr::platform::released_router_t router_b(node_b);
     quic_transport_t tb(std::uint16_t{0}, g_cert, g_key);  // B listens (dev cert)
     quic_transport_t ta("127.0.0.1", tb.local_port(), dev_tls());
     check(await_up(ta), "the dial came up");
@@ -783,8 +784,8 @@ void test_config_constructed_quic() {
     std::printf("Config-constructed sockets: two nodes over QUIC from creator-endpoint SPECs:\n");
     graph_t node_a;
     graph_t node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::platform::released_router_t router_a(node_a);
+    tr::platform::released_router_t router_b(node_b);
 
     // A's reply sink, declared BEFORE the sockets exist and therefore destroyed AFTER
     // them (#1489). A's recv thread lives inside `net_a`; it is the thread that fulfils
@@ -891,8 +892,8 @@ void test_spec_dial_trust_keys() {
     std::printf("SPEC dial certificate validation (#918):\n");
     graph_t node_a;
     graph_t node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::platform::released_router_t router_a(node_a);
+    tr::platform::released_router_t router_b(node_b);
     tr::net::transport_vertex_t net_a(node_a, router_a);
     tr::net::transport_vertex_t net_b(node_b, router_b);
     net_a.register_transport_type("quic", tr::net::quic_transport_factory(g_profiles));
@@ -1002,7 +1003,7 @@ void test_spec_dial_trust_keys() {
 void test_spec_cannot_name_tls_files() {
     std::printf("SPEC cannot name TLS files (ca/cert/key are not config keys):\n");
     graph_t node;
-    tr::net::fwd_router_t router(node);
+    tr::platform::released_router_t router(node);
     tr::net::transport_vertex_t net(node, router);
     net.register_transport_type("quic", tr::net::quic_transport_factory(g_profiles));
     (void)net.register_module("quic-client", "quic", tr::net::conn_role_t::DIAL);
@@ -1055,7 +1056,7 @@ void test_app_default_profile() {
     const std::array<tr::net::tls_profile_t, 1> defaults{tr::net::tls_profile_t{
         .name = "", .ca_file = g_cert, .cert_file = g_cert, .key_file = g_key}};
     graph_t node;
-    tr::net::fwd_router_t router(node);
+    tr::platform::released_router_t router(node);
     tr::net::transport_vertex_t net(node, router);
     net.register_transport_type("quic", tr::net::quic_transport_factory(defaults));
     (void)net.register_module("quic-client", "quic", tr::net::conn_role_t::DIAL);

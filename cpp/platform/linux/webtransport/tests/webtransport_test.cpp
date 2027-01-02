@@ -52,6 +52,7 @@
 #include "fwd_frame_builder.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/tlv_emit.hpp"
+#include "libtracer/platform/router_release.hpp"
 #include "libtracer/platform/wait.hpp"
 #include "libtracer/tracer.hpp"
 #include "libtracer/webtransport/transport_webtransport.hpp"
@@ -608,8 +609,8 @@ view_t owned(std::span<const std::byte> bytes) {
 void test_fwd_read_round_trip() {
     std::printf("Two nodes over WebTransport — FWD READ round-trip (the #92 shape):\n");
     graph_t node_a, node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::platform::released_router_t router_a(node_a);
+    tr::platform::released_router_t router_b(node_b);
     // A's reply sink, declared BEFORE the transports and therefore destroyed AFTER them
     // (#1489). The router-vs-transport half of the contract was already documented here;
     // the SINK half was not. msquic's callback thread lives inside `ta`, and only
@@ -698,8 +699,8 @@ void test_config_constructed_webtransport() {
     std::printf("Config-constructed endpoints: kind=webtransport from creator-endpoint SPECs:\n");
     graph_t node_a;
     graph_t node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::platform::released_router_t router_a(node_a);
+    tr::platform::released_router_t router_b(node_b);
     tr::net::transport_vertex_t net_a(node_a, router_a);
     tr::net::transport_vertex_t net_b(node_b, router_b);
     // The module plugs into the catalog through the extension seam — the core
@@ -775,8 +776,8 @@ void test_spec_dial_trust_keys() {
     std::printf("SPEC dial certificate validation (#918):\n");
     graph_t node_a;
     graph_t node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::platform::released_router_t router_a(node_a);
+    tr::platform::released_router_t router_b(node_b);
     tr::net::transport_vertex_t net_a(node_a, router_a);
     tr::net::transport_vertex_t net_b(node_b, router_b);
     net_a.register_transport_type("webtransport",
@@ -873,7 +874,7 @@ void test_spec_dial_trust_keys() {
 void test_spec_cannot_name_tls_files() {
     std::printf("SPEC cannot name TLS files (ca/cert/key are not config keys):\n");
     graph_t node;
-    tr::net::fwd_router_t router(node);
+    tr::platform::released_router_t router(node);
     tr::net::transport_vertex_t net(node, router);
     net.register_transport_type("webtransport",
                                 tr::net::webtransport_transport_factory(g_profiles));
@@ -926,7 +927,7 @@ void test_app_default_profile() {
     const std::array<tr::net::tls_profile_t, 1> defaults{tr::net::tls_profile_t{
         .name = "", .ca_file = g_cert, .cert_file = g_cert, .key_file = g_key}};
     graph_t node;
-    tr::net::fwd_router_t router(node);
+    tr::platform::released_router_t router(node);
     tr::net::transport_vertex_t net(node, router);
     net.register_transport_type("webtransport", tr::net::webtransport_transport_factory(defaults));
     (void)net.register_module("webtransport-client", "webtransport", tr::net::conn_role_t::DIAL);
@@ -985,7 +986,7 @@ void test_app_default_profile() {
 void test_spec_dial_connect_path() {
     std::printf("SPEC dial extended-CONNECT :path (#1023):\n");
     graph_t node_a;
-    tr::net::fwd_router_t router_a(node_a);
+    tr::platform::released_router_t router_a(node_a);
     tr::net::transport_vertex_t net_a(node_a, router_a);
     net_a.register_transport_type("webtransport",
                                   tr::net::webtransport_transport_factory(g_profiles));
