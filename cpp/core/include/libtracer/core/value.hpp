@@ -277,7 +277,9 @@ class value_t {
     [[nodiscard]] static value_t* make_delivered(view::rope_t&& links, mem::block_source_t& source,
                                                  bool keep_shares) noexcept {
         value_t* const v = make(std::move(links), source);
-        if (v != nullptr && !keep_shares) v->n_ |= kKeepTests;
+        // `make` may adopt a live inline value, which another thread can already read: only a
+        // fresh block (never inline) is marked.
+        if (v != nullptr && !keep_shares && !v->is_inline()) v->n_ |= kKeepTests;
         return v;
     }
 
@@ -323,7 +325,9 @@ class value_t {
         }
         void* p = source.try_alloc(inline_bytes_for(len), kAlign);
         if (p == nullptr) return nullptr;
-        auto* v = new (p) value_t(1, &source);
+        // Born settled: its one link is the whole of its own block, owned and in HOST memory, so
+        // the store rule shares it on every hint but `COPY` (@ref settled), by construction.
+        auto* v = new (p) value_t(1U | kSettled, &source);
         view::segment_t* const seg =
             mem::place_inline(&inline_value_backend(), p, bytes_for(1), len);
         new (v->slots()) view::view_t{view::segment_ptr_t::adopt(seg), 0, len};
@@ -364,17 +368,18 @@ class value_t {
             value_t* const inl = inline_owner(links[0]);
             if (inl != nullptr && inl->try_retain()) return inl;
         }
-        std::size_t total = 0;
-        bool host = true;
-        for (const view::view_t& l : links) {
-            total += l.length;
-            host &= l.is_host();
-        }
-        if (!copies(links, hint)) {
+        const unsigned r = rule(links, hint);
+        if ((r & kRuleCopies) == 0) {
             instrument::tick_pin();  // the block retained is the one the links already sit in
-            return make(links, source);
+            value_t* const v = make(links, source);  // a fresh block: no other thread sees it
+            if (v != nullptr && (r & kRuleSettled) != 0) v->n_ |= kSettled;
+            return v;
         }
-        if (!host) return nullptr;  // only a lent DEVICE link is copied (@ref copies)
+        std::size_t total = 0;
+        for (const view::view_t& l : links) {
+            if (!l.is_host()) return nullptr;  // only a lent DEVICE link is copied (@ref rule)
+            total += l.length;
+        }
         instrument::tick_copy();
         value_t* const v = make_inline(total, source);
         if (v == nullptr) return nullptr;
@@ -386,18 +391,49 @@ class value_t {
         return v;
     }
 
-    /** @brief @ref make_stored over a rope the caller hands over: a whole inline value is
-     *         adopted, as the span arm adopts it; shared links MOVE in (no refcount traffic,
-     *         @ref make, which may place an ingress loan); a copied chain leaves @p links as it
-     *         was. */
-    [[nodiscard]] static value_t* make_stored(view::rope_t&& links, share_hint_t hint,
-                                              mem::block_source_t& source) noexcept {
-        const std::span<const view::view_t> in = std::as_const(links).links();
-        value_t* const inl = in.size() == 1 ? inline_owner(in[0]) : nullptr;
-        if (inl != nullptr && inl->try_retain()) return inl;
-        if (copies(in, hint)) return make_stored(in, hint, source);
-        instrument::tick_pin();
-        return make(std::move(links), source);
+    /** @brief @ref make_stored over a rope the caller hands over: shared links MOVE in (no
+     *         refcount traffic, @ref make, which adopts a whole inline value, as the span arm
+     *         does, and may place an ingress loan); a copied chain leaves @p links as it was.
+     *         Inline into the local write: it is that write's store decision. */
+    [[gnu::always_inline]] [[nodiscard]] static value_t* make_stored(
+        view::rope_t&& links, share_hint_t hint, mem::block_source_t& source) noexcept {
+        // The local write's common shape, decided on the loads `make` takes anyway: one owned
+        // HOST link, not lent, not an inline value's bytes, not a loaned receive block, that
+        // leaves at most `fit_slack()` of its segment unread. It passes the class test by that
+        // compare alone, so it is shared, and settled, on every hint but `COPY`.
+        // A lent HOST link on the same loads is copied straight into one inline block, whatever
+        // the hint, as @ref rule and the span arm would copy it.
+        if (links.link_count() == 1) {
+            view::view_t& l = links.links()[0];
+            const view::segment_t* const o = l.owner.get();
+            if (o != nullptr && l.lent() && o->space == mem::mem_space_t::HOST) {
+                instrument::tick_copy();
+                value_t* const v = make_inline(l.length, source);
+                if (v != nullptr && l.length != 0)
+                    std::memcpy(v->inline_bytes().data(), l.bytes().data(), l.length);
+                return v;
+            }
+            if (o != nullptr && hint != share_hint_t::COPY && !l.lent() &&
+                o->space == mem::mem_space_t::HOST && o->backend != &inline_value_backend() &&
+                o->rx_loan == 0 && o->bytes.size() - l.length <= fit_slack()) {
+                value_t* const v = place(1, source, kSettled);
+                if (v == nullptr) return nullptr;
+                new (v->slots()) view::view_t(std::move(l));
+                links = view::rope_t{};
+                instrument::tick_pin();
+                return v;
+            }
+        }
+        const unsigned r = rule(std::as_const(links).links(), hint);
+        if ((r & kRuleCopies) != 0) return make_stored(std::as_const(links).links(), hint, source);
+        value_t* const v = make(std::move(links), source);
+        if constexpr (kInstrumentCounters) {
+            if (v != nullptr && !v->is_inline()) instrument::tick_pin();  // not an adoption
+        }
+        // Fresh unless `make` adopted a live inline value, which is born settled: so the
+        // header is written only while no other thread can see the block.
+        if (v != nullptr && (r & kRuleSettled) != 0 && !v->settled()) v->n_ |= kSettled;
+        return v;
     }
 
     /**
@@ -413,8 +449,26 @@ class value_t {
      */
     [[nodiscard]] static bool copies(std::span<const view::view_t> links,
                                      share_hint_t hint) noexcept {
-        // One pass over the chain, one load of each link's owner: a retaining store runs this
-        // on every write and on every adopting target, so its cost is paid per store.
+        return (rule(links, hint) & kRuleCopies) != 0;
+    }
+
+    /** @brief @ref rule's answer: the store copies the chain. */
+    static constexpr unsigned kRuleCopies = 1;
+    /** @brief @ref rule's answer: every link is owned, HOST and passes the class test, so the
+     *         block minted over the chain is @ref settled. */
+    static constexpr unsigned kRuleSettled = 2;
+
+    /**
+     * @brief @ref copies, and whether the chain would pass it under `DEFAULT` whatever @p hint
+     *        is (`kRuleSettled`): one pass over the chain, one load of each link's owner.
+     *
+     * The class test's ceiling is skipped for a link that leaves at most `fit_slack()` bytes of
+     * its segment unread: its block is then no larger than a copy's, which no ceiling makes
+     * smaller, so it passes. The slack is fixed by the build's layout, so the common link, the
+     * whole of its own segment, is decided by one compare.
+     */
+    [[nodiscard]] static unsigned rule(std::span<const view::view_t> links,
+                                       share_hint_t hint) noexcept {
         bool host = true;
         bool fit = true;
         for (const view::view_t& l : links) {
@@ -423,16 +477,36 @@ class value_t {
                 fit = false;
                 continue;
             }
-            if (l.lent()) return true;  // a lent link copies whatever the hint, the test unread
+            if (l.lent()) return kRuleCopies;  // copied whatever the hint, the test unread
             host &= l.is_host();
-            fit &= mem::share_fits(
-                mem::segment_block_bytes(o->bytes.size(), alignof(std::max_align_t)),
-                inline_bytes_for(l.length));
+            const std::size_t size = o->bytes.size();
+            fit &= size - l.length <= fit_slack() ||
+                   mem::share_fits(mem::segment_block_bytes(size, alignof(std::max_align_t)),
+                                   inline_bytes_for(l.length));
         }
+        const unsigned settled = (host && fit) ? kRuleSettled : 0U;
         // Owned DEVICE bytes are shared whatever the hint: the CPU does not copy them.
-        if (!host || hint == share_hint_t::SHARE) return false;
-        if (hint == share_hint_t::COPY) return true;
-        return !fit;
+        if (!host || hint == share_hint_t::SHARE) return settled;
+        if (hint == share_hint_t::COPY) return kRuleCopies | settled;
+        return fit ? settled : kRuleCopies;
+    }
+
+    /**
+     * @brief Whether this block is SETTLED (#3563): minted by the store rule over a chain that
+     *        passed the class test with every link owned and in HOST memory, or an inline value.
+     *
+     * The mark is a fact about the links, which a block never changes once published, so a
+     * retaining target under `DEFAULT` or `SHARE` takes the block as it is (@ref
+     * shares_as_is) instead of running the test again. Only a fresh block is marked: a block
+     * minted any other way (@ref make, @ref make_delivered, a `value_storage_t`, a copy of
+     * another block's links) is not, whatever it links to.
+     */
+    [[nodiscard]] bool settled() const noexcept { return (n_ & kSettled) != 0; }
+
+    /** @brief Whether a retaining store under @p hint takes this block with no test: it is
+     *         @ref settled, not a delivery block (@ref keep_tests), and @p hint is not `COPY`. */
+    [[nodiscard]] bool shares_as_is(share_hint_t hint) const noexcept {
+        return ((n_ & (kSettled | kKeepTests)) == kSettled) & (hint != share_hint_t::COPY);
     }
 
     /** @brief Whether any of @p links is lent (`view_t::lent`): what @ref make_stored copies. */
@@ -722,11 +796,12 @@ class value_t {
     }
 
     /** @brief Draw and place a header for @p n links; the link slots are uninitialised. */
-    [[nodiscard]] static value_t* place(std::size_t n, mem::block_source_t& source) noexcept {
-        if (n >= kKeepTests) return nullptr;  // a chain the header cannot count
+    [[nodiscard]] static value_t* place(std::size_t n, mem::block_source_t& source,
+                                        std::uint32_t mark = 0) noexcept {
+        if (n > kCountMask) return nullptr;  // a chain the header cannot count
         void* p = source.try_alloc(bytes_for(n), kAlign);
         if (p == nullptr) return nullptr;
-        return new (p) value_t(static_cast<std::uint32_t>(n), &source);
+        return new (p) value_t(static_cast<std::uint32_t>(n) | mark, &source);
     }
 
     /** @brief The link slots, which start right after the header. */
@@ -740,13 +815,24 @@ class value_t {
                                                      sizeof(value_t));
     }
 
-    /** The bit of `n_` that marks a delivery block (see keep_tests()); the rest is the count. */
+    /** The bit of `n_` that marks a delivery block (see keep_tests()). */
     static constexpr std::uint32_t kKeepTests = 1U << 31;
-    /** The link count, without the `kKeepTests` mark. */
-    [[nodiscard]] std::uint32_t count() const noexcept { return n_ & ~kKeepTests; }
+    /** The bit of `n_` that marks a settled block (see settled()); the rest is the count. */
+    static constexpr std::uint32_t kSettled = 1U << 30;
+    /** The link count's bits: a chain of more links is refused (`place`). */
+    static constexpr std::uint32_t kCountMask = kSettled - 1;
+    /** @brief The bytes a link may leave unread of its one-block segment and still pass the
+     *         class test without its ceiling (@ref rule): a copy's fixed part minus the
+     *         segment's header. A compile-time constant of the build's layout. */
+    [[nodiscard]] static constexpr std::size_t fit_slack() noexcept {
+        return inline_bytes_for(0) - mem::segment_block_bytes(0, alignof(std::max_align_t));
+    }
+    /** The link count, without the marks. */
+    [[nodiscard]] std::uint32_t count() const noexcept { return n_ & kCountMask; }
 
     mutable std::atomic<std::uint32_t> refs_; /**< @brief Outstanding references. */
-    std::uint32_t n_; /**< @brief Link count — the block's size — and the keep_tests() mark. */
+    std::uint32_t n_; /**< @brief Link count — the block's size — and the keep_tests() and
+                           settled() marks. */
     mem::block_source_t* source_; /**< @brief Where the block is released to. */
 };
 
@@ -760,6 +846,9 @@ static_assert(value_t::inline_bytes_for(0) == 44,
               "rv32 inline value header: the MID copies ledger rows assume 44 B");
 #endif
 
+static_assert(value_t::inline_bytes_for(0) >=
+                  mem::segment_block_bytes(0, alignof(std::max_align_t)),
+              "a copy's fixed part holds a segment header, so the fit slack is never negative");
 static_assert(sizeof(value_t) % alignof(view::view_t) == 0,
               "the links follow the header in the same block, so the header must end on a "
               "link boundary — pad the header explicitly if a member is added");
