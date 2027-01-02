@@ -212,8 +212,11 @@ jobs:
       # #3562: the shared arm sets, the control set included, on the bench host, where PMU
       # cycles:u is readable. It judges only the limits the rows ship with (zero-alloc,
       # zero-copy, no-heap, no refused row); the cycle figures are printed, never gated here.
+      # Pinned to this job's bench CPU (#3712): unpinned, it ran wherever the job's CPUs let it,
+      # beside the runner's own processes, and its bracket could be measured on one CPU and the
+      # arms timed on another.
       - name: "Shared arm limits and the control set (bench_arms) — #3562"
-        run: ./cpp/bench/build/bench_arms
+        run: taskset -c "$BENCH_CPU" ./cpp/bench/build/bench_arms
       # A hard, absolute gate (no baseline needed): the FWD forward hop MUST allocate
       # zero heap (ADR-0038 §16KB-RAM), measured by a global operator-new counter.
       - name: Zero-heap forward gate (ADR-0038 §16KB-RAM)
