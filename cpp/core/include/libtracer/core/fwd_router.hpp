@@ -1022,12 +1022,19 @@ class fwd_router_t {
        public:
         /**
          * @brief A record whose reply goes to @p fn with @p ctx.
-         * @param fn  Called once with @p ctx and the matching `FWD{REPLY}` frame, rope-native
-         *            and with the same contract as the @ref on_reply sink. Runs on the thread
-         *            that delivered the reply — a transport receive thread, or the caller's
-         *            own thread inside @ref originate when the reply is produced
-         *            synchronously (a local terminus, a synchronous link). The record is
-         *            already disarmed when it runs, so it may re-originate on the same record.
+         * @param fn  Called once with @p ctx and the frame that ends the record, rope-native
+         *            and with the same contract as the @ref on_reply sink: the matching
+         *            `FWD{REPLY}`, or a `TRANSPORT_DOWN` error reply when the link the request
+         *            left by goes down first. It runs on the thread that ends the record:
+         *            - for a reply, the thread that delivered it: a transport receive thread,
+         *              or the caller's own thread inside @ref originate when the reply is
+         *              produced synchronously (a local terminus, a synchronous link);
+         *            - for a link going down, the thread that reports the down: a transport's
+         *              own thread, or the caller's thread inside @ref remove_child or
+         *              @ref link_down, or inside any call that drives a self-healing link's
+         *              engine (a send through it among them).
+         *            The record is already disarmed when it runs, so it may re-originate on the
+         *            same record. It must not hold a lock the reporting thread may take.
          * @param ctx Opaque pointer handed back as @p fn's first argument. It must outlive
          *            every dispatch: when @ref cancel returns `false` a reply was, or is being,
          *            delivered, and the caller synchronizes with its own @p fn.
@@ -1038,7 +1045,8 @@ class fwd_router_t {
         origin_t(const origin_t&) = delete;
         origin_t& operator=(const origin_t&) = delete;
 
-        /** @brief True from a successful @ref originate until its reply or @ref cancel. */
+        /** @brief True from a successful @ref originate until the record ends: its reply, its
+         *         link going down (`TRANSPORT_DOWN`), or @ref cancel. */
         [[nodiscard]] bool armed() const noexcept {
             return owner_.load(std::memory_order_acquire) != nullptr;
         }
@@ -1062,7 +1070,8 @@ class fwd_router_t {
          *         neither, as on a link with no epoch on the sending thread. */
         peer_handle_t to_{};
         /** @brief The router's sequence number at arming: a link-down pass ends only records
-         *         armed before it began. */
+         *         armed before it began. Compared as a signed distance, so it orders correctly
+         *         while fewer than 2^31 records are armed during one pass. */
         std::uint32_t seq_ = 0;
         /** @brief The connection-vertex slot of the mount the request's `dst` names, the key
          *         a link-down event carries; `graph::link_pair_t::kNoConn` for none. */

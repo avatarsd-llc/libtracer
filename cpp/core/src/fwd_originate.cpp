@@ -232,8 +232,11 @@ std::size_t fwd_router_t::end_origins(graph::link_pair_t link) noexcept {
     std::array<std::byte, 4> no_src{};
     (void)put_head(no_src.data(), wire::type_t::PATH, false, 0);
     // Only the records armed before the pass began: a sink that originates again through the
-    // same mount arms a record this pass leaves alone.
-    const std::uint32_t begun = origin_seq_.load(std::memory_order_relaxed);
+    // same mount arms a record this pass leaves alone. Read under the lock every arming takes.
+    const std::uint32_t begun = [this] {
+        const std::lock_guard lock(origin_m_);
+        return origin_seq_.load(std::memory_order_relaxed);
+    }();
     // A connection's departure (an epoch) also ends the records sent with no connection named,
     // to whichever connection the link had then.
     const bool connection = link.peer.index == link_epoch_t::kIndex;
