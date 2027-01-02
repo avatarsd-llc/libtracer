@@ -1022,7 +1022,9 @@ the datagram of §3 travels unchanged as the content of one message.
   (§13.8, §13.11), a responder's bound is the **largest first message it accepts**: 73 bytes for
   XXpsk3, `122 + C` for IKpsk2, and `98 + C` where a client endpoint also accepts IK. After the
   proof, the bound is `max_frame + 25` for the rest of the connection. An initiator's bound is
-  `max_frame + 25` throughout.
+  `max_frame + 25` throughout, so an initiator MUST refuse a configuration where `max_frame + 25`
+  is below `98 + C`: it could not receive an XXpsk3 second message (§3, a carrier whose bound is
+  below the largest handshake datagram).
 - **The size bound.** The WebSocket length field does not bound a message, so the Noise limit does
   (§3): a frame is at most 65519 bytes, and `max_frame` MUST NOT exceed that on this carrier. The
   path-MTU advice of §3 does not apply, because TCP segments the bytes. A plain WebSocket link can
