@@ -49,16 +49,24 @@ only in a run that is already gated on it.
 
 docs.yml (#1614). It owns the other path-dependent required check, ``build``, and
 gets the same shape: an always-triggered workflow, a ``changes`` job reading the
-``DOCS_PATHS`` block, and an aggregator named ``build``. Its list is derived from:
+``DOCS_PATHS`` block, and an aggregator named ``build``. The list gates PULL REQUESTS
+only (a push, the nightly and a tag always build), so it is what a pull request's
+preview build reads (#3745). It is derived from:
 
-  * every ``cmake -S <dir>`` it runs, plus the core configure's references above
-    (it configures the core with ``-DBUILD_TESTING=ON`` for the test report);
+  * every ``cmake -S <dir>`` it runs except the core project: the core configure
+    and its test build feed the live test report, which a preview does not run, and
+    ctest, citations and the Doxygen gate each have a gate of their own elsewhere
+    (core-ci, lint, core-ci's ``doxygen-gate``);
+  * every header the Doxyfile's ``INPUT`` names (the public API the docs render);
   * the Sphinx config directory (``sphinx-build -c``) and every source that
     ``docs/conf.py``'s literal ``include_patterns`` admits;
   * every file a published page pulls in by ``{literalinclude}`` or ``{include}``
     (the binding examples live outside ``docs/``);
   * the directory of every script a ``run:`` step executes, and the Doxyfile;
   * ``DOCS_DECLARED``: inputs that only script code names, each with its reason.
+
+So a change confined to library sources (``cpp/core/src/**``, a link's ``.cpp``)
+skips the preview, and ``build`` reports green through its aggregator.
 
 This also closes the old residual that docs.yml's hand-written trigger named
 neither ``cpp/core/src/**`` nor ``cpp/integrations/**``, so its test-report sweep could
@@ -372,7 +380,22 @@ def docs_inputs(text: str) -> tuple[set[str], set[pathlib.Path]]:
     for doxyfile in re.findall(r"\bdoxygen\s+(\S+)", text):
         if (ROOT / doxyfile).is_file():
             files.add(pathlib.Path(doxyfile))
+            files |= doxygen_inputs(ROOT / doxyfile)
     return dirs, files
+
+
+def doxygen_inputs(doxyfile: pathlib.Path) -> set[pathlib.Path]:
+    """@brief The files and directories a Doxyfile's ``INPUT`` names, repo-relative.
+
+    Paths in ``INPUT`` resolve against the directory doxygen runs in, the repo root. A
+    name that is not on disk is dropped, as a configure reference is: no diff can touch it.
+    """
+    text = doxyfile.read_text("utf-8")
+    m = re.search(r"^INPUT\s*=((?:[^\n]*\\\n)*[^\n]*)", text, re.M)
+    if not m:
+        raise SystemExit(f"error: {doxyfile} has no INPUT; update tools/gen_ci_paths.py")
+    names = m.group(1).replace("\\\n", " ").split()
+    return {pathlib.Path(n) for n in names if (ROOT / n).exists()}
 
 
 # --- the gated workflows --------------------------------------------------------
@@ -387,8 +410,9 @@ GATES = {
 def derive_all() -> dict[str, list[str]]:
     """@brief The derived list of every gated workflow, self-reference last.
 
-    One configure of the core project serves both: each workflow that runs
-    ``cmake -S cpp/core`` with ``-DBUILD_TESTING=ON`` consumes everything it references.
+    One configure of the core project serves core-ci: it runs ``cmake -S cpp/core`` with
+    ``-DBUILD_TESTING=ON`` and consumes everything that references. docs.yml's list takes
+    no part of it (module docstring).
     """
     with tempfile.TemporaryDirectory(prefix="libtracer-ci-paths-") as tmp:
         build_dir = pathlib.Path(tmp) / "build"
@@ -399,15 +423,16 @@ def derive_all() -> dict[str, list[str]]:
         rel = f"{WORKFLOWS_REL}/{name}"
         text = (ROOT / rel).read_text("utf-8")
         roots = source_roots(text)
-        files = set(refs) if CORE_PROJECT in roots else set()
-        if CORE_PROJECT in roots:
-            roots |= set(CORE_MODULE_DIRS)
-        if name == "core-ci.yml":
-            files |= {pathlib.Path(p) for p in CORE_DECLARED}
         if name == "docs.yml":
+            roots.discard(CORE_PROJECT)
             more_dirs, more_files = docs_inputs(text)
             roots |= more_dirs
-            files |= more_files
+            files = more_files
+        else:
+            files = set(refs) if CORE_PROJECT in roots else set()
+            if CORE_PROJECT in roots:
+                roots |= set(CORE_MODULE_DIRS)
+            files |= {pathlib.Path(p) for p in CORE_DECLARED}
         patterns = minimal_patterns(roots, files)
         out[rel] = [p for p in patterns if p != rel] + [rel]
     return out

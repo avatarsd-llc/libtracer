@@ -12,9 +12,9 @@ until both hold.
 
 The workflow is `.github/workflows/hil-esp32c6.yml`. It is **dormant**: until a
 runner labelled `hil-esp32c6` exists and the repository variable `HIL_ENABLED` is
-set to `true`, every dispatch, every labelled PR and every nightly run is a green
-no-op on a hosted runner with a notice explaining why. Nothing hangs, nothing
-queues, nothing reds `main`.
+set to `true`, the nightly skips every job before a runner is allocated, and a
+dispatch is a green no-op with a notice explaining why. It never runs on a push or
+a pull request (#3745). Nothing hangs, nothing queues, nothing reds `main`.
 
 ## Why a device at all
 
@@ -143,15 +143,23 @@ host grants Docker access some other way; the proof still runs.
 
 Docker access is root-equivalent on the host, the same trust the `ci-local`
 runners hold. It is acceptable because no fork code reaches this runner: every HIL
-job carries the trusted-event guard, and the `guard` job refuses a fork PR first.
+workflow runs only on a dispatch or the nightly, and both run a branch of this
+repository.
 An older registration's `/etc/sudoers.d/libtracer-hil` is no longer used and can
 be removed with `sudo rm /etc/sudoers.d/libtracer-hil`.
 
 ## Running it against a PR
 
-Add the `hil` label to the pull request. Fork PRs never reach the hardware host
-(the guard requires a same-repository head branch) — there is no hosted fallback
-for a job whose whole purpose is a USB cable.
+Dispatch the workflow on the PR's branch:
+
+```sh
+gh workflow run hil-esp32c6.yml --repo avatarsd-llc/libtracer --ref <branch>
+```
+
+There is no pull request trigger: it used to start a hosted `guard` job on every
+push even while the plane was dormant (#3745). Fork branches cannot be dispatched
+here, so fork code never reaches the hardware host, and there is no hosted
+fallback for a job whose whole purpose is a USB cable.
 
 ## Reading a failure
 
