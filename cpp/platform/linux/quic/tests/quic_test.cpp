@@ -704,21 +704,14 @@ std::vector<std::byte> fwd_write(std::initializer_list<std::string_view> dst,
                               payload_value_tlv);
 }
 
-// FWD{ op=READ, dst, src } — a remote read whose REPLY source-routes back.
-std::vector<std::byte> fwd_read(std::initializer_list<std::string_view> dst,
-                                std::initializer_list<std::string_view> src) {
-    return tr::testing::b_fwd(tr::graph::fwd_op_t::READ, tr::testing::b_path(dst),
-                              tr::testing::b_path(src));
-}
-
 void test_two_nodes_over_quic() {
     std::printf("Two nodes over QUIC — FWD delivery through fwd_router_t (ADR-0040):\n");
     // Declaration order matters: the transports are declared AFTER the routers
     // so they destruct FIRST — ~quic_transport_t drains msquic callbacks, so no
     // inbound frame can reach a router's child_registry_t after the router is gone.
     graph_t node_a, node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
     quic_transport_t tb(std::uint16_t{0}, g_cert, g_key);  // B listens (dev cert)
     quic_transport_t ta("127.0.0.1", tb.local_port(), dev_tls());
     check(await_up(ta), "the dial came up");
@@ -783,17 +776,29 @@ void test_config_constructed_quic() {
     std::printf("Config-constructed sockets: two nodes over QUIC from creator-endpoint SPECs:\n");
     graph_t node_a;
     graph_t node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
 
-    // A's reply sink, declared BEFORE the sockets exist and therefore destroyed AFTER
-    // them (#1489). A's recv thread lives inside `net_a`; it is the thread that fulfils
-    // this promise, and only `~transport_vertex_t` joins it. Declared the other way
-    // round — the ordinary "just above first use" spelling — the promise's shared state
-    // would be freed while a recv thread could still be mid-`set_value`, which is the
-    // stack-lifetime shape #1484 hit under TSan.
+    // A's reply record and its promise, declared BEFORE the sockets exist and therefore destroyed
+    // AFTER them (#1489). A's recv thread lives inside `net_a`; it is the thread that fulfils this
+    // promise, and only `~transport_vertex_t` joins it. Declared the other way round — the ordinary
+    // "just above first use" spelling — the promise's shared state would be freed while a recv
+    // thread could still be mid-`set_value`, which is the stack-lifetime shape #1484 hit under
+    // TSan.
     std::promise<std::vector<std::byte>> got;
     auto fut = got.get_future();
+    tr::graph::pending_t slot{
+        [](void* ctx, const tr::graph::pending_outcome_t& out) {
+            if (out.error) return;
+            try {
+                const tr::view::view_t mat = out.payload.materialize();
+                const auto b = mat.bytes();
+                static_cast<std::promise<std::vector<std::byte>>*>(ctx)->set_value(
+                    std::vector<std::byte>(b.begin(), b.end()));
+            } catch (...) {
+            }
+        },
+        &got};
 
     tr::net::transport_vertex_t net_a(node_a, router_a);
     tr::net::transport_vertex_t net_b(node_b, router_b);
@@ -805,18 +810,6 @@ void test_config_constructed_quic() {
     // an external kind no longer inherits a library-derived "<kind>-client" name.
     (void)net_a.register_module("quic-client", "quic", tr::net::conn_role_t::DIAL);
     (void)net_b.register_module("quic-server", "quic", tr::net::conn_role_t::LISTEN);
-
-    router_a.on_reply(
-        [](void* ctx, const tr::view::rope_t& reply) {
-            try {
-                const tr::view::view_t mat = reply.materialize();
-                const auto b = mat.bytes();
-                static_cast<std::promise<std::vector<std::byte>>*>(ctx)->set_value(
-                    std::vector<std::byte>(b.begin(), b.end()));
-            } catch (...) {
-            }
-        },
-        &got);
 
     // B: a stored value at /temp and a quic LISTENER on an EPHEMERAL localhost port
     // (#1362: `port = 0` on a LISTEN SPEC means "let the OS grant one" — the 47xxx
@@ -860,21 +853,21 @@ void test_config_constructed_quic() {
     check(s.has_value() && s->kind == "quic" && s->addr == "127.0.0.1" && s->port == srv_port,
           "A: the parsed :settings carry kind/addr/port");
 
-    // End-to-end: FWD{READ dst=/b/temp} from A crosses A's config-created stream
-    // to B's terminus, and the REPLY source-routes back over the same connection.
-    router_a.on_frame("self", fwd_read({"net", "quic-client", "b", "temp"}, {"reply-ep"}));
-    const bool replied = fut.wait_for(4s) == std::future_status::ready;
-    check(replied, "the READ reached B and the REPLY returned over the accepted peer");
+    // End-to-end: an asynchronous read of /net/quic-client/b/temp from A crosses the door, A's
+    // config-created stream, to B's terminus, and the reply write comes back over the same
+    // connection to A's pending record.
+    const auto temp_b = node_a.make_path("/net/quic-client/b/temp");
+    check(temp_b.has_value(), "A: a path object names B's /temp through the door");
+    const bool sent = temp_b && node_a.read(*temp_b, slot).has_value();
+    const bool replied = sent && fut.wait_for(4s) == std::future_status::ready;
+    (void)slot.cancel();
+    check(replied, "the READ reached B and the reply returned over the accepted peer");
     if (replied) {
-        const std::vector<std::byte> reply_bytes = fut.get();  // owns; decode borrows
-        const auto dec = tr::wire::decode(reply_bytes);
-        bool has_value = false;
-        if (dec && dec->type == type_t::FWD)
-            for (const auto& c : dec->children)
-                if (c.type == type_t::VALUE && c.payload.size() == 1 &&
-                    c.payload[0] == std::byte{0x2A})
-                    has_value = true;
-        check(has_value, "the REPLY carries B's stored /temp value");
+        const std::vector<std::byte> payload = fut.get();  // owns; decode borrows
+        const auto dec = tr::wire::decode(payload);
+        check(dec && dec->type == type_t::VALUE && dec->payload.size() == 1 &&
+                  dec->payload[0] == std::byte{0x2A},
+              "the reply carries B's stored /temp value");
     }
 }
 
@@ -891,8 +884,8 @@ void test_spec_dial_trust_keys() {
     std::printf("SPEC dial certificate validation (#918):\n");
     graph_t node_a;
     graph_t node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
     tr::net::transport_vertex_t net_a(node_a, router_a);
     tr::net::transport_vertex_t net_b(node_b, router_b);
     net_a.register_transport_type("quic", tr::net::quic_transport_factory(g_profiles));
@@ -1002,7 +995,7 @@ void test_spec_dial_trust_keys() {
 void test_spec_cannot_name_tls_files() {
     std::printf("SPEC cannot name TLS files (ca/cert/key are not config keys):\n");
     graph_t node;
-    tr::net::fwd_router_t router(node);
+    tr::net::fwd_router_t router(node, tr::net::boot_epoch_t{1});
     tr::net::transport_vertex_t net(node, router);
     net.register_transport_type("quic", tr::net::quic_transport_factory(g_profiles));
     (void)net.register_module("quic-client", "quic", tr::net::conn_role_t::DIAL);
@@ -1055,7 +1048,7 @@ void test_app_default_profile() {
     const std::array<tr::net::tls_profile_t, 1> defaults{tr::net::tls_profile_t{
         .name = "", .ca_file = g_cert, .cert_file = g_cert, .key_file = g_key}};
     graph_t node;
-    tr::net::fwd_router_t router(node);
+    tr::net::fwd_router_t router(node, tr::net::boot_epoch_t{1});
     tr::net::transport_vertex_t net(node, router);
     net.register_transport_type("quic", tr::net::quic_transport_factory(defaults));
     (void)net.register_module("quic-client", "quic", tr::net::conn_role_t::DIAL);

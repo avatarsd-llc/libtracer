@@ -37,8 +37,8 @@ is child records, there is no trailer, and the length is 16 bits. `2a 00` is the
 42, little-endian. Header plus payload is the whole frame: 4 + 42 = 46.
 
 **Bytes 4 to 8, the operation.** A `VALUE` (`01`) with `opt` `00` and length `01 00`, holding one
-byte: `01`, `WRITE`. Its opcode is the low six bits; the top two are reserved. `READ` is `00`,
-`AWAIT` `02` and `REPLY` `03`.
+byte: `01`, `WRITE`. Its opcode is the low six bits; the top two are reserved. `READ` is `00`;
+`02` and `03` are retired.
 
 **Bytes 9 to 24, the destination.** A `PATH` (`06`) with `opt` `00`, since an address is never
 structured, and length `0c 00`, 12. Its body is two segment records: `06` and the six bytes of

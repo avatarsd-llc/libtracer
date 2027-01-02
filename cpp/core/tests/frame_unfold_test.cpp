@@ -183,7 +183,7 @@ tr::graph::result_t<bool> subscribe(tr::graph::graph_t& g, tr::graph::pending_t&
     tr::wire::emit_value_le(policy, std::uint16_t{0x0040}, 2);  // bits 6-7: delivery class 1
     std::vector<std::byte> settings;
     tr::wire::emit_tlv(settings, tr::wire::type_t::SETTINGS, tr::wire::opt_t{.pl = true}, policy);
-    std::vector<std::byte> record;  // no target: the reply route is the target
+    std::vector<std::byte> record;  // no target: the record's delivery target is the target
     tr::wire::emit_tlv(record, tr::wire::type_t::SUBSCRIBER, tr::wire::opt_t{.pl = true}, settings);
     const auto target = tr::graph::path_t::parse(dst);
     if (!target) return std::unexpected(target.error());
@@ -578,7 +578,7 @@ class tlv_walk_t {
             value = "\"" + std::string(reinterpret_cast<const char*>(p.data()), p.size()) + "\"";
         } else if (role == "op") {
             const unsigned op = unsigned(le(p)) & 0x3F;
-            static constexpr std::array<const char*, 4> kOps{"READ", "WRITE", "AWAIT", "REPLY"};
+            static constexpr std::array<const char*, 2> kOps{"READ", "WRITE"};
             value = fmt("%u (%s)", op, op < kOps.size() ? kOps[op] : "?");
         } else if (role == "offsets") {
             value = "i32[] LE ns:";
@@ -780,8 +780,8 @@ using tr::graph::role_t;
 
 /** @brief One node: a graph and its router. */
 struct node_t {
-    tr::graph::graph_t g;       /**< @brief The node's graph. */
-    tr::net::fwd_router_t r{g}; /**< @brief Its router. */
+    tr::graph::graph_t g;                                 /**< @brief The node's graph. */
+    tr::net::fwd_router_t r{g, tr::net::boot_epoch_t{1}}; /**< @brief Its router. */
 
     /** @brief Register @p text and its ancestors as plain vertices; answer its handle. */
     tr::graph::vertex_handle_t vertex(std::string_view text) {
@@ -820,8 +820,8 @@ struct subscriptions_t {
     bool add(node_t& client, std::string_view reply_to, F&& fn) {
         routes.emplace_back(reply_to);
         slots.push_back(std::make_unique<tr::graph::pending_t>(
-            [](void* ctx, const tr::view::rope_t&) {
-                ++static_cast<subscriptions_t*>(ctx)->replies;
+            [](void* ctx, const tr::graph::pending_outcome_t& out) {
+                if (!out.error) ++static_cast<subscriptions_t*>(ctx)->replies;
             },
             this, &routes.back()));
         const int before = replies;

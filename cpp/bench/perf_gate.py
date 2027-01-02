@@ -78,6 +78,7 @@ BENCH_BY_KEY = {
     "chain": "bench_chain_delivery",
     "demux": "bench_forward_demux",
     "store": "bench_store_sweep",
+    "door": "bench_door_round_trip",
 }
 # `bench_store_sweep` (#1869) does not speak the 12-column `RESULT` format: its latency mode
 # prints `RESULT_STORE_LAT round tag arm leg p50ps p99ps meanps n batch`, one row per
@@ -374,6 +375,11 @@ POINTS = [
     ("store", "store-lat-wide-graph-write", 32, 1, 1),
     ("store", "store-lat-wide-graph-read", 32, 1, 1),
     ("store", "store-lat-wide-full", 32, 1, 1),
+    # A request round trip through a door (#1946): the requester's door, token and match plus
+    # the responder's terminus, a read at 64 B and 16 KiB and an acknowledged write at 64 B.
+    ("door", "door-rt-read", 64, 1, 1),
+    ("door", "door-rt-read", 16384, 1, 1),
+    ("door", "door-rt-write", 64, 1, 1),
 ]
 # The only POINTS a correct candidate may legitimately not emit: the MULTI rows above run
 # only on a host with at least four usable CPUs (`bench::usable_cpus() >= 4`), two for

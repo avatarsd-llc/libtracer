@@ -10,7 +10,7 @@
  * identically-seeded graphs: once through the span-tier `arena_node` reader (the
  * arena decode of the flattened frame — `op_resolver_t::resolve(tlv_arena_t)`),
  * and once through the owning rope-tier `view_node` reader (`resolve(tlv_view_t)`
- * over the frame as a scatter-gather rope). The flattened `FWD{REPLY}` bytes MUST
+ * over the frame as a scatter-gather rope). The flattened reply-write bytes MUST
  * be byte-identical for every rope split — that is the proof the ONE templated
  * `resolve_node` walk behaves the same whether it reads random-access arena spans
  * or a forward-only lazy view.
@@ -355,8 +355,8 @@ int main() {
                  b_fwd(fwd_op_t::READ, b_path({"sensor", "temp"}), b_path({"reply-ep"}),
                        b_field_subscribers_append()));
 
-    // NOT_FOUND — an unregistered dst replies kind=ERROR; the error reply must be
-    // byte-identical across tiers too (same swapped route + STATUS payload).
+    // NOT_FOUND — an unregistered dst replies a top-level ERROR; the error reply must be
+    // byte-identical across tiers too (same route, same ERROR payload, same reverse NAMEs).
     differential("READ /nope/missing (ERROR NOT_FOUND)", seed_temp_empty,
                  b_fwd(fwd_op_t::READ, b_path({"nope", "missing"}), b_path({"reply-ep"})));
 
@@ -365,6 +365,17 @@ int main() {
     differential("WRITE /fresh/leaf missing (ERROR NOT_FOUND)", seed_temp_empty,
                  b_fwd(fwd_op_t::WRITE, b_path({"fresh", "leaf"}), b_path({"reply-ep"}), {},
                        b_value({0x5A})),
+                 "cli");
+
+    // The retired AWAIT opcode with a reply asked (RFC-0030 §10.1): ERROR type_mismatch.
+    differential("op 2 (retired AWAIT) with a src (ERROR TYPE_MISMATCH)", seed_temp_value,
+                 tr::testing::b_fwd_raw_op(tr::graph::kRetiredAwaitOp, b_path({"sensor", "temp"}),
+                                           b_path({"reply-ep"})));
+
+    // A data write of a top-level ERROR (RFC-0030 §8.6): refused TYPE_MISMATCH on both tiers.
+    differential("WRITE of a top-level ERROR (ERROR TYPE_MISMATCH)", seed_temp_value,
+                 b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}), {},
+                       tr::testing::b_error(0x0020)),
                  "cli");
 
     // #436 — a PATH whose children are VALUE TLVs is ILLEGAL (reference/05 §PATH: "Each

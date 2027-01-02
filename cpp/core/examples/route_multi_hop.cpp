@@ -102,7 +102,8 @@ std::vector<std::byte> fwd_write(std::initializer_list<std::string_view> dst,
 int main() {
     bool ok = true;
     graph_t graph_a, graph_b, graph_c;
-    tr::net::fwd_router_t router_a(graph_a), router_b(graph_b), router_c(graph_c);
+    tr::net::fwd_router_t router_a(graph_a, tr::net::boot_epoch_t{1}),
+        router_b(graph_b, tr::net::boot_epoch_t{1}), router_c(graph_c, tr::net::boot_epoch_t{1});
     recording_link_t a_to_b, b_to_c;
 
     // A knows B as "b"; B knows C as "c". Neither name means anything to any other node —
@@ -117,19 +118,21 @@ int main() {
     // Whatever B held before the flow — read it rather than assume it.
     const std::size_t b_ctx_before = router_b.receiver_ctx_count();
 
-    // Hop 1: A strips "b", grows src by "cli".
-    router_a.on_frame("cli", fwd_write({"b", "c", "sensor", "temp"}, {}));
+    // Hop 1: A strips "b", grows src by "cli". The client asks for an answer at its own "ret",
+    // so `src` is not empty: an empty one asks for none and no hop grows it (RFC-0030 §8.5).
+    router_a.on_frame("cli", fwd_write({"b", "c", "sensor", "temp"}, {"ret"}));
     check(ok, a_to_b.sent.size() == 1, "A forwarded toward B");
     if (a_to_b.sent.size() != 1) return 1;
-    check(ok, a_to_b.sent[0] == fwd_write({"c", "sensor", "temp"}, {"cli"}),
-          "the frame on the A→B wire: dst=/c/sensor/temp, src=/cli");
+    check(ok, a_to_b.sent[0] == fwd_write({"c", "sensor", "temp"}, {"cli", "ret"}),
+          "the frame on the A→B wire: dst=/c/sensor/temp, src=/cli/ret");
 
     // Hop 2: B applies the SAME rule to the SAME frame — nothing about it is hop-aware.
     router_b.on_frame("a", a_to_b.sent[0]);
     check(ok, b_to_c.sent.size() == 1, "B forwarded toward C");
     if (b_to_c.sent.size() != 1) return 1;
-    check(ok, b_to_c.sent[0] == fwd_write({"sensor", "temp"}, {"a", "cli"}),
-          "the frame on the B→C wire: dst=/sensor/temp, src=/a/cli — the return route, growing");
+    check(
+        ok, b_to_c.sent[0] == fwd_write({"sensor", "temp"}, {"a", "cli", "ret"}),
+        "the frame on the B→C wire: dst=/sensor/temp, src=/a/cli/ret — the return route, growing");
 
     // Hop 3: at C the leading route segment names no child, so C is the terminus and writes.
     router_c.on_frame("b", b_to_c.sent[0]);

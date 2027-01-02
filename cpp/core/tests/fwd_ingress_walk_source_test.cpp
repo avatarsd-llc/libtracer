@@ -162,7 +162,7 @@ void test_reject_walk_draws_from_the_link(bool ropes) {
     std::printf("the bus-name rejection of a deep frame draws nothing from the link (%s):\n",
                 ropes ? "rope" : "span");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     bus_link_impl_t bus;
     p2p_link_t alice;
     bus.peers.emplace_back("alice", &alice);

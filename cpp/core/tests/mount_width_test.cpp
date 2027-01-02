@@ -136,7 +136,7 @@ void test_width(std::size_t w) {
     std::printf("mount width W=%zu (%s)\n", w, name.c_str());
 
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     recording_link_t down;
     recording_link_t up;
     check(router.attach_link(name, down), "a mount of this width registers");
@@ -165,7 +165,7 @@ void test_width(std::size_t w) {
 void test_unaddressable_names_refused() {
     std::printf("unaddressable mount names are refused (#523)\n");
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     recording_link_t link;
 
     check(!router.attach_link("", link), "an empty name is refused");
@@ -197,7 +197,8 @@ void test_unaddressable_names_refused() {
 void test_unencodable_names_through_attach_link() {
     std::printf("attach_link refuses a name it cannot encode, with nothing written\n");
     tr::graph::graph_t graph{tr::mem::heap_source()};
-    tr::net::fwd_router_t router{graph, {.link_src = &tr::mem::heap_source()}};
+    tr::net::fwd_router_t router{
+        graph, tr::net::boot_epoch_t{1}, {.link_src = &tr::mem::heap_source()}};
     recording_link_t link;
 
     check(!router.attach_link("a/", link), "a trailing separator is refused");
@@ -213,7 +214,7 @@ void test_unencodable_names_through_attach_link() {
 void test_longest_match_wins() {
     std::printf("longest match wins across widths\n");
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     recording_link_t shallow;
     recording_link_t deep;
     recording_link_t in;
@@ -237,7 +238,7 @@ void test_longest_match_wins() {
 void test_segment_boundaries() {
     std::printf("prefix matching respects segment boundaries\n");
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     recording_link_t abc;
     recording_link_t in;
     (void)router.attach_link("net/abc", abc);
@@ -256,7 +257,7 @@ void test_segment_boundaries() {
 void test_exact_mount_terminates() {
     std::printf("a dst naming the mount exactly terminates here\n");
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     recording_link_t down;
     recording_link_t in;
     (void)router.attach_link("net/a/b/c/d/e", down);
@@ -271,7 +272,7 @@ void test_exact_mount_terminates() {
 void test_narrow_after_wide() {
     std::printf("a narrow mount registered after a wide one still resolves\n");
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     recording_link_t wide;
     recording_link_t narrow;
     recording_link_t in;
@@ -296,7 +297,7 @@ void test_narrow_after_wide() {
 void test_deep_mount_forwards() {
     std::printf("deep mount: a 5-segment mount forwards the residual\n");
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     recording_link_t down;
     recording_link_t in;
     (void)router.attach_link("net/ws/s/rack/slot", down);  // 5 segments — past the old window

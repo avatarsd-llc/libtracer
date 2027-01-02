@@ -590,7 +590,7 @@ relay_sample_t run_relay(const char* self, const relay_t& r, std::size_t payload
     unsigned c_port = 0;
     if (std::sscanf(pipe_line(peer.from_peer).c_str(), "C %u", &c_port) != 1) return out;
     graph_t gb;
-    tr::net::fwd_router_t rb(gb);
+    tr::net::fwd_router_t rb(gb, tr::net::boot_epoch_t{1});
     tr::mem::poly_ptr_t<transport_t> to_c =
         r.srv_egress ? server_of(r.out, true)
                      : client_of(r.out, static_cast<std::uint16_t>(c_port));

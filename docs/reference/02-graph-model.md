@@ -688,7 +688,7 @@ The `app` key is **reserved inside the vertex `SETTINGS` namespace** ([05 §`0x0
 
 **Change notification — the announce-write convention** ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §C). A field write — protocol or app, local or remote — does **not** wake `await` and does **not** propagate along subscription edges: the property plane is silent by design. A property change consumers should notice is followed by an ordinary **announce write at the vertex** — the owner assigns and propagates once the change is actually applied (for a remote app-field write, in its apply handler; the graph never announces on the writer's behalf). At a **handler** vertex the announce is a `write`, not an assign+propagate pair — that pair requires retention and refuses there ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) Amendment 2). Subscribers receive one ordinary delivery and re-read the property tree if they care which knob moved. Consumers MUST NOT poll fields for change detection and MUST NOT expect per-field wakeups.
 
-**This is enforced, not merely stated** ([#585](https://github.com/avatarsd-llc/libtracer/issues/585)). An `await` carrying a `:field` selector answers `ERROR{tr::schema::not_found}` — the same ENOTTY a `read` or `write` of an unserved facet returns. It applies to **every** selector, including `:subscribers` and `:acl`, which read and write normally: the field is real, the await surface is not. Rejecting is what keeps a consumer that asks for a per-field wakeup from silently receiving a whole-vertex one — or a `tr::flow::timeout` it cannot distinguish from a quiet link.
+**This is enforced, not merely stated** ([#585](https://github.com/avatarsd-llc/libtracer/issues/585)). A field has no await surface, for **every** selector, including `:subscribers` and `:acl`, which read and write normally: the field is real, the await surface is not. On the wire there is no await at all (the `AWAIT` opcode is retired, and a terminus answers it `ERROR{tr::schema::type_mismatch}` whatever its selector), so a consumer that asks for a per-field wakeup cannot silently receive a whole-vertex one. The host overloads' half of the rule is [24 §2](24-modelling-granularity.md)'s known defect.
 
 **Notification granularity follows placement in the path algebra.** A `:` field is bare data with no subscribers, readable in one walk of its vertex; a datum that must be observed on its own is **promoted** to a `/` child vertex, created by an ordinary write. Promotion is the schema author's trade and the producer's call: a consumer cannot retrofit notification onto another device's bare field. Leaf vertices usually carry no ACEs of their own, because the composite's `INHERIT` ACEs cover them, but a leaf ACE remains legal, and a single-input sink uses one to refuse fan-in locally.
 
@@ -810,7 +810,7 @@ At the **terminus** (the leading `dst` segments name a local vertex):
 
 1. Decode the frame and apply the op to the local vertex.
 2. **Shed the `FWD` envelope** — the graph stores only the bare payload TLV, trailer-less at rest. No routing metadata lands in graph data.
-3. Reply with a **fresh `FWD{REPLY}`** whose `dst` is the accumulated `src` — the reply retraces the request's route hop-by-hop.
+3. When `src` is not empty, reply with **one fresh `FWD{WRITE}`** whose `dst` is the accumulated `src`, whose own `src` is empty and whose payload is the outcome, sent over the link the request arrived on — the reply retraces the request's route hop-by-hop. An empty `src` asked for no reply, and stays empty at every hop.
 
 Forwarding is **loop-free by construction**: `dst` is consumed monotonically per hop, so a delivery travels exactly as far as its explicit route and no further — a physical cycle is harmless per-op, not rejected. There is no revisit check, no duplicate detection, and no hop counter — none is needed, because every remote endpoint is addressed by an explicit source route. (`0x0D` ROUTER is a reserved, decodable wire code with no implemented mechanism.)
 
@@ -825,7 +825,7 @@ Forwarding is **loop-free by construction**: `dst` is consumed monotonically per
 ```mermaid
 sequenceDiagram
     accTitle: A WRITE forwarded from STM32 to ESP32 and its reply
-    accDescr: The STM32 client sends FWD WRITE with dst /esp/wheel/left and src /stm to the Linux forwarder. The forwarder strips esp from dst, prepends its inbound-link segment to src and sends FWD WRITE with dst /wheel/left and src /can0/stm to the ESP32. There the leading dst segments are local, so the ESP32 is the terminus: it sheds the envelope and stores the bare VALUE at /wheel/left. The REPLY goes to /can0/stm, and the forwarder sends it on to /stm.
+    accDescr: The STM32 client sends FWD WRITE with dst /esp/wheel/left and src /stm to the Linux forwarder. The forwarder strips esp from dst, prepends its inbound-link segment to src and sends FWD WRITE with dst /wheel/left and src /can0/stm to the ESP32. There the leading dst segments are local, so the ESP32 is the terminus: it sheds the envelope and stores the bare VALUE at /wheel/left. The reply, a WRITE with an empty src carrying an empty STATUS, goes to /can0/stm, and the forwarder sends it on to /stm.
     autonumber
     participant STM as STM32 client
     participant LB as Linux forwarder
@@ -837,8 +837,8 @@ sequenceDiagram
     LB->>ESP: FWD{ WRITE, dst=/wheel/left, src=/can0/stm, VALUE }
     Note over ESP: leading dst segments are local ⇒ terminus<br/>shed the envelope, store bare VALUE
     ESP->>V: write (trailer-less at rest)
-    ESP-->>LB: FWD{ REPLY, dst=/can0/stm }
-    LB-->>STM: FWD{ REPLY, dst=/stm }
+    ESP-->>LB: FWD{ WRITE, dst=/can0/stm, src=<empty>, STATUS }
+    LB-->>STM: FWD{ WRITE, dst=/stm, src=<empty>, STATUS }
 ```
 
 A `dst` names its hops explicitly and is consumed by at least one segment per hop (a whole mount run, RFC-0014 S2a), so even a route that re-enters a node it already crossed (`/b/c/a/b/c/…`) is finite: it simply terminates when the route is spent, delivering no further. **No cycle can persist** — loop-freedom is by construction, needing no revisit check.
@@ -853,17 +853,17 @@ This shedding rule is what keeps the global topology safe for any shape — see 
 
 **Rule.** An indexed write is discriminated by its payload: the empty-`STATUS` sentinel clears, a `SUBSCRIBER` replaces, anything else is `TYPE_MISMATCH` with the slot untouched.
 
-**Failure mode.** An implementation that clears slot `N` whatever the payload is **silently unsubscribes a third party and reports success**. A client writing a `SUBSCRIBER` to `:subscribers[3]` to retarget record 3 destroys whoever held slot 3 and receives a `RESULT` byte-identical to a legitimate clear. Neither party can detect it: the writer's reply says success, and the victim simply stops receiving.
+**Failure mode.** An implementation that clears slot `N` whatever the payload is **silently unsubscribes a third party and reports success**. A client writing a `SUBSCRIBER` to `:subscribers[3]` to retarget record 3 destroys whoever held slot 3 and receives a success reply byte-identical to a legitimate clear's. Neither party can detect it: the writer's reply says success, and the victim simply stops receiving.
 
-**A second route to the same failure.** `[*]` sets both the wildcard and the indexed marker but never assigns an index. An implementation that tests "indexed" alone therefore reads the default index `0`, clears **slot 0**, and answers `RESULT`. The `WRITE` grammar has no wildcard axis, so `[*]` on a write is a malformed address (`INVALID_PATH`), not a selector.
+**A second route to the same failure.** `[*]` sets both the wildcard and the indexed marker but never assigns an index. An implementation that tests "indexed" alone therefore reads the default index `0`, clears **slot 0**, and answers success. The `WRITE` grammar has no wildcard axis, so `[*]` on a write is a malformed address (`INVALID_PATH`), not a selector.
 
-**A third.** Admitting a write of slot `N` on a right on the producer alone. Clearing or retargeting an edge decides what its target receives, so the caller needs `WRITE` on the slot's target as well as `READ` on the vertex; with the producer's right alone, any reader could clear or retarget an edge into a vertex it may not write and get a `RESULT` for it (RFC-0036 Amendment 1).
+**A third.** Admitting a write of slot `N` on a right on the producer alone. Clearing or retargeting an edge decides what its target receives, so the caller needs `WRITE` on the slot's target as well as `READ` on the vertex; with the producer's right alone, any reader could clear or retarget an edge into a vertex it may not write and get a success reply for it (RFC-0036 Amendment 1).
 
 ### A multi-step selector under `:subscribers`
 
 **Rule.** `:subscribers` is addressed whole. A `SUBSCRIBER` record is stored and served as one TLV, never member-wise, so `:subscribers[N].<anything>` names nothing and answers `SCHEMA_NOT_FOUND` — the same answer the read half gives. The shape is resolved **before** the ACL gate: a selector that names nothing is not an access question.
 
-**Failure mode.** A field decoder that ignores the trailing steps falls into the indexed arm and destroys slot `N` on *any* mistyped tail — `:subscribers[0].liveness.last_seen_ns`, or a stray suffix — while answering `RESULT`. The caller wrote nothing, unbound a live subscriber, and was told it succeeded.
+**Failure mode.** A field decoder that ignores the trailing steps falls into the indexed arm and destroys slot `N` on *any* mistyped tail — `:subscribers[0].liveness.last_seen_ns`, or a stray suffix — while answering success. The caller wrote nothing, unbound a live subscriber, and was told it succeeded.
 
 **Corollary for module fields.** Per-subscriber module settings such as `:subscribers[N].settings.transport_tcp.send_buf_kb` are **not addressable** and never were; the resolving form is the vertex-level `:settings.<module>.<field>` (§Module-namespaced extension fields).
 

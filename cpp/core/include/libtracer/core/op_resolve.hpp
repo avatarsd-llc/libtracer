@@ -1,18 +1,17 @@
 /**
  * @file
- * @brief Local operation resolution and the zero-copy `FWD{REPLY}` builder over the terminus
- *        arena.
+ * @brief Local operation resolution and the zero-copy reply write over the terminus arena.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * RFC-0004 / ADR-0035 — local operation resolution + the zero-copy FWD{REPLY}
+ * RFC-0004 / ADR-0035 / RFC-0030 §8 — local operation resolution + the zero-copy reply
  * builder, over the ADR-0041 terminus arena. Given an arena-decoded FWD whose
- * `dst` names a LOCAL vertex on this node, apply the op (READ / WRITE / AWAIT)
- * plus any FIELD `:field` selector against the graph and build the FWD{REPLY}
- * as a rope: one exactly-sized, direct-emitted head segment (op=REPLY, dst=the
- * request's src, src=this node's responder endpoint, kind) prepended to
- * refcount-clones of the vertex's stored payload view(s) — never a
+ * `dst` names a LOCAL vertex on this node, apply the op (READ / WRITE)
+ * plus any FIELD `:field` selector against the graph and build the reply write
+ * as a rope: one exactly-sized, direct-emitted head segment (op=WRITE, dst=the
+ * request's src, src empty) prepended to refcount-clones of the vertex's stored
+ * payload view(s), then the responder's `PATH_REF_REVERSE` element — never a
  * flatten/serialize into a fresh buffer.
  *
  * The resolver reads the frame through arena spans (ADR-0041 §2 borrowed-span
@@ -22,7 +21,7 @@
  * trailer-excluded `wire` span exactly once, trailer-less at rest (§4).
  *
  * Local-only: a `dst` that does not resolve to a local vertex (a transport
- * child or an unknown path) replies kind=ERROR STATUS=ERROR(NOT_FOUND);
+ * child or an unknown path) replies with a top-level `ERROR{tr::path::not_found}`;
  * hop-by-hop forwarding is fwd_router_t's. The L4 seam (the router becoming
  * transport-aware) lives here so the resolver and the transport plane share
  * one dispatch.
@@ -47,29 +46,34 @@
 
 namespace tr::graph {
 
-/** @brief The four FWD operations (RFC-0004 §B — the `op` child, a u8). */
+/**
+ * @brief The two FWD operations (RFC-0004 §B — the `op` child, a u8). A reply is a `WRITE`
+ *        to the requester's reply path (RFC-0030 §8.3).
+ */
 enum class fwd_op_t : std::uint8_t {
     READ = 0,  /**< @brief Read the data LKV or the selected `:field`. */
     WRITE = 1, /**< @brief Write the payload TLV to the vertex or the selected `:field`. */
-    AWAIT = 2, /**< @brief Block for the next write (honoring `await_timeout`). */
-    REPLY = 3, /**< @brief A reply routed back; not resolvable as a request here. */
 };
+
+/**
+ * @brief The retired `AWAIT` opcode (RFC-0030 §10.1): a terminus answers one that asks for a
+ *        reply with `ERROR{tr::schema::type_mismatch}`, and drops one that does not.
+ */
+inline constexpr std::uint8_t kRetiredAwaitOp = 2;
+
+/** @brief The retired `REPLY` opcode (RFC-0030 §10.1): every receiving node drops it, counted
+ *         as malformed. */
+inline constexpr std::uint8_t kRetiredReplyOp = 3;
 
 /**
  * @brief The opcode field of the `FWD` `op` byte — bits 5-0 (RFC-0024 §9.3).
  *
  * Bits 7-6 are reserved and MUST be zero (RFC-0029 §5.3 retired RFC-0024's bit-7 mint
  * flag). A forwarder masks before classifying a frame, so it stays opcode-agnostic; the
- * terminus refuses a byte with either bit set as an undefined opcode. Four of the 64 opcode
- * values are in use.
+ * terminus refuses a byte with either bit set as an undefined opcode. Two of the 64 opcode
+ * values are in use, and two more are retired (RFC-0030 §10.1).
  */
 inline constexpr std::uint8_t kFwdOpcodeMask = 0x3F;
-
-/** @brief The reply discriminant carried by a `FWD{REPLY}` (RFC-0004 §D). */
-enum class reply_kind_t : std::uint8_t {
-    RESULT = 0, /**< @brief Success — payload is the result (or empty for a WRITE ack). */
-    ERROR = 1,  /**< @brief Failure — payload is `STATUS{ ERROR u8 }` (RFC-0002 model). */
-};
 
 /**
  * @brief The inbound identity of a resolved operation: WHERE it arrived and WHO sent it
@@ -225,43 +229,7 @@ struct link_token_seam_t {
 };
 
 /**
- * @brief A remote AWAIT the terminus hands to its deferral sink instead of waiting for it
- *        (ADR-0084): everything the sink needs to answer it later, borrowed for the call.
- *
- * The READ gate has already answered "allowed" and every route span is the exact bytes the
- * synchronous reply would have carried. All spans point into the request and the resolver's
- * stack, so a sink that keeps the wait copies them before it returns.
- */
-struct deferred_await_t {
-    vertex_handle_t vertex;         /**< @brief The awaited vertex. */
-    std::string_view subject;       /**< @brief The ACL subject the gate passed. */
-    const inbound_ref_t* inbound;   /**< @brief Where it arrived and who sent it. */
-    std::span<const std::byte> dst; /**< @brief Reply `dst` (the request's `src`). */
-    std::span<const std::byte> src; /**< @brief Reply `src` (the RESULT's, PAIR-seeded). */
-    std::optional<wire::timestamp_t> echo_ts; /**< @brief The TF=0 stamp to echo, if any. */
-};
-
-/**
- * @brief The terminus's AWAIT deferral sink (ADR-0084): take over @p req and answer it when
- *        the vertex changes, so the resolve returns the receive context at once.
- * @return Success when the sink now owns the answer; an error (`BACKPRESSURE` when the
- *         router's link plane refused the waiter) is answered at once by the resolver.
- */
-using await_defer_fn_t = result_t<void> (*)(void* ctx, const deferred_await_t& req);
-
-/**
- * @brief The deferral seam as the resolve walk carries it: the sink, its context, and the
- *        caller's out-flag. Deferral happens only when all three are set, so a caller that
- *        cannot send a later reply keeps the synchronous AWAIT.
- */
-struct await_defer_seam_t {
-    await_defer_fn_t fn = nullptr; /**< @brief The sink, or null. */
-    void* ctx = nullptr;           /**< @brief Its caller-owned context. */
-    bool* deferred = nullptr;      /**< @brief Set to true when the sink took the request. */
-};
-
-/**
- * @brief Resolves an arena-decoded FWD against a local graph and builds the FWD{REPLY} rope.
+ * @brief Resolves an arena-decoded FWD against a local graph and builds the reply-write rope.
  *
  * Local-only (RFC-0004 / ADR-0035): no transport, no multi-hop forwarding, no
  * route-handle. Construct over the node's @ref graph_t; call @ref resolve once
@@ -306,8 +274,8 @@ class op_resolver_t {
      *
      *              A refused flatten is answered BY VALUE, never by reading a short span: the
      *              resolve walk carries a per-call "spans intact" flag (`spans_intact()` on the
-     *              node-reader concept) and turns a refusal into an addressed `kind=ERROR`
-     *              `STATUS{BACKPRESSURE}` reply — or, when the refusal hit the reply's OWN
+     *              node-reader concept) and turns a refusal into an addressed
+     *              `ERROR{tr::flow::backpressure}` reply — or, when the refusal hit the reply's OWN
      *              route bytes and no trustworthy address is left, into a `BACKPRESSURE`
      *              status on the error side, which the router drops. Never a truncated reply.
      *
@@ -315,7 +283,7 @@ class op_resolver_t {
      *              documents for its own: the terminus resolves on a transport child's receive
      *              thread and several children receive concurrently. Must outlive the
      *              resolver.
-     * @param egress The byte backend the FWD{REPLY}'s EGRESS-construction segments draw from
+     * @param egress The byte backend the reply write's EGRESS-construction segments draw from
      *              (#795, ADR-0074) — the reply head (peer-driven size: the swapped route bytes
      *              plus the inline tail). It is
      *              the last reply-egress byte source a bounded node could not previously bound
@@ -329,9 +297,9 @@ class op_resolver_t {
      *              `mem::heap_backend()` (host slab pool or MCU arena, not the system heap), so
      *              every existing call site is byte-unchanged; a bounded node points it at
      *              its own slab and this allocation joins the bound. A refusal returns an
-     *              empty rope that `or_backpressure` turns into an addressed `kind=ERROR`
-     *              `STATUS{BACKPRESSURE}` — exhaustion answered by value, never an abort. MUST
-     *              be thread-safe on the same terms as @p flat. Must outlive the resolver.
+     *              empty rope that `or_backpressure` turns into an addressed
+     *              `ERROR{tr::flow::backpressure}` — exhaustion answered by value, never an abort.
+     * MUST be thread-safe on the same terms as @p flat. Must outlive the resolver.
      * @param retained The backend a remote subscribe's life-long state is drawn from (#1610,
      *              #2875): the source `SUBSCRIBER` TLV, the ONE route copy of the
      *              subscription's life and the completed reverse chain, together ONE segment
@@ -349,20 +317,21 @@ class op_resolver_t {
         : graph_(graph), flat_(flat), egress_(egress), retained_(retained) {}
 
     /**
-     * @brief Resolve an arena-decoded request FWD and build the zero-copy `FWD{REPLY}` rope.
+     * @brief Resolve an arena-decoded request FWD and build the zero-copy reply-write rope
+     *        (RFC-0030 §8.3).
      *
      * The op-level outcome (NOT_FOUND for a non-local `dst`, INVALID_PATH for a
-     * `[*]` wildcard on a non-subscriber path, TIMEOUT for an AWAIT, …) is encoded
-     * as a `kind=ERROR` reply on the value side — a built reply, not a failure.
+     * `[*]` wildcard on a non-subscriber path, TYPE_MISMATCH for the retired `AWAIT`, …) is
+     * encoded as a reply whose payload is a top-level `ERROR` — a built reply, not a failure.
      * The error side is reserved for a structurally malformed FWD (not a FWD, or
      * missing the required `op`/`dst`/`src` children) that no reply can describe,
-     * and for a REPLY frame (which is routed, not resolved, here).
+     * and for the retired `REPLY` opcode.
      *
      * **A request whose `src` is a ZERO-LENGTH `PATH` is UNACKNOWLEDGED** (RFC-0004
      * Amendment 2, #1502): the return route is also the acknowledgement request, and
      * the empty route is the request not made. A `WRITE` is applied and answers with
      * an **empty rope** — success, refusal and ACL denial alike, since none of them
-     * has anywhere to go. A `READ`, an `AWAIT` or a
+     * has anywhere to go. A `READ` or a
      * `:subscribers[]` subscribe is MALFORMED on that route and refuses on the error
      * side. The empty rope is therefore no longer only the egress-exhaustion signal
      * it was; callers already treat it as "nothing to send" (`fwd_router_t`'s two
@@ -378,8 +347,8 @@ class op_resolver_t {
      *
      * The operation's ACL caller context (#81, ADR-0018) is the SUBJECT, which is
      * derived HERE, at the terminus, and threaded through every graph call the walk
-     * makes — so with a subject resolver installed a denied op replies `kind=ERROR`
-     * with `STATUS{ERROR{VALUE tr::access::denied}}` (0x0050). The derivation is
+     * makes — so with a subject resolver installed a denied op replies with a
+     * top-level `ERROR{VALUE tr::access::denied}` (0x0050). The derivation is
      * `inbound.peer` through the installed supplier (@ref on_peer_subject), falling
      * back to `inbound.link` when there is no valid handle, no supplier, or the
      * supplier declines — which is every caller that passes a bare link name, and is
@@ -418,16 +387,12 @@ class op_resolver_t {
      *                     record in key context and must. The router hands the element over
      *                     instead, and non-null means **resolve against this element and not
      *                     against `dst`'s bytes**: one `deref_vertex_slot`, then the
-     *                     operation's own ACL gate inside `graph_t::read` / `write` / `await`
+     *                     operation's own ACL gate inside `graph_t::read` / `write`
      *                     at the dereferenced vertex — the string spelling's own gate, reused.
      *                     A stale element answers `NOT_FOUND` on the error side.
 
-     * @param deferred     Out-flag for a deferred AWAIT (ADR-0084). Non-null with a sink
-     *                     installed through @ref on_await_defer, an AWAIT is handed to that
-     *                     sink, `*deferred` is set, and the reply is an EMPTY rope that the
-     *                     caller does not send: the sink answers later. Null keeps the
-     *                     synchronous AWAIT.
-     * @param reply_store  Caller storage an ACKNOWLEDGEMENT reply (`kind=RESULT`, no payload:
+     * @param reply_store  Caller storage an ACKNOWLEDGEMENT reply (an empty `STATUS` or an entry
+     *                     identity:
      *                     a WRITE or a subscribe that succeeded) is built in, so acking costs
      *                     no allocation (#1658). The head segment, and on an echo
      *                     the segments beside it, are placed here while they fit; whatever
@@ -443,12 +408,12 @@ class op_resolver_t {
     [[nodiscard]] result_t<view::rope_t> resolve(
         const wire::tlv_arena_t& fwd, const inbound_ref_t& inbound = {},
         const view::view_t* frame_view = nullptr,
-        const wire::path_ref_element_t* dst_target = nullptr, bool* deferred = nullptr,
+        const wire::path_ref_element_t* dst_target = nullptr,
         std::span<std::byte> reply_store = {});
 
     /**
      * @brief Resolve a rope-delivered request FWD (the lazy `tlv_view_t` tier) and
-     *        build the `FWD{REPLY}` rope — the owning-delivery twin of the arena
+     *        build the reply-write rope — the owning-delivery twin of the arena
      *        overload (ADR-0053 §7).
      *
      * The same terminus semantics as the @ref wire::tlv_arena_t overload — it runs
@@ -466,7 +431,6 @@ class op_resolver_t {
      * @param dst_target   The element-spelled `dst` resolution, with exactly the meaning the
      *                     arena overload documents. Both tiers take it because such a request
      *                     may arrive fragmented like any other.
-     * @param deferred     The deferred-AWAIT out-flag, as the arena overload documents.
      * @param reply_store  Caller storage for an acknowledgement reply, with the lifetime rule
      *                     the arena overload documents.
      * @return The reply as a @ref view::rope_t, or a `status_t` on a
@@ -475,7 +439,7 @@ class op_resolver_t {
     [[nodiscard]] result_t<view::rope_t> resolve(
         const wire::tlv_view_t& fwd, const inbound_ref_t& inbound = {},
         const view::view_t* frame_view = nullptr,
-        const wire::path_ref_element_t* dst_target = nullptr, bool* deferred = nullptr,
+        const wire::path_ref_element_t* dst_target = nullptr,
         std::span<std::byte> reply_store = {});
 
     /**
@@ -557,7 +521,7 @@ class op_resolver_t {
      * ASKED LAZILY, at the subscribe branch and nowhere else. That is the load-bearing part
      * of the contract: a control-plane saving paid on every terminus frame is what killed
      * #1290's prototype, so unlike @ref subject_fn_t this one is NOT resolved once per
-     * resolve. A read, a write, an await and a forwarding hop never call it.
+     * resolve. A read, a write and a forwarding hop never call it.
      *
      * An invalid answer is the conformant default and costs nothing but the lookup the index
      * does today — no installed supplier, a peer the supplier has no token for, a census bus
@@ -568,21 +532,6 @@ class op_resolver_t {
     void on_link_id(link_id_fn_t fn, void* ctx) noexcept {
         link_id_fn_ = fn;
         link_id_ctx_ = ctx;
-    }
-
-    /**
-     * @brief Install the AWAIT deferral sink (ADR-0084); `nullptr` uninstalls it.
-     *
-     * With a sink installed, a resolve given a `deferred` out-flag no longer runs
-     * `graph_t::await` on the calling thread: it gates the READ, hands the request to the
-     * sink and returns. The router installs it so a remote AWAIT never holds the receive
-     * context of the link it arrived on.
-     * @param fn  The sink; @p ctx is caller-owned and must outlive every resolve.
-     * @param ctx Handed back to @p fn.
-     */
-    void on_await_defer(await_defer_fn_t fn, void* ctx) noexcept {
-        await_defer_fn_ = fn;
-        await_defer_ctx_ = ctx;
     }
 
     /**
@@ -619,14 +568,12 @@ class op_resolver_t {
         return retained_ != nullptr ? *retained_ : fallback;
     }
     reverse_ref_fn_t reverse_ref_fn_ =
-        &no_reverse_ref;                         // responder's reverse-mint seam (amendment 1)
-    void* reverse_ref_ctx_ = nullptr;            /**< @brief Its caller-owned context. */
-    subject_fn_t subject_fn_ = nullptr;          // #375 Part 2 terminus subject derivation
-    void* subject_ctx_ = nullptr;                /**< @brief Its caller-owned context. */
-    link_id_fn_t link_id_fn_ = nullptr;          // #1417 terminus link-token carry
-    void* link_id_ctx_ = nullptr;                /**< @brief Its caller-owned context. */
-    await_defer_fn_t await_defer_fn_ = nullptr;  // ADR-0084 deferred AWAIT sink
-    void* await_defer_ctx_ = nullptr;            /**< @brief Its caller-owned context. */
+        &no_reverse_ref;                 // responder's reverse-mint seam (amendment 1)
+    void* reverse_ref_ctx_ = nullptr;    /**< @brief Its caller-owned context. */
+    subject_fn_t subject_fn_ = nullptr;  // #375 Part 2 terminus subject derivation
+    void* subject_ctx_ = nullptr;        /**< @brief Its caller-owned context. */
+    link_id_fn_t link_id_fn_ = nullptr;  // #1417 terminus link-token carry
+    void* link_id_ctx_ = nullptr;        /**< @brief Its caller-owned context. */
 
     /** @brief The token seam as the walk carries it — the pair plus the identity it
      *         resolves, bundled so `resolve_node` grows ONE parameter and not three. */
@@ -635,12 +582,6 @@ class op_resolver_t {
                                  .ctx = link_id_ctx_,
                                  .inbound = &inbound,
                                  .link_kind = inbound.link_kind};
-    }
-
-    /** @brief The deferral seam as the walk carries it, with this resolve's out-flag. */
-    [[nodiscard]] await_defer_seam_t await_defer_seam(bool* deferred) const noexcept {
-        return await_defer_seam_t{
-            .fn = await_defer_fn_, .ctx = await_defer_ctx_, .deferred = deferred};
     }
 };
 

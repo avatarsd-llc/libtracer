@@ -210,7 +210,7 @@ int run_sub(int argc, char** argv) {
     recording_pool_t pool(std::span<std::byte>(slab), slot);
 
     graph_t node;
-    tr::net::fwd_router_t router(node);
+    tr::net::fwd_router_t router(node, tr::net::boot_epoch_t{1});
     tr::net::udp_transport_t t(
         port, "127.0.0.1", static_cast<std::uint16_t>(port + 1),
         {.memory = {.rx = &pool}, .max_frame = tr::net::udp_transport_t::kMaxDatagram});

@@ -121,7 +121,7 @@ bool app_sampler(void* /*ctx*/, std::string_view /*seam_class*/, std::string_vie
 void subject_seam_after_router_keeps_remote_delivery() {
     std::printf("installing the subject seam after a router keeps remote delivery (#2239):\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     count_link_t link;
     check(router.attach_link("peer", link), "the peer link attaches");
     const vertex_handle_t src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
@@ -151,7 +151,7 @@ void write_after_router_destroyed_calls_nothing() {
     graph_t g;
     count_link_t link;
     const vertex_handle_t src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
-    auto router = std::make_unique<fwd_router_t>(g);
+    auto router = std::make_unique<fwd_router_t>(g, tr::net::boot_epoch_t{1});
     check(router->attach_link("peer", link), "the peer link attaches");
     subscribe_peer(*router);
     (void)link.take();
@@ -183,7 +183,7 @@ void app_link_hold(void*, tr::graph::link_pair_t, bool) {}
 void transport_vertex_clears_its_link_hold() {
     std::printf("a destroyed transport vertex clears only its own link-hold seam (#2239):\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     {
         tr::net::transport_vertex_t net(g, router);
         if constexpr (tr::net::kSelfHealLinks) {

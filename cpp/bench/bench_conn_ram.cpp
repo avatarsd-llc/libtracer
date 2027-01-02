@@ -621,7 +621,7 @@ sub_sample_t run_remote_sub_arm(Make make, Port port, Dial dial, Push push) {
     tr::graph::graph_t g(g_graph);
     // The router's link plane, counted: a remote subscription's retained block is drawn from
     // it (#2875), so the window sees it. It is the plane's default source, through the counter.
-    tr::net::fwd_router_t router(g, {.link_src = &g_net});
+    tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.link_src = &g_net});
     auto link = make();
     if (!router.attach_link("in", *link)) return out;
     std::vector<tr::graph::vertex_handle_t> v;

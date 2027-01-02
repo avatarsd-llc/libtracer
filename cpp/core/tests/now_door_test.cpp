@@ -299,7 +299,7 @@ void test_one_door() {
     w.io = &io;
     w.dial_port = frozen_peer.port;
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
 
     declare(net, w, "door-dial", "door-dial", conn_role_t::DIAL, [](world_t& at, auto& src) {
@@ -460,7 +460,7 @@ void test_removed_mid_walk() {
     std::printf("a link removed during the walk is freed only after the door returns:\n");
     removal_world_t rw;
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     removal_world_t* const at = &rw;
     net.register_transport_type(

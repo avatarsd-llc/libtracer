@@ -1,0 +1,12 @@
+{
+  "name": "empty-src-preserved-across-hop",
+  "category": "fwd",
+  "hex": "0F402E00010001000106001900036E65740675706C696E6B01630673656E736F720474656D700600000001000400D2040000",
+  "total_bytes": 50,
+  "decoded": {
+    "type": "0x0F FWD",
+    "structured": true,
+    "meaning": "FWD{ op=WRITE, dst=/net/uplink/c/sensor/temp, src=<empty>, VALUE u32=1234 } — an unacknowledged write as hop A forwards it: dst shrunk by A's mount run, src still EMPTY. A hop never grows an empty src, so the no-reply marker survives any number of hops and the terminus emits no frame (RFC-0030 §8.5).",
+    "note": "The origin frame was FWD{WRITE, dst=/net/uplink/b/net/uplink/c/sensor/temp, src=<empty>, ...}; a hop that stamped its door run here would turn the write into one that is acknowledged."
+  }
+}

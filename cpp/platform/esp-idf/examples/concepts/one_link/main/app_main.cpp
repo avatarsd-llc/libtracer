@@ -74,7 +74,7 @@ extern "C" void app_main(void) {
     ESP_ERROR_CHECK(esp_netif_init());  // starts lwIP; the link's socket needs it
 #endif
     tr::graph::graph_t g;
-    tr::net::fwd_router_t router(g);
+    tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
     // The node's wait module, driven by a task of the application's: every link reads there.
     tr::net::wait_module_t wait;
     std::thread wait_task([&wait] { wait.run(); });

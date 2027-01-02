@@ -2000,18 +2000,20 @@ bool drive(udp_link_t& a, udp_link_t& b, Pred pred, std::chrono::milliseconds bu
 
 /** @brief A READ reply's record. */
 struct got_t {
-    std::atomic<int> calls{0};    /**< @brief Replies seen. */
-    std::mutex mu;                /**< @brief Guards @ref bytes. */
-    std::vector<std::byte> bytes; /**< @brief The last reply. */
+    std::atomic<int> calls{0};                /**< @brief Ends seen. */
+    std::mutex mu;                            /**< @brief Guards @ref bytes and @ref error. */
+    std::vector<std::byte> bytes;             /**< @brief The last end's payload TLV. */
+    std::optional<tr::graph::status_t> error; /**< @brief The last end's error, if refused. */
 };
 
-/** @brief The record sink. */
-void on_got(void* ctx, const tr::view::rope_t& reply) {
+/** @brief The record sink: copy the outcome out. */
+void on_got(void* ctx, const tr::graph::pending_outcome_t& out) {
     auto* g = static_cast<got_t*>(ctx);
-    const tr::view::view_t m = reply.materialize();
+    const tr::view::view_t m = out.payload.materialize();
     {
         const std::lock_guard lock(g->mu);
         g->bytes.assign(m.bytes().begin(), m.bytes().end());
+        g->error = out.error;
     }
     g->calls.fetch_add(1);
 }
@@ -2060,8 +2062,8 @@ void two_nodes_over_udp() {
     std::printf("two nodes over a Noise link on UDP: a READ and its reply:\n");
     graph_t ga;
     graph_t gb;
-    tr::net::fwd_router_t ra(ga);
-    tr::net::fwd_router_t rb(gb);
+    tr::net::fwd_router_t ra(ga, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t rb(gb, tr::net::boot_epoch_t{1});
     test_host_t host_a{0, kUdpTiming};
     test_host_t host_b{1, kUdpTiming};
     // The links after the routers, so they are destroyed first (their carriers' threads join).
@@ -2099,9 +2101,9 @@ void two_nodes_over_udp() {
         const std::lock_guard lock(got.mu);
         const auto decoded = tr::wire::decode(got.bytes);
         const auto want = value_frame("21.5");
-        check(decoded && decoded->children.size() >= 5 &&
-                  decoded->children[4].payload.size() == 4 &&
-                  std::memcmp(decoded->children[4].payload.data(), want.data() + 4, 4) == 0,
+        check(!got.error && decoded && decoded->type == tr::wire::type_t::VALUE &&
+                  decoded->payload.size() == 4 &&
+                  std::memcmp(decoded->payload.data(), want.data() + 4, 4) == 0,
               "  the reply carries B's value");
     }
 
@@ -2227,7 +2229,7 @@ struct spec_node_t {
         0, noise::timing_t{.retry = 20, .retry_cap = 200, .attempt = 2000, .pending_expiry = 2000}};
     tr::net::udp_config_t carrier{};
     graph_t g;
-    tr::net::fwd_router_t router{g};
+    tr::net::fwd_router_t router{g, tr::net::boot_epoch_t{1}};
     tr::net::transport_vertex_t net{g, router};
     /** @brief Register the Noise kind and a module per role. */
     spec_node_t() {
@@ -2594,9 +2596,9 @@ void door_and_terminus_judge_the_same_subject() {
         const auto acl = allow_read(grant_subject ? "dev-a" : "cli");
         (void)g.write(path_t("/sensor/temp:acl"), owned(acl));
         (void)g.write(path_t("/up:acl"), owned(acl));
-        tr::net::fwd_router_t r(g);
+        tr::net::fwd_router_t r(g, tr::net::boot_epoch_t{1});
         graph_t gc;
-        tr::net::fwd_router_t rc(gc);
+        tr::net::fwd_router_t rc(gc, tr::net::boot_epoch_t{1});
         span_sink_t up;
         mem_wire_t wire;
         test_host_t host_c{0};
@@ -2624,7 +2626,7 @@ void door_and_terminus_judge_the_same_subject() {
         {
             const std::lock_guard lock(got.mu);
             terminus_allows =
-                got.calls.load() == 1 &&
+                got.calls.load() == 1 && !got.error &&
                 std::ranges::search(got.bytes, std::span(value).subspan(4)).size() != 0;
         }
         got_t through;

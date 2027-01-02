@@ -246,7 +246,7 @@ int main(int argc, char** argv) {
     // The graph and router outlive the transport vertex that binds them (owned sockets must
     // stop delivering before the router they feed is gone) — the documented stack order.
     graph_t graph;
-    tr::net::fwd_router_t router(graph);
+    tr::net::fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     tr::net::transport_vertex_t net(graph, router);
     // ADR-0073 §4 (declared-only): the application mints the module names — the library
     // registers none. This node adopts the built-ins' suggested ws names, covering both

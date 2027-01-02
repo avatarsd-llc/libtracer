@@ -237,8 +237,9 @@ flowchart LR
 // Declaration order is load-bearing: the channel is declared LAST so it destructs
 // FIRST — its receive threads join before the routers they call into are gone.
 graph_t node_a, node_b;
-tr::net::fwd_router_t router_a(node_a);
-tr::net::fwd_router_t router_b(node_b);
+// Each router takes a boot epoch that differs across boots (an NVS counter, the RTC, an RNG).
+tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+tr::net::fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
 tr::net::loopback_channel_t channel;               // an in-process dev "wire"
 
 // B owns the target vertex and a subscriber; A knows its link to B as "b".
@@ -255,15 +256,17 @@ std::vector<std::byte> value_tlv;
 tr::wire::emit_tlv(value_tlv, tr::wire::type_t::VALUE, tr::wire::opt_t{}, le23);
 
 // An ordinary write on A. A has no /b/sensor/temp: the path crosses the connection vertex
-// /b, so A's router builds FWD{ op=WRITE, dst=/b/sensor/temp, payload }, strips "b" and
-// forwards /sensor/temp across the wire; B's terminus writes it. No vertex is made on A.
+// /b, so A's router builds FWD{ op=WRITE, dst=/b/sensor/temp, src=<empty>, payload }, strips
+// "b" and forwards /sensor/temp across the wire; B's terminus writes it and, because src is
+// empty, answers nothing. No vertex is made on A.
 const auto temp_on_b = node_a.make_path("/b/sensor/temp");
 (void)node_a.write(*temp_on_b, *tr::view::over_bytes(value_tlv));
 // node B's subscriber receives 23 — the bytes made a full trip over the wire.
 
-// To hear B's answer (RESULT or ERROR), pass a pending handle; it must outlive the
-// request: it is disarmed by the reply, by slot.cancel(), or by its destructor.
-auto on_ack = [](void*, const tr::view::rope_t& reply) { /* FWD{REPLY} */ };
+// To hear B's answer, pass a pending handle; it must outlive the request: it is disarmed
+// by the reply, by slot.cancel(), or by its destructor. B answers with a write back to A's
+// reply token: out.error is empty on success, or holds the status B's ERROR carried.
+auto on_ack = [](void*, const tr::graph::pending_outcome_t& out) { /* out.error, out.payload */ };
 tr::graph::pending_t slot(on_ack, nullptr);
 (void)node_a.write(*temp_on_b, *tr::view::over_bytes(value_tlv), slot);
 ```

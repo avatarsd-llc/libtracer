@@ -83,7 +83,7 @@ constexpr int kRounds = 5;
  *         @p src and the router on @p planes. */
 struct node_t {
     node_t(tr::mem::block_source_t& src, const tr::net::router_planes_t& planes)
-        : graph(src), router(graph, planes) {}
+        : graph(src), router(graph, tr::net::boot_epoch_t{1}, planes) {}
     graph_t graph;
     session_link_t link;  // before the router, so the router is destroyed first
     tr::net::fwd_router_t router;
@@ -220,7 +220,7 @@ void run_row(const row_t& row, std::vector<std::uint32_t>& lat, std::uint32_t br
     const std::uint32_t answers = link.arrive_kept(req);
     const tr::bench::session::reply_read_t reply =
         tr::bench::session::read_reply(tr::mem::as_span(link.last));
-    if (answers == 1 && reply.kind == static_cast<int>(tr::graph::reply_kind_t::ERROR))
+    if (answers == 1 && reply.kind == 1)
         c.error_code = reply.code;  // answered once, and refused: the row says so
     if (answers != 1 || !reply.result() || !kp_holds(g, row.payload, 0xAB) ||
         g.read(path_t(kTarget)).has_value())

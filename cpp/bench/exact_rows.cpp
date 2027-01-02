@@ -242,7 +242,7 @@ bool ram_edges() { return ram_edges_on(true) && ram_edges_on(false); }
  */
 bool ram_links() {
     graph_t g;
-    tr::net::fwd_router_t router(g);
+    tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
     std::deque<null_link_t> links(kRamN + 1);
     if (!router.attach_link("net/tcp/warm", links.back())) return false;
     bool ok = true;

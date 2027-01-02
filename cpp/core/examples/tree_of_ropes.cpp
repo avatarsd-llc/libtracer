@@ -149,7 +149,7 @@ void axis_transport_is_identity() {
     std::printf("Transport mount: adds ONE identity vertex, NOT memory:\n");
 
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     transport_vertex_t net(g, router);
 
     // The application declares WHERE this kind mounts: module `can`, dialling. That one

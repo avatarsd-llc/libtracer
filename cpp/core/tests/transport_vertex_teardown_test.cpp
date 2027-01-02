@@ -23,6 +23,8 @@
  * down and parks it, and only a `collect()` after every router frame that could reach it has
  * left destroys it. The plane's own destruction is such a `collect()`: it returns with its
  * links destroyed, and with a frame held inside one it returns only after that frame has left.
+ * A request this node's door sent over a link ends with `TRANSPORT_DOWN` when that link goes
+ * down or is removed, and the router's destruction disarms it without running its sink.
  */
 
 #include <atomic>
@@ -169,7 +171,7 @@ std::vector<std::byte> dial_frame(std::string_view name) {
  */
 void routed_dial_reaches_the_endpoint() {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     listener_t up;
     (void)router.attach_link(kListener, up);
     listener_t staged;
@@ -192,7 +194,7 @@ void destruction_under_live_dial() {
     int answered_after = 0;
     for (int r = 0; r < kRounds; ++r) {
         graph_t g;
-        fwd_router_t router(g);
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
         listener_t up;
         (void)router.attach_link(kListener, up);
         auto net = std::make_unique<transport_vertex_t>(g, router);
@@ -238,7 +240,7 @@ void destruction_under_live_dial() {
 void destruction_waits_for_a_held_endpoint_write() {
     const path_t endpoint("/net/m/conn");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     auto net = std::make_unique<transport_vertex_t>(g, router);
     std::atomic<bool> inside{false};
     std::atomic<bool> release{false};
@@ -332,7 +334,7 @@ std::unique_ptr<transport_vertex_t> plane_owning_y(graph_t& g, fwd_router_t& rou
 /** @brief A link that outlives the plane forwards to its connection after it is destroyed. */
 void surviving_link_forwards_after_destruction() {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     listener_t up;
     (void)router.attach_link(kListener, up);
     probe_t p;
@@ -354,7 +356,7 @@ void surviving_link_forwards_after_destruction() {
 /** @brief A bus connection's `:children[]` read after the plane is destroyed. */
 void bus_children_read_after_destruction() {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     probe_t p;
     auto net = plane_owning_x(g, router, p);
     const path_t children = *path_t::parse("/net/m/x:children[]");
@@ -430,7 +432,7 @@ void collect_with_frame_inside(graph_t& g, transport_vertex_t& net, probe_t& p, 
 /** @brief A forward a listener's receiver handed up, held inside the removed link. */
 void forward_held_across_collects() {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     listener_t up;
     (void)router.attach_link(kListener, up);
     probe_t p;
@@ -445,10 +447,10 @@ void forward_held_across_collects() {
 /** @brief An app thread's read through a door, held inside the removed link. */
 void origination_held_across_collects() {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     probe_t p;
     auto net = plane_owning_x(g, router, p);
-    tr::graph::pending_t slot([](void*, const tr::view::rope_t&) {}, nullptr);
+    tr::graph::pending_t slot([](void*, const tr::graph::pending_outcome_t&) {}, nullptr);
     const auto dst = g.make_path("/net/m/x/p0/v");
     collect_with_frame_inside(g, *net, p, [&] { (void)g.read(*dst, slot); });
     (void)slot.cancel();
@@ -457,7 +459,7 @@ void origination_held_across_collects() {
 /** @brief An app thread's `with_link` call, held inside the removed link by its callback. */
 void with_link_held_across_collects() {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     probe_t p;
     auto net = plane_owning_y(g, router, p);
     const std::vector<std::byte> frame(4, std::byte{0x5a});
@@ -482,7 +484,7 @@ void with_link_held_across_collects() {
 /** @brief A forward that looked the link up before its removal is still inside it. */
 void forward_in_flight_across_removal() {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     listener_t up;
     (void)router.attach_link(kListener, up);
     probe_t p;
@@ -497,7 +499,7 @@ void forward_in_flight_across_removal() {
 /** @brief A `:children[]` listing that loaded the seam before the retire is still inside. */
 void listing_in_flight_across_removal() {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     probe_t p;
     auto net = plane_owning_x(g, router, p);
     const path_t children = *path_t::parse("/net/m/x:children[]");
@@ -511,7 +513,7 @@ void listing_in_flight_across_removal() {
  */
 void destruction_joins_its_links() {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     probe_t py;
     auto net = plane_owning_y(g, router, py);
     net.reset();
@@ -522,7 +524,7 @@ void destruction_joins_its_links() {
     if constexpr (tr::net::kBusLinks && tr::graph::reclaim_policy_t::kDefersToDispatchExit) {
         probe_t p;
         net = plane_owning_x(g, router, p);
-        tr::graph::pending_t slot([](void*, const tr::view::rope_t&) {}, nullptr);
+        tr::graph::pending_t slot([](void*, const tr::graph::pending_outcome_t&) {}, nullptr);
         const auto dst = g.make_path("/net/m/x/p0/v");
         p.stay.store(true);
         p.hold.store(true);
@@ -551,10 +553,10 @@ void destruction_joins_its_links() {
 void full_table_destruction_joins_its_links() {
     if constexpr (tr::net::kBusLinks && tr::graph::reclaim_policy_t::kDefersToDispatchExit) {
         graph_t g;
-        fwd_router_t router(g);
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
         probe_t p;
         auto net = plane_owning_x(g, router, p);
-        tr::graph::pending_t slot([](void*, const tr::view::rope_t&) {}, nullptr);
+        tr::graph::pending_t slot([](void*, const tr::graph::pending_outcome_t&) {}, nullptr);
         const auto dst = g.make_path("/net/m/x/p0/v");
         p.stay.store(true);
         p.hold.store(true);
@@ -590,7 +592,7 @@ void full_table_destruction_joins_its_links() {
 void refused_retire_refuses_the_removal() {
     gate_source_t gate;
     graph_t g(gate);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     probe_t p;
     auto net = plane_owning_x(g, router, p);
     const path_t x("/net/m/x");
@@ -619,7 +621,7 @@ void refused_retire_refuses_the_removal() {
 void refused_retire_at_destruction_leaves_an_empty_listing() {
     gate_source_t gate;
     graph_t g(gate);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     probe_t p;
     std::unique_ptr<transport_vertex_t> net;
     {
@@ -661,6 +663,87 @@ void refused_retire_at_destruction_leaves_an_empty_listing() {
     check(p.reached.load() == reached, "without a call into the link");
 }
 
+/** @brief How a pending request's record ended, as its sink saw it. */
+struct ended_t {
+    int calls = 0;                            /**< @brief Sink runs. */
+    std::optional<tr::graph::status_t> error; /**< @brief The last run's error. */
+};
+
+/** @brief The record's sink: note the end. */
+void on_end(void* ctx, const tr::graph::pending_outcome_t& out) {
+    auto* e = static_cast<ended_t*>(ctx);
+    ++e->calls;
+    e->error = out.error;
+}
+
+/** @brief Read @p text through its door with @p slot; true when the request went out armed. */
+bool read_through_door(graph_t& g, std::string_view text, tr::graph::pending_t& slot) {
+    const auto p = g.make_path(text);
+    if (!p) return false;
+    const auto r = g.read(*p, slot);
+    return r.has_value() && !r->has_value() && slot.armed();
+}
+
+/**
+ * @brief A request this node's door sent ends with `TRANSPORT_DOWN` when the link it left by
+ *        goes down, is removed from the router, or is removed from the plane; the router's
+ *        destruction disarms a pending record without running its sink (RFC-0030 §9.4).
+ */
+void pending_requests_end_with_their_link() {
+    std::printf("a pending request ends with its link; the router's end disarms it\n");
+    {
+        graph_t g;
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
+        listener_t door;
+        check(router.attach_link("door", door), "the door's link attaches");
+        ended_t down;
+        tr::graph::pending_t slot{&on_end, &down};
+        check(read_through_door(g, "/door/v", slot), "a read through the door is pending");
+        router.link_down("door");
+        check(down.calls == 1 && down.error == tr::graph::status_t::TRANSPORT_DOWN && !slot.armed(),
+              "the link going down ends it: TRANSPORT_DOWN, once");
+        ended_t removed;
+        tr::graph::pending_t other{&on_end, &removed};
+        check(read_through_door(g, "/door/v", other), "another read through the door is pending");
+        check(router.remove_child("door"), "the link is removed from the router");
+        check(removed.calls == 1 && removed.error == tr::graph::status_t::TRANSPORT_DOWN &&
+                  !other.armed(),
+              "its removal ends it: TRANSPORT_DOWN, once");
+        check(down.calls == 1, "and the record that had ended is not ended again");
+    }
+    {
+        graph_t g;
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
+        probe_t p;
+        auto net = plane_owning_y(g, router, p);
+        ended_t removed;
+        tr::graph::pending_t slot{&on_end, &removed};
+        check(read_through_door(g, "/net/q/y/v", slot),
+              "a read through the plane's link is pending");
+        check(net->remove_connection("net/q/y").has_value(), "the plane removes the connection");
+        check(removed.calls == 1 && removed.error == tr::graph::status_t::TRANSPORT_DOWN &&
+                  !slot.armed(),
+              "the connection's removal ends it: TRANSPORT_DOWN");
+        net.reset();
+        g.collect();
+    }
+    {
+        graph_t g;
+        ended_t torn;
+        listener_t door;
+        tr::graph::pending_t slot{&on_end, &torn};
+        {
+            fwd_router_t router(g, tr::net::boot_epoch_t{1});
+            check(router.attach_link("door", door), "the door's link attaches");
+            check(read_through_door(g, "/door/v", slot), "a read through the door is pending");
+        }
+        check(!slot.armed(), "the router's destruction disarms the pending record");
+        check(torn.calls == 0, "without running its sink");
+        check(slot.cancel() == tr::graph::pending_t::cancel_t::NOT_ARMED,
+              "a cancel after it finds nothing armed");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -674,6 +757,7 @@ int main() {
     with_link_held_across_collects();
     destruction_joins_its_links();
     full_table_destruction_joins_its_links();
+    pending_requests_end_with_their_link();
     if constexpr (tr::net::kBusLinks) {
         forward_held_across_collects();
         origination_held_across_collects();

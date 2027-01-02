@@ -82,8 +82,8 @@ int main() {
     // Declaration order: the channel is declared LAST so it destructs FIRST — its
     // receive threads join before the routers they call into are gone.
     graph_t node_a, node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
     tr::net::loopback_channel_t channel;
 
     // B owns the target vertex; A knows its link to B as "b", B knows its link back as "a".

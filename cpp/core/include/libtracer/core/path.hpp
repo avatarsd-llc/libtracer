@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "libtracer/core/mem_source.hpp"
+#include "libtracer/core/packed_path.hpp"
 #include "libtracer/core/path_ref.hpp"
 #include "libtracer/core/status.hpp"
 
@@ -66,10 +67,14 @@ inline constexpr std::size_t kMaxFieldDepth = 8;
  * ruled the other way: address-index addressing, if it lands, lives outside the NAME
  * bytes (#996, cf. `.out-of-scope/range-slice-addressing.md`). The character set is
  * pinned cross-tier by the `path/path-reserved-brackets` conformance vector.
+ *
+ * It also refuses the reserved reply-token grammar (a segment that begins `~o`, RFC-0030 §9.1,
+ * RFC-0021 Amendment 4): that form names a pending request at its requester, so no vertex,
+ * lasting name or session name may take it, and minting one through this predicate refuses it.
  */
 [[nodiscard]] inline bool valid_segment(std::string_view seg) noexcept {
     return !seg.empty() && seg.size() <= kMaxSegmentBytes &&
-           seg.find_first_of("/:.[]*?") == std::string_view::npos;
+           seg.find_first_of("/:.[]*?") == std::string_view::npos && !wire::is_reply_token(seg);
 }
 
 /**

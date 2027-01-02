@@ -150,10 +150,11 @@ struct node_t {
           g(folded ? static_cast<tr::mem::block_source_t&>(net_src) : graph_src),
           // The router's whole net plane is named: left unset, `flat` and `egress` would take
           // the graph's source (#3486), which is the other plane here.
-          router(g, {.link_src = &net_src,
-                     .rx = &net_src,
-                     .flat = &tr::mem::net_backend(),
-                     .egress = &tr::mem::net_backend()}) {}
+          router(g, tr::net::boot_epoch_t{1},
+                 {.link_src = &net_src,
+                  .rx = &net_src,
+                  .flat = &tr::mem::net_backend(),
+                  .egress = &tr::mem::net_backend()}) {}
 
     /** @brief The NET plane's slab. */
     alignas(std::max_align_t) std::array<std::byte, kSlabBytes> net_slab{};

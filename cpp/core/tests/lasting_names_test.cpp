@@ -317,10 +317,10 @@ class hall_t final : public transport_t, public tr::net::session_bus_link_t {
 
 /** @brief What a session or a link was sent. */
 struct got_t {
-    bool ok = false;                 ///< a REPLY that is a RESULT
-    std::uint16_t error = 0;         ///< a REPLY's error code
-    bytes_t payload{};               ///< the RESULT's payload
-    std::size_t deliveries = 0;      ///< FWD{WRITE} frames
+    bool ok = false;                 ///< a reply write that carries a result
+    std::uint16_t error = 0;         ///< a reply write's error code
+    bytes_t payload{};               ///< the result's payload TLV
+    std::size_t deliveries = 0;      ///< FWD{WRITE} frames that are not reply writes
     std::vector<std::string> src{};  ///< a forwarded request's `src`
 };
 
@@ -341,16 +341,16 @@ got_t got(wire_t& w) {
         if (!d || d->type != type_t::FWD || d->children.size() < 3) continue;
         const auto op = static_cast<fwd_op_t>(std::to_integer<int>(d->children[0].payload[0]));
         g.src = segments(d->children[2].payload);
-        if (op == fwd_op_t::WRITE) ++g.deliveries;
-        if (op != fwd_op_t::REPLY || d->children.size() < 4) continue;
-        g.ok = std::to_integer<int>(d->children[3].payload[0]) ==
-               static_cast<int>(tr::graph::reply_kind_t::RESULT);
-        if (d->children.size() < 5) continue;
-        const tr::wire::tlv_t& p = d->children[4];
-        g.payload = tr::wire::encode(p);
-        if (!g.ok && p.type == type_t::STATUS && !p.children.empty() &&
-            !p.children[0].children.empty())
-            g.error = tr::detail::load_le<std::uint16_t>(p.children[0].children[0].payload);
+        // A reply is a WRITE too (RFC-0030 §8.3): the empty `src`, one payload, the reverse
+        // child last. Anything else written is a delivery.
+        const tr::testing::reply_t r = tr::testing::read_reply(f);
+        if (!r.ok) {
+            if (op == fwd_op_t::WRITE) ++g.deliveries;
+            continue;
+        }
+        g.ok = r.result();
+        g.error = r.error.value_or(0);
+        g.payload.assign(r.payload.begin(), r.payload.end());
     }
     return g;
 }
@@ -361,7 +361,7 @@ struct node_t {
     hall_t hall;  // the links before the router, so the router is destroyed first
     wire_t up;
     graph_t graph;
-    fwd_router_t router{graph};
+    fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     tr::graph::vertex_handle_t temp =
         graph.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
     std::uint32_t next = 1;
@@ -560,7 +560,7 @@ void test_forwarded() {
 }
 
 /** @brief Counts the replies a pending handle is given. */
-void count_reply(void* ctx, const tr::view::rope_t&) { ++*static_cast<int*>(ctx); }
+void count_reply(void* ctx, const tr::graph::pending_outcome_t&) { ++*static_cast<int*>(ctx); }
 
 void test_door() {
     std::printf("a request through the door to a name no session holds is refused (#1944)\n");

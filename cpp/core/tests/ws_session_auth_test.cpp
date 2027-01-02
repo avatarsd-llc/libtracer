@@ -427,7 +427,7 @@ void test_lasting_name() {
         cfg.peer_named = true;
         // The server is destroyed first: its loop calls into the router until it stops.
         tr::graph::graph_t graph;
-        tr::net::fwd_router_t router{graph};
+        tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
         ws_server_transport_t server{0, cfg};
         check(router.attach_link("ws", server), "the server is mounted");
         const auto names = [&] {
@@ -653,7 +653,7 @@ void test_admission_subject_is_judged() {
             tr::graph::encode_acl(std::span<const tr::graph::ace_t>(&grant, 1));
         check(graph.write(tr::graph::path_t("/sink:acl"), tr::testing::make_value(acl)).has_value(),
               "  WRITE on /sink is granted to node:b alone");
-        tr::net::fwd_router_t router(graph);
+        tr::net::fwd_router_t router(graph, tr::net::boot_epoch_t{1});
         ws_server_transport_t server{0, config_of(app)};
         check(router.attach_link("web", server), "  the router attached");
         client_t c{server.local_port()};
@@ -1191,7 +1191,7 @@ void test_served_session_stays_open(bool named, bool in_band, std::uint64_t wind
     if (!in_band) app.verdict = ws_admission_t::ADMIT_AUTHENTICATED;
     tr::net::wait_module_t module;
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router(graph);
+    tr::net::fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     tr::net::ws_server_config_t cfg = config_of(app);
     cfg.wait = &module;
     cfg.peer_named = named;
@@ -1242,7 +1242,7 @@ void test_challenge_response_on_lwip() {
     } hook;
     tr::net::wait_module_t module;
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router(graph);
+    tr::net::fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     tr::net::ws_server_config_t cfg{};
     cfg.auth = {.fn = &hook_t::auth, .ctx = &hook};
     cfg.wait = &module;

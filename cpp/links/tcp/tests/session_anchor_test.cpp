@@ -149,7 +149,7 @@ bytes_t children_bytes(const graph_t& g, vertex_handle_t mount) {
  */
 void run() {
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     tr::net::wait_module_t io;
     tr::net::tcp_server_transport_t server(0, {.max_peers = 2, .peer_named = true, .wait = &io});
     check(server.ok(), "the listener bound an ephemeral port");

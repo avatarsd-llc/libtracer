@@ -185,12 +185,9 @@ bool resolve(op_resolver_t& r, std::span<const std::byte> fwd, tr::graph::inboun
     if (!arena) return false;
     const auto reply = r.resolve(*arena, inbound);
     if (!reply) return false;
-    // The reply is a FWD{REPLY} whose fourth child is the reply kind (RFC-0002 §C).
+    // The reply is a reply write whose payload is not a top-level ERROR (RFC-0030 §8.3).
     const tr::view::view_t flat = reply->flatten();
-    const auto dec = tr::wire::decode(flat.bytes());
-    if (!dec || dec->children.size() < 4) return false;
-    return static_cast<tr::graph::reply_kind_t>(tr::detail::load_le<std::uint8_t>(
-               dec->children[3].payload)) == tr::graph::reply_kind_t::RESULT;
+    return tr::testing::read_reply(flat.bytes()).result();
 }
 
 /** @brief The links a router-less resolver carries: all over one connection vertex. */
@@ -356,7 +353,7 @@ void test_router_links_carry_a_name() {
     hook_log_t log;
     graph_t g;
     g.set_hook(&graph_hooks_t::subject_lookup, {logging_hook, &log});
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     p2p_link_t nameless;
     check(!router.add_child("", nameless), "add_child refuses a link with an empty name");
     check(!router.attach_link("", nameless), "attach_link refuses it too");

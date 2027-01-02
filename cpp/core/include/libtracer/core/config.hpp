@@ -770,7 +770,7 @@ struct default_config_t {
      * N, a READ this node terminates is answered `tr::flow::backpressure` (the existing reply)
      * when it is beyond the session's N-th in the current run AND at least two sessions have
      * READ in that run. A session alone in a run is never refused, and neither is a WRITE, a
-     * subscribe, an AWAIT, a REPLY, or a frame this node forwards.
+     * subscribe, or a frame this node forwards.
      *
      * The application closes a run by calling `%fwd_router_t::close_read_run` from any task or
      * timer on its own clock, e.g. every 100 ms; a starved idle task stretches the run, and the
@@ -792,25 +792,47 @@ struct default_config_t {
     static constexpr std::uint8_t kReadBudget = 0;
 
     /**
-     * @brief A per-link bound on parked waiters: how many deferred remote AWAITs one link may
-     *        hold at once (ADR-0084 §Decision 2, #2902).
+     * @brief Slots per chunk of the router's pending index (RFC-0030 §9.1, §10.2): how many
+     *        requests this node's own door may have outstanding at once, per chunk.
      *
-     * A waiter is one block of the router's shared link plane, so the most that plane holds for
-     * AWAITs is links × this cap × one waiter block, which the embedder sizes. An AWAIT beyond
-     * the cap on its link is answered `tr::flow::backpressure` at once and counted in
-     * `%fwd_router_t::await_refusals`; other links still park. The bound costs no byte per link:
-     * the router counts a link's waiters by walking its list, and only once the router as a
-     * whole holds this many. Must be at least 1.
+     * A slot is one word (its generation and state) and one pointer to the caller-owned
+     * `graph::pending_t`: 8 B on rv32, 16 B on a 64-bit host. The first chunk lives in the router,
+     * so the default costs a NARROW node 64 B. A request made while every slot is taken is refused
+     * `tr::flow::backpressure` by value, before any frame is built. A MID build that wants more
+     * outstanding requests raises this; a WIDE build adds chunks (@ref kPendingChunks). At most
+     * 65536 slots in all: a token spells the slot in four hex digits.
      *
-     * An override above `tr::net::kEgressControlDepth` less the three frames one read may
-     * leave waiting fails to compile the WebSocket server, and one above it less two the TCP
-     * server: every parked AWAIT's answer may land in a stalled session's control lane beside
-     * that read's replies, and the lane holds both so that neither sheds the other (#3197,
-     * #3210).
-     *
-     * Override fragment: `static constexpr std::size_t kMaxAwaitsPerLink = 4;`.
+     * Override fragment: `static constexpr std::size_t kPendingSlots = 32;`.
      */
-    static constexpr std::size_t kMaxAwaitsPerLink = 8;
+    static constexpr std::size_t kPendingSlots = 8;
+
+    /**
+     * @brief How many chunks of @ref kPendingSlots the pending index may grow to (RFC-0030
+     *        §10.2); 1, the default, is the fixed array in the router.
+     *
+     * Past the first, a chunk is drawn from the router's link source when a request finds every
+     * earlier slot taken, published once and never freed before the router (the ADR-0063
+     * append-only pattern), so a receive thread that matches a reply reads it with no lock. A
+     * chunk the source refuses leaves the request refused `tr::flow::backpressure`. The router
+     * holds one pointer per possible chunk. A WIDE build sets it.
+     *
+     * Override fragment: `static constexpr std::size_t kPendingChunks = 64;`.
+     */
+    static constexpr std::size_t kPendingChunks = 1;
+
+    /**
+     * @brief Let a router be built with no boot epoch (RFC-0030 §9.1); `false`, the default,
+     *        makes `tr::net::boot_epoch_t` a required constructor argument.
+     *
+     * The epoch is the part of every reply token that tells this boot's requests from the last
+     * one's, and it MUST differ across boots. A NARROW node with nowhere to keep one may set
+     * this, and its routers then use epoch 0 on every boot. That breaks the MUST: a reply still
+     * in flight from before a reboot can match a fresh request with the same slot and
+     * generation. Keep a counter in NVS or flash, read the RTC, or draw one from an RNG instead.
+     *
+     * Override fragment: `static constexpr bool kBootEpochOptOut = true;`.
+     */
+    static constexpr bool kBootEpochOptOut = false;
 
     /**
      * @brief Locks in the host guard's process-wide stripe table (#1716); a power of two.

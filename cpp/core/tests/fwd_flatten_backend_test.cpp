@@ -253,7 +253,7 @@ void test_bus_name_reject_flatten_oom_drops_the_frame() {
     std::printf("a refused bus-name-rejection flatten drops the frame and answers nothing:\n");
     graph_t g;
     arming_backend_t fb;
-    fwd_router_t router(g, {.flat = &fb});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.flat = &fb});
     bus_link_impl_t bus;
     p2p_link_t alice;
     bus.peers.emplace_back("alice", &alice);
@@ -284,20 +284,9 @@ void test_bus_name_reject_flatten_oom_drops_the_frame() {
     check(in.sent.size() == 1, "the same frame draws exactly one directed reply with memory");
     check(bus.broadcasts == 0, "still never broadcast (ADR-0073 S3)");
     if (in.sent.size() == 1) {
-        const auto dec = tr::wire::decode(in.sent[0]);
-        check(dec && dec->type == type_t::FWD, "the answer is an FWD");
-        bool is_reply = false;
-        if (dec) {
-            for (const auto& c : dec->children) {
-                if (c.type == type_t::VALUE && c.payload.size() == 1 &&
-                    static_cast<fwd_op_t>(std::to_integer<std::uint8_t>(c.payload[0])) ==
-                        fwd_op_t::REPLY) {
-                    is_reply = true;
-                    break;
-                }
-            }
-        }
-        check(is_reply, "and it is the REPLY the rejection assembles");
+        const tr::testing::reply_t rep = tr::testing::read_reply(in.sent[0]);
+        check(rep.ok && rep.error.has_value(),
+              "and it is the error reply write the rejection assembles");
     }
 }
 
@@ -308,7 +297,7 @@ void test_default_backend_unchanged() {
     std::printf("an un-injected router still routes a multi-link frame:\n");
     graph_t g;
     const vertex_handle_t sink = g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
-    fwd_router_t router(g);  // no backend argument at all
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});  // no backend argument at all
     rec_link_t up(/*ropes=*/true);
     (void)router.attach_link("up", up);
 

@@ -37,6 +37,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -98,14 +99,29 @@ struct fake_sock_t final : tr::net::transport_t {
     fake_sock_t(const fake_sock_t&) = delete;
     fake_sock_t& operator=(const fake_sock_t&) = delete;
 
-    /** @brief Record the frame, then run @ref on_send; the wire itself is not under test. */
-    void send(std::span<const std::byte>) override {
+    /** @brief Count the frame and keep its bytes, then run @ref on_send. */
+    void send(std::span<const std::byte> frame) override {
+        keep({frame.begin(), frame.end()});
         sent.fetch_add(1);
         if (on_send) on_send();
     }
-    void send(std::span<const std::span<const std::byte>>) override {
+    void send(std::span<const std::span<const std::byte>> iov) override {
+        std::vector<std::byte> flat;
+        for (const auto& part : iov) flat.insert(flat.end(), part.begin(), part.end());
+        keep(std::move(flat));
         sent.fetch_add(1);
         if (on_send) on_send();
+    }
+    /** @brief The last frame this socket carried. */
+    [[nodiscard]] std::vector<std::byte> last_frame() {
+        const std::lock_guard lock(last_m);
+        return last;
+    }
+    std::mutex last_m;           /**< @brief Guards @ref last. */
+    std::vector<std::byte> last; /**< @brief The last frame sent. */
+    void keep(std::vector<std::byte> f) {
+        const std::lock_guard lock(last_m);
+        last = std::move(f);
     }
     /** @brief Run inside a send, while the engine's send holds this socket. */
     std::function<void()> on_send;
@@ -296,7 +312,7 @@ void test_engine_creation_is_dormant() {
     std::printf("S5: an engine-managed DIAL creation mints the vertex DORMANT, no socket:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -369,7 +385,7 @@ void test_send_before_birth_write_is_not_hidden() {
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     birth_window_source_t src;
     graph_t node(src);
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -405,7 +421,7 @@ void test_op_autowakes_and_dials() {
     std::printf("S5: an op on a dormant link is a counted drop that kicks the dial (Am. 5):\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -459,7 +475,7 @@ void test_lone_oneshot_failure_redormants() {
     std::printf("S5: a lone one-shot's failed dial re-dormants — NO background retry:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -485,7 +501,7 @@ void test_loss_at_refcount_zero_redormants() {
     std::printf("S5: loss while UP at refcount 0 → DORMANT, NO background retry (§4.1 MUST 2):\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -535,7 +551,7 @@ void test_standing_binding_selfheals() {
     std::printf("S5: loss while a standing binding holds → RECONNECTING, backoff retry, UP:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -593,7 +609,7 @@ void test_drops_survive_a_redial() {
     std::printf("S5: a retired socket's shed counts survive the re-dial:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};
@@ -631,7 +647,7 @@ void test_a_drop_after_retirement_survives() {
     std::printf("S5: a drop shed on a retired socket by a send still holding it survives:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};
@@ -666,7 +682,7 @@ void test_up_from_live_socket_heals_nothing() {
     std::printf("S5: an up from the live socket heals nothing — still UP, no retry:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -701,7 +717,7 @@ void test_release_during_heal_stops_retry() {
     std::printf("S5: the last release DURING a heal stops the retry loop (dormant, no dial):\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -729,7 +745,7 @@ void test_remove_while_healing_tears_down() {
     std::printf("S5: NAME-removal during a heal stops the engine and retires the vertex:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -766,7 +782,7 @@ void test_backoff_runs_on_the_app_now() {
     std::printf("#2304: backoff is compared against the app's now through the node door:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -827,7 +843,7 @@ void test_unclocked_heal_retries_on_events() {
     std::printf("#2304: with no app clock, a heal retries on events and never spins:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -872,7 +888,7 @@ void test_traffic_during_a_dial_retries_once() {
     std::printf("#2857: traffic during a dial in flight earns exactly one immediate retry:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};
@@ -973,7 +989,7 @@ void test_last_release_during_a_build_closes() {
     std::printf("RFC-0014 §4: the last release during a dial's build closes it:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};
@@ -1072,7 +1088,7 @@ void test_routed_subscription_holds_the_link() {
     std::printf("#1816: a routed subscription holds the link through the refcount alone:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -1117,7 +1133,7 @@ void test_each_routed_subscription_is_one_hold() {
     std::printf("#1816: each routed subscription is one hold; removal under them is clean:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -1172,7 +1188,7 @@ void test_retiring_the_producer_releases_its_holds() {
     std::printf("#1816: retiring the producer gives its routed subscriptions' holds back:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -1228,7 +1244,7 @@ void test_retiring_the_producer_releases_its_holds() {
 void test_builtin_tcp_kind_runs_through_the_engine() {
     std::printf("S5 flip (#1548): the BUILT-IN `tcp` kind is engine-managed end to end:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     // The FULL ctor — the one that registers the built-in udp/tcp/ws catalog entries.
     transport_vertex_t net(node, router);
     check(net.register_module("tcp-client", "tcp", conn_role_t::DIAL).has_value(),
@@ -1364,7 +1380,7 @@ void test_subscription_is_delivered_after_a_heal() {
     std::printf("RFC-0014 §Teardown: a subscription over the link is delivered after a heal:\n");
     const loopback_listener_t far;
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     check(net.register_module("tcp-client", "tcp", conn_role_t::DIAL).has_value(),
           "the application declares the tcp DIAL module");
@@ -1429,25 +1445,17 @@ std::vector<std::byte> b_subscribe(std::string_view target) {
         b_tlv(tr::wire::type_t::FIELD, field, true), b_tlv(tr::wire::type_t::SUBSCRIBER, {}, true));
 }
 
-/** @brief `FWD{AWAIT, dst=/sink, src=/cli}` with a 10 s `await_timeout` hint. */
-std::vector<std::byte> b_await_sink() {
-    std::array<std::byte, 8> ten_s{};
-    tr::detail::store_le<std::uint64_t>(ten_s, 10'000'000'000ULL);
-    return tr::testing::b_fwd(tr::graph::fwd_op_t::AWAIT, tr::testing::b_path({"sink"}),
-                              tr::testing::b_path({"cli"}), {},
-                              b_tlv(tr::wire::type_t::VALUE, ten_s));
-}
-
 /**
- * @brief What the far side made over one connection ends with its departure: a send with a
- *        token read while it delivered is dropped and counted, and its deferred `AWAIT` and its
- *        subscription are released; a send with no token goes to the connection now.
+ * @brief What was made over one connection ends with its departure: a send with a token read
+ *        while it delivered is dropped and counted, the far side's subscription is released,
+ *        and a request this node's door sent over it ends with `TRANSPORT_DOWN`; a send with no
+ *        token goes to the connection now.
  */
 void test_departed_connection_token_is_refused() {
     std::printf("S5: what a connection made ends with its departure:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};
@@ -1464,17 +1472,31 @@ void test_departed_connection_token_is_refused() {
     tr::net::transport_t* const link = tr::testing::link_of(net, "net/fake-client/a");
     fake_sock_t* const first = script.built[0];
 
-    // The far side, over connection 1: a READ (its reply carries the connection's token), an
-    // AWAIT on /sink, and a subscription to /sink.
+    // The far side, over connection 1: a READ (its reply carries the connection's token) and a
+    // subscription to /sink. This node, over connection 1: a READ of the far side's /far.
     std::uint64_t token = 0;
     first->on_send = [&] { token = link->inbound_reply_to(); };
     first->inject(tr::testing::b_fwd(tr::graph::fwd_op_t::READ, tr::testing::b_path({"sink"}),
                                      tr::testing::b_path({"cli"})));
-    first->inject(b_await_sink());
     first->inject(b_subscribe("sink"));
     first->on_send = nullptr;
     check(token != 0, "a reply made while connection 1 delivers carries its token");
-    check(router.pending_awaits() == 1, "connection 1's AWAIT is pending");
+    struct ended_t {
+        int calls = 0;
+        std::optional<tr::graph::status_t> error;
+    } ended;
+    tr::graph::pending_t slot{[](void* c, const tr::graph::pending_outcome_t& out) {
+                                  auto* e = static_cast<ended_t*>(c);
+                                  ++e->calls;
+                                  e->error = out.error;
+                              },
+                              &ended};
+    const auto far = node.make_path("/net/fake-client/a/far");
+    check(far.has_value(), "a path object names the far side's /far");
+    if (!far) return;
+    const auto asked = node.read(*far, slot);
+    check(asked.has_value() && !asked->has_value() && slot.armed(),
+          "this node's READ went through the door over connection 1 and is pending");
 
     // Connection 1 dies; the heal dials connection 2.
     first->die();
@@ -1482,7 +1504,8 @@ void test_departed_connection_token_is_refused() {
     script.script(true);
     check(await_state(node, "/net/fake-client/a", link_state_t::UP), "connection 2 is UP");
     fake_sock_t* const second = script.built[1];
-    check(router.pending_awaits() == 0, "connection 1's departure released its AWAIT");
+    check(ended.calls == 1 && ended.error == tr::graph::status_t::TRANSPORT_DOWN && !slot.armed(),
+          "connection 1's departure ended this node's request: TRANSPORT_DOWN");
 
     const std::size_t sent_before = second->sent.load();
     const std::uint64_t drops_before = dropped_tx(net, "net/fake-client/a");
@@ -1491,8 +1514,7 @@ void test_departed_connection_token_is_refused() {
     link->send_to(token, one);
     check(node.write(path_t("/sink"), tr::testing::make_value(record)).has_value(),
           "/sink is written after the redial");
-    check(second->sent.load() == sent_before,
-          "connection 1's edges, AWAIT and token ended with it");
+    check(second->sent.load() == sent_before, "connection 1's edges and token ended with it");
     check(dropped_tx(net, "net/fake-client/a") == drops_before + 2,
           "the two sends with connection 1's token were dropped and counted");
     link->send_on(0, one);
@@ -1504,40 +1526,59 @@ void test_departed_connection_token_is_refused() {
 }
 
 /**
- * @brief The deferred `AWAIT`s one connection parked are released when it departs, and the
- *        per-link bound (`kMaxAwaitsPerLink`) is whole again for the connection after it.
+ * @brief The retired remote ops (#1946): an AWAIT (op 2) that asks for a reply is answered at
+ *        once with `ERROR{tr::schema::type_mismatch}` and arms nothing; one that asks for none
+ *        is dropped; a REPLY (op 3) is dropped and counted malformed. The link keeps serving.
  */
-void test_departed_connection_returns_its_await_credit() {
-    std::printf("S5: a departed connection's AWAITs are released and their bound returned:\n");
-    constexpr std::size_t kCap = tr::graph::config_t::kMaxAwaitsPerLink;
+void test_retired_remote_ops_arm_nothing() {
+    std::printf("#1946: a remote AWAIT is refused type_mismatch and arms nothing:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};
     (void)node.register_vertex(path_t("/sink"), tr::graph::role_t::STORED_VALUE);
+    const std::byte one[1] = {std::byte{0x00}};
+    std::vector<std::byte> record;
+    tr::wire::emit_tlv(record, tr::wire::type_t::VALUE, tr::wire::opt_t{}, one);
+    (void)node.write(path_t("/sink"), tr::testing::make_value(record));
     (void)node.write(path_t("/net/fake-client/conn"), fake_spec("a", /*backoff_ms=*/1));
     check(net.acquire_link("net/fake-client/a").has_value(), "acquire_link takes the hold");
     check(script.await_attempts(1), "the acquire kicked a dial");
     script.script(true);
-    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "connection 1 comes UP");
+    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "the connection comes UP");
+    fake_sock_t* const sock = script.built[0];
 
-    for (std::size_t i = 0; i <= kCap; ++i) script.built[0]->inject(b_await_sink());
-    check(router.pending_awaits() == kCap, "connection 1 parks AWAITs up to the bound, no more");
+    std::size_t sent = sock->sent.load();
+    sock->inject(tr::testing::b_fwd_raw_op(
+        tr::graph::kRetiredAwaitOp, tr::testing::b_path({"sink"}), tr::testing::b_path({"cli"})));
+    check(sock->sent.load() == sent + 1,
+          "an op-2 request that asks for a reply is answered at once");
+    const std::vector<std::byte> answer = sock->last_frame();
+    const tr::testing::reply_t r = tr::testing::read_reply(answer);
+    check(r.ok && r.error == static_cast<std::uint16_t>(tr::wire::err_t::SCHEMA_TYPE_MISMATCH),
+          "... with a reply write carrying tr::schema::type_mismatch");
+    sent = sock->sent.load();
+    sock->inject(tr::testing::b_fwd(tr::graph::fwd_op_t::READ, tr::testing::b_path({"sink"}),
+                                    tr::testing::b_path({"cli"})));
+    check(sock->sent.load() == sent + 1, "a READ behind it on the same link is answered");
+    sent = sock->sent.load();
+    check(node.write(path_t("/sink"), tr::testing::make_value(record)).has_value(),
+          "/sink is written");
+    check(sock->sent.load() == sent, "and nothing answers: the op-2 request armed no waiter");
 
-    script.built[0]->die();
-    check(script.await_attempts(2), "the loss re-dialled");
-    script.script(true);
-    check(await_state(node, "/net/fake-client/a", link_state_t::UP), "connection 2 is UP");
-    check(router.pending_awaits() == 0, "connection 1's departure released all of its AWAITs");
-
-    for (std::size_t i = 0; i < kCap; ++i) script.built[1]->inject(b_await_sink());
-    check(router.pending_awaits() == kCap, "connection 2 parks a whole bound of its own");
+    sock->inject(tr::testing::b_fwd_raw_op(tr::graph::kRetiredAwaitOp,
+                                           tr::testing::b_path({"sink"}), tr::testing::b_path({})));
+    check(sock->sent.load() == sent, "an op-2 request with an empty src is dropped, unanswered");
+    const std::size_t malformed = router.drop_stats().malformed_rx;
+    sock->inject(tr::testing::b_fwd_raw_op(
+        tr::graph::kRetiredReplyOp, tr::testing::b_path({"sink"}), tr::testing::b_path({"cli"})));
+    check(sock->sent.load() == sent, "an op-3 frame is never answered");
+    check(router.drop_stats().malformed_rx == malformed + 1, "... and is counted malformed_rx");
 
     check(net.release_link("net/fake-client/a").has_value(), "release_link drops the hold");
     check(await_state(node, "/net/fake-client/a", link_state_t::DORMANT), "dormant again");
-    check(router.pending_awaits() == 0, "the release departs connection 2 and its AWAITs");
     (void)net.sweep(0, 0);
 }
 
@@ -1572,7 +1613,7 @@ void test_departure_keeps_the_links_own_edges() {
     std::printf("S5: a connection's departure keeps the link's own edges indexed and charged:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};
@@ -1675,7 +1716,7 @@ void test_conformance_vectors() {
     std::printf("S7-B: the conn/liveness-enum vector is the live vertex's own value bytes:\n");
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_engine_module(net, script);
     const script_guard_t guard{script};  // bounded teardown even on a failing test
@@ -2152,7 +2193,7 @@ int main() {
     test_builtin_tcp_kind_runs_through_the_engine();
     test_subscription_is_delivered_after_a_heal();
     test_departed_connection_token_is_refused();
-    test_departed_connection_returns_its_await_credit();
+    test_retired_remote_ops_arm_nothing();
     test_departure_keeps_the_links_own_edges();
     test_conformance_vectors();
     test_socket_ref_outlives_engine();

@@ -1852,7 +1852,7 @@ class silent_link_t final : public tr::net::transport_t {
 void test_retired_type_answer_allocates_nothing() {
     std::printf("retired type — the type_mismatch answer costs ZERO allocations (#1951):\n");
     tr::graph::graph_t g;
-    tr::net::fwd_router_t router(g);
+    tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
     silent_link_t up;
     (void)router.attach_link("up", up);
 

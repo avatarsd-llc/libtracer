@@ -16,7 +16,7 @@
 
 int main() {
     tr::graph::graph_t g;
-    tr::net::fwd_router_t router(g);
+    tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
     const tr::net::transport_vertex_t net(g, router, "/net", &tr::mem::net_backend(),
                                           tr::net::slim_net);  // compiled: transport_vertex.cpp
     (void)net;

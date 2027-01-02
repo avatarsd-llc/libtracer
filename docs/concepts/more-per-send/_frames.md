@@ -34,7 +34,7 @@ tr::graph::result_t<bool> subscribe(tr::graph::graph_t& g, tr::graph::pending_t&
     tr::wire::emit_value_le(policy, std::uint16_t{0x0040}, 2);  // bits 6-7: delivery class 1
     std::vector<std::byte> settings;
     tr::wire::emit_tlv(settings, tr::wire::type_t::SETTINGS, tr::wire::opt_t{.pl = true}, policy);
-    std::vector<std::byte> record;  // no target: the reply route is the target
+    std::vector<std::byte> record;  // no target: the record's delivery target is the target
     tr::wire::emit_tlv(record, tr::wire::type_t::SUBSCRIBER, tr::wire::opt_t{.pl = true}, settings);
     const auto target = tr::graph::path_t::parse(dst);
     if (!target) return std::unexpected(target.error());
@@ -50,11 +50,11 @@ tr::graph::result_t<bool> subscribe_direct(tr::graph::graph_t& g, tr::graph::pen
 }
 ```
 
-The subscribe, C to B, 90 B:
+The subscribe, C to B, 136 B:
 
 ```text
   off  bytes                    field
-    0  0f 40 56 00              FWD, len 86, opt 0x40 (PL)
+    0  0f 40 84 00              FWD, len 132, opt 0x40 (PL)
     4  01 00 01 00 01             op: VALUE, len 1 = 1 (WRITE)
     9  06 00 02 00                dst: PATH, len 2
    13  01 78                        segment "x"
@@ -63,21 +63,27 @@ The subscribe, C to B, 90 B:
    23  73 75 62 73 63 72 69 62        "subscribers"
    31  65 72 73
    34  01 00 01 00 01               index mode: VALUE, len 1 = 1 (append)
-   39  06 00 05 00                src: PATH, len 5
+   39  06 00 1c 00                src: PATH, len 28
    43  04 73 69 6e 6b               segment "sink"
-   48  04 40 1d 00                payload: SUBSCRIBER, len 29, opt 0x40 (PL)
-   52  0b 40 19 00                  settings: SETTINGS, len 25, opt 0x40 (PL)
-   56  02 00 0f 00                    NAME, len 15
-   60  64 65 6c 69 76 65 72 79          "delivery_policy"
-   68  5f 70 6f 6c 69 63 79
-   75  01 00 02 00 40 00              delivery policy word: VALUE, len 2 = u16 LE 64
+   48  16 7e 6f 30 30 30 30 30      segment "~o00000001000000000000"
+   56  30 30 31 30 30 30 30 30
+   64  30 30 30 30 30 30 30
+   71  04 40 1d 00                payload: SUBSCRIBER, len 29, opt 0x40 (PL)
+   75  0b 40 19 00                  settings: SETTINGS, len 25, opt 0x40 (PL)
+   79  02 00 0f 00                    NAME, len 15
+   83  64 65 6c 69 76 65 72 79          "delivery_policy"
+   91  5f 70 6f 6c 69 63 79
+   98  01 00 02 00 40 00              delivery policy word: VALUE, len 2 = u16 LE 64
                                         bits 0-1 reliability = 0
                                         bits 2-4 priority = 0
                                         bit 5 durability_request = 0
                                         bits 6-7 delivery class = 1: carried but unread, being removed (#2164)
                                         bits 8-15 reserved = 0
-   81  15 00 05 00                reverse route: PATH_REF_REVERSE, len 5
-   85  04 73 69 6e 6b               segment "sink"
+  104  15 00 1c 00                reverse route: PATH_REF_REVERSE, len 28
+  108  04 73 69 6e 6b               segment "sink"
+  113  16 7e 6f 30 30 30 30 30      segment "~o00000001000000000000"
+  121  30 30 31 30 30 30 30 30
+  129  30 30 30 30 30 30 30
 ```
 
 #### 1. Single writes
@@ -471,11 +477,11 @@ void write_at_producer(tr::graph::graph_t& g, tr::graph::vertex_handle_t x) {
 }
 ```
 
-The subscribe, leg 1, C to A, 101 B:
+The subscribe, leg 1, C to A, 147 B:
 
 ```text
   off  bytes                    field
-    0  0f 40 61 00              FWD, len 97, opt 0x40 (PL)
+    0  0f 40 8f 00              FWD, len 143, opt 0x40 (PL)
     4  01 00 01 00 01             op: VALUE, len 1 = 1 (WRITE)
     9  06 00 0d 00                dst: PATH, len 13
    13  03 6e 65 74                  segment "net"
@@ -487,28 +493,34 @@ The subscribe, leg 1, C to A, 101 B:
    34  73 75 62 73 63 72 69 62        "subscribers"
    42  65 72 73
    45  01 00 01 00 01               index mode: VALUE, len 1 = 1 (append)
-   50  06 00 05 00                src: PATH, len 5
+   50  06 00 1c 00                src: PATH, len 28
    54  04 73 69 6e 6b               segment "sink"
-   59  04 40 1d 00                payload: SUBSCRIBER, len 29, opt 0x40 (PL)
-   63  0b 40 19 00                  settings: SETTINGS, len 25, opt 0x40 (PL)
-   67  02 00 0f 00                    NAME, len 15
-   71  64 65 6c 69 76 65 72 79          "delivery_policy"
-   79  5f 70 6f 6c 69 63 79
-   86  01 00 02 00 40 00              delivery policy word: VALUE, len 2 = u16 LE 64
+   59  16 7e 6f 30 30 30 30 30      segment "~o00000001000000000000"
+   67  30 30 31 30 30 30 30 30
+   75  30 30 30 30 30 30 30
+   82  04 40 1d 00                payload: SUBSCRIBER, len 29, opt 0x40 (PL)
+   86  0b 40 19 00                  settings: SETTINGS, len 25, opt 0x40 (PL)
+   90  02 00 0f 00                    NAME, len 15
+   94  64 65 6c 69 76 65 72 79          "delivery_policy"
+  102  5f 70 6f 6c 69 63 79
+  109  01 00 02 00 40 00              delivery policy word: VALUE, len 2 = u16 LE 64
                                         bits 0-1 reliability = 0
                                         bits 2-4 priority = 0
                                         bit 5 durability_request = 0
                                         bits 6-7 delivery class = 1: carried but unread, being removed (#2164)
                                         bits 8-15 reserved = 0
-   92  15 00 05 00                reverse route: PATH_REF_REVERSE, len 5
-   96  04 73 69 6e 6b               segment "sink"
+  115  15 00 1c 00                reverse route: PATH_REF_REVERSE, len 28
+  119  04 73 69 6e 6b               segment "sink"
+  124  16 7e 6f 30 30 30 30 30      segment "~o00000001000000000000"
+  132  30 30 31 30 30 30 30 30
+  140  30 30 30 30 30 30 30
 ```
 
-The subscribe, leg 2, A to B, 112 B:
+The subscribe, leg 2, A to B, 158 B:
 
 ```text
   off  bytes                    field
-    0  0f 40 6c 00              FWD, len 108, opt 0x40 (PL)
+    0  0f 40 9a 00              FWD, len 154, opt 0x40 (PL)
     4  01 00 01 00 01             op: VALUE, len 1 = 1 (WRITE)
     9  06 00 02 00                dst: PATH, len 2
    13  01 78                        segment "x"
@@ -517,26 +529,32 @@ The subscribe, leg 2, A to B, 112 B:
    23  73 75 62 73 63 72 69 62        "subscribers"
    31  65 72 73
    34  01 00 01 00 01               index mode: VALUE, len 1 = 1 (append)
-   39  06 00 10 00                src: PATH, len 16
+   39  06 00 27 00                src: PATH, len 39
    43  03 6e 65 74                  segment "net"
    47  04 6c 69 6e 6b               segment "link"
    52  01 63                        segment "c"
    54  04 73 69 6e 6b               segment "sink"
-   59  04 40 1d 00                payload: SUBSCRIBER, len 29, opt 0x40 (PL)
-   63  0b 40 19 00                  settings: SETTINGS, len 25, opt 0x40 (PL)
-   67  02 00 0f 00                    NAME, len 15
-   71  64 65 6c 69 76 65 72 79          "delivery_policy"
-   79  5f 70 6f 6c 69 63 79
-   86  01 00 02 00 40 00              delivery policy word: VALUE, len 2 = u16 LE 64
+   59  16 7e 6f 30 30 30 30 30      segment "~o00000001000000000000"
+   67  30 30 31 30 30 30 30 30
+   75  30 30 30 30 30 30 30
+   82  04 40 1d 00                payload: SUBSCRIBER, len 29, opt 0x40 (PL)
+   86  0b 40 19 00                  settings: SETTINGS, len 25, opt 0x40 (PL)
+   90  02 00 0f 00                    NAME, len 15
+   94  64 65 6c 69 76 65 72 79          "delivery_policy"
+  102  5f 70 6f 6c 69 63 79
+  109  01 00 02 00 40 00              delivery policy word: VALUE, len 2 = u16 LE 64
                                         bits 0-1 reliability = 0
                                         bits 2-4 priority = 0
                                         bit 5 durability_request = 0
                                         bits 6-7 delivery class = 1: carried but unread, being removed (#2164)
                                         bits 8-15 reserved = 0
-   92  15 00 10 00                reverse route: PATH_REF_REVERSE, len 16
-   96  00 16 08 03 00 00 00 00      PAIR: index 3, generation 0
-  104  00 00 00
-  107  04 73 69 6e 6b               segment "sink"
+  115  15 00 27 00                reverse route: PATH_REF_REVERSE, len 39
+  119  00 16 08 03 00 00 00 00      PAIR: index 3, generation 0
+  127  00 00 00
+  130  04 73 69 6e 6b               segment "sink"
+  135  16 7e 6f 30 30 30 30 30      segment "~o00000001000000000000"
+  143  30 30 31 30 30 30 30 30
+  151  30 30 30 30 30 30 30
 ```
 
 Frame 1 of 1, delivery leg 1, B to A, 39 B, sent in the sending vertex's lane, depth 1:
@@ -554,24 +572,22 @@ Frame 1 of 1, delivery leg 1, B to A, 39 B, sent in the sending vertex's lane, d
    33  01 00 02 00 64 00          payload: VALUE, len 2 = u16 LE 100
 ```
 
-Frame 1 of 1, delivery leg 2, A to C, 39 B, sent in the control lane:
+Frame 1 of 1, delivery leg 2, A to C, 28 B, sent in the control lane:
 
 ```text
   off  bytes                    field
-    0  0f 40 23 00              FWD, len 35, opt 0x40 (PL)
+    0  0f 40 18 00              FWD, len 24, opt 0x40 (PL)
     4  01 00 01 00 01             op: VALUE, len 1 = 1 (WRITE)
     9  06 00 05 00                dst: PATH, len 5
    13  04 73 69 6e 6b               segment "sink"
-   18  06 00 0b 00                src: PATH, len 11
-   22  03 6e 65 74                  segment "net"
-   26  04 6c 69 6e 6b               segment "link"
-   31  01 62                        segment "b"
-   33  01 00 02 00 64 00          payload: VALUE, len 2 = u16 LE 100
+   18  06 00 00 00                src: PATH, len 0
+                                    (empty)
+   22  01 00 02 00 64 00          payload: VALUE, len 2 = u16 LE 100
 ```
 
 A forwards leg 2 in its control lane: the frame comes from no vertex of A's, so A has no vertex lane to queue it in.
 
-The uniform batch of variant 4 through the same hop: leg 1 1 frame, 67 B, leg 2 1 frame, 67 B. The route costs the same whether a frame carries one sample or many.
+The uniform batch of variant 4 through the same hop: leg 1 1 frame, 67 B, leg 2 1 frame, 56 B. The route costs the same whether a frame carries one sample or many.
 
 #### 7. A coalesced WebSocket or TCP segment
 
@@ -715,19 +731,18 @@ Leg 1, B to A, nonce 2: the 39 B frame unfolded in variant 6 becomes a 64 B data
    56  fd 1e 4e 65 7e 84 22 30
 ```
 
-Leg 2, A to C, nonce 3: the 39 B frame unfolded in variant 6 becomes a 64 B datagram:
+Leg 2, A to C, nonce 3: the 28 B frame unfolded in variant 6 becomes a 53 B datagram:
 
 ```text
   off  bytes                    field
     0  04                       type 0x04: transport message, key phase 0
     1  03 00 00 00 00 00 00 00  nonce: u64 LE 3
-    9  26 84 1f 8e ae 13 88 ac  ciphertext, 39 B: the frame, sealed with ChaCha20-Poly1305
+    9  26 84 24 8e ae 13 88 ac  ciphertext, 28 B: the frame, sealed with ChaCha20-Poly1305
    17  9e 02 c4 79 14 87 06 3f
-   25  89 d1 d0 92 13 c6 f4 06
-   33  e0 8c bb 43 e6 1e c4 5f
-   41  e4 fb e8 37 42 c8 84
-   48  15 da 4a 87 23 73 95 7c  tag, 16 B
-   56  f4 a4 70 f0 51 39 e9 7f
+   25  89 d1 d0 92 18 c6 f6 68
+   33  87 f8 db 2f
+   37  3c ca dc 2f 6d 0e da af  tag, 16 B
+   45  ba 8a f6 0d 51 7b db 01
 ```
 
 #### The same samples, every way
@@ -746,6 +761,6 @@ Each row is one run above. The link columns add each link's own framing to every
 | 5. subtree, PER_VERTEX | 3 | 96 | 102 | 108 | 171 | 3 vertices |
 | 5. subtree, FOLD | 1 | 75 | 77 | 79 | 100 | 3 vertices |
 | 6. Single write, leg B to A | 1 | 39 | 41 | 43 | 64 | 1 |
-| 6. Single write, leg A to C | 1 | 39 | 41 | 43 | 64 | 1 |
+| 6. Single write, leg A to C | 1 | 28 | 30 | 32 | 53 | 1 |
 | 6. BATCH (dt_ns), leg B to A | 1 | 67 | 69 | 71 | 92 | all 3 |
-| 6. BATCH (dt_ns), leg A to C | 1 | 67 | 69 | 71 | 92 | all 3 |
+| 6. BATCH (dt_ns), leg A to C | 1 | 56 | 58 | 60 | 81 | all 3 |

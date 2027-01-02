@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0030 |
 | **Title** | The host API walks the graph: a graph-owned path object, creation refused by default, the reply as a remote write, `AWAIT` and `REPLY` retired |
-| **Status** | **accepted** (2026-10-07; proposed the same day), maintainer-approved with every §18 recommendation; comment window waived by default and not invoked. The direction of §§5–10 was **ruled** on 2026-10-07 in [#1938](https://github.com/avatarsd-llc/libtracer/issues/1938) (stage 4 of "one walk"). This document turns that ruling into normative text, and §18 lists the choices the ruling left open, each with a recommendation. **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3** (2026-12-30): §9.7 item 2's duplicate check is one entry per target. **Amendment 2** (2027-01-01): §9.3's wrong-egress count is the `:stats.router.drops` noun `reply_arrival_dropped`. |
+| **Status** | **accepted** (2026-10-07; proposed the same day), maintainer-approved with every §18 recommendation; comment window waived by default and not invoked. The direction of §§5–10 was **ruled** on 2026-10-07 in [#1938](https://github.com/avatarsd-llc/libtracer/issues/1938) (stage 4 of "one walk"). This document turns that ruling into normative text, and §18 lists the choices the ruling left open, each with a recommendation. **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3** (2026-12-30): §9.7 item 2's duplicate check is one entry per target. **Amendment 2** (2027-01-01): §9.3's wrong-egress count is the `:stats.router.drops` noun `reply_arrival_dropped`. **Amendment 3** (2027-01-01, [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946)) reserves the token's `~o` prefix, lets a token carry a random part, lets a slot's generation wrap under three stated conditions and teaches a reply's chain only to a path object that holds none. **§12.1–§12.3 are folded into v1** and its annexes by [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946), with RFC-0021 Amendment 4 (an omitted target drops the reply token). |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-10-07 |
 | **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). Invoke it explicitly if outside input is wanted. At drafting, `docs/implementations.md` still lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -467,7 +467,8 @@ requester. No forwarding hop and no terminus holds anything for a `READ` or a `W
 **Normative.** A pending request is identified, **on the requester and nowhere else**, by its
 **token**: the last segment of the reply path the request carried as its `src` seed (§8.2).
 
-- The requester mints the token. It is one valid NAME segment (reference/03 §Reserved characters).
+- The requester mints the token. It is one valid NAME segment (reference/03 §Reserved characters)
+  that begins with the reserved prefix `~o` (reference/03 §Reserved segment prefix; Amendment 3).
   Its bytes are opaque to every other node, and no other node may derive meaning from them.
 - A token MUST name **at most one live pending request**, and once that request ends (§9.4) the token
   MUST NOT match again, **including across a restart of the requester**. The token therefore carries
@@ -481,12 +482,19 @@ requester. No forwarding hop and no terminus holds anything for a `READ` or a `W
   Without the epoch, a rebooted requester restarts its slots and generations at zero, and a reply
   still in flight from before the reboot could match a fresh request with the same slot, generation,
   door and shape. With it, every pre-boot token fails condition 1 of §9.2.
-- The reference implementation spells the token as `(epoch, slot, generation)`, hex-encoded behind a
-  fixed prefix (today's `~o<hex>` spelling, `cpp/core/src/fwd_originate.cpp`). Like a PAIR, it is
-  minted, never hashed (ruling 1). Matching it is an epoch compare, a bounds check, a generation
+- A token MAY also carry a **random part**, which SHOULD come from the node's cryptographic seam
+  where one is present. The arrival check of §9.2 condition 2 is the rule; an unpredictable token is
+  an additional measure, never a substitute for it (Amendment 3).
+- The reference implementation spells the token as `~o` followed by 8 lowercase hex digits of the
+  epoch (`u32`), 4 of the slot (`u16`) and 8 of the generation (`u32`): 22 bytes. It has no
+  cryptographic seam in its core and carries no random part. Like a PAIR, the token is minted, never
+  hashed (ruling 1). Matching it is an epoch compare, a bounds check, a generation
   compare and a state test, at a cost independent of how many requests are pending. A slot's
-  generation advances every time its request ends, and it saturates and never wraps. A saturated slot
-  is retired.
+  generation advances every time its request ends, and it wraps; the slot is never retired. A wrap
+  is safe only while three rules hold together: a live request blocks its slot's reuse, every
+  request ends when the connection it left on departs (§9.4), and a reply matches only on its whole
+  token and on the link, peer and connection its request used (§9.2). Retiring slots instead would
+  end a node's ability to ask after a fixed number of requests.
 - The pending record stores, at minimum:
   - the **token**;
   - the **op** (`READ` or `WRITE`, and whether the `WRITE` is a `:subscribers[]` append);
@@ -506,11 +514,14 @@ requester. No forwarding hop and no terminus holds anything for a `READ` or a `W
    segment is a token naming a **pending** record (§9.1). The reply's `dst`, which the responder spelled
    from the request's `src`, is consumed hop by hop and arrives at the requester as the reply path the
    requester seeded.
-2. **It arrived through the egress the record holds.** The requester compares the door it stamped
-   on arrival (§8.4) with the record's door. On a shared mount it also compares the session the reply
+2. **A reply is accepted only on the link, and from the peer, its request used.** It must
+   arrive through the egress the record holds: the requester compares the door it stamped on arrival (§8.4) with the record's door. On a shared mount it also compares the session the reply
    arrived from with the record's next-hop session. On a bus, every peer on the segment can see the
    request's `src` token, and a reply from any of them arrives through the same door, so a matching
-   door alone does not mean a matching peer. A link that cannot report the sending peer of an
+   door alone does not mean a matching peer. On a link whose connections follow one another under
+   one name (a dialled stream that reconnects), the reply must also arrive on the **connection** the
+   request left on: a reply that a later connection carries does not match, and the request ends
+   when its connection goes (§9.4, *link down*). A link that cannot report the sending peer of an
    arriving frame (a broadcast medium with no source identity) can only offer the door comparison,
    and its documentation MUST say so. A reply to a request that never left the node is delivered in
    process and matches on the token alone.
@@ -569,7 +580,7 @@ does it for the one operation where the protocol owns the state.
 | **Answer** | a matched reply (§9.2) | the result, or the `ERROR` it carried |
 | **Cancel** | the application | *cancelled* |
 | **App deadline** | the application, from its own clock: either its waiter's deadline passes (§10.3), or it cancels at a time it measured | *expired*. The library never decides this; it only records what the app reported. |
-| **Link down** | the requester's own link to the record's door goes down (`link_down`, `remove_child` through it), or the door's generation moves (RFC-0029 §8.2 rules 1, 2 and 4) | `tr::transport::down` |
+| **Link down** | the requester's own link to the record's door goes down (`link_down`, `remove_child` through it), the connection or session the request left on departs (a reconnecting link's connection, a server's session), or the door's generation moves (RFC-0029 §8.2 rules 1, 2 and 4) | `tr::transport::down` |
 | **Teardown** | the graph or router that holds the pending index is destroyed | *torn down*. Every pending record is ended before the index's memory is released. |
 
 A record whose request never left the node (§6.1 step 1) ends inside the call that created it and
@@ -581,8 +592,12 @@ and the generation advance therefore cannot be observed apart. Whichever trigger
 succeeds owns the outcome. Every concurrent trigger, whether a second reply on another receive
 thread, a cancel or a link down, fails its compare-and-swap. This is what makes "ends exactly once"
 hold under concurrency, and not only in sequence. A trigger that finds the record already ended does nothing. A cancel that loses to an answer
-reports that it lost, as `fwd_router_t::cancel(origin_t&)` does today, so the application knows the
-outcome was delivered.
+reports that it lost, so the application knows the outcome was delivered. **No trigger waits.** A
+reply or a link down that has claimed a record to read it holds it for that read only. A cancel
+that finds it claimed marks it and reports *in flight*, without blocking, spinning or yielding: the
+claimer then ends it with no outcome, whatever it found, and the application learns the end by
+polling the handle or from a waiter of its platform. The handle reads as pending until any outcome
+has been delivered, so the point it stops is the point the application may let the record go.
 
 **No end is a frame.** None of the five ends sends anything. Cancel does not tell the responder, and
 neither does a deadline. A cancelled await's one-shot edge is cleared by the application's ordinary
@@ -789,6 +804,9 @@ It now gets the same outcome from its own waiter.
 
 Unchanged in grammar. A token is an ordinary segment and needs no reserved character. One
 informative sentence names the reply path as an ordinary path.
+
+> **Amended by Amendment 3 (2027-01-01).** The grammar is still unchanged, but the token's prefix is
+> reserved: reference/03 gains §Reserved segment prefix. The text above is kept as the record.
 
 ### 12.4 Informative pages, records and the glossary
 
@@ -1078,3 +1096,46 @@ Amendment 2), published after `retired_rx`. The other §9.3 cases keep the row #
 **Compatibility.** Additive. A reader ignores a `NAME` it does not know (RFC-0010 Amendment 1
 §D.3), so a monitor that reads the eight earlier nouns reads them unchanged. No frame, verb, type
 code or status is new.
+
+## Amendment 3 (2027-01-01) — the token's prefix is reserved, the arrival check is the rule, a generation wraps, and a held chain is kept ([#1946](https://github.com/avatarsd-llc/libtracer/issues/1946))
+
+**Instrument: amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). A conforming peer can
+observe one change: a name beginning `~o` is refused where it was admitted. Ruled by the maintainer
+while #1946 was implemented, and the ruling is the maintainer approval. The comment window is
+**waived by default** under the solo-maintainer clause and is not invoked. It is a design refinement
+of §9, made as §12 was folded into v1.
+
+**The rules.**
+
+1. **The token's prefix is reserved.** A reply token is a NAME segment beginning with the two bytes
+   `~o`. No vertex, field step, lasting name, session name or mount may take a segment with that
+   prefix, and every minting boundary refuses one `tr::path::invalid` (reference/03 §Reserved segment
+   prefix). A write whose `dst` ends, at the node reading it, in such a segment is a reply write
+   (§8.1), so no data write can be mistaken for a reply and no reply for a data write. This amends
+   §12.3.
+2. **A token MAY carry a random part** (§9.1), which SHOULD come from the node's cryptographic seam
+   where one is present.
+3. **The arrival check is the rule.** §9.2 condition 2 reads "a reply is accepted only on the link,
+   connection and peer its request used"; a reply dropped for it is counted in
+   `reply_arrival_dropped` (Amendment 2). An unpredictable token is an additional measure: it
+   narrows who can guess a token, and it does not replace the check, which stays correlation and
+   not authentication (§9.2).
+4. **A generation wraps, and no slot is retired.** §9.1's "saturates and never wraps" is replaced:
+   a slot's generation wraps, and a requester MUST NOT retire a slot in its place. A wrap is safe
+   only while all three of these hold, and a requester that wraps MUST keep them: (a) a live
+   request blocks its slot's reuse, so a slot's generation moves only after its request ended;
+   (b) every request ends when the connection it left on departs (§9.4); (c) a reply matches only
+   on its whole token and on the link, peer and connection its request used (§9.2). Retiring slots
+   instead would end a node's ability to ask after a fixed number of requests.
+5. **A held chain is kept.** §8.7's learning is refined: a matched reply teaches its chain to the
+   request's path object only when the object holds none. A held chain is replaced only after it
+   is cleared, by a `tr::path::not_found` on it (§5.2) or by the application, so a steady route
+   costs no write per reply.
+
+**What does not change.** The token's three parts, the matching rule's four conditions, the
+arrival count of Amendment 2 and every frame shape. The reference spelling is recorded in §9.1.
+
+**Text at the fold.** [docs/spec/v1.md](../v1.md) §1, §2, §3 and §3.1.4,
+[reference/05](../../reference/05-protocol-tlvs.md) §`0x04`, §`0x06`, §`0x08`, §`0x0F` and §`0x15`,
+and [reference/03](../../reference/03-addressing.md) §Reserved segment prefix, per §12.1–§12.3 and
+this amendment.

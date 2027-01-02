@@ -74,16 +74,16 @@ await surface:
   `tr::schema::not_found`, because those fields have no write door. So does one written to a
   longer chain such as `:schema.subscribers[]`. Below `settings`, only a declared `app.<name>`
   field is writable.
-- **Awaiting a field is refused.** A remote `FWD{AWAIT}` that carries any `:` selector answers
-  `tr::schema::not_found`
-  (`cpp/core/src/op_resolve_walk.hpp:A FIELD selector has no await surface`).
+- **Awaiting a field cannot be spelled on the wire.** The wire has no await: opcode 2 is
+  retired, and a terminus answers it `tr::schema::type_mismatch` whatever its selector
+  (`cpp/core/src/op_resolve_walk.hpp:the retired AWAIT and REPLY codes`).
 - **A field write is silent.** A field write, local or remote, does not wake `await` and does
   not propagate
   ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §C;
   `cpp/core/src/graph_fields.cpp:field write itself deliberately neither wakes`).
 
-> **Known defect: do not rely on this.** The rule is refusal: an await or subscribe that names
-> a `:` field is refused, whatever the selector
+> **Known defect: do not rely on this.** The rule is refusal: a local await or a subscribe that
+> names a `:` field is refused, whatever the selector
 > ([02 §owner-declared application fields](02-graph-model.md#owner-declared-application-fields-settingsapp),
 > "This is enforced"). The C++ host path overloads do not yet follow it. `graph_t::subscribe`
 > and `graph_t::await` resolve only the vertex part of a `path_t`
@@ -92,7 +92,7 @@ await surface:
 > they
 > act on the whole vertex `/x` and do not refuse. This is tracked in
 > [#2113](https://github.com/avatarsd-llc/libtracer/issues/2113). Once it is fixed, they will
-> answer `tr::schema::not_found`, as the remote path does. Never pass a field tail to these calls.
+> answer `tr::schema::not_found`. Never pass a field tail to these calls.
 
 ### Field values can change
 

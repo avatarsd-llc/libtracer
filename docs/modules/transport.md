@@ -303,12 +303,12 @@ flowchart LR
 :caption: "Legend: vermillion = a link endpoint, orange = an inbox queue."
 flowchart LR
     accTitle: A request and its reply between two nodes
-    accDescr: fwd_router A sends through endpoint a, which enqueues into inbox B. Its receive thread hands it to endpoint b and on to fwd_router B. The FWD REPLY goes back the same way: endpoint b enqueues into inbox A, whose receive thread hands it through endpoint a to fwd_router A.
+    accDescr: fwd_router A sends through endpoint a, which enqueues into inbox B. Its receive thread hands it to endpoint b and on to fwd_router B. The reply write goes back the same way: endpoint b enqueues into inbox A, whose receive thread hands it through endpoint a to fwd_router A.
     FA["fwd_router A"] -->|send| EA["endpoint a"]
     EA -->|enqueue| QB[("inbox B")]:::ring
     QB -->|recv thread| EB["endpoint b"]
     EB -->|receiver| FB["fwd_router B"]
-    FB -->|FWD REPLY send| EB2["endpoint b"]
+    FB -->|reply write send| EB2["endpoint b"]
     EB2 -->|enqueue| QA[("inbox A")]:::ring
     QA -->|recv thread| EA2["endpoint a"]
     EA2 -->|receiver| FA

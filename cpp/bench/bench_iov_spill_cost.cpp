@@ -190,7 +190,7 @@ struct census_row_t {
  */
 [[nodiscard]] census_row_t census_point(std::size_t payload_bytes, std::size_t link_bytes) {
     graph_t graph;
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     rope_in_t in_link;
     census_transport_t out_link;
     router.attach_link("net/ws-client/out", out_link);
@@ -240,7 +240,7 @@ void arm_a_span_census() {
             // Two passes: one un-timed for the span count (the census transport records it),
             // one timed. Kept separate so the recording vector never sits in the timed loop.
             graph_t g2;
-            fwd_router_t r2(g2);
+            fwd_router_t r2(g2, tr::net::boot_epoch_t{1});
             rope_in_t in2;
             census_transport_t out2;
             r2.attach_link("net/ws-client/out", out2);

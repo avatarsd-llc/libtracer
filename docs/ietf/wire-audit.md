@@ -67,12 +67,12 @@ The 24 verdicts that need a new instrument fold into 12 proposed follow-ups (F1�
 | sentinel | `0x00` | never valid | rejected as `tr::frame::invalid` | — | **keep** | |
 | VALUE | `0x01` | assigned | everywhere; `tlv-types/value-bool-true` | — | **keep** | |
 | NAME | `0x02` | assigned | SETTINGS keys, `:schema` labels, FIELD levels | — | **keep** | |
-| DESCRIPTION | `0x03` | assigned | ERROR and STATUS human detail; the Rust `error_registry` reads and emits it; `errors/error-registered-detail`, `fwd/fwd-reply-error-after-description` | — | **keep**: the one human-text carrier. | |
+| DESCRIPTION | `0x03` | assigned | ERROR and STATUS human detail; the Rust `error_registry` reads and emits it; `errors/error-registered-detail`, `fwd/fwd-reply-error-with-description` | — | **keep**: the one human-text carrier. | |
 | SUBSCRIBER | `0x04` | assigned | `cpp/core/src/graph_fields.cpp:parse_subscriber_tlv`; `tlv-types/subscriber-path` | — | **keep** | |
 | reserved | `0x05` | reserved, never assigned | none (by design) | — | **keep** as reserved: it marks the retired generic container. | |
 | PATH | `0x06` | assigned | every `dst`/`src`; `path/path-sensor-temp` | 1 (#1939 walks it) | **keep** | |
 | POINT | `0x07` | assigned | composed branch read, `:schema`, `:subscribers[]` read | — | **keep** | |
-| ERROR | `0x08` | assigned | `kind=ERROR` replies; `errors/*` | 4 (reply becomes a write) | **keep**: the error carrier outlives REPLY. | |
+| ERROR | `0x08` | assigned | the top-level payload of an error reply write; `errors/*`, `fwd/fwd-reply-error` | 4 (reply becomes a write) | **keep**: the error carrier outlives REPLY. | |
 | STATUS | `0x09` | assigned | reply wrapper and slot-clear sentinel; `framing/empty-status-ok` | — | **keep** | |
 | ACL | `0x0A` | assigned | `:acl`; `acl/acl-aces` | — | **keep** | |
 | SETTINGS | `0x0B` | assigned | qos, `:settings`, `:identity`, `:stats`; `settings/*` | — | **keep** | |
@@ -168,7 +168,7 @@ rows here.
 | `tr::schema::type_mismatch` | `0x0030` | assigned | emitted; `errors/error-kindless-spec-type-mismatch` | — | **keep** | |
 | `tr::schema::not_found` | `0x0031` | assigned | emitted; `settings/removed-knob` | — | **keep** | |
 | `tr::flow::backpressure` | `0x0040` | assigned | emitted (a refused source) | — | **keep**: receiver-pays refusals need it. | |
-| `tr::flow::timeout` | `0x0041` | assigned | emitted by the terminus AWAIT wait; `errors/error-registered-detail` | 4 (#1946 retires AWAIT) | **delete**: after stage 4 the deadline is the app's and no node sends it. | F7 |
+| `tr::flow::timeout` | `0x0041` | assigned | no terminus sends it (AWAIT retired); the host-side `graph_t::await`; `errors/error-registered-detail` | 4 (#1946 retires AWAIT) | **delete**: after stage 4 the deadline is the app's and no node sends it. | F7 |
 | `tr::flow::address_shift_gap` | `0x0042` | assigned | never sent; a host-side gap count (`graph_t::stream_gaps`) | — | **rename** to `tr::flow::gap`: the spec already calls the name historical. | F7 |
 | `tr::access::denied` | `0x0050` | assigned | emitted | — | **keep** | |
 | `tr::transport::down` | `0x0060` | assigned | emitted (`transport_can.cpp`) | — | **keep** | |
@@ -240,18 +240,18 @@ rows here.
 | --- | --- | --- | --- | --- | --- | --- |
 | `op` | first child, VALUE u8 | assigned | `cpp/core/include/libtracer/core/op_resolve.hpp:fwd_op_t` | — | **keep** | |
 | op READ | `0` | assigned | `fwd/fwd-read` | 4 (a read below a door reaches the remote) | **keep** | |
-| op WRITE | `1` | assigned | `fwd/fwd-write-value` | 4 (the reply becomes a write) | **keep** | |
-| op AWAIT | `2` | assigned | `fwd/fwd-await-timeout` | 4 (#1946) | **delete** | covered |
-| op REPLY | `3` | assigned | `fwd/fwd-reply-result` | 4 (#1946) | **delete** | covered |
+| op WRITE | `1` | assigned | `fwd/fwd-write-value`; every reply is one, `fwd/fwd-reply-result` | 4 (the reply becomes a write) | **keep** | |
+| op AWAIT | `2` | retired by RFC-0030 §10.1 | answered `tr::schema::type_mismatch`; `fwd/op-await-retired` | 4 (#1946) | **deleted** | covered |
+| op REPLY | `3` | retired by RFC-0030 §10.1 | dropped and counted malformed; `fwd/op-reply-retired` | 4 (#1946) | **deleted** | covered |
 | `op` bits 7–6 | `0xC0` | reserved, `MUST` be zero | the `op & 0x3F` mask | — | **keep** | |
 | `op` bit 7 mint request | `0x80` | retired by RFC-0029 §5.3 | `kFwdOpFlagMintRequest`; `fwd/fwd-mint-request` | RFC-0029 S2 | **delete** | covered |
 | `dst` | PATH | required | every FWD | 1 (#1939) | **keep** | |
 | `selector` | FIELD | optional | `fwd/fwd-write-subscriber-field` | — | **keep** | |
 | `src` | PATH | required | every FWD; `fwd/fwd-src-accumulated` | 4 (carries the reply path) | **keep** | |
 | empty `src` (unacknowledged) | zero-length PATH | assigned (RFC-0004 Am. 2) | the delivery leg | 4 (#1942 folds #1502) | **keep** | |
-| `kind` RESULT / ERROR | VALUE u8 `0`/`1`, REPLY only | assigned | `reply_kind_t`; `fwd/fwd-reply-error` | 4 (#1946) | **delete** with REPLY. | covered |
-| `await_timeout` | VALUE u64, AWAIT only | a hint (RFC-0004 Am. 3) | `op_resolve_walk.hpp` | 4 (#1946) | **delete** with AWAIT. | covered |
-| trailing `PATH_REF_REVERSE` | `0x15` child | assigned | `fwd/fwd-reverse-mint` | RFC-0029 S5 | **keep** | |
+| `kind` RESULT / ERROR | VALUE u8 `0`/`1`, REPLY only | retired by RFC-0030 §10.1 | none: a reply's payload is its outcome | 4 (#1946) | **deleted** with REPLY. | covered |
+| `await_timeout` | VALUE u64, AWAIT only | retired by RFC-0030 §10.1 | none | 4 (#1946) | **deleted** with AWAIT. | covered |
+| trailing `PATH_REF_REVERSE` | `0x15` child, on a subscribe and on every reply write | assigned | `fwd/reply-0x15-forward-chain`, `fwd/subscribe-reverse-list-unflagged` | RFC-0029 S5 | **keep** | |
 | trailing reply `PATH_REF` | `0x14` child on a REPLY | retired by RFC-0029 §5.3 | `fwd/fwd-mint-reply` | RFC-0029 S2 | **delete** | covered |
 
 ## 11. `SPEC`, the creator endpoint, the connection vertex
@@ -297,7 +297,7 @@ issue number. Each delete names the vector that will show the element is refused
 | F3 | `qos_settings`: drop `delivery_scope`, `batch_count`, `batch_window_ns` and the `reliability` bits | amendment | 4 delete | `subscriber/retired-qos-ignored` (new): the three keys and bits 0–1 set change nothing about delivery. |
 | F4 | Per-vertex `delivery_mode` has no wire spelling | erratum | 1 delete | `settings/delivery-mode-not-found` (new): a `:settings.delivery_mode` write answers `tr::schema::not_found`. **Done** in PR [#2013](https://github.com/avatarsd-llc/libtracer/pull/2013). |
 | F5 | POINT: drop the `description` child | amendment | 1 delete | `point/branch-write-description-refused` (new): a branch write carrying it answers `tr::schema::type_mismatch`. |
-| F6 | One error-reply spelling: `STATUS{ERROR}` | erratum | 1 merge | `fwd/reply-error-bare-ignored` (new): a `kind=ERROR` reply with a bare ERROR payload is not surfaced as an error. |
+| F6 | One error-reply spelling | folded into RFC-0030 (#1946), which made the top-level `ERROR` the one spelling | 1 merge | `fwd/reply-error-wrapped-not-an-error`: an `ERROR` inside a `STATUS` is not surfaced as the request's error. |
 | F7 | Error registry: retire `0x0041` and `0x0070`, rename `0x0042` to `tr::flow::gap` | amendment, folded into the stage-4 RFC (#1942) for `0x0041` | 2 delete, 1 rename | `errors/retired-code` (new): an ERROR carrying a retired code decodes and is reported as an unknown code. `errors/error-registered-detail` is re-spelled with a live code. |
 | F8 | ACE: retire flags INHERIT_ONLY, NO_PROPAGATE, GROUP and rights DELETE, WRITE_OWNER | amendment | 5 delete | `acl/ace-retired-flag-refused` (new): an `:acl` write with flag `0x2` answers `tr::schema::type_mismatch`. `acl/ace-retired-right-grants-nothing` (new): an ACE granting only `0x10` or `0x80` admits no operation. |
 | F9 | Index forms: drop `[*]` (`index_mode` 2) and the address-segment index production | amendment | 2 delete | `field/field-wildcard` becomes a refusal case: `index_mode` 2 answers `tr::path::invalid` in every context. |

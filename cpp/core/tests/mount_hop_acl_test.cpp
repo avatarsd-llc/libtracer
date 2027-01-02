@@ -193,7 +193,7 @@ struct client_t {
 /** @brief The node under test: a bus mount, a point-to-point mount, two sessions. */
 struct node_t {
     graph_t g;
-    fwd_router_t router{g};
+    fwd_router_t router{g, tr::net::boot_epoch_t{1}};
     std::unique_ptr<tr::net::tcp_server_transport_t> server =
         std::make_unique<tr::net::tcp_server_transport_t>(
             0, tr::net::tcp_server_config_t{.max_peers = 4, .peer_named = true});
@@ -279,7 +279,7 @@ void vertexless_mount() {
     const auto forwards = [](bool enforcing, bool with_vertex) {
         graph_t g;
         if (enforcing) enforce(g);
-        fwd_router_t router{g};
+        fwd_router_t router{g, tr::net::boot_epoch_t{1}};
         recorder_t bare;
         if (with_vertex) (void)g.register_vertex(path_t("/net/tcp/bare"), role_t::STORED_VALUE);
         check(router.add_child("net/tcp/bare", bare) == with_vertex,
@@ -321,7 +321,7 @@ void upgrade_layout() {
     std::printf("the 0.18.1 upgrade layout admits subscribe and delivery, refuses a dial:\n");
     // The second node: the producer, reached over N's dial. It enforces nothing.
     graph_t g_b;
-    fwd_router_t r_b{g_b};
+    fwd_router_t r_b{g_b, tr::net::boot_epoch_t{1}};
     const vertex_handle_t temp = g_b.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
 
     node_t n;

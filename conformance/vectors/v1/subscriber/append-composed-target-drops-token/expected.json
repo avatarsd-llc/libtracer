@@ -1,0 +1,30 @@
+{
+  "name": "append-composed-target-drops-token",
+  "category": "subscriber",
+  "hex": "0F405900010001000106000C000673656E736F720474656D701040140002000B00737562736372696265727301000100010600240007646973706C61790474656D70167E6F303030303030303130303030303030303030303104400000",
+  "total_bytes": 93,
+  "decoded": {
+    "type": "0x0F FWD",
+    "structured": true,
+    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/display/temp/~o00000001000000000001, SUBSCRIBER{} }, arriving at the producer over link mem/a (door run net/mem/a): the composed target is the return address minus ONLY its last, reserved ~o segment, /net/mem/a/display/temp; the ack is a reply write to the full src, token included, carrying the 8-byte identity (RFC-0021 Amendment 4).",
+    "note": "Deliveries go to the stored target, never to the token; the ack goes to the token and matches there. Nothing but that one last ~o segment is ever stripped.",
+    "arrival_link": "mem/a",
+    "arrival_door_run": [
+      "net",
+      "mem",
+      "a"
+    ],
+    "composed_target": [
+      "net",
+      "mem",
+      "a",
+      "display",
+      "temp"
+    ]
+  },
+  "answer": {
+    "frames": 1,
+    "hex": "0F404C0001000100010600240007646973706C61790474656D70167E6F30303030303030313030303030303030303030310600000015000B000016080200000000000000010008000000000001000000",
+    "meaning": "FWD{ op=WRITE, dst=/display/temp/~o00000001000000000001, src=<empty>, 0x15{<pair 2:0>}, VALUE{ u32 slot=0, u32 generation=1 } }"
+  }
+}

@@ -9,9 +9,9 @@
  * A reply is something the origin REQUESTS by wiring a return route; it is not something the
  * library imposes. The `src` PATH of a `FWD` is simultaneously the return route and the
  * acknowledgement request, so an EMPTY `src` is the request not made. #1491 measured what
- * imposing it costs: a bulk WS ingest spent ~60% of its per-batch time on `FWD{REPLY}`
- * frames the producer discards, and its throughput knee sat exactly at the async TX pool
- * depth the REPLIES travel through.
+ * imposing it costs: a bulk WS ingest spent ~60% of its per-batch time on reply frames the
+ * producer discards, and its throughput knee sat exactly at the async TX pool depth the
+ * replies travel through.
  *
  * The amendment's conformance vectors are the cases below (vector (e), the mint-flagged
  * WRITE, retired with the flag in #2245), each asserted as
@@ -33,7 +33,7 @@
  *
  * A full-route fan-out delivery is already emitted as
  * `FWD{WRITE, dst=<return route>, src=<empty PATH>}` (`fwd_router.cpp`, the default arm).
- * Before this amendment its receiver assembled a `FWD{REPLY}` addressed to an empty path —
+ * Before this amendment its receiver assembled a reply addressed to an empty path —
  * the §B.1 defect #1491 documented. Vector (f) drives a REAL producer fan-out into a REAL
  * consumer node and asserts the consumer applies the value and emits nothing: the fix,
  * receiver-side, with **no change to the emitter**.
@@ -122,7 +122,7 @@ std::vector<std::byte> b_subscriber(const std::vector<std::byte>& target) {
  * @brief A transport that COUNTS and keeps every frame the router sends it.
  *
  * Counting is the assertion: the amendment's claim is "zero frames emitted", and a reply
- * addressed to a zero-length route would decode as a well-formed `FWD{REPLY}` — inspecting
+ * addressed to a zero-length route would decode as a well-formed reply write — inspecting
  * what came back could never distinguish it from silence.
  */
 class rec_link_t : public transport_t {
@@ -186,7 +186,7 @@ constexpr std::uint32_t kLoud = 0x33333333u;
 /** @brief A node under test: a graph with one `/sink` vertex behind a recording link. */
 struct node_t {
     graph_t graph;
-    fwd_router_t router{graph};
+    fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     rec_link_t link;
     vertex_handle_t sink;
 
@@ -206,7 +206,7 @@ void vector_a_write_applied_silently() {
     n.router.on_frame(
         "cli", b_fwd(fwd_op_t::WRITE, b_path({"sink"}), b_src_empty(), {}, b_value_u32(kQuiet)));
     check(stored_u32(n.graph, n.sink) == kQuiet, "  the write was APPLIED");
-    check(n.link.count() == 0, "  ZERO frames emitted (no FWD{REPLY})");
+    check(n.link.count() == 0, "  ZERO frames emitted (no reply)");
 
     // Control: the identical write with a wired `src` still draws exactly one reply, so the
     // silence above is the amendment and not a router that has stopped answering.
@@ -249,7 +249,8 @@ void vector_b_denied_write_dropped_silently() {
 }
 
 /**
- * @brief Vectors (c) and (d) — an empty-src READ / AWAIT is MALFORMED and dropped.
+ * @brief Vectors (c) and (d) — an empty-src READ, and the retired AWAIT opcode (2) with an
+ *        empty src, are MALFORMED and dropped (RFC-0030 §10.1).
  *
  * The result has nowhere to go, so the frame asks for an answer and refuses to receive one.
  * Dropped at the TERMINUS and not NACKed, for the reason the whole clause exists: there is
@@ -257,17 +258,23 @@ void vector_b_denied_write_dropped_silently() {
  * already switched.
  */
 void vectors_c_d_read_await_dropped() {
-    std::printf("(c)/(d) empty-src READ and AWAIT:\n");
+    std::printf("(c)/(d) empty-src READ and retired AWAIT:\n");
     node_t n;
     n.router.on_frame("cli", b_fwd(fwd_op_t::READ, b_path({"sink"}), b_src_empty()));
     check(n.link.count() == 0, "  (c) empty-src READ: ZERO frames emitted");
-    n.router.on_frame("cli", b_fwd(fwd_op_t::AWAIT, b_path({"sink"}), b_src_empty()));
-    check(n.link.count() == 0, "  (d) empty-src AWAIT: ZERO frames emitted");
+    n.router.on_frame("cli", tr::testing::b_fwd_raw_op(tr::graph::kRetiredAwaitOp, b_path({"sink"}),
+                                                       b_src_empty()));
+    check(n.link.count() == 0, "  (d) empty-src op 2 (retired AWAIT): ZERO frames emitted");
 
-    // Control: a wired READ answers. AWAIT is deliberately not controlled here — it blocks
-    // for its default timeout, which a READ on the same resolver already rules out.
+    // Control: a wired READ answers, and so does a wired op 2 — with its ERROR.
     n.router.on_frame("cli", b_fwd(fwd_op_t::READ, b_path({"sink"}), b_src_wired()));
     check(n.link.count() == 1, "  control: a wired-src READ DOES answer");
+    n.router.on_frame("cli", tr::testing::b_fwd_raw_op(tr::graph::kRetiredAwaitOp, b_path({"sink"}),
+                                                       b_src_wired()));
+    const auto sent = n.link.drain();
+    check(sent.size() == 2 && tr::testing::read_reply(sent[1]).error ==
+                                  static_cast<std::uint16_t>(tr::wire::err_t::SCHEMA_TYPE_MISMATCH),
+          "  control: a wired-src op 2 DOES answer, ERROR{tr::schema::type_mismatch}");
 }
 
 /**
@@ -283,7 +290,7 @@ void vector_f_delivery_draws_no_reply() {
     std::printf("(f) subscription full-route delivery at the consumer:\n");
     // --- the producer -------------------------------------------------------------
     graph_t prod;
-    fwd_router_t prod_router(prod);
+    fwd_router_t prod_router(prod, tr::net::boot_epoch_t{1});
     rec_link_t prod_link;
     (void)prod_router.attach_link("consumer", prod_link);
     const vertex_handle_t src_v =
@@ -291,7 +298,7 @@ void vector_f_delivery_draws_no_reply() {
     prod_router.on_frame("consumer",
                          b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"sink"}),
                                b_field_subscribers_append(), b_subscriber({})));
-    (void)prod_link.drain();  // discard the subscribe REPLY (its src was wired)
+    (void)prod_link.drain();  // discard the subscribe's reply (its src was wired)
 
     check(prod.write(src_v, make_value(b_value_u32(kQuiet))).has_value(), "  producer writes");
     const auto delivered = prod_link.drain();
@@ -311,7 +318,7 @@ void vector_f_delivery_draws_no_reply() {
     node_t con;
     con.router.on_frame("cli", delivered[0]);
     check(stored_u32(con.graph, con.sink) == kQuiet, "  the consumer APPLIED the delivered value");
-    check(con.link.count() == 0, "  and emitted ZERO frames (no FWD{REPLY, dst=<empty>})");
+    check(con.link.count() == 0, "  and emitted ZERO frames (no reply write to dst=<empty>)");
 }
 
 /**
@@ -498,7 +505,7 @@ void unacked_stream_is_not_a_drop() {
     graph_t g;
     (void)g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
     arming_backend_t egress;
-    fwd_router_t router(g, {.egress = &egress});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.egress = &egress});
     rec_link_t link;
     (void)router.attach_link("cli", link);
     egress.arm();
@@ -516,7 +523,7 @@ using tr::testing::vector_bytes;
 void test_conformance_vectors() {
     std::printf("the fwd-write-unacknowledged / fwd-read-empty-src vectors:\n");
     graph_t graph;
-    fwd_router_t router{graph};
+    fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     rec_link_t link;
     (void)router.attach_link("cli", link);
     const vertex_handle_t v =

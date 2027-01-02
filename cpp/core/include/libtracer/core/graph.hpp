@@ -67,7 +67,6 @@ class tlv_node_t;  // fwd-decl: the child factory takes a `const tlv_node_t*` co
 
 namespace tr::net {
 class fwd_router_t;  // fwd-decl: the door that arms a `graph::pending_t` (no net pull-in).
-class transport_t;   // fwd-decl: the link a `graph::pending_t`'s request left by.
 }  // namespace tr::net
 
 namespace tr::detail {
@@ -525,101 +524,137 @@ using wire_target_fn_t = wire_target_split_t (*)(void* ctx, std::span<const std:
 /** @brief The `FWD` opcode (RFC-0004 §B), declared opaquely; `op_resolve.hpp` defines it. */
 enum class fwd_op_t : std::uint8_t;
 
+class path_object_t;  // fwd-decl: a matched reply teaches its record's path object a chain.
+
 /**
- * @brief Where the reply to a request through a door goes: @p ctx, then the reply frame, read
- *        in place (rope-native, ADR-0055). The frame is borrowed for the call.
+ * @brief How one request through a door ended (RFC-0030 §9.4), handed to its record's sink.
+ *
+ * Answered: @ref error is empty and @ref payload is the reply's payload TLV — the value a READ
+ * read, the empty `STATUS` a WRITE is acknowledged with, or the entry identity (an 8-byte
+ * `VALUE`) a `:subscribers` append installed. Refused by the responder: @ref error is the status
+ * its top-level `ERROR` carried, and @ref payload is that `ERROR` TLV. Ended by the link its
+ * request left by going down: @ref error is `TRANSPORT_DOWN` and @ref payload is empty. The
+ * payload is borrowed for the call (rope-native, ADR-0055): a sink that keeps it copies it.
  */
-using pending_reply_fn_t = void (*)(void* ctx, const view::rope_t& reply);
+struct pending_outcome_t {
+    std::optional<status_t> error; /**< @brief Empty when answered with a result. */
+    const view::rope_t& payload;   /**< @brief The reply's payload TLV; empty on link down. */
+};
+
+/** @brief Where the end of a request through a door goes: @p ctx, then how it ended. */
+using pending_reply_fn_t = void (*)(void* ctx, const pending_outcome_t& outcome);
 
 /**
  * @brief The caller-owned record of ONE request that a host-API call handed to a door
- *        (RFC-0030 §6.1 step 2, §10.2): the pending handle.
+ *        (RFC-0030 §6.1 step 2, §9, §10.2): the pending handle.
  *
  * The requester owns correlation and deadline, so the state an outstanding request needs lives
  * here, in storage the caller provides. The door that sends the request (the transport plane's
- * router) threads armed records through an intrusive list it only borrows; it allocates
- * nothing per request and keeps nothing once a record leaves.
+ * router) files it in its pending index under a token it mints, `(boot epoch, slot,
+ * generation)`, and seeds the request's `src` with that token: the reply is a write to it, and
+ * is accepted only if it names this record, arrives on the link, and from the peer, its request
+ * used, carries the empty `src` and a payload of the recorded op's shape (§9.2). The index holds
+ * one pointer and one word per slot and takes no lock.
  *
- * A record is armed when a host-API call hands its request to a door, and disarmed exactly
- * once, by whichever comes first: the reply (the sink runs, then the record is free again), the
- * link the request left by going down (the sink runs with a `TRANSPORT_DOWN` error reply,
- * RFC-0030 §9.4), or @ref cancel, which is how the caller's own deadline ends a request. A reply
- * is accepted only on the link, connection and peer its request used (§9.2 rule 2). The library
- * holds no timer and reads no clock; how long to wait is the caller's decision. Destroying an
- * armed record cancels it.
+ * A record ends exactly once, by whichever comes first (§9.4): the matched reply (the sink runs
+ * with the outcome), @ref cancel (the sink does not run; it is how the caller's own deadline
+ * ends a request), the link its request left by going down (the sink runs with
+ * `TRANSPORT_DOWN`), or the router's destruction (the sink does not run). The library holds no
+ * timer and reads no clock; how long to wait is the caller's decision. No call here waits: a
+ * cancel that finds a reply reading the record answers `IN_FLIGHT`, and the reader ends it.
+ * Destroying an armed record cancels it; it must not be in flight then.
  *
- * Not copyable and not movable: the door holds its address while it is armed.
+ * Not copyable and not movable: the index holds its address while it is armed. The record holds a
+ * share of the path object its request was made through until the request ends, so a matched
+ * reply teaches the path object its chain (§8.7) even when the application has let the object go.
+ * The @p reply_to path must outlive the armed record.
  */
 class pending_t {
    public:
     /**
-     * @brief A record whose reply goes to @p fn with @p ctx.
-     * @param fn       Called once with @p ctx and the frame that ends the record: the reply,
-     *                 or a `TRANSPORT_DOWN` error reply when its link goes down first. It runs
-     *                 on the thread that ends it: for a reply a transport receive thread, or
-     *                 the caller's own thread inside the host-API call when the reply is
-     *                 produced synchronously (a synchronous link); for a link going down the
-     *                 thread that reports it, which may be the caller's inside `remove_child`
-     *                 or any call that drives a self-healing link. The record is already
-     *                 disarmed when it runs, so it may be armed again from inside @p fn. It must
-     *                 not hold a lock the reporting thread may take.
+     * @brief A record whose end goes to @p fn with @p ctx.
+     * @param fn       Called once with @p ctx and the outcome when a reply matches or the link
+     *                 goes down. It runs on the thread that ends the record: for a reply a
+     *                 transport receive thread, or the caller's own thread inside the host-API
+     *                 call when the reply is produced synchronously (a synchronous link); for a
+     *                 link going down the thread that reports it, which may be the caller's
+     *                 inside `remove_child` or any call that drives a self-healing link. The
+     *                 record is already free to arm again when it runs, so it may be armed again
+     *                 from inside @p fn; @ref armed reads true until @p fn returns, and @p fn
+     *                 must not destroy the record or hold a lock the reporting thread may take.
      * @param ctx      Handed back as @p fn's first argument. It must outlive every dispatch:
-     *                 when @ref cancel returns `false` a reply was, or is being, delivered,
-     *                 and the caller synchronizes with its own @p fn.
-     * @param reply_to Optional return route, a local path that does not cross a door. A
-     *                 request through this record carries it as its `src`, which a
-     *                 `:subscribers[]` append whose `SUBSCRIBER` names no target needs (the
-     *                 producer delivers to the request's `src`). Borrowed: it must outlive
-     *                 every request made through this record. Without it the door mints a
-     *                 fresh one-segment route per request, so the reply pairs exactly;
-     *                 requests that share a route pair oldest-first.
+     *                 when @ref cancel does not answer `CANCELLED` the record had ended, or its
+     *                 end is being delivered, and the caller synchronizes with its own @p fn.
+     * @param reply_to Optional local delivery target for a `:subscribers[]` append whose
+     *                 `SUBSCRIBER` names no target: the request's `src` is `reply_to` followed
+     *                 by the token, the producer stores the target without the token (RFC-0021
+     *                 Amendment 4), and the acknowledgement still matches by the token. A local
+     *                 path that does not cross a door. Borrowed: it must outlive every request
+     *                 made through this record.
      */
     pending_t(pending_reply_fn_t fn, void* ctx, const path_t* reply_to = nullptr) noexcept
         : fn_(fn), ctx_(ctx), reply_to_(reply_to) {}
-    /** @brief Cancels the record if it is still armed. */
+    /** @brief Cancels the record if it is still armed. It must not be in flight (see
+     *         @ref cancel_t::IN_FLIGHT) nor in its sink: the caller waits until @ref armed is
+     *         `false` first, and a record destroyed while either holds it terminates the
+     *         program rather than be read after it is gone. */
     ~pending_t();
     pending_t(const pending_t&) = delete;
     pending_t& operator=(const pending_t&) = delete;
 
-    /** @brief True from the call that handed the request to a door until it ends: its reply,
-     *         its link going down, or @ref cancel. */
+    /** @brief True from the call that handed the request to a door until it ends. */
     [[nodiscard]] bool armed() const noexcept {
-        return owner_.load(std::memory_order_acquire) != nullptr;
+        return owner_.load(std::memory_order_acquire) != nullptr ||
+               delivering_.load(std::memory_order_acquire);
     }
 
+    /** @brief What @ref cancel found. */
+    enum class cancel_t : std::uint8_t {
+        NOT_ARMED, /**< @brief It had ended, or was never armed: nothing to do. */
+        CANCELLED, /**< @brief This call ended it: its sink will not run for this request. */
+        /** @brief A reply or a link down is reading it right now. This call marked it, and
+         *         whoever holds it ends it with no sink. The caller polls @ref armed, which turns
+         *         `false` once it has ended; the record may be destroyed from then on. */
+        IN_FLIGHT,
+    };
+
     /**
-     * @brief Disarm the record: the caller's deadline expired, or it no longer wants the reply.
-     * @return `true` iff the record was armed: its sink will not run for this request. `false`
-     *         if it was not armed: its reply was, or is being, delivered.
+     * @brief End the record: the caller's deadline expired, or it no longer wants the reply.
+     *
+     * Never blocks, spins or yields: a record that a reply or a link down is reading is marked and
+     * answered @ref cancel_t::IN_FLIGHT, and the reader ends it. A caller that must wait for
+     * that (to destroy the record) polls @ref armed or uses a platform waiter.
      */
-    bool cancel() noexcept;
+    cancel_t cancel() noexcept;
 
    private:
     friend class tr::net::fwd_router_t;
-    /** @brief The door this record is armed on, or null. Written under the door's lock. */
+    /** @brief The door this record is armed on, or null. Stored by the arming call, cleared by
+     *         the end that won. */
     std::atomic<tr::net::fwd_router_t*> owner_{nullptr};
-    pending_t* next_ = nullptr; /**< @brief Next-newer-to-older link, under the door's lock. */
-    pending_reply_fn_t fn_;     /**< @brief Reply sink. */
-    void* ctx_;                 /**< @brief Reply sink context. */
-    const path_t* reply_to_;    /**< @brief The caller's return route, or null. */
-    /** @brief The armed request's return route: `token_`, or the key of `reply_to_`. */
-    std::span<const std::byte> route_{};
-    /** @brief Storage for a minted one-segment return route. */
-    std::array<std::byte, 16> token_{};
-    /** @brief The link the request left by, null for one resolved in process: the only link
-     *         its reply is accepted on (RFC-0030 §9.2 rule 2). Written under the door's lock. */
-    tr::net::transport_t* via_ = nullptr;
-    /** @brief The session or connection the request was sent to: the `to` the forward hop
-     *         passed the link (`transport_t::send_on`), one read. Not valid when it named
-     *         neither, as on a link with no epoch on the sending thread. */
-    tr::net::peer_handle_t to_{};
-    /** @brief The door's sequence number at arming: a link-down pass ends only records armed
-     *         before it began. Compared as a signed distance, so it orders correctly while
-     *         fewer than 2^31 records are armed during one pass. */
-    std::uint32_t seq_ = 0;
-    /** @brief The connection-vertex slot of the mount the request's `dst` names, the key a
-     *         link-down event carries; `link_pair_t::kNoConn` for none. */
-    std::uint32_t door_ = link_pair_t::kNoConn;
+    pending_reply_fn_t fn_;  /**< @brief End sink. */
+    void* ctx_;              /**< @brief End sink context. */
+    const path_t* reply_to_; /**< @brief The caller's delivery target, or null. */
+    /** @brief A share of the path object the request was made through (`path_object_t::share`),
+     *         taught the chain a reply carries; held until the request ends. */
+    const void* path_ = nullptr;
+    /** @brief The pending-index slot and generation the record is filed under. */
+    std::uint32_t slot_ = 0;
+    std::uint32_t gen_ = 0; /**< @brief Its generation, the token's. */
+    /** @brief The connection vertex slot of the link the request left by (RFC-0030 §9.1). */
+    std::uint32_t conn_ = 0;
+    /** @brief The session (a server's) or the connection (`transport_t::link_epoch`) the send
+     *         named, the value the send itself used; not valid when it named neither. */
+    net::peer_handle_t to_{};
+    /** @brief On a link with several peers and no sessions (CAN): the peer segment the request
+     *         named, a window into the path object's key; else empty. */
+    std::span<const std::byte> peer_{};
+    /** @brief `0` READ, `1` WRITE, `2` a `:subscribers` write (answered by an entry identity). */
+    std::uint8_t shape_ = 0;
+    /** @brief The token as one packed record: a length byte, then `~o` and 20 hex digits. */
+    std::array<std::byte, 23> token_{};
+    /** @brief Its sink is running: @ref armed reads true until the sink has returned. */
+    std::atomic<bool> delivering_{false};
 };
 
 /**
@@ -633,6 +668,8 @@ struct door_request_t {
     const view::rope_t& payload;    /**< @brief A `WRITE`'s value; empty for a `READ`. */
     /** @brief The caller's record for the reply, or null when no reply is wanted. */
     pending_t* pending = nullptr;
+    /** @brief The path object the request was made through: a matched reply teaches it. */
+    const path_object_t* path = nullptr;
 };
 
 /**
@@ -651,16 +688,13 @@ struct door_request_t {
  *         request was handed to the door's link (with @p req.pending armed when given). A
  *         refusal is the error: `INVALID_PATH` for a return route that crosses a door,
  *         `TYPE_MISMATCH` for a `WRITE` without a value or one the CPU cannot read,
- *         `BACKPRESSURE` when the record is already armed or the egress source refused the
- *         frame, and `INVALID_PATH` too when the residual below a bus link names no current
- *         peer (its own NAME, RFC-0020): that request is refused before anything is armed or
- *         sent.
+ *         `BACKPRESSURE` when the record is already armed, the pending index is full, or the
+ *         egress source refused the frame, and `INVALID_PATH` too when the residual below a bus
+ *         link names no current peer (its own NAME, RFC-0020): that request is refused before
+ *         anything is armed or sent.
  *
- * @note Interim until #1946 (AWAIT/REPLY retire), which ships in the same release: a
- *       synchronous read through a door returns `NOT_FOUND` until #1946, because it has no
- *       waiter; and a synchronous write through a door asks for no reply, but a hop beyond the
- *       first can still answer it, and that stray reply reaches the router's `on_reply` sink
- *       until #1946 stamps an empty `src` as "no reply" (RFC-0030 §8.5).
+ * @note Interim until the waiter seam of #1946's second slice: a synchronous read through a
+ *       door returns `NOT_FOUND`, because it has no waiter.
  */
 using door_fn_t = result_t<bool> (*)(void* ctx, const door_request_t& req);
 
@@ -1328,7 +1362,8 @@ class graph_t {
      *
      * The router and transport sources stay separately injectable (receiver-pays); this is
      * only their default, and the census name a monitor reads it by. A router's unset planes
-     * take it (#3486), so `graph_t g(root); fwd_router_t r(g);` keeps the router in `root`.
+     * take it (#3486), so `graph_t g(root); fwd_router_t r(g, tr::net::boot_epoch_t{1});` keeps the
+     * router in `root`.
      */
     [[nodiscard]] mem::block_source_t& net_source() const noexcept {
         return derives_sub_pools() ? mem::net_source() : *ctl_;
@@ -1800,8 +1835,8 @@ class graph_t {
      *         retired/never-registered PLACEHOLDER, which `deref_vertex_slot` refuses on the
      *         honouring side and which is therefore refused here too: otherwise the window
      *         between a retire and its revival mints an element valid against the SUCCESSOR
-     *         tenancy. A forwarder that cannot mint STRIPS the mint answer (§7.1 erratum 1)
-     *         and the origin stays canonical.
+     *         tenancy. A node that cannot mint contributes its NAME run to a reply's reverse
+     *         child instead (RFC-0030 §8.4), so that part of the chain stays canonical.
      */
     [[nodiscard]] std::optional<vertex_slot_t> vertex_slot_at(std::uint32_t index) const noexcept;
 
@@ -2248,34 +2283,15 @@ class graph_t {
     [[nodiscard]] std::size_t link_index_name_lookups() const;
 
     /**
-     * @brief Evict the remote subscriber edge(s) whose delivery link AND stored return
-     *        route both match — the refused-route reclaim (#1223 step 5).
-     *
-     * The narrow sibling of @ref evict_link_edges, fired by the transport plane when a
-     * delivery it emitted draws back an addressed `tr::path::invalid` refusal (the RFC-0020
-     * bus-residual reject — the one wire observation a producer gets that a stored route's
-     * terminal session departed). Where link teardown reclaims a whole link's edges, this
-     * reclaims exactly the edge(s) that delivered along @p route_wire over @p link_name:
-     * both keys are required, and the route compare is BYTE-equal on the stored PATH TLV
-     * (see `vertex_t::evict_route_edges`). Same two-phase locking, same RFC-0005 unwind,
-     * same no-error-channel contract as link teardown; an empty key matches nothing.
-     *
-     * RFC-0009 §D.4 is NOT contradicted: that clause keeps an edge whose *target vertex*
-     * retired, on the stated premise that "a write to a retired path is not an error the
-     * producer observes". A refused ROUTE is precisely the case where the producer now DOES
-     * observe an error — RFC-0020 (which postdates §D.4) made the observation normative,
-     * and this reclaim acts only on it.
-     *
-     * @param link_name  This node's NAME for the link the refusal arrived on (the index key).
-     * @param link       That link's pair — what the edge's delivery link is compared to.
-     * @param route_wire The refused route — whole TLV bytes echoed by the rejecting hop: a
-     *                   canonical PATH, or (RFC-0024 §7.1 amendment 1) the bound `PATH_REF`
-     *                   a reverse-list delivery was refused as. This door classifies the
-     *                   type byte; the per-vertex half stays wire-type-agnostic.
-     * @return The number of edges evicted, summed over the graph.
+     * @brief Appends that refreshed a live entry's way back in place (RFC-0021 Amendment 5): the
+     *        same subscription, by its own subject (or any caller on a node that judges none),
+     *        whose reverse chain, return route or link had moved — a session back under the same
+     *        name. Slot, generation and subject are kept. Monotonic and relaxed
+     *        (`cpp/core/STYLE.md` §Introspection).
      */
-    std::size_t evict_route_edges(std::string_view link_name, link_pair_t link,
-                                  std::span<const std::byte> route_wire);
+    [[nodiscard]] std::size_t subscription_refreshes() const noexcept {
+        return subscription_refreshes_.load(std::memory_order_relaxed);
+    }
 
     /** @brief Whether an edge indexed under @p link_name delivers over a link @p through says yes
      *         to (RFC-0031 Amendment 1): how the net plane learns that a paused name is no longer
@@ -2792,7 +2808,7 @@ class graph_t {
      * @brief Read the `:subscribers[]` array (#1781): @p out is replaced by the populated slot
      *        SUBSCRIBER views in slot order, each a zero-copy refcount clone of the stored
      *        source view. The FWD resolver ropes these under a fresh PL=1 wrapper into the
-     *        REPLY (RFC-0004 §D, no byte copy).
+     *        reply write (RFC-0030 §8.6, no byte copy).
      *
      * The table is drawn from @p out's own source (the caller's choice), so nothing here
      * allocates on the graph's account, and never while a lock is held (#3552).
@@ -3455,8 +3471,7 @@ class graph_t {
     [[nodiscard]] result_t<void> write(const path_t& path, view::rope_t value);
     /** @brief Await by path — resolve the key once, then @ref await(vertex_handle_t,
      * std::uint64_t, std::uint64_t, std::string_view). A path with a `:field` tail answers
-     * `SCHEMA_NOT_FOUND`, as a wire AWAIT with a FIELD selector does: nothing wakes a wait
-     * on a field (docs/reference/02 §#585). */
+     * `SCHEMA_NOT_FOUND`: nothing wakes a wait on a field (docs/reference/02 §#585). */
     [[nodiscard]] result_t<value_ref_t> await(const path_t& path, std::uint64_t now,
                                               std::uint64_t deadline);
 
@@ -3508,8 +3523,8 @@ class graph_t {
      * form cannot wait for: it sends nothing and answers `NOT_FOUND`, as before. The
      * asynchronous form, which takes a @ref pending_t, reaches the remote.
      *
-     * @note Interim: a synchronous read through a door returns `NOT_FOUND` until #1946
-     *       (AWAIT/REPLY retire) gives it a waiter.
+     * @note Interim: a synchronous read through a door returns `NOT_FOUND` until #1946's
+     *       second slice gives it a waiter.
      */
     [[nodiscard]] result_t<value_ref_t> read(const path_object_t& p,
                                              std::string_view caller = {}) const;
@@ -3546,10 +3561,8 @@ class graph_t {
      * and success means it was sent (RFC-0030 §6.1, §10.2). No local vertex below the door is
      * written or made (§6.2). Any other miss answers as the string form does: `NOT_FOUND`,
      * unless a parent's creation hook creates the target (§7), and then the object learns the
-     * new vertex.
-     *
-     * @note Interim until #1946 (AWAIT/REPLY retire): a hop beyond the first can still answer
-     *       this write, and that stray reply reaches the router's `on_reply` sink.
+     * new vertex. An empty `src` stays empty at every hop (RFC-0030 §8.5), so no node answers
+     * this write.
      */
     [[nodiscard]] result_t<void> write(const path_object_t& p, view::rope_t value,
                                        std::string_view caller = {});
@@ -5027,6 +5040,8 @@ class graph_t {
     /** @brief Creations the ceiling refused — the evidence the bound bit (#838's count-then-act).
      *         Word-wide for the reason the delivery-drop counters are (#1697). */
     mutable std::atomic<std::size_t> vertex_ceiling_refusals_{0};
+    /** @brief @ref subscription_refreshes's counter. */
+    std::atomic<std::size_t> subscription_refreshes_{0};
 
     // ---- #1071: the per-link departure index. LAST, beside `ctl_`, and for the same
     // reason that member documents: no hot path reads it, so declaring it here keeps

@@ -204,7 +204,7 @@ void bracketed_terminus_ops() {
     std::printf("a terminus op whose access check spans a retire is refused:\n");
     for (const bool pair : {true, false}) {
         bracket_node_t n;
-        fwd_router_t router{n.g};
+        fwd_router_t router{n.g, tr::net::boot_epoch_t{1}};
         const bytes_t frame = write_to_t(pair, n.g.vertex_slot(*n.h).value_or(path_pair_t{}));
         const std::uint64_t denied0 = n.g.delivery_drops().denied;
         bracket(n.g, n.park, [&] { router.on_frame("p0", frame); });
@@ -305,7 +305,7 @@ void no_terminus_mid_retire(bool pair) {
     graph_t g;
     span_gate_t gate;
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {park_across_retire, &gate});
-    fwd_router_t router{g};
+    fwd_router_t router{g, tr::net::boot_epoch_t{1}};
     const path_t at("/t");
     const path_t acl_at("/t:acl");
     const bytes_t acl = admin_only_acl();

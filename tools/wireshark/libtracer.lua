@@ -168,7 +168,7 @@ M.STRUCTURED = {
   [0x11] = true, [0x12] = true, [0x13] = true,
 }
 
-M.FWD_OP = { [0] = "READ", [1] = "WRITE", [2] = "AWAIT", [3] = "REPLY" }
+M.FWD_OP = { [0] = "READ", [1] = "WRITE", [2] = "AWAIT (retired)", [3] = "REPLY (retired)" }
 -- The `op` byte's flag bits (RFC-0024 §7.5): the opcode is `op & 0x3F`, bit 7 is the
 -- bound-path mint request. A dissector that switches on the raw byte renders every
 -- mint-flagged operation as an unknown opcode.
@@ -482,7 +482,7 @@ function M._semantics(b, node)
     fwd.mint_request = op_byte and (op_byte >= 128) or nil
     fwd.dst = paths[1]
     fwd.src = paths[2]
-    if fwd.op == 3 and values[2] then -- REPLY carries a kind after src
+    if fwd.op == 3 and values[2] then -- a retired REPLY (an older peer) carries a kind after src
       fwd.kind = values[2]
       fwd.kind_name = M.FWD_KIND[fwd.kind] or ("kind?" .. fwd.kind)
     end
@@ -759,7 +759,7 @@ if rawget(_G, "Proto") then
 
   local vs_type = {}
   for code, nm in pairs(M.TYPE_NAMES) do vs_type[code] = string.format("%s (0x%02X)", nm, code) end
-  local vs_op   = { [0] = "READ", [1] = "WRITE", [2] = "AWAIT", [3] = "REPLY" }
+  local vs_op   = { [0] = "READ", [1] = "WRITE", [2] = "AWAIT (retired)", [3] = "REPLY (retired)" }
   local vs_kind = { [0] = "RESULT", [1] = "ERROR" }
 
   local f = {

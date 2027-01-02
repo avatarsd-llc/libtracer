@@ -315,7 +315,7 @@ struct board_t {
     }
 
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     claim_t claim;
     host_t<claim_t> claim_host; /**< @brief The claim link's: it knows only the label's key. */
     host_t<board_t> host; /**< @brief The other boards' link's: it knows only the fleet key. */

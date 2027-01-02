@@ -140,7 +140,7 @@ void by_name(fwd_router_t& r, std::string_view name, std::span<const std::byte> 
 /** @brief One router, the inbound child @ref kIn and the egress child @ref kOut. */
 struct node_t {
     graph_t g;
-    fwd_router_t r{g};
+    fwd_router_t r{g, tr::net::boot_epoch_t{1}};
     record_link_t cli;
     record_link_t b;
 

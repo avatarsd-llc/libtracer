@@ -76,7 +76,7 @@ double run_row(stub_link_t& link, std::span<const std::byte> frame, std::size_t 
 
 int main() {
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router(graph);
+    tr::net::fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     const auto v = graph.register_vertex(*tr::graph::path_t::parse("/sensor/temp"),
                                          tr::graph::role_t::STORED_VALUE);
     const std::byte payload[4] = {std::byte{0xDE}, std::byte{0xAD}, std::byte{0xBE},

@@ -10,7 +10,7 @@
 
 ## Path syntax
 
-EBNF (using ABNF-like notation). There is **one grammar**: the concrete `path` form is used everywhere — as the argument to `read` / `write` / `await` and inside a SUBSCRIBER's PATH child alike.
+EBNF (using ABNF-like notation). There is **one grammar**: the concrete `path` form is used everywhere — as the argument to `read` / `write` (and the host API's `await`) and inside a SUBSCRIBER's PATH child alike.
 
 ```
 path             = root [ segment *( segment-sep segment ) ] [ field-sep field-chain ]
@@ -135,6 +135,21 @@ The five characters `/ : . [ ]` plus `*` and `?` cannot appear inside a NAME seg
 All three tiers enforce the full seven-character set through one predicate each — C++ `tr::graph::valid_segment`, Rust `validate_segment`, TS `RESERVED_SEGMENT_CHARS` — and the set is pinned cross-tier by the `path/path-reserved-brackets` conformance vector plus each tier's own host test (see `conformance/HARNESS.md`). Until [#996](https://github.com/avatarsd-llc/libtracer/issues/996) the C++ core admitted `[` and `]` on the theory that an address index travels inside the NAME bytes; the ruling went the other way — the grammar's `index` sits outside `name`, and an address-index encoding, if one ever lands, stays outside the NAME bytes (§index forms above).
 
 **A name that enters the graph must be expressible in this grammar** — enumerable implies addressable. Every minting boundary (a wire `SPEC` carrying a child name, a transport naming an accepted session, a module registration, the local string parser) enforces it through one shared segment-validity predicate, never through per-site copies.
+
+### Reserved segment prefix
+
+A NAME segment that begins with the two bytes **`~o`** (`7E 6F`) is a **reply token**: the last
+segment of a requester's reply path, which only that requester reads
+([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.1; [05-protocol-tlvs.md](05-protocol-tlvs.md) §`0x0F` §the reply endpoint and the
+token). The prefix is reserved for it. **No vertex, field step, lasting name, session name or mount
+may take it**: the shared segment-validity predicate above refuses it at every minting boundary with
+`ERROR{tr::path::invalid}`, so nothing the graph holds can be addressed by a segment that a node
+would read as a token. A frame path still carries it: a request's `src` and a reply's `dst` end in
+one. A segment that merely contains `~o` after its first byte, or begins with `~` alone, is an
+ordinary name.
+
+*Informative.* The reply path is an ordinary path. A reply is an ordinary `WRITE` along it, routed
+and gated like every other write; only its last segment tells the requester that it is a reply.
 
 ---
 
@@ -313,7 +328,7 @@ A path resolves within the host's own graph. No route prefix. Applies to:
 
 A remote vertex is reached by walking *through* a transport-vertex ([ADR-0027](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0027-transport-and-connections-are-vertices.md) / [CONTEXT.md §Path-as-route](../../CONTEXT.md)): the path `/net/<module>/<name>/<remote path>` — e.g. `/net/can/can0/sensor/wheel/left` — is the local address of the remote vertex. The connection mount is **two** segments, a module segment grouping one transport kind and role plus the connection's own name ([13-network-formation.md](13-network-formation.md)); a one-segment `/net/<name>` addresses a module vertex that does not exist and fails to resolve, and **the path is the route**. The prefix is the transport-vertex's own path, not a configured string; the send-side suffix and the receive-side prefix are the same address.
 
-The operation travels as an `FWD` frame carrying its own route: each forwarder hop strips the whole leading mount run — `net/<module>/<name>[/<peer>]` (RFC-0014 S2a) — from `dst` and prepends the inbound link's own mount run to `src`, so `dst` is always the remaining forward route and `src` the accumulated return route. Explicit source routes cannot loop **by construction** — `dst` shrinks monotonically per hop, so a delivery travels exactly as far as its explicit route and no further; a cycle in the physical topology is harmless per-op (the route is finite, so the walk is finite). There is no visited-set or revisit check — loop-freedom is protection-by-construction, not protection-by-rejection. Nothing is republished at a fixed prefix; a consumer addresses the routed path directly, and deliveries return along the accumulated route. See [reference/13](13-network-formation.md).
+The operation travels as an `FWD` frame carrying its own route: each forwarder hop strips the whole leading mount run — `net/<module>/<name>[/<peer>]` (RFC-0014 S2a) — from `dst` and prepends the inbound link's own mount run to a non-empty `src` (an empty `src` asks for no reply and stays empty), so `dst` is always the remaining forward route and `src` the accumulated return route. Explicit source routes cannot loop **by construction** — `dst` shrinks monotonically per hop, so a delivery travels exactly as far as its explicit route and no further; a cycle in the physical topology is harmless per-op (the route is finite, so the walk is finite). There is no visited-set or revisit check — loop-freedom is protection-by-construction, not protection-by-rejection. Nothing is republished at a fixed prefix; a consumer addresses the routed path directly, and deliveries return along the accumulated route. See [reference/13](13-network-formation.md).
 
 Two links to the same peer are two different routed addresses (e.g. `/net/ws/ws0/...` and `/net/can/can0/...`) — deliberate redundancy the consumer subscribes to explicitly, not auto-multipath.
 
@@ -359,7 +374,7 @@ earlier compact spellings — RFC-0024's bound `PATH_REF` (`0x14`, retired) and 
 | what it spells | a canonical segment, from the caller's own root | one node's owner-issued `(u32 index, u32 generation)` for the vertex that node resolves its whole local part to |
 | encoding | segment record `[u8 len][len bytes]` | escape record `00 16 08 <u32 index><u32 generation>`, 11 bytes |
 | who can read it | any peer, including one that has never spoken to you | only the node whose index it names |
-| how it is obtained | spelled by the caller | learned: every host prepends its part to a reply's `src`, as a PAIR where it can issue one and as NAMEs where not |
+| how it is obtained | spelled by the caller | learned: every node prepends its part to a reply's `0x15` child, as a PAIR where it can issue one and as NAMEs where not |
 | when it works | always | until the vertex's generation moves (retirement, tenancy change, link loss, a changed per-boot epoch) |
 
 Elements self-describe by kind, so NAMEs and PAIRs **mix freely** in one frame path: a node that
@@ -573,7 +588,7 @@ The boxed note is the load-bearing one: dispatch never re-parses the path. The h
 
 A conforming node:
 
-- MUST accept path handles at every read / write / await entry point ([../spec/v1.md](../spec/v1.md) §3.1.4).
+- MUST accept path handles at every read / write entry point and its asynchronous forms ([../spec/v1.md](../spec/v1.md) §3.1.4).
 - MUST treat a path handle and the equivalent string-form path as semantically identical.
 - SHOULD provide a build-time encoding macro for paths known at compile time.
 - MAY omit string-form entry points entirely on minimum-feature builds.

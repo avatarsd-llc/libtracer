@@ -38,7 +38,7 @@ extern "C" void app_main(void) {
                                              tr::net::ws_client_config_t{.wait = &wait});
 
     // Declared after the links, so it is destroyed first and never outlives one.
-    tr::net::fwd_router_t router(graph);
+    tr::net::fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     const bool attached = router.attach_link("can", can) && router.attach_link("ws", ws_server) &&
                           router.attach_link("wsc", ws_client);
     static_cast<void>(attached);

@@ -188,7 +188,7 @@ using subscriber_fn_t = void (*)(void* ctx, const value_t& value);
  * `subscriber_t`; the slot verb then moves it in, and from the first
  * `%vertex_t::try_publish_edges` onward the record is READ-ONLY. Nothing in the tree
  * writes it after admission — `index_link_vertex`'s key choice, `evict_link_edges`' link
- * compare, `evict_route_edges`' route compare, `edge_view_of` and the dispatch snapshot
+ * compare, `edge_view_of` and the dispatch snapshot
  * (`%vertex_t::copy_published`, #1448) are all reads — which is what makes sharing it
  * correct rather than merely cheap.
  *
@@ -325,6 +325,13 @@ struct subscriber_remote_t {
     /** @brief The edge was made on a listener whose peers have no names, so its target path
      *         does not tell them apart and @ref caller is part of its identity. */
     bool unnamed_peer : 1 = false;
+
+    /** @brief True iff this and @p o come back the same way: one link, one return route and one
+     *         reverse chain (RFC-0021 Amendment 5 refreshes an entry whose way back moved). */
+    [[nodiscard]] bool same_way_back(const subscriber_remote_t& o) const noexcept {
+        return link == o.link && std::ranges::equal(return_route.bytes(), o.return_route.bytes()) &&
+               std::ranges::equal(reverse_route.bytes(), o.reverse_route.bytes());
+    }
 
     /** @brief True iff this and @p o deliver to one target (RFC-0021 Amendment 3 rule 7): one
      *         link address and one route below it. On a listener whose peers have no names those
@@ -617,7 +624,7 @@ struct subscriber_t {
      *
      * Empty for in-process callback sugar that carries no TLV (the local target sugar DOES
      * carry one — ADR-0049 encodes through the field-write door). A `:subscribers[]` read
-     * ropes these slot views into the `FWD{REPLY}` with no byte copy (RFC-0004 §D /
+     * ropes these slot views into the reply write with no byte copy (RFC-0004 §D /
      * ADR-0035 slice 2 zero-copy reply rule). Stays HOT (outside @ref remote) precisely
      * because local field-write-door edges carry it.
      */

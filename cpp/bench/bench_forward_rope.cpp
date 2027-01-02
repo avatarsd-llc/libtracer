@@ -151,7 +151,7 @@ std::vector<std::byte> make_fwd(std::initializer_list<std::string_view> dst,
  */
 [[nodiscard]] bool run_point(std::size_t links, std::size_t pay_len) {
     graph_t graph;
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     rope_transport_t in_link;
     capture_transport_t out_link;
 

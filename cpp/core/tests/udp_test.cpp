@@ -123,8 +123,8 @@ void test_two_nodes_over_udp() {
     // destruct FIRST — ~udp_transport_t joins its recv thread, so no inbound frame can
     // reach a router's child_registry_t after the router is gone (ASan use-after-free).
     graph_t node_a, node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
     // Within that constraint, tb (the receiving side) binds first so ta can aim at its port.
     tr::net::udp_transport_t tb(0, "", 0);
     tr::net::udp_transport_t ta(0, "127.0.0.1", tb.local_port());
@@ -543,8 +543,8 @@ void test_two_nodes_zero_copy_store() {
     std::printf("Two nodes over UDP — view delivery + share threshold zero-copy WRITE:\n");
     recording_backend_t rec;
     graph_t node_a, node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
     tr::net::udp_transport_t tb(0, "", 0, {.memory = {.rx = &rec}});
     tr::net::udp_transport_t ta(0, "127.0.0.1", tb.local_port());
 

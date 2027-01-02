@@ -39,12 +39,6 @@
       ],
       "file": "cpp/core/src/graph.cpp"
     },
-    "tr::graph::parse_fwd": {
-      "ccn": [
-        19
-      ],
-      "file": "cpp/core/src/op_resolve_walk.hpp"
-    },
     "tr::graph::path_t::parse": {
       "ccn": [
         23
@@ -56,12 +50,6 @@
         17
       ],
       "file": "cpp/core/src/op_resolve_walk.hpp"
-    },
-    "tr::graph::vertex_t::evict_route_edges": {
-      "ccn": [
-        18
-      ],
-      "file": "cpp/core/include/libtracer/core/vertex.hpp"
     },
     "tr::net::can_transport_factory": {
       "ccn": [
@@ -82,28 +70,16 @@
       "file": "cpp/core/src/fwd_router.cpp",
       "note": "17: the rope receiver's one-link host test (#2342) keeps the rope tier's frame off the single-piece receive stack (owning 7,664 / one-piece 6,400 B on esp32c6); no branch is deletable, since installing both receivers would move has_rope()-keyed links to the owning tier. Lizard counts the receiver lambdas inside add_child, which is where the test sits. Pinned by maintainer decision (2026-12-26, #2342). 18: the session-down receiver routes a departing connection's epoch to link_gone for that connection only; calling link_gone for every handle would walk the departure index on each flat-server session (#1071). Pinned by maintainer decision (2026-12-27, #3496)."
     },
-    "tr::net::fwd_router_t::reply_target": {
-      "ccn": [
-        19
-      ],
-      "file": "cpp/core/src/fwd_router.cpp",
-      "note": "19: a reply pairs only with a record whose return route it spells and whose egress it arrived by: the arrival link, the connection of it (the link epoch, on a link whose connections follow one another), the bus peer's session where the kind has one, and the test that an arrival resolving to no endpoint is not the in-process one (RFC-0030 §9.2 rule 2, #3698). Each of those is reachable from a peer, so none is dropped to stay at the ceiling. Pinned by maintainer decision (2027-01-01, #3698)."
-    },
     "tr::net::fwd_router_t::route_fwd_forward": {
       "ccn": [
-        16
+        17
       ],
-      "file": "cpp/core/src/fwd_router.cpp"
-    },
-    "tr::net::peek_refused_route": {
-      "ccn": [
-        20
-      ],
-      "file": "cpp/core/src/fwd_router.cpp"
+      "file": "cpp/core/src/fwd_router.cpp",
+      "note": "17: this node's own door send uses the session or connection the door read once and kept in its pending record, so the record and the send never disagree (RFC-0030 §9.2, #1946). The one test is whether the frame is this node's own; a hop still reads the link."
     },
     "tr::net::rebuild_fwd_forward": {
       "ccn": [
-        18
+        16
       ],
       "file": "cpp/core/include/libtracer/core/fwd_frame_view.hpp"
     },

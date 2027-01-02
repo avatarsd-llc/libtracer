@@ -3,10 +3,10 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  */
 /*
- * The ONE `FWD{REPLY}` assembler (#887). The reply grammar — `FWD{ VALUE op=REPLY,
- * PATH dst=req.src, PATH src=req.dst, VALUE kind, <payload> }` (RFC-0004 §D) — and
- * the `kind=ERROR` `STATUS{ ERROR{ VALUE u16 LE code } }` tail built on it are
- * declared here and defined ONCE, in fwd_reply.cpp.
+ * The ONE reply-write assembler (#887, RFC-0030 §8.3). The reply grammar —
+ * `FWD{ VALUE op=WRITE, PATH dst=req.src, PATH src=<empty>, <payload>,
+ * PATH_REF_REVERSE{responder element} }` — and the error payload, a top-level
+ * `ERROR{ VALUE u16 LE code }` (§8.6), are declared here and defined ONCE, in fwd_reply.cpp.
  *
  * They used to live in `op_resolve_walk.hpp`'s anonymous namespace, so the byte
  * layout was compiled THREE times: an internal-linkage copy in each of the walk's two
@@ -16,12 +16,12 @@
  * while the resolver's copies trailer-slice them (ADR-0041 §4) — a live drift
  * surface on the one field the two paths did not agree on.
  *
- * The seam is BYTE SPANS, not nodes: a caller hands the two route TLVs' whole-TLV,
+ * The seam is BYTE SPANS, not nodes: a caller hands the route TLVs' whole-TLV,
  * trailer-EXCLUDED wire bytes, so the assembler is decoupled from whichever node
  * model (arena span / lazy view / decoded `tlv_t`) produced them (ADR-0053 §7).
  *
- * NB this is a PRIVATE header — cpp/core/src only, never installed. `reply_kind_t`,
- * `status_t` and the wire bytes themselves are the public surface.
+ * NB this is a PRIVATE header — cpp/core/src only, never installed. `status_t` and the wire
+ * bytes themselves are the public surface.
  */
 #pragma once
 
@@ -42,7 +42,7 @@
 
 /**
  * @file
- * @brief The one externally-linked `FWD{REPLY}` / `kind=ERROR` reply assembler (#887).
+ * @brief The one externally-linked reply-write assembler (#887, RFC-0030 §8.3).
  */
 
 namespace tr::graph {
@@ -98,7 +98,7 @@ struct emit_cursor_t {
                          static_cast<std::uint32_t>(body_len), ll ? 4u : 2u);
         p += ll ? 4u : 2u;
     }
-    /** @brief A 1-byte `VALUE` TLV — the `op` / `kind` discriminants. */
+    /** @brief A 1-byte `VALUE` TLV — the `op` discriminant. */
     void u8_value(std::uint8_t v) {
         *p++ = static_cast<std::byte>(std::to_underlying(wire::type_t::VALUE));
         *p++ = std::byte{0};
@@ -120,14 +120,17 @@ struct emit_cursor_t {
 };
 
 /**
- * @brief Where a FWD{REPLY} goes and what wire-time it echoes: the request facts every reply
- *        assembly needs, read ONCE per resolve (#1109).
+ * @brief Where a reply write goes, what it teaches, and what wire-time it echoes: the request
+ *        facts every reply assembly needs, read ONCE per resolve (#1109).
  *
- * The two route spans are the request's PATH nodes' trailer-excluded whole-TLV `wire` bytes,
- * pre-swapped: `dst_wire` is the request's `src` (the accumulated return route), `src_wire`
- * the request's `dst` (this node's responder endpoint). Bundled with @ref echo_ts so the
- * walk's ~twenty assemble sites cannot drift on which replies echo: ALL of them do, error
- * replies included — an origin measuring RTT gets its answer whatever the outcome.
+ * @ref dst_wire is the request's `src` PATH as it arrived here (the requester's reply path, grown
+ * by every hop's door): the reply's `dst`. @ref rev_wire is a whole `PATH` TLV whose body
+ * becomes the reply's `PATH_REF_REVERSE` child (RFC-0030 §8.7): the PAIR of the vertex this
+ * node applied the request to, or the request's residual `dst` NAMEs when it cannot issue one
+ * (every error reply: a refusal teaches no handle). Both spans are trailer-excluded whole-TLV
+ * `wire` bytes. Bundled with @ref echo_ts so the walk's ~twenty assemble sites cannot drift on
+ * which replies echo: ALL of them do, error replies included — an origin measuring RTT gets its
+ * answer whatever the outcome.
  *
  * @ref echo_ts is the request's OUTER absolute (TF=0) stamp, echoed VERBATIM onto the
  * reply's own trailer — the ICMP-echo construction, no clock read anywhere on the reply
@@ -138,62 +141,61 @@ struct emit_cursor_t {
  */
 struct reply_route_t {
     std::span<const std::byte> dst_wire; /**< @brief Reply dst = request src, trailer-excluded. */
-    std::span<const std::byte> src_wire; /**< @brief Reply src = request dst, trailer-excluded. */
+    /** @brief A `PATH` whose body seeds the reply's `PATH_REF_REVERSE` child. */
+    std::span<const std::byte> rev_wire;
     /** @brief The request's TF=0 outer stamp to echo, if it carried one. */
     std::optional<wire::timestamp_t> echo_ts{};
 };
 
 /**
- * @brief Assemble the FWD{REPLY} rope: one exactly-sized head segment (FWD header + op=REPLY +
- *        dst=req.src + src=req.dst + kind + @p inline_tail) prepended to @p shared (refcount
- *        clones of the stored payload view(s)).
+ * @brief Assemble the reply-write rope: one exactly-sized head segment (FWD header + op=WRITE +
+ *        dst=req.src + the empty `src` + the responder's `PATH_REF_REVERSE` child +
+ *        @p inline_tail) followed by @p shared (refcount clones of the stored payload view(s)).
  *
- * The head is the only
- * allocation; the route bytes are copied ONCE (trailer-sliced); @p shared is never
- * copied — RFC-0004 §D / ADR-0035 zero-copy reply rule, ADR-0041 §5 direct emit.
- * @p route carries the two swapped route spans (see @ref reply_route_t) — passed in
- * rather than read off the arena so the reply builder is
- * decoupled from the request's node model (ADR-0053 §7: a node-reader-agnostic seam,
- * and where ⑤'s scatter-gather reply emission will hook). Both MUST be non-empty: an
- * empty route span would emit a header whose length counts bytes no address occupies.
+ * The payload is exactly one TLV (RFC-0030 §8.6): @p inline_tail carries it whole (an `ERROR`,
+ * the empty `STATUS`, an entry identity) or carries its header (a `POINT` listing) with
+ * @p shared as its body, or @p inline_tail is empty and @p shared is the value TLV itself. The
+ * reverse child sits before the payload — a child is told by its type, never by its position —
+ * so it rides the head, and a read's reply is two links. The head is the only allocation; the
+ * route bytes are copied ONCE (trailer-sliced); @p shared is never copied — RFC-0004 §D /
+ * ADR-0035 zero-copy reply rule, ADR-0041 §5 direct emit. Both route spans MUST be whole `PATH`
+ * TLVs.
  *
- * @p egress is the byte backend the head segment draws from (#795, ADR-0074). It is the reply's
- * EGRESS-construction seam, distinct from the flatten seam: its size tracks the swapped ROUTE bytes
- * plus the inline tail, not the payload bytes `flat` is sized against. A bounded node points it at
- * its own slab so this reply-egress allocation stays inside the node's memory bound; the default is
- * the global heap. A refusal returns an EMPTY rope, which `resolve_node`'s `or_backpressure` turns
- * into an addressed `kind=ERROR STATUS{BACKPRESSURE}` — exhaustion answered by value, never an
- * abort.
+ * @p egress is the byte backend the head segment draws from (#795, ADR-0074). A bounded node
+ * points it at its own slab; the default is the global heap. A refusal returns an EMPTY rope,
+ * which `resolve_node`'s `or_backpressure` turns into an addressed
+ * `ERROR{tr::flow::backpressure}` — exhaustion answered by value, never an abort.
  *
  * When @p route carries an @ref reply_route_t::echo_ts, the reply's outer header sets
  * `opt.TS` and the stamp's bytes follow the body (#1109) — the trailer is outside the length
- * field, so nothing else about the frame moves. A reply with no @p shared payload (an error or
- * an ack) writes the stamp at the end of its head segment, so it is one link and one draw
- * (#2480). A reply with payload views puts the stamp in a segment of its own after them, and
- * there the echo is a CAPABILITY, not an obligation: if that segment cannot be allocated the
- * reply is emitted un-stamped rather than refused — a requester that gets no stamp back learns
- * "no echo", which is a conforming answer, while a refused reply would be a silent drop.
+ * field, so nothing else about the frame moves. A reply with no @p shared payload writes the
+ * stamp at the end of its head segment, so it is one link and one draw (#2480). A reply with
+ * payload views puts the stamp in a segment of its own after them, drawn from @p tail, and
+ * there the echo is a CAPABILITY: a refused stamp segment leaves the reply un-stamped.
  *
  * @param route          The reply's routes and optional wire-time echo (@ref reply_route_t).
- * @param kind           The reply discriminant (RESULT / ERROR).
- * @param inline_tail    Bytes emitted into the head after `kind` (the ERROR status tail).
+ * @param inline_tail    Bytes emitted into the head after the reverse child (see above).
  * @param shared         Payload views roped on after the head — never copied.
  * @param shared_len     Total byte length of @p shared (the header's length field needs it).
- * @param egress         The byte backend the head (and echo) segments draw from.
+ * @param egress         The byte backend the head segment draws from.
+ * @param tail           The backend a stamp segment after payload views draws from. The
+ *                       terminus passes its reply store (#1658).
  * @return The reply rope, or an EMPTY rope when @p egress refuses.
  */
-[[nodiscard]] view::rope_t assemble_reply(const reply_route_t& route, reply_kind_t kind,
+[[nodiscard]] view::rope_t assemble_reply(const reply_route_t& route,
                                           std::span<const std::byte> inline_tail,
                                           std::span<const view::view_t> shared,
-                                          std::size_t shared_len, mem::mem_backend_t& egress);
+                                          std::size_t shared_len, mem::mem_backend_t& egress,
+                                          mem::mem_backend_t& tail);
 
 /**
- * @brief A kind=ERROR reply carrying STATUS{ ERROR{ VALUE u16 LE code } } (RFC-0004 §D with the
- *        RFC-0002 §C registered-code identity) — a fixed 14-byte tail, built on the stack.
+ * @brief A reply write whose payload is a top-level `ERROR{ VALUE u16 LE code }` (RFC-0030 §8.6,
+ *        with the RFC-0002 §C registered-code identity) — a fixed 10-byte payload, built on the
+ *        stack.
  *
  * The ONE home of the addressed-error frame: the terminus resolver's refusals and
  * `fwd_router.cpp`'s bus-NAME-hop rejection (ADR-0073 §3 / RFC-0020) both land here, so the
- * two cannot drift on the status tail, on the swap order, or on the route bytes' trailer bits.
+ * two cannot drift on the payload, on the swap order, or on the route bytes' trailer bits.
  *
  * @param route          The reply's routes and optional wire-time echo (@ref reply_route_t).
  * @param status         The L4 outcome; mapped to its registered wire code (RFC-0002 §D).
@@ -208,12 +210,12 @@ struct reply_route_t {
  * @brief The egress an acknowledgement reply is built through: segments placed in the CALLER's
  *        storage while they fit, the injected egress backend once they do not (#1658).
  *
- * An acknowledgement (`kind=RESULT`, no payload) is a reply head and nothing else, so its head
- * segment was the one allocation an acked remote write still made on the receive side after the
- * ingress loan (RFC-0028 §6.9). The terminus sends the reply before its own frame returns, so
- * the head can live in that frame: @ref alloc places the segment header and its bytes in the
- * storage the caller passed to `op_resolver_t::resolve`, the head is written through the same
- * span-form cursor (@ref emit_cursor_t), and no allocator is reached. A request that does not
+ * An acknowledgement (an empty `STATUS` or an entry identity) is a reply head and nothing else, so
+ * its head segment was the one allocation an acked remote write still made on the receive side
+ * after the ingress loan (RFC-0028 §6.9). The terminus sends the reply before its own frame
+ * returns, so the head can live in that frame: @ref alloc places the segment header and its bytes
+ * in the storage the caller passed to `op_resolver_t::resolve`, the head is written through the
+ * same span-form cursor (@ref emit_cursor_t), and no allocator is reached. A request that does not
  * fit (a long route and an echo in the head) draws from @p overflow, exactly as before, so
  * for an ack the store is a fast path and never a limit. The terminus refusal reply passes
  * @ref caller_store_backend as @p overflow, which refuses every draw: there the store IS the
@@ -249,20 +251,24 @@ class reply_store_t final : public mem::mem_backend_t {
  */
 [[nodiscard]] mem::mem_backend_t& caller_store_backend() noexcept;
 
-/** @brief Byte length of @ref error_status_tail — `STATUS{ ERROR{ VALUE u16 } }`, three
- *         4-byte headers plus the 2-byte registered code. */
-inline constexpr std::size_t kErrorStatusTailBytes = 14;
+/** @brief Byte length of @ref error_tlv — `ERROR{ VALUE u16 }`, two 4-byte headers plus the
+ *         2-byte registered code. */
+inline constexpr std::size_t kErrorTlvBytes = 10;
 
 /**
- * @brief The `STATUS{ ERROR{ VALUE u16 LE code } }` tail of an addressed error reply, as a
- *        stack array — the bytes @ref assemble_error_reply appends after `kind`.
- *
- * Split out so the router's bare `ERROR` answer to a retired outer type (RFC-0032 §6.1) is the
- * same bytes minus the `STATUS` header: the status code mapping (RFC-0002 §D) has one home.
+ * @brief The `ERROR{ VALUE u16 LE code }` TLV of @p status, as a stack array: an error reply's
+ *        whole payload (RFC-0030 §8.6), and the router's bare answer to a retired outer type
+ *        (RFC-0032 §6.1). The status code mapping (RFC-0002 §D) has one home.
  *
  * @param status The L4 outcome; mapped to its registered wire code.
  */
-[[nodiscard]] std::array<std::byte, kErrorStatusTailBytes> error_status_tail(
-    status_t status) noexcept;
+[[nodiscard]] std::array<std::byte, kErrorTlvBytes> error_tlv(status_t status) noexcept;
+
+/**
+ * @brief The L4 status an error reply's registered wire @p code names (RFC-0002 §D), the
+ *        inverse of the mapping @ref error_tlv applies; `NOT_FOUND`'s sibling codes this build
+ *        never emits map to the nearest status a requester acts on.
+ */
+[[nodiscard]] status_t status_of_error_code(std::uint16_t code) noexcept;
 
 }  // namespace tr::graph

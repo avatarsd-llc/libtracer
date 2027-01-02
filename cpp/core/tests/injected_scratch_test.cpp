@@ -134,7 +134,8 @@ int main() {
     tr::mem::borrowed_backend_t borrowed(root, tr::mem::mem_space_t::HOST);
 
     graph_t g(root);
-    fwd_router_t router(g, {.link_src = &heap, .rx = &heap, .flat = &backend, .egress = &backend});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1},
+                        {.link_src = &heap, .rx = &heap, .flat = &backend, .egress = &backend});
     transport_vertex_t net(g, router, "/net", &backend, &heap);
     // A path the app parses draws from the source it names (#2286): here, the graph's own.
     const auto at = [&g](std::string_view text) { return *path_t::parse(text, g.table_source()); };

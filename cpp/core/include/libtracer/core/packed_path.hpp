@@ -86,6 +86,48 @@ inline constexpr std::uint8_t kPackedEscapeKindPair = 0x16;
     return at + kPackedEscapeOverhead + esc > body.size() ? 0 : kPackedEscapeOverhead + esc;
 }
 
+/**
+ * @brief The reply-endpoint token grammar's reserved prefix (RFC-0030 §9.1, reference/03): a NAME
+ *        segment that begins with these two bytes names a pending request at its requester, and
+ *        never a vertex, a field step, a lasting name, a session or a mount.
+ */
+inline constexpr std::string_view kReplyTokenPrefix = "~o";
+
+/**
+ * @brief The length of the reply token this implementation mints: `~o`, then the boot epoch
+ *        (8 hex digits), the pending-index slot (4) and its generation (8). Another node's
+ *        tokens are opaque to this one (RFC-0030 §9.1); this length is what this node reads back.
+ */
+inline constexpr std::size_t kReplyTokenChars = 22;
+
+/** @brief True iff @p name is a segment of the reserved reply-token grammar. */
+[[nodiscard]] constexpr bool is_reply_token(std::string_view name) noexcept {
+    return name.starts_with(kReplyTokenPrefix);
+}
+
+/**
+ * @brief Where @p body's LAST record starts when it is a reply token, else `body.size()`.
+ *
+ * The one reader of "does this route end in a token" (RFC-0030 §9.2, RFC-0021 Amendment 4):
+ * the requester's reply endpoint reads it to recognise a reply write, and a producer composing
+ * an omitted `SUBSCRIBER` target strips exactly that one record. A ragged body answers
+ * `body.size()`: nothing to strip.
+ */
+[[nodiscard]] inline std::size_t reply_token_at(std::span<const std::byte> body) noexcept {
+    std::size_t last = body.size();
+    for (std::size_t at = 0; at < body.size();) {
+        const std::size_t n = packed_record_span(body, at);
+        if (n == 0) return body.size();
+        last = at;
+        at += n;
+    }
+    if (last == body.size() || static_cast<std::uint8_t>(body[last]) == kPackedEscapeLen)
+        return body.size();
+    const std::size_t len = static_cast<std::uint8_t>(body[last]);
+    const std::string_view name(reinterpret_cast<const char*>(body.data() + last + 1), len);
+    return is_reply_token(name) ? last : body.size();
+}
+
 /** @brief True iff the record at @p at of @p body is the `len == 0` escape (RFC-0018 §8). */
 [[nodiscard]] constexpr bool packed_record_is_escape(std::span<const std::byte> body,
                                                      std::size_t at) noexcept {

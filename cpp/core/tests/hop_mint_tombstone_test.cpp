@@ -29,7 +29,7 @@
 #include "test_support.hpp"
 
 namespace tr::net {
-/** @brief Test-only door: the private reply-mint path, called directly. */
+/** @brief Test-only door: the private reverse-element mint, called directly. */
 struct fwd_router_test_door_t {
     /** @brief The router's private receiver-context type. */
     using ctx_t = fwd_router_t::child_rx_ctx_t;
@@ -67,7 +67,7 @@ constexpr std::string_view kMount = "net/mod/a";
 void test_removed_child_mints_nothing() {
     std::printf("hop_mint refuses a removed child\n");
     tr::graph::graph_t g;
-    tr::net::fwd_router_t router(g);
+    tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
     null_link_t link;
 
     check(router.attach_link(std::string(kMount), link), "registered the child");

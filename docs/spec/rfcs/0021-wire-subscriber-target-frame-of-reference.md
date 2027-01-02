@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0021 |
 | **Title** | The frame of reference of a wire SUBSCRIBER's PATH target |
-| **Status** | **accepted** — maintainer ruling 2026-08-01: §3's fork is resolved in favour of **(b), the producer's frame**, and §E is answered **1 — `SUBSCRIBE` is sufficient authority**. Comment window waived for a sole maintainer (precedent: RFC-0020). **Implemented (#491)**: §4.B.1 (mount-routed target) and the mount-involving refusals of §4.B.3 are live at the wire door. **Amendment 1** (§4.B.2, 2026-08-15, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)) closes §7 open question 3 by **RESTRICT**: the wire door is **mount-routed-only**, §4.B.2's purely-local arm is **rejected**, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning **permanently** — which is what the implementation already does and what every existing sender sends. **Erratum** (2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016)): reference/05 now says `target_path` is optional on the routed append, as §4.D already did. **Amendment 2** (accepted 2026-12-30, [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)) withdraws Amendment 1: a `PATH` always names a place on the producer. **Implemented** by #3517 in the C++ reference implementation. **Amendment 3** (accepted 2026-12-30, [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)) lets the record say whether it outlives the connection in its target path. **Implemented** by #3460 in the C++ reference implementation. |
+| **Status** | **accepted** — maintainer ruling 2026-08-01: §3's fork is resolved in favour of **(b), the producer's frame**, and §E is answered **1 — `SUBSCRIBE` is sufficient authority**. Comment window waived for a sole maintainer (precedent: RFC-0020). **Implemented (#491)**: §4.B.1 (mount-routed target) and the mount-involving refusals of §4.B.3 are live at the wire door. **Amendment 1** (§4.B.2, 2026-08-15, [#491](https://github.com/avatarsd-llc/libtracer/issues/491)) closes §7 open question 3 by **RESTRICT**: the wire door is **mount-routed-only**, §4.B.2's purely-local arm is **rejected**, and a `PATH` matching no mount keeps the arrival-session (sender's-frame) meaning **permanently** — which is what the implementation already does and what every existing sender sends. **Erratum** (2026-10-08, [#2016](https://github.com/avatarsd-llc/libtracer/issues/2016)): reference/05 now says `target_path` is optional on the routed append, as §4.D already did. **Amendment 2** (accepted 2026-12-30, [#3517](https://github.com/avatarsd-llc/libtracer/issues/3517)) withdraws Amendment 1: a `PATH` always names a place on the producer. **Implemented** by #3517 in the C++ reference implementation. **Amendment 3** (accepted 2026-12-30, [#3460](https://github.com/avatarsd-llc/libtracer/issues/3460)) lets the record say whether it outlives the connection in its target path. **Implemented** by #3460 in the C++ reference implementation. **Amendment 4** (accepted 2027-01-01, [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946)) refines Amendment 2 rule 2: a target composed from a return address that ends in a reply token drops that one segment. **Implemented** by #1946 in the C++ reference implementation. **Amendment 5** (accepted 2027-01-01, [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946)) refines Amendment 3 rule 7: a duplicate append whose way back moved refreshes the entry in place, by the entry's own subject only. **Implemented** by #1946 in the C++ reference implementation. |
 | **Author** | filed from the #491 refutation, 2026-08-01 |
 | **Amends** | [RFC-0004](0004-remote-operation-addressing.md) §D (operation semantics), §E (delivery/fanout). Amendments 2 and 3 also amend [RFC-0009](0009-vertex-removal-and-subscriber-eviction.md) §D.5, [RFC-0022](0022-delivery-policy-is-per-subscription-vertex-keeps-storage.md) §3.A, [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.7 item 2, [RFC-0035](0035-subscribers-slot-surface-suspend-and-manage.md) §3, §6.2 and §9, and [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md) §3.4 |
 | **Tracking** | [#491](https://github.com/avatarsd-llc/libtracer/issues/491) |
@@ -478,3 +478,155 @@ A node that untrusted peers can reach installs one.
 | `subscriber/permanent-unnamed-peer` | new: rule 6's refusal, and no entry is added |
 | `subscriber/same-target-replaces` | new: the same target with another policy answers the same slot and a new generation |
 | `subscriber/duplicate-other-party` | unchanged from Amendment 2: the same record from two parties answers one identity |
+
+## Amendment 4 (2027-01-01, accepted) — an omitted target drops the reply token ([#1946](https://github.com/avatarsd-llc/libtracer/issues/1946))
+
+**Status:** **accepted** by the maintainer on 2027-01-01. The comment window is waived by default
+while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)), and it is
+not invoked. **Implemented** by [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946) in
+the C++ reference implementation, and the annex text changed with it.
+
+**Instrument: amendment.** A conforming peer can observe the change: it moves the target a
+producer composes for one record shape. No TLV, type code, op, right or error code is added.
+
+**What it refines.** Rule 2 of Amendment 2, "an omitted `PATH` means the writer". It is a design
+refinement that follows from [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md)
+§8–§9: a request that wants a reply ends its `src` in a reply token, a segment beginning `~o` that
+[reference/03](../../reference/03-addressing.md) §Reserved segment prefix reserves, and a subscribe
+request wants its acknowledgement.
+
+### Why
+
+Rule 2 composes the target from the return address, and the return address of a subscribe request
+that asks for its acknowledgement ends in the token of that request. A target that kept the token
+would send every delivery as a reply write to a request that has already ended: the requester
+would drop each one as unmatched (RFC-0030 §9.3), and the subscription would deliver nothing.
+
+### The rule
+
+**Normative.**
+
+1. When a producer composes a `SUBSCRIBER`'s omitted target from the request's return address
+   (Amendment 2, rule 2), and the last segment of that return address matches the reserved
+   reply-endpoint grammar (a NAME segment beginning with the two bytes `~o`), the producer MUST
+   strip **exactly that one segment**. It MUST NOT strip any other segment, and it MUST NOT strip
+   anything from a target that the record spelled.
+2. The append's acknowledgement is a reply write to the **full** `src`, token included (RFC-0030
+   §8.3), and the requester matches it by that token (RFC-0030 §9.2).
+3. Every delivery goes to the **stripped** target. The entry's listing (Amendment 2, rule 6) and
+   its identity (Amendment 3, rule 7) are those of the stripped target.
+4. A requester that omits the target and asks for the acknowledgement seeds the append's `src` as
+   the local path its deliveries go to, followed by the token.
+
+### Example
+
+A subscribes its `/display/temp` to `/sensor/temp` on B, through B's door on A. A seeds the append's
+`src` as `/display/temp/~o<token>`, and B composes the target from the return address:
+
+| | Path on B |
+| --- | --- |
+| return address | `net/ws-server/a/display/temp/~o<token>` |
+| the acknowledgement's `dst` | `net/ws-server/a/display/temp/~o<token>` |
+| the composed target, every delivery's `dst` | `net/ws-server/a/display/temp` |
+
+The acknowledgement reaches A's reply endpoint and ends A's pending request. Each delivery is an
+ordinary write to A's `/display/temp`.
+
+### Compatibility
+
+A writer that does not end its `src` in a reply token sees no change. A writer that does and that
+omits the target now has its deliveries at the path before the token.
+
+### Text that changes with the implementation
+
+- [reference/05](../../reference/05-protocol-tlvs.md), a normative annex: §`0x04` "An omitted
+  `target_path` means the writer" and §`0x15`'s created seed.
+- [docs/spec/v1.md](../v1.md) §3 and its changelog.
+
+### Conformance vectors
+
+| Vector | Change |
+| --- | --- |
+| `subscriber/append-composed-target-drops-token` | new: an append with no `PATH` and `src` `display/temp/~o<token>` acknowledges to the full `src` and delivers to the target without the token |
+
+## Amendment 5 (2027-01-01, accepted) — a duplicate append refreshes its way back ([#1946](https://github.com/avatarsd-llc/libtracer/issues/1946))
+
+**Status:** **accepted** by the maintainer on 2027-01-01. The comment window is waived by default
+while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)), and it is
+not invoked. **Implemented** by [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946) in
+the C++ reference implementation, and the annex text changed with it.
+
+**Instrument: amendment.** A conforming peer can observe the change: a duplicate append that used to
+leave the entry as it was now updates how the entry's deliveries come back, or is refused. No TLV,
+type code, op, right or error code is added.
+
+**What it refines.** Rule 7 of Amendment 3, "one entry per target; the last write wins", in its
+first case, the same `delivery_policy`. It is a design refinement that follows from
+[RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §8: every request that wants
+its acknowledgement carries a `0x15` chain, so a subscribe relayed by a hop always carries the
+hop's element for the session it came from.
+
+### Why
+
+An entry stores the way its deliveries go back: the return route, the link it arrived on and, when
+the subscribe was relayed, the `0x15` reverse chain. When a relayed writer's session ends and a new
+one comes back under the same name, the hop's element for it moves to a new generation. The
+writer's new subscribe names the same target with the same options, so rule 7 answers the live
+entry and keeps its old chain. The hop refuses that chain's first element (RFC-0029 §5.1), and the
+writer's deliveries stop, although its subscribe was answered.
+
+### The rule
+
+**Normative.**
+
+1. **The way back.** An entry's way back is its return route, the link pair it delivers over and its
+   reverse chain.
+2. **A duplicate that moved refreshes.** When an append matches a live entry under rule 7 with the
+   same `delivery_policy`, and its way back differs from the entry's, the producer MUST replace the
+   entry's way back with the append's **in place**, if and only if both hold:
+   1. the append passes the full gate a new entry would: `READ` on the producer vertex, and the
+      target-side right of [RFC-0036](0036-two-rights-fields-are-paths-under-their-vertex.md)
+      Amendment 1 and [RFC-0014](0014-creator-endpoint-connection-lifecycle-and-link-liveness.md) Amendment 6;
+   2. the append's subject equals the subject the entry was admitted under.
+3. **What a refresh keeps.** The entry keeps its slot, its generation, its subject, its target and
+   its options. The append answers the entry's identity, as any duplicate does. The producer counts
+   each refresh; the reference core's counter is `graph_t::subscription_refreshes()`.
+4. **Otherwise refused.** An append that fails either condition of rule 2 MUST be refused: failing
+   the gate answers what the gate answers, and another subject answers `tr::access::denied`. The
+   entry is unchanged.
+5. **A node with no subjects.** On a node that judges no subject (no subject resolver), condition
+   2.2 holds for every append. Such a node is open access: any writer could create the entry anew,
+   so a refresh grants nothing a new entry would not.
+6. **The same way back** is still the plain duplicate of rule 7: nothing changes, and the append
+   answers the entry's identity whoever wrote it. A target that the record spells carries no reverse
+   chain, so two parties that spell the same target still share one entry unchanged.
+
+### Example
+
+Writer W subscribes through hop A to `/sensor/temp` on B. A's session to W is `p0`, whose element on
+A is `<pair 4:1>`; B stores the entry with the chain `<pair 7:1>, <pair 4:1>, ...`. W's connection
+drops and comes back as `p0` again, now `<pair 4:2>` on A. W subscribes again:
+
+| | Before this amendment | With it |
+| --- | --- | --- |
+| B's answer | the entry's identity | the entry's identity |
+| the entry's chain | `<pair 7:1>, <pair 4:1>, ...` (A refuses it) | `<pair 7:1>, <pair 4:2>, ...` |
+| the next write to `/sensor/temp` | reaches no one | reaches W |
+
+### Compatibility
+
+A writer whose way back did not move sees no change. A writer that subscribes again after a
+reconnect receives its deliveries again. A writer under another subject that appended a live entry
+whose way back differs used to be answered the identity; it is now refused.
+
+### Text that changes with the implementation
+
+- [reference/05](../../reference/05-protocol-tlvs.md), a normative annex: §`0x04`, the bullet after
+  "One entry per target; the last write wins".
+- [docs/spec/v1.md](../v1.md) §3 and its changelog.
+
+### Conformance vectors
+
+| Vector | Change |
+| --- | --- |
+| `subscriber/duplicate-refreshes-way-back` | new: a duplicate append carrying a new `0x15` chain answers the live entry's identity; the subject is not on the wire, so the refresh and the refusal are bound by the C++ suite |

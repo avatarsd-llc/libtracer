@@ -190,14 +190,6 @@ void test_refused_mid_walk() {
           "  and the graph's source took no more than an unrefused walk would");
 }
 
-/** @brief The registered u16 error code of `STATUS{ ERROR{ VALUE u16 } }`, 0 on a mismatch. */
-std::uint16_t status_code(const tr::wire::tlv_t& status) {
-    if (status.type != tr::wire::type_t::STATUS || status.children.size() != 1) return 0;
-    const tr::wire::tlv_t& err = status.children[0];
-    if (err.children.empty() || err.children[0].payload.size() != 2) return 0;
-    return tr::detail::load_le<std::uint16_t>(err.children[0].payload);
-}
-
 /** @brief Through the resolver: the source rides on `inbound_ref_t`, as the router sets it. */
 void test_resolver_passes_the_inbound_source() {
     std::printf("the resolver hands the walk the inbound link's source:\n");
@@ -229,9 +221,8 @@ void test_resolver_passes_the_inbound_source() {
     check(reply.has_value(), "  a refused walk is answered");
     if (!reply) return;
     const tr::view::view_t flat = reply->flatten();
-    const auto dec = tr::wire::decode(flat.bytes());
-    check(dec && dec->children.size() > 4 && status_code(dec->children[4]) == 0x0040,
-          "  ... with STATUS tr::flow::backpressure");
+    check(tr::testing::read_reply(flat.bytes()).error == 0x0040,
+          "  ... with ERROR tr::flow::backpressure");
 }
 
 /**

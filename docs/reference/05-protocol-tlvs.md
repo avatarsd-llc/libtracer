@@ -188,6 +188,15 @@ an empty `src`, names no target and is refused `tr::schema::type_mismatch` (vect
 `subscriber/no-target-refused`). An empty `src` carries no reply, so that refusal is silent
 (§reserved range).
 
+**A composed target drops the reply token.** When the last segment of that return address is a
+reply token, a segment beginning `~o` (reference/03 §Reserved segment prefix), the producer MUST
+strip exactly that one segment from the composed target and nothing else. The append's
+acknowledgement is a reply write to the full `src`, token included, and the requester matches it
+by that token (§`0x0F` §matching a reply); every delivery goes to the stripped target. A requester
+that wants its deliveries at a local path seeds `<that path>/~o<token>` as the append's `src`
+([RFC-0021](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md)
+Amendment 4; vector `subscriber/append-composed-target-drops-token`).
+
 **What the target resolves to decides the delivery,** and nothing else does:
 
 | The target resolves to | Effect |
@@ -329,18 +338,19 @@ flowchart BT
 
 ### Producer fan-out to remote subscribers
 
-When a SUBSCRIBER with no `target_path` is written into `<vertex>:subscribers[N]` over a transport (an inbound `FWD{WRITE}` to `:subscribers[]`, RFC-0004 §D), the slot retains the request's **accumulated return route** (the FWD `src`) and the inbound link. When the record spells a target through a mount, the slot retains that mount's link and the residual below it instead, whichever link the write arrived on. The route bytes are copied **once**, at subscribe time, into a refcounted segment; the slot holds a view over it. Thereafter a write to that vertex fans out one delivery per write to the target — a `FWD{WRITE}` (delivery-is-a-write) whose `dst` is the subscription edge's chain where the edge holds one and its canonical return route otherwise, whose `src` is the empty `PATH`, and whose payload is the value as written ([RFC-0032](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0032-delete-compact-streams-ride-the-chain.md) §5.2). Each hop relays it by consuming its own element and holds nothing for the flow; there is no delivery-only frame and no setup exchange. Each delivery **refcount-clones** the stored route and scatter-gathers the frame from stack-built heads + the roped route + the roped value — no route or payload bytes are copied per delivery, and an in-flight rope keeps the route segment alive across a concurrent unsubscribe. This is the producer half of consumer-initiated subscription; it composes the existing field-writes and adds no wire verb (RFC-0004 / ADR-0035 slice 4).
+When a SUBSCRIBER with no `target_path` is written into `<vertex>:subscribers[N]` over a transport (an inbound `FWD{WRITE}` to `:subscribers[]`, RFC-0004 §D), the slot retains the request's **accumulated return route** (the FWD `src`, less a trailing reply token, above) and the inbound link. When the record spells a target through a mount, the slot retains that mount's link and the residual below it instead, whichever link the write arrived on. The route bytes are copied **once**, at subscribe time, into a refcounted segment; the slot holds a view over it. Thereafter a write to that vertex fans out one delivery per write to the target — a `FWD{WRITE}` (delivery-is-a-write) whose `dst` is the subscription edge's chain where the edge holds one and its canonical return route otherwise, whose `src` is the empty `PATH`, and whose payload is the value as written ([RFC-0032](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0032-delete-compact-streams-ride-the-chain.md) §5.2). Each hop relays it by consuming its own element and holds nothing for the flow; there is no delivery-only frame and no setup exchange. Each delivery **refcount-clones** the stored route and scatter-gathers the frame from stack-built heads + the roped route + the roped value — no route or payload bytes are copied per delivery, and an in-flight rope keeps the route segment alive across a concurrent unsubscribe. This is the producer half of consumer-initiated subscription; it composes the existing field-writes and adds no wire verb (RFC-0004 / ADR-0035 slice 4).
 
 ### Entry identity
 
 An entry of `:subscribers[]` has an **identity**: its slot `N` and a `u32` **generation** that tells it apart from every other entry that slot has held ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.7).
 
-- **The append answers it, and so does a replace.** A `WRITE` to `:subscribers[]`, or a `SUBSCRIBER` written to `:subscribers[N]`, that installs an edge answers `RESULT` with one `VALUE` of 8 bytes: the `u32` slot, then the `u32` generation, little-endian (the shape of a PAIR). A replace answers the slot it named and the new entry's generation; a clear answers the empty result.
+- **The append answers it, and so does a replace.** A `WRITE` to `:subscribers[]`, or a `SUBSCRIBER` written to `:subscribers[N]`, that installs an edge answers, as its reply write's payload (§`0x0F` §the reply), one `VALUE` of 8 bytes: the `u32` slot, then the `u32` generation, little-endian (the shape of a PAIR). A replace answers the slot it named and the new entry's generation; a clear answers the empty `STATUS`.
 - **One entry per target; the last write wins** ([RFC-0021](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md) Amendment 3). An append whose resolved target equals a live entry's MUST NOT install a second entry, whoever wrote either one:
   - **With the same `delivery_policy`,** compared without bit 9 (`suspended`), nothing changes. The append answers the live entry's identity, also when admission would refuse a new entry, and the entry keeps the subject it was admitted under. A retry after a lost reply is therefore safe (vectors `subscriber/append-idempotent`, `subscriber/duplicate-other-party`).
   - **With a different one,** the append replaces the live entry in its slot, exactly as a `SUBSCRIBER` written to `:subscribers[N]` does: it passes the same gate, takes the new writer's subject, and answers the slot with a new generation. A refused replace leaves the live entry as it was (vector `subscriber/same-target-replaces`).
 
   Two parties that append the same record share one entry, so a clear by either removes it for both. On a listener whose peers have no names the arrival session is part of the identity. The check is the producer's own subscriber list, so a hop holds nothing.
+- **A duplicate whose way back moved refreshes it** ([RFC-0021](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md) Amendment 5). An append with the same target and `delivery_policy` as a live entry, but another way back (its `0x15` chain, its return route or the link it arrived on, as when a session comes back under the same name), updates the entry's way back in place: the slot, the generation and the subject are kept, the answer is the entry's identity, and the producer counts it (the reference core's `graph_t::subscription_refreshes()`). It does so only when the append passes the gate a new entry would and its subject is the entry's subject; otherwise it is refused `tr::access::denied` and the entry is unchanged. A node that judges no subject is open access, so any writer refreshes (vector `subscriber/duplicate-refreshes-way-back`).
 - **An address can name the entry.** `:subscribers[N]` MAY carry the generation (§`0x10` FIELD). Such an address resolves only while the entry in slot `N` has that generation (no entry is minted 0, so 0 names nothing), and otherwise resolves `tr::path::not_found`, for a read, a replace and a clear alike. A removal by identity therefore never clears an entry that reused the slot. A generation `VALUE` must be exactly 4 bytes (any other width is `tr::path::invalid`), and an index outside the slot range, or wider than its `u32`, names no entry (`tr::path::not_found`).
 
 ### Entry lifetime
@@ -367,20 +377,20 @@ The producer fan-out, end to end — the subscribe binds a remote subscriber, it
 ```{mermaid}
 sequenceDiagram
     accTitle: A remote subscribe, its latch, and later deliveries
-    accDescr: A consumer subscribes by writing a SUBSCRIBER into the producer vertex's subscribers field; the producer admits it and keeps the return route and inbound link. If durability was requested the current value is delivered first as a latch, then the subscribe is acknowledged, and each later write fans out to the consumer as a WRITE with an empty src.
+    accDescr: A consumer subscribes by writing a SUBSCRIBER into the producer vertex's subscribers field; the producer admits it and keeps the return route, less its reply token, and the inbound link. If durability was requested the current value is delivered first as a latch, then the subscribe is acknowledged by a reply write to the full src, and each later write fans out to the consumer as a WRITE with an empty src.
     autonumber
     participant Cons as Consumer
     participant Prod as Producer node
     participant V as Vertex (producer)
-    Cons->>Prod: FWD{WRITE, dst=/V, :subscribers[], src=/cons,<br/>SUBSCRIBER{ delivery_policy }}
-    Prod->>V: subscribe_wire — the ADR-0049 admission door<br/>(retain return_route=/cons + inbound link)
+    Cons->>Prod: FWD{WRITE, dst=/V, :subscribers[], src=/cons/~o‹token›,<br/>SUBSCRIBER{ delivery_policy }}
+    Prod->>V: subscribe_wire — the ADR-0049 admission door<br/>(retain return_route=/cons, token stripped, + inbound link)
     Note over Prod,V: durability_request ⇒ latch the current LKV
     Prod-->>Cons: FWD{WRITE, dst=/cons, VALUE}  (delivery #1 — the latch)
-    Prod-->>Cons: FWD{REPLY} (subscribe ack)
+    Prod-->>Cons: FWD{WRITE, dst=/cons/~o‹token›, src=empty, VALUE identity} (subscribe ack, a reply write)
     Note over V,Prod: a later local write fans out via the injected sink
     V->>Prod: write(new VALUE) → fan_out → remote sink
-    Prod-->>Cons: FWD{WRITE, dst=/cons, src=<empty PATH>, VALUE}  (delivery #2)
-    Prod-->>Cons: FWD{WRITE, dst=/cons, src=<empty PATH>, VALUE}  (delivery #3…)
+    Prod-->>Cons: FWD{WRITE, dst=/cons, src=empty, VALUE}  (delivery #2)
+    Prod-->>Cons: FWD{WRITE, dst=/cons, src=empty, VALUE}  (delivery #3…)
 ```
 
 ### Where it appears
@@ -586,14 +596,11 @@ A host receiving `FWD{op, dst, src, …}` reads the head element of `dst`:
      nothing.
 4. **Authorization**, at the dereferenced vertex, before any egress or operation (below).
 
-A `REPLY` is routed by the same steps against its `dst`, with one difference: its `dst` is a
-return route and never addresses a vertex on the hop reading it, so a NAME run naming a
-point-to-point mount exactly is the reply's **last hop**, not a local terminus. The reply egresses
-over that link with `dst` re-headed as the empty `PATH`, because the originator is behind it (an
-empty seed `src`, grown by the first hop; RFC-0004 erratum 2026-10-09). This holds only until
-[#1946](https://github.com/avatarsd-llc/libtracer/issues/1946) lands
-[RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md)
-§8.5: a forwarding hop then never grows an empty `src`, so this reply is never built. The
+A reply is an ordinary `WRITE` (§`0x0F` §the reply) and is routed by exactly these steps against
+its `dst`, with no special case: its `dst` is the request's `src`, which ends in the requester's
+reply token, so it has a residual below every door it crosses and its last element names the
+requester's reply endpoint ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md)
+§8.3). The
 forwarding hop is zero-heap and holds nothing across frames. The hop that consumes the **final** element and still has a frame to put on
 the wire re-heads its egress `dst` as a canonical **empty `PATH`**, so a client that never speaks a
 PAIR is never answered in one (RFC-0024 §7.1 erratum 3, kept).
@@ -614,25 +621,38 @@ string. The paired `acl/bound-vs-canonical-*` vectors spelled the bound side as 
 retired (#2245); the reference implementation pins the pair on the PAIR spelling
 (`path_pair_test.cpp`) until RFC-0029 §13.4's re-spelled vectors land.
 
-#### Learning — passive, on the reply `src`, never load-bearing
+#### Learning — passive, on the reply's `0x15` child, never load-bearing
 
 There is **no advertise, no request flag, no setup exchange and no control frame**. The `FWD` `op`
 byte keeps its `op & 0x3F` masking rule with bits 7–6 **reserved, MUST be zero**; RFC-0024's bit-7
 mint request is retired.
 
-- A **forwarding hop** grows the request's `src` by the **NAME** run of its inbound link, never by a
-  PAIR: the holder of a return route holds no other original, so a return route must stay
-  canonical.
-- A host relaying or issuing a `REPLY` **prepends to that reply's `src` its own part of the forward
-  route** — as a PAIR when it can issue one, as the canonical NAME run when it cannot, **never
-  nothing**. A forwarding hop contributes the PAIR of the connection vertex the reply arrived over
-  (the one it egressed the request through, read off the frame's own arrival, never from a table);
-  the **terminus** seeds the reply's `src` with the PAIR of the vertex it applied the operation to.
-  RFC-0004 §B's "a reply accumulates no return route" is amended accordingly: a reply's `src` is the
-  responder's address from the origin's vantage.
-- The **origin** receives the complete forward route from its first link onward, prepends its own
-  element for hop 0, and caches the chain beside the canonical bytes, which it **never discards**.
-  Subsequent requests spell the cached chain as `dst`.
+**Every receiving node stamps the door it arrived through**, forwarding hop and terminus alike, and
+reads no `op` to decide what to stamp ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md)
+§8.4):
+
+1. **`src`.** A `src` that arrived **non-empty** is grown by the **NAME** run of the arrival door,
+   never by a PAIR: the holder of a return route holds no other original, so a return route must
+   stay canonical. A `src` that arrived **empty** stays empty, at every hop (§`0x0F`, the
+   no-reply marker).
+2. **`0x15`.** A frame that carries a `PATH_REF_REVERSE` child (§`0x15`) has the node's element for
+   the arrival door prepended to it: the door's PAIR when the node can issue one, its NAME run when
+   it cannot, **never nothing**.
+
+Learning rides rule 2 on the reply:
+
+- The **terminus** attaches a `0x15` child to its reply write, seeded with its element for the
+  vertex it applied the request to: that vertex's PAIR, or the request's residual `dst` NAMEs when
+  it cannot issue one. An error reply always carries the NAMEs, so a refusal never discloses a
+  vertex identity.
+- Each **forwarding hop** on the way back prepends its element for the door the reply arrived
+  through, which is the door it egressed the request through, read off the frame's own arrival,
+  never from a table.
+- The **requester** prepends its own element for the door the reply arrived through. A **matched**
+  reply (§`0x0F` §matching a reply) then holds the complete forward chain, head-first, from the
+  requester's root, and the requester caches it beside the canonical bytes, which it **never
+  discards**. Subsequent requests spell the cached chain as `dst`. An unmatched reply teaches
+  nothing.
 
 Learning is post-auth by construction: the reply it rides exists only after the terminus's gates
 passed. **A PAIR is never load-bearing**: a host MUST behave correctly when no PAIR is ever issued
@@ -680,7 +700,7 @@ renders an escape element in place inside the address; its PAIR rendering follow
 ### Where it appears
 
 - Inside SUBSCRIBER as `target_path`.
-- As the PATH form of `tracer_read`/`write`/`await` arguments when the path is constructed programmatically (the C API also accepts string form for ergonomics).
+- As the PATH form of `tracer_read`/`write` arguments when the path is constructed programmatically (the C API also accepts string form for ergonomics).
 - As the `dst`/`src` routes of a `FWD` frame (§reserved range).
 
 ### Note on string form vs PATH-TLV form
@@ -887,7 +907,7 @@ sequenceDiagram
 
 ## `0x08` — ERROR
 
-A single error condition. Used inside STATUS TLVs (which may carry zero or more ERRORs); a failed `read`/`write`/`await` answers with a `STATUS` carrying it (§Where it appears).
+A single error condition. A failed remote `read`/`write` is answered by a reply write whose payload is one top-level `ERROR`; an `ERROR` also appears inside STATUS TLVs, which may carry zero or more (§Where it appears). An `ERROR` is **never a value** (below).
 
 ### Payload layout
 
@@ -950,13 +970,21 @@ outcome, not a frame-parse result. The namespace is prefix-filterable
 
 ### Where it appears
 
-- Inside STATUS TLVs (zero or more ERRORs per STATUS). A `kind=ERROR` reply's payload is always
-  `STATUS{ERROR}` ([RFC-0004](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md) §B). A bare `ERROR` as that payload is not an error
-  spelling: a reader MUST NOT read an error identity (code or `tr::` path) from it, and the reply
-  stays `kind=ERROR` (vector `fwd/reply-error-bare-ignored`; RFC-0004 erratum 2026-10-08).
-- Bare, anywhere other than a `kind=ERROR` `FWD{REPLY}` payload: for example protocol-stack
-  reporting where there is no request to answer ([RFC-0002](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0002-protocol-error-model.md) §C).
+- **Top level, as a reply write's payload** (§`0x0F` §the reply): the whole payload is one `ERROR`,
+  not wrapped in `STATUS` (10 bytes for a code-only identity). The requester reads an `ERROR` at top
+  level as the request's failure, and any other payload as the result of the op it recorded
+  ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §8.6).
+- Inside STATUS TLVs (zero or more ERRORs per STATUS).
+- Bare, as a report where there is no request to answer: for example protocol-stack reporting
+  ([RFC-0002](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0002-protocol-error-model.md) §C).
   A receiver MUST NOT answer a bare outer `ERROR`: it is a report, not a request (RFC-0032 §6.1).
+
+**An `ERROR` is never a value.** A data write (a `WRITE` with no `FIELD`) whose top-level payload
+TLV is `ERROR` MUST be refused `tr::schema::type_mismatch`, except when it is a reply write, whose
+`dst` ends in a reply token at the node reading it (reference/03 §Reserved segment prefix). This
+is ADR-0010's closed error boundary made a gate: it constrains no legitimate value, and it is what
+lets a requester read a reply's outcome without a discriminant (vector `fwd/write-error-value-refused`).
+`STATUS` stays writable as data (RFC-0004 §D's keepalive and liveness writes).
 
 ---
 
@@ -986,7 +1014,7 @@ STATUS (PL=1) {
 
 ### Where it appears
 
-- Synchronous return from `read` / `write` / `await` on failure.
+- As a reply write's payload: the empty `STATUS` is the successful result of a `WRITE` (§`0x0F` §the reply).
 - Sentinel TLV used to clear subscriber slots (write empty STATUS to `:subscribers[N]`).
 
 STATUS is a **reply and a sentinel, not a field**. There is no asynchronous status surface:
@@ -1250,8 +1278,8 @@ And the NET-PLANE seams ([RFC-0010](https://github.com/avatarsd-llc/libtracer/bl
 
 | spelling | the seam | nouns |
 | ---- | ---- | ---- |
-| `:stats.router.drops` | the node's forwarder's counted cold-path drops | `flatten_dropped`, `forward_iov_dropped`, `arena_dropped`, `assemble_dropped`, `reply_iov_dropped`, `delivery_iov_dropped`, `malformed_rx`, `retired_rx` (outer frames of a retired type code, RFC-0032 §6.1), `reply_arrival_dropped` (replies that did not arrive by their request's egress, RFC-0030 §9.3 and Amendment 2) |
-| `:stats.link.<child>` | ONE registered transport child, by the NAME its `/net/<module>/<name>` connection vertex carries | `dropped_rx`, `malformed_rx`, `dropped_tx`; on a link that names the cause of its outbound drops, `dropped_tx_cause` ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §Amendment 6: `0` none yet, `1` oversize, `2` link down, `3` shed by the link's own bound, `4` transport error; an unknown code is a cause the reader cannot name); and, on a Noise link ([RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) §5.11, [RFC-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) §11.2), `noise_handshake_failed`, `noise_handshake_replayed`, `noise_pending_superseded`, `noise_pending_expired`, `noise_retransmits`, `noise_decrypt_failed`, `noise_replayed`, `noise_stale`, `noise_expired`, `noise_oversize` and `noise_identity_refused`, a handshake whose remote static key and credential the verifier policy refused ([23](23-noise-link-binding.md) §11), and on a WebSocket responder `noise_challenge_reseeds` and `noise_challenge_epoch_closed`, its challenge seeds drawn after the first and the connections closed because their seed was dropped ([23](23-noise-link-binding.md) §13.8, [RFC-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) Amendment 2); and last, on a node that bounds a session's READs, `read_budget_refused` ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §Amendment 7: the READs refused over the budget that this link could not attribute to one of its sessions, in its current tenancy) |
+| `:stats.router.drops` | the node's forwarder's counted cold-path drops | `flatten_dropped`, `forward_iov_dropped`, `arena_dropped`, `assemble_dropped`, `reply_iov_dropped`, `delivery_iov_dropped`, `malformed_rx`, `retired_rx` (outer frames of a retired type code, RFC-0032 §6.1), `reply_arrival_dropped` (reply writes that named a pending request but did not arrive by its egress, RFC-0030 §9.2 rule 2, §9.3 and Amendment 2), `reply_unmatched` (reply writes that matched no pending request, §`0x0F` §matching a reply) |
+| `:stats.link.<child>` | ONE registered transport child, by the NAME its `/net/<module>/<name>` connection vertex carries | `dropped_rx`, `malformed_rx`, `dropped_tx`; on a link that names the cause of its outbound drops, `dropped_tx_cause` ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §Amendment 6: `0` none yet, `1` oversize, `2` link down, `3` shed by the link's own bound, `4` transport error; an unknown code is a cause the reader cannot name); and, on a Noise link ([RFC-0033](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0033-noise-nnpsk0-datagram-link-binding.md) §5.11, [RFC-0038](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0038-identity-credential-and-noise-identity-patterns.md) §11.2), `noise_handshake_failed`, `noise_handshake_replayed`, `noise_pending_superseded`, `noise_pending_expired`, `noise_retransmits`, `noise_decrypt_failed`, `noise_replayed`, `noise_stale`, `noise_expired`, `noise_oversize` and `noise_identity_refused`, a handshake whose remote static key and credential the verifier policy refused ([23](23-noise-link-binding.md) §11); and last, on a node that bounds a session's READs, `read_budget_refused` ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §Amendment 7: the READs refused over the budget that this link could not attribute to one of its sessions, in its current tenancy) |
 
 A link that publishes `dropped_tx_cause` counts it and `dropped_tx` since the link was constructed, and MUST NOT reset either at a reconnect. `read_budget_refused` counts per tenancy: it starts at zero when the link is attached, and a budget run's close does not reset it. A refusal is counted once, in the session that sent the READ; a link that is one session is that session. A link that carries several sessions counts each refusal in the sending session, so its own `read_budget_refused` counts only refusals it could not attribute, is normally 0, and is not a sum. Such a link MAY report the per-session counts outside this seam: the posix TCP and WebSocket listeners do, in their per-peer statistics. A node that constructed no router publishes none of these, and a `link` sub-key naming no registered child — or a removed one — is not a seam. Nor is `labels`: the RFC-0027 label plane's `:stats.labels.table` is retired with that plane ([RFC-0010](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0010-owner-app-fields-and-schema.md) §Erratum (2026-10-22), RFC-0029 slice S3): all of these answer `ERROR{tr::schema::not_found}` (`0x0031`), which a monitor reads as "not published here". A link's `rx_capacity` / `tx_capacity` ceilings are deliberately absent: they are per-kind and in per-kind units (buffer bytes on a WebSocket link, TX-pool slots on CAN), so there is no unit-safe ceiling to publish at the interface.
 
@@ -1411,12 +1439,14 @@ Allocated on a fast-track basis during v1. Assigned so far:
   - A `FIELD` level with `index_mode = ELEMENT` MAY carry a second `VALUE` after its `index`: a `u32` **generation**, `NAME, VALUE u32 index, VALUE u32 generation, VALUE u8 index_mode`. It names one `:subscribers[N]` entry (§`0x04` §entry identity); on any other field it names nothing and resolves `tr::path::not_found`. A selector carries at most one; a second one, one that does not follow an `ELEMENT` index, or one that is not exactly 4 bytes is `tr::path::invalid`. An `index` outside the slot range (above 65535, the largest slot a `FIELD` index addresses), or wider than its `u32`, names no entry and resolves `tr::path::not_found` ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.7, amending RFC-0004 §C).
   - A `FWD`'s `dst` and `src` are `PATH`s; a `dst` MAY spell any node's part as a PAIR element (§`0x06` §path element PAIR), and a `src` on the request leg stays canonical NAMEs. A `dst` presented as `0x14` is refused ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §5.3).
   - The `op` byte's **opcode is `op & 0x3F`**; bits 7–6 are **reserved, MUST be zero** — RFC-0024's bit-7 mint request is retired ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §5.3). A forwarder MUST mask rather than switch on the raw byte ([RFC-0024](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0024-bound-paths-node-scoped-vertex-ref-source-routing.md) §9.3).
-  - A request whose **`src` is a zero-length `PATH`** is **unacknowledged**: it carries no return route, and the terminus emits **no** frame for it ([RFC-0004](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md) Amendment 2). A `WRITE` is applied and answered with silence — success, refusal and ACL denial alike. A `READ`, an `AWAIT` or a `:subscribers[]` subscribe with an empty `src` is **malformed** and dropped at the terminus (no route can carry a NACK). The child is **empty, never omitted** — the child run is positional and a `WRITE` payload may itself be `PATH`-typed, so omission is ambiguous; the grammar is unchanged. Forwarders still accumulate into `src` unconditionally, so the marker reaches a terminus only from a **directly attached** origin or on the **delivery leg**, where the producer emits `src=<empty PATH>` itself. The standing plane — a `SUBSCRIBER` (§`0x04`) — remains the first answer for streaming wherever the topology admits a consumer-initiated subscription; the unacknowledged write is for **push-ingest**, where the producer is the client and subscription would invert who initiates.
-  - A forwarded **subscribe request** MAY additionally carry a trailing **`PATH_REF_REVERSE`** (§`0x15`) child after RFC-0004 §B's closed child list — the reverse-direction chain, contributed by **forwarding hops only**, never by the origin ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §7.1). It is identified by its **type code**, never by its position; it is nonetheless last, so a positional reader of an ordinary request is untouched.
-  - A `REPLY`'s `src` accumulates the forward route head-first on the way back, each host prepending its part as a PAIR or as its NAME run, never nothing ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §6.2, amending RFC-0004 §B).
+  - A request is `FWD{VALUE op, PATH dst, FIELD?, PATH src, payload?, PATH_REF_REVERSE?}`, and the opcodes are **`READ = 0` and `WRITE = 1`**. There is no `kind` child and no `await_timeout` child; both retired with `AWAIT = 2` and `REPLY = 3` ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §10.1). A terminus that receives `op = 2` with a non-empty `src` answers a reply write carrying `ERROR{tr::schema::type_mismatch}`, and drops it when `src` is empty. Any node that receives `op = 3` drops it and counts it malformed (`:stats.router.drops` noun `malformed_rx`). `await` is a host-API form over a one-shot subscription (§`0x04`, bit 8), not a wire operation (vectors `fwd/op-await-retired`, `fwd/op-reply-retired`).
+  - `src` is the requester's **reply path** when it wants a reply: its reply endpoint's route followed by one **reply token** (reference/03 §Reserved segment prefix), spelled in NAMEs. It is the empty `PATH` when it wants none.
+  - A request whose **`src` is a zero-length `PATH`** is **unacknowledged**: it carries no return route, and the terminus emits **no** frame for it ([RFC-0004](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md) Amendment 2). A `WRITE` is applied and answered with silence — success, refusal and ACL denial alike. A `READ` or a `:subscribers[]` subscribe with an empty `src` is **malformed** and dropped at the terminus (no route can carry a NACK). The child is **empty, never omitted** — the child run is positional and a `WRITE` payload may itself be `PATH`-typed, so omission is ambiguous; the grammar is unchanged. A receiving node **never grows an empty `src`**, so the marker survives any number of hops and means the same at every terminus; the producer emits it on every delivery ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §8.5, vector `fwd/empty-src-preserved-across-hop`). The standing plane — a `SUBSCRIBER` (§`0x04`) — remains the first answer for streaming wherever the topology admits a consumer-initiated subscription; the unacknowledged write is for **push-ingest**, where the producer is the client and subscription would invert who initiates.
+  - A **subscribe request** and every **reply write** carry a trailing **`PATH_REF_REVERSE`** (§`0x15`) child after RFC-0004 §B's closed child list: the chain back to the sender, stamped by every receiving node ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §7.1, [RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §8.4). It is identified by its **type code**, never by its position; it is nonetheless last, so a positional reader of an ordinary request is untouched.
+  - **Every receiving node stamps its arrival door**, forwarding hop and terminus alike, whatever the `op`: a non-empty `src` gains the door's NAME run, an empty one stays empty, and a present `0x15` child gains the node's element for the door (§`0x06` §learning; vector `fwd/terminus-stamps-arrival-door`). The reply is §`0x0F` §the reply below.
 - `0x11`–`0x13` — **retired** (were the route-handle frames `ADVERTISE`, `COMPACT` and `HANDLE_NACK`; [RFC-0032](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0032-delete-compact-streams-ride-the-chain.md), below). Not reassigned.
 - `0x14` — **retired** (was PATH_REF, RFC-0024's bound path; [RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §5.3, below). Not reassigned.
-- `0x15` **PATH_REF_REVERSE** — the **reverse-direction chain** a subscribe request accumulates ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §7.1, below). A `PATH` body; a different role.
+- `0x15` **PATH_REF_REVERSE** — the **chain back to the sender**, stamped by every receiving node, on a subscribe request and on every reply write ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §7.1, [RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §8.7, below). A `PATH` body; a different role.
 
 Unassigned: `0x16`–`0x1F`. **`0x16` is unassigned as a *type code* and taken as an *escape kind***
 — RFC-0029's PAIR element is `kind = 0x16` inside a packed `PATH` body (§`0x06` §path element
@@ -1424,21 +1454,21 @@ PAIR), which is a different namespace that happens to share the number. Assignin
 would not collide, but a reader meeting `16` in a `PATH` body is meeting the escape kind, not this
 registry. Candidate uses: `CAPABILITY` (opaque token, lighter than full ACL), `HEARTBEAT` (an explicit liveness ping; the intended alternative is writes to the `:liveness.last_seen_ns` field, [04-communication-flows.md](04-communication-flows.md) — ⚠️ which is itself unimplemented, so *neither* spelling exists today, [#586](https://github.com/avatarsd-llc/libtracer/issues/586)). Receivers MUST handle unknown codes in this range per the forward-compatibility rules of [01-data-format.md](01-data-format.md) §forward / backward compatibility.
 
-A single-hop `FWD` request → reply round-trip (the consumer reaches a terminus node directly). The reply's `dst` is the request's `src`; a failure comes back as `kind=ERROR` carrying `STATUS{ ERROR }`:
+A single-hop `FWD` request → reply round-trip (the consumer reaches a terminus node directly). The reply is a `WRITE` whose `dst` is the request's `src`; a failure comes back as the same write carrying a top-level `ERROR`:
 
 ```{mermaid}
 sequenceDiagram
-    accTitle: A READ answered by a REPLY
-    accDescr: A consumer sends a FWD READ for /sensor/temp; the node resolves it to the local vertex and gets a zero-copy refcount clone of the stored value. The node answers with a FWD REPLY carrying the value, and WRITE, AWAIT and subscribe use the same shape, with an error returning an ERROR status.
+    accTitle: A READ answered by a reply write
+    accDescr: A consumer sends a FWD READ for /sensor/temp with its reply token as src; the node resolves it to the local vertex and gets a zero-copy refcount clone of the stored value. The node answers with a FWD WRITE to the token, with an empty src, carrying the value and a reverse chain. WRITE and subscribe use the same shape, and an error carries a top-level ERROR.
     autonumber
     participant C as Consumer (client)
     participant N as Node (resolver)
     participant V as Vertex
-    C->>N: FWD{ op=READ, dst=/sensor/temp, src=/client }
+    C->>N: FWD{ op=READ, dst=/sensor/temp, src=~oT }
     N->>V: resolve dst → local vertex, read LKV
     V-->>N: zero-copy refcount clone of the stored value
-    N-->>C: FWD{ op=REPLY, dst=/client, kind=RESULT, VALUE }
-    Note over C,N: WRITE/AWAIT/subscribe ride the same shape<br/>an error returns kind=ERROR + STATUS{ERROR}
+    N-->>C: FWD{ op=WRITE, dst=~oT, src=empty, VALUE, 0x15{temp} }
+    Note over C,N: WRITE and subscribe ride the same shape<br/>an error carries a top-level ERROR
 ```
 
 At the terminus — the one place a node reads the whole FWD tree — the frame is decoded into a flat **arena** rather than an owning tree ([ADR-0041](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0041-terminus-arena-decode-span-contract.md)): the decoder parses it into pre-order span-nodes (`{type, opt, wire — trailer-excluded, body, end}`), every span pointing into the inbound frame, and the resolver runs over that arena. The nodes are drawn from an injected **nothrow** block source — a host that supplies a bounded source over its own slab gets a terminus that allocates nothing from the global heap, and one whose exhaustion is a `tr::tlv::nesting_too_deep` reject rather than an allocation failure ([ADR-0065](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md)).
@@ -1452,32 +1482,119 @@ flowchart LR
     A --> R["resolve"]
     R --> K["vertex lookup:<br/>span-aliased path key<br/>(canonical PATH body IS the map key)"]
     R --> S["WRITE store:<br/>one trailer-sliced copy<br/>(header+body, trailer-less at rest)"]
-    R --> E["FWD{REPLY} head direct-emitted<br/>into ONE exactly-sized segment;<br/>payload refcount-roped, zero-copy"]
+    R --> E["reply-write head direct-emitted<br/>into ONE exactly-sized segment;<br/>payload refcount-roped, zero-copy"]
 ```
 
 Three properties of the arena resolve:
 
 - **Span-aliased vertex lookup** — a canonical PATH body is byte-identical to the graph's vertex-map key, so dispatch uses the frame's own bytes as the key with zero materialization. Since [RFC-0018](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0018-packed-path-segments.md) that alias is **unconditional**: a packed body has exactly one spelling per address, so there is no non-canonical form to re-emit and no re-emit fallback to fall into. A body that does not tile into literal records is refused outright (§PATH enforcement).
 - **Trailer-sliced stores** — a stored WRITE value copies the node's header+body span exactly once (below the target vertex's copy-or-share threshold, into the value's own block — [RFC-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0028-lean-value-path.md) §5.1 — or, at or above it when the frame arrived as an owning view, is **referenced** as a zero-copy subview of the refcounted frame — [ADR-0042](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0042-refcounted-receiver-seam-view-delivery.md)); the trailer never lands at rest either way (a trailer-carrying payload always falls back to the sliced copy). The referenced form is a **borrow of the whole inbound RX segment for the stored value's lifetime**, so on a pooled RX backend it costs a slot of receive capacity until the value is displaced — an application-owned budget: 4,096 B and up on the host by default, never on a NARROW target ([02 §"The pin is a BORROW"](02-graph-model.md)).
-- **Direct-emitted reply** — every reply-head length is known from the node spans, so the `FWD{REPLY}` head (including the route bytes, copied once) is emitted straight into one exactly-sized segment, and a READ's reply payload rides as a zero-copy refcounted rope.
+- **Direct-emitted reply** — every reply-head length is known from the node spans, so the reply write's `FWD` head (including the route bytes, copied once) is emitted straight into one exactly-sized segment, and a READ's reply payload rides as a zero-copy refcounted rope.
 
-Across hops, `FWD` is **source-routed and stateless**: each forwarder strips the whole leading `dst` mount run (the next link — `net/<module>/<name>[/<peer>]`, RFC-0014 S2a) and prepends its own mount run for the inbound link to `src` (a zero-copy rope head-prepend), so `dst` shrinks toward the target while `src` grows into the return route. A `REPLY` retraces that accumulated `src` and does **not** itself accumulate:
+Across hops, `FWD` is **source-routed and stateless**: each receiving node prepends its own mount run for the inbound link to a non-empty `src` (a zero-copy rope head-prepend) and strips the whole leading `dst` mount run it egresses through (the next link — `net/<module>/<name>[/<peer>]`, RFC-0014 S2a), so `dst` shrinks toward the target while `src` grows into the return route. The terminus stamps too, then walks the reply's `dst`, the `src` as stamped, from its own root: the walk consumes its own door run and egresses over the link the request arrived on. Each node on the way back consumes its part of that `dst`; the reply's `src` is empty and does not grow, and its `0x15` child grows by one element per node:
 
 ```{mermaid}
 sequenceDiagram
     accTitle: A request forwarded over two hops
-    accDescr: A consumer sends a FWD to forwarder A addressed A, B, temp. A strips its own segment, prepends the inbound link to src, and forwards to producer B, which is the terminus and replies along the src route back through A to the consumer.
+    accDescr: A consumer sends a FWD to forwarder A addressed A, B, temp, with its reply token T as src. A prepends its name c for the link to the consumer and forwards to producer B. B prepends its name a for the link to A, and, as the terminus, walks the stamped src: it egresses toward A, which consumes c and delivers the reply write to the consumer's token.
     autonumber
     participant C as Consumer
     participant A as Forwarder A
     participant B as Producer B
-    C->>A: FWD{ dst=A·B·temp, src=C }
-    Note over A: strip leading dst (A), prepend inbound link to src
-    A->>B: FWD{ dst=B·temp, src=A·C }
-    Note over B: first dst segment is local ⇒ terminus
-    B-->>A: FWD{ op=REPLY, dst=A·C }
-    A-->>C: FWD{ op=REPLY, dst=C, VALUE }
+    C->>A: FWD{ dst=A·B·temp, src=T }
+    Note over A: stamp arrival door c into src, strip leading dst (A)
+    A->>B: FWD{ dst=B·temp, src=c·T }
+    Note over B: stamp arrival door a ⇒ src=a·c·T<br/>temp is local ⇒ terminus, walk dst=a·c·T
+    B-->>A: FWD{ op=WRITE, dst=c·T, src=empty, 0x15{temp}, VALUE }
+    A-->>C: FWD{ op=WRITE, dst=T, src=empty, 0x15{b·temp}, VALUE }
 ```
+
+### `0x0F` FWD — the reply and its matching
+
+#### The reply
+
+A terminus that has applied, or refused, a request whose `src` arrived non-empty MUST answer with
+**one reply write** ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §8.3):
+
+```
+FWD (0x0F, PL=1) {
+  VALUE  op = WRITE (1)
+  PATH   dst              ; the request's src, as stamped on arrival at the terminus
+  PATH   src = <empty>    ; a reply requests no reply
+  PATH_REF_REVERSE (0x15) ; the chain back to the responder (§`0x06` §learning)
+  <payload TLV>           ; the outcome, below
+}
+```
+
+The `0x15` child is told by its type, never by its position: a receiver MUST accept it before or
+after the payload, and a forwarding hop re-heads it in the place it found it. The reference
+terminus puts it before the payload, so it rides the reply's head and a read's reply is the head
+and the value, with no third piece. The terminus sends it over the link the request arrived on. That is the same bytes as walking `dst`
+from its own root: the head of `dst` is the terminus's own door run, which its walk consumes. A reply
+write is opcode-identical to every other `WRITE`; only the requester can tell it is a reply, because
+its `dst` ends in the requester's reply token. A request whose `src` arrived empty gets no frame at
+all (§reserved range). The payload is exactly one TLV:
+
+| Outcome | Payload |
+| --- | --- |
+| error | one top-level `ERROR` (§`0x08`), not wrapped in `STATUS` |
+| result of a `READ` | the value TLV (a `POINT` for a `:subscribers[]` listing or an array-whole read) |
+| result of a `WRITE` | the empty `STATUS` (4 bytes); for a `:subscribers[]` append or `:subscribers[N]` replace that installed an entry, its 8-byte identity `VALUE` (§`0x04` §entry identity) |
+
+The vectors are `fwd-reply-result`, `fwd-reply-error` and `fwd/reply-0x15-forward-chain`.
+
+#### The reply endpoint and the token
+
+A node that issues requests wanting replies has exactly one **reply endpoint**: a node-local place
+whose route only the node reads. A write whose `dst` ends, at that node, in a **reply token**, one
+segment beginning `~o` (reference/03 §Reserved segment prefix), is a **reply write**. It is never
+applied as data, and the reply endpoint never emits a frame in response to any write. The same
+endpoint serves the first-fire learn of §`0x15`.
+
+The token is the requester's own; its bytes are opaque to every other node. It MUST name at most one
+live pending request, and once that request ends it MUST NOT match again, across a restart of the
+requester included, so it carries the requester's **per-boot epoch**, the **slot** of the request in
+the requester's pending index and that slot's **generation**. The generation wraps, and a slot is
+never retired. A wrap is safe only because three rules hold together: a live request blocks its slot's
+reuse; every request ends when the connection it left on departs; and a reply matches only on its
+whole token and on the link, peer and connection its request used. A requester that wraps MUST keep
+all three. A
+token MAY also carry a random part, which SHOULD come from the node's cryptographic seam where one is
+present; the arrival check below is the rule, and an unpredictable token is an additional measure
+([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.1). *Informative:* the reference implementation spells a token as `~o` followed by 8
+lowercase hex digits of the epoch, 4 of the slot and 8 of the generation, 22 bytes, and carries no
+random part. Its generation has 29 bits and wraps from `0x1fffffff` to `0`; a token whose generation
+is larger names no request.
+
+#### Matching a reply
+
+A reply write is **matched** if and only if all of these hold at the requester ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.2):
+
+1. its last segment is a token naming a **pending** request of this node (this boot's epoch, a slot
+   in range, an equal generation), and its `dst` is the reply path that request seeded;
+2. **a reply is accepted only on the link, and from the peer, its request used**: it arrived through
+   the door the request left by and, on a link with several peers (a bus, a server's sessions), from
+   the peer the request was sent to. On a link whose connections follow one another under one name
+   (a dialled stream that reconnects), it arrived on the connection the request left on: a reply
+   carried by a later connection does not match, and the request ends when its connection goes
+   (§9.4 of RFC-0030, *link down*). A link that cannot report an arriving frame's sender offers the
+   door comparison only, and documents that. A reply to a request that never left the node matches
+   in process on the token alone;
+3. its payload is well-formed for the recorded op: a top-level `ERROR`, or the result shape above;
+4. its `src` is empty.
+
+A matched reply ends the request with its outcome, exactly once, and its `0x15` chain is learned
+(§`0x06` §learning). Anything else is **dropped**: it is not applied, changes no record, teaches no
+chain, answers nothing, and is counted (`:stats.router.drops` noun `reply_unmatched`). That covers an
+unknown token, a duplicate, a reply after the request ended (cancel, the application's deadline,
+link down, teardown), a reply from before the requester's last boot, one through another link or
+from another peer, and one of the wrong shape. Matching is **correlation, not authentication**: it
+does not prove who wrote the reply. The identity a transport authenticates and an ACL on the reply
+path are what narrow that, evaluated by the ordinary gate like any write.
+
+There is no correlation field in any frame. Every pending request is the requester's state alone: a
+forwarding hop and a terminus hold nothing for a `READ` or a `WRITE` after the reply is sent, and a
+requester that reboots ends all of its requests.
 
 ### `0x11`–`0x13` — retired route-handle codes (were ADVERTISE, COMPACT, HANDLE_NACK)
 
@@ -1523,11 +1640,13 @@ RFC-0024 §7.1 erratum 1's strip-whole-list rule. The code is not reassigned.
 
 ### Reverse path — `0x15` PATH_REF_REVERSE
 
-The **reverse-direction** chain a **subscribe** request accumulates on its way to the responder
+The **chain back to the sender**, stamped by every receiving node
 ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md)
-§7.1; the type code is [RFC-0024](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0024-bound-paths-node-scoped-vertex-ref-source-routing.md)
-§7.1 amendment 2's). A subscription edge delivers with no reply leg, so it learns its chain on the
-**request** leg instead.
+§7.1, [RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §8.4; the type code is [RFC-0024](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0024-bound-paths-node-scoped-vertex-ref-source-routing.md)
+§7.1 amendment 2's). It appears on two frames. On a **subscribe request** it is the way back to the
+subscriber: a subscription edge delivers with no reply leg, so it learns its chain on the
+**request** leg. On every **reply write** it is the way back to the responder, which is the forward
+chain the requester learns (§`0x06` §learning). One stamping rule produces both.
 
 #### Payload layout
 
@@ -1538,36 +1657,43 @@ positional list.
 
 #### Hop behaviour
 
-- A forwarding hop relaying a subscribe request (a `SUBSCRIBER` write) **prepends** its
-  reverse-direction element to the request's trailing `0x15` child, creating the child if the
-  request carries none: its PAIR for the identity the request **arrived** on — the inbound
+- Every node that receives a frame carrying the child, forwarding hop and terminus alike,
+  **prepends** its element for the door the frame **arrived** on; a node that receives a subscribe
+  request (a `SUBSCRIBER` write) carrying none creates the child. The element is its PAIR for that
+  identity — the inbound
   connection vertex point-to-point, the accepted session's anchor for a bus arrival — or, when it
   cannot issue one, its inbound mount run as **NAMEs**. **Never nothing**, so the chain is never
   stripped and never skips a hop. **No flag gates this.**
-- A hop that **creates** the child writes its element followed by the request's `src` body exactly
-  as the request arrived at that hop, before the hop grows `src`. The seed is the origin's own
-  residual (its reply endpoint), which no hop could otherwise spell, so a delivery down the chain
-  ends at the origin's endpoint. A created body past a 16-bit length is not created
+- A node that **creates** the child on a subscribe request writes its element followed by the
+  request's `src` body exactly as the request arrived at that node, before the node grows `src`.
+  The seed is the origin's own residual, which no hop could otherwise spell. The producer stores
+  the chain less a trailing reply token, as it stores a composed target (§`0x04`, a composed
+  target drops the reply token), so a delivery down the chain ends at the origin's delivery
+  target. A created body past a 16-bit length is not created
   ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) Amendment 1, approved 2026-10-23).
-- The responder completes the chain with element 0 — its own element for the egress toward the
-  writer — and stores it beside the canonical return route. Each delivery spells `dst` as that
+- On a subscribe request the responder's own stamp is element 0, its element for the egress toward
+  the writer, and it stores the chain beside the canonical return route. Each delivery spells `dst` as that
   chain: element 0 is consumed locally, the rest ride the wire, `src` empty.
 - A refusal at any hop of a delivery is a **drop** (there is no `src` to answer); the edge falls
   through to its canonical return route on the next delivery and re-learns.
-- The child is identified by its **type code**, never by its position, and appears only on a
-  forwarded subscribe request — never on a reply and never on the origin's own frame.
+- On a reply write the responder seeds the child with its element for the vertex it applied the
+  request to (§`0x06` §learning); every node on the way back, the requester included, prepends.
+- The child is identified by its **type code**, never by its position. It appears on a subscribe
+  request once a node has received it, and on every reply write; a requester never attaches one to
+  its own request.
 
-The price is +3 B per element over RFC-0024's bare array, on the subscribe request leg only: the
-steady-state delivery frame spells the learned chain in `dst` and does not grow.
+The price is +3 B per element over RFC-0024's bare array, on the subscribe request leg and on the
+reply: the steady-state delivery frame spells the learned chain in `dst` and does not grow.
 
 **Edges with no request leg.** A mount-routed subscription whose record spelled its target, whether
 a peer or the producer's own owner wrote it (a peer's reverse chain spells the way back to the
 *writer*, which the target need not be), starts with no chain. One whose record omitted the target
 delivers to the writer and stores the chain, and a permanent one drops its chain when its connection
 closes (§`0x04`, entry lifetime). An edge with no chain learns on its **first fire**: it sends that delivery
-with a non-empty `src` — its node's **one** learn endpoint, the edge identified in the tail — so the
-terminus answers a `REPLY` whose `src` carries the forward chain (§`0x06` §learning). There is one
-endpoint per node, never one per edge. One reply per learn is the whole cost; later deliveries are
+with a non-empty `src` — its node's reply endpoint, with a reply token for the learn in the tail — so
+the terminus answers a reply write whose `0x15` child carries the forward chain (§`0x06` §learning),
+matched like any reply (§`0x0F` §matching a reply). There is one endpoint per node, never one per
+edge. One reply per learn is the whole cost; later deliveries are
 `src`-empty.
 
 *Implementation status:* since #2245 the reference implementation spells `0x15` as a `PATH` body

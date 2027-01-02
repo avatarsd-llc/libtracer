@@ -336,7 +336,7 @@ result_t<view::rope_t> op_resolver_t::resolve(const wire::tlv_view_t& fwd,
                                               const inbound_ref_t& inbound,
                                               const view::view_t* frame_view,
                                               const wire::path_ref_element_t* dst_target,
-                                              bool* deferred, std::span<std::byte> reply_store) {
+                                              std::span<std::byte> reply_store) {
     // The terminus subject derivation, identical to the arena tier's — one helper, so the
     // two tiers cannot answer one logical request under two different principals.
     std::array<char, net::kPeerNameChars> subject_scratch;  // uninitialised, as the arena tier's
@@ -370,7 +370,7 @@ result_t<view::rope_t> op_resolver_t::resolve(const wire::tlv_view_t& fwd,
         root.copied()
             ? resolve_node(graph_, root, inbound.link, subject, frame_view, root.backend(), egress,
                            ack, retained_backend(root.backend()), reverse_ref_fn_, reverse_ref_ctx_,
-                           dst_target, link_token_seam(inbound), await_defer_seam(deferred))
+                           dst_target, link_token_seam(inbound))
             : result_t<view::rope_t>(std::unexpect, status_t::BACKPRESSURE);
     // A refusal anywhere in the walk (a flatten, a child it could not carve, a payload chain)
     // answers BACKPRESSURE by value, whatever the walk built: the router counts it as a drop and

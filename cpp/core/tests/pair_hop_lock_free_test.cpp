@@ -164,22 +164,10 @@ struct link_t : tr::net::transport_t {
     bytes_t last_;
 };
 
-/** @brief The error code of a FWD ERROR reply, 0 for any other frame. */
+/** @brief The error code of a reply write carrying an `ERROR`, 0 for any other frame. */
 std::uint16_t error_code_of(std::span<const std::byte> frame) {
-    const auto dec = tr::wire::decode(frame);
-    if (!dec || dec->children.size() < 5) return 0;
-    const auto& kind = dec->children[3].payload;
-    if (kind.size() != 1 || std::to_integer<std::uint8_t>(kind[0]) !=
-                                static_cast<std::uint8_t>(tr::graph::reply_kind_t::ERROR))
-        return 0;
-    const tr::wire::tlv_t& status = dec->children[4];
-    if (status.type != type_t::STATUS || status.children.empty()) return 0;
-    const tr::wire::tlv_t& err = status.children[0];
-    if (err.type != type_t::ERROR || err.children.empty() || err.children[0].payload.size() < 2)
-        return 0;
-    const auto code = err.children[0].payload;
-    return static_cast<std::uint16_t>(std::to_integer<std::uint16_t>(code[0]) |
-                                      (std::to_integer<std::uint16_t>(code[1]) << 8));
+    const tr::testing::reply_t r = tr::testing::read_reply(frame);
+    return r.ok ? r.error.value_or(0) : 0;
 }
 
 /** @brief `tr::path::not_found`, the one answer every PAIR refusal carries (RFC-0029 §6). */
@@ -214,7 +202,7 @@ struct node_t {
         (void)router.remove_child("net/tcp/in");
     }
     graph_t g;
-    fwd_router_t router{g};
+    fwd_router_t router{g, tr::net::boot_epoch_t{1}};
     link_t out;
     link_t in;
     bytes_t frame;
@@ -380,7 +368,7 @@ void no_door_mid_retire() {
     std::printf("a hop inside a retire never crosses a door whose ACEs are already gone:\n");
     graph_t g;
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
-    fwd_router_t router{g};
+    fwd_router_t router{g, tr::net::boot_epoch_t{1}};
     link_t out;
     const path_t at("/net/tcp/out");
     const path_t acl_at("/net/tcp/out:acl");

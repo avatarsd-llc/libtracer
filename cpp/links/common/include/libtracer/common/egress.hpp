@@ -135,11 +135,10 @@ namespace tr::net {
  *        control frame, a forwarded record). Compile-time, and best-effort: a full control
  *        lane sheds its oldest frame, counted.
  *
- * Exactly deep enough for a stalled WebSocket session's own read replies and AWAIT answers
- * (#3197): the replies of the one read that may wait (3 frames), plus one answer per AWAIT the
- * session may park (`config_t::kMaxAwaitsPerLink`, 8), which a writer's thread may produce at
- * any time. A TCP server session's read leaves at most 2 (#3210). Each server checks its sum at
- * compile time. Forwarded records, replies to requests from
+ * Deep enough for a stalled WebSocket session's own read replies (#3197): the replies of the one
+ * read that may wait (3 frames), with room beside them for the replies this node's own door
+ * requests are answered with. A TCP server session's read leaves at most 2 (#3210). Each
+ * server checks its read's share at compile time. Forwarded records, replies to requests from
  * other links and link-wide sends share the lane with no such bound. The ring is drawn only
  * while a frame waits, from the link's own source, so a peer that keeps up pays nothing for
  * its depth.

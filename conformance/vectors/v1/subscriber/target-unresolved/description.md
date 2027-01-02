@@ -16,7 +16,7 @@ FWD { op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/x,
 **Behavioural expectation.** The producer has `/sensor/temp` and no vertex `/control/missing`, and
 the path routes through no mount. A peer sends this frame over a link:
 
-- the append answers `REPLY{kind=ERROR}` with `tr::path::not_found` (`0x0020`);
+- the append answers a reply write carrying a top-level `ERROR{tr::path::not_found}` (`0x0020`);
 - `:subscribers[]` lists no entry, and the next write to `/sensor/temp` is delivered nowhere, the
   writer included: binding the entry to the writer instead is the silent fallback §4.F forbids.
 

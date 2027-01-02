@@ -1,0 +1,12 @@
+{
+  "name": "reply-0x15-forward-chain",
+  "category": "fwd",
+  "hex": "0F405100010001000106001700167E6F3030303030303031303030303030303030303031060000001500210000160805000000010000000016080700000001000000001608030000000100000001000400D2040000",
+  "total_bytes": 85,
+  "decoded": {
+    "type": "0x0F FWD",
+    "structured": true,
+    "meaning": "FWD{ op=WRITE, dst=/~o00000001000000000001, src=<empty>, 0x15{<pair 5:1><pair 7:1><pair 3:1>}, VALUE u32=1234 } — fwd-reply-result as it reaches the client over the two-mount route: dst consumed to the token, src still empty, and the 0x15 child holding one element per receiving node plus the responder's seed, head-first (RFC-0030 §8.7).",
+    "note": "The client then prepends its own element for the door the reply arrived through and, once the reply matches (§9.2), installs the whole chain in the path object's chain cache."
+  }
+}

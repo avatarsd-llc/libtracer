@@ -1,18 +1,6 @@
 {
  "about": "Accepted instruction costs (#3559). The PR that intentionally adds instructions to a row raises its pin here in the same diff, with the reason in the PR body; the reviewer judges it. A pin multiplies the row's threshold (gate-pr and the ratchet). Once main carries the cost the pin is unspent and is deleted. tools/check_instr_pins.py refuses a pin added or raised without measured code.",
  "rows": {
-  "chain-forward/64/1/1": {
-   "ratio": 1.032,
-   "reason": "Two costs on the forward hop, measured together against the base before both (soft-count run 53222542313: chain-forward 1,169 -> 1,206, +3.17 %). #3683: a correctness re-check, the PAIR hop checks the connection vertex's generation again after the egress load (a second deref_vertex_slot), 1,169 -> 1,203 on its own. #3698 (RFC-0030 §9.2 rule 2): the arrival-link and peer check on the reply path, whose origin-egress note the forward hop now carries, the rest. Accepted by maintainer decision, 2027-01-01."
-  },
-  "chain-forward/16384/1/1": {
-   "ratio": 1.032,
-   "reason": "Two costs on the forward hop, measured together against the base before both (soft-count run 53222542313: chain-forward 1,169 -> 1,206, +3.17 %). #3683: a correctness re-check, the PAIR hop checks the connection vertex's generation again after the egress load (a second deref_vertex_slot), 1,169 -> 1,203 on its own. #3698 (RFC-0030 §9.2 rule 2): the arrival-link and peer check on the reply path, whose origin-egress note the forward hop now carries, the rest. Accepted by maintainer decision, 2027-01-01."
-  },
-  "fwd-demux-fixed/61/1/1": {
-   "ratio": 1.002,
-   "reason": "Arrival-link and peer check on the reply path (#3698, RFC-0030 §9.2 rule 2): the origin-egress note the forward hop now carries (soft-count run 53222542313, against the base before #3683 and #3698: fwd-demux-fixed 1,752 -> 1,755). Accepted by maintainer decision, 2027-01-01."
-  },
   "inproc-path/64/1/8192": {
    "ratio": 1.012,
    "reason": "#1944 (the host-API door): a path write that misses now asks the door before it creates. The miss is out of line and cold (graph_t::write_miss), and the hit's body is the lookup and the write it was; what remains on the hit is +21 instructions per write-by-path (soft-count run 53261083630: inproc-path/64/1/8192 1,873.8 -> 1,894.8, +1.12 %), the out-of-line call's setup and the graph's one more hook slot. Measured before review."

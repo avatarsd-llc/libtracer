@@ -21,7 +21,7 @@
  * 4. every edge that ends one at a time gives its charge back with one `RELEASE`: an admission
  *    the graph then refused (a `:subscribers[N]` replace whose slot was cleared and reused after
  *    the slot gate), a clear, a replace's
- *    displaced edge, a route refusal and the producer's retirement — so subscribe/unsubscribe
+ *    displaced edge and the producer's retirement — so subscribe/unsubscribe
  *    churn and repeated `[0]` replaces never exhaust the budget;
  * 5. a local subscription has no session and is never offered;
  * 6. with no hook installed every subscription is admitted, exactly as before;
@@ -334,30 +334,18 @@ void test_replace_is_net_zero() {
     check(budget.releases == kBudget + 1, "replace: each displaced edge was RELEASEd");
 }
 
-/** @brief Vector 4: a route refusal and the producer's retirement each give back per edge. */
-void test_route_refusal_and_retire_give_back() {
+/** @brief Vector 4: the producer's retirement gives back per edge. */
+void test_retire_gives_back() {
     graph_t g;
-    const vertex_handle_t p = g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
     const vertex_handle_t q = g.register_vertex(path_t("/q"), role_t::STORED_VALUE);
     budget_t budget;
     install(g, &budget);
 
-    std::size_t reclaimed = 0;
-    for (int i = 0; i < kBudget; ++i) {
-        const std::string at = "r" + std::to_string(i);
-        check(!wire_sub(g, p, "s1", "alice", at), "route: admitted");
-        reclaimed += g.evict_route_edges("s1", tr::testing::test_link("s1"), b_route("s1", at));
-    }
-    check(reclaimed == static_cast<std::size_t>(kBudget),
-          "route: each refusal reclaims the edge of that route");
-    check(budget.charged["s1"] == 0 && budget.releases == kBudget,
-          "route: one RELEASE per reclaimed edge");
-
     for (int i = 0; i < kBudget; ++i) check(!wire_sub(g, q, "s1", "alice"), "retire: admitted");
     check(g.retire(q).has_value(), "retire: the producer retires");
-    check(budget.charged["s1"] == 0 && budget.releases == 2 * kBudget,
+    check(budget.charged["s1"] == 0 && budget.releases == kBudget,
           "retire: one RELEASE per edge the retirement dropped");
-    check(budget.ends.empty(), "neither is a session departure");
+    check(budget.ends.empty(), "a retirement is not a session departure");
     check(budget.underflows == 0, "no RELEASE without its ADMIT");
 }
 
@@ -392,6 +380,46 @@ void test_retry_past_budget_answers_its_entry() {
     check(budget.charged["s1"] == kBudget, "retry: the retry past the budget charged nothing");
     check(tr::testing::evict_test_link(g, "s1") == static_cast<std::size_t>(kBudget),
           "retry: no second edge was installed");
+}
+
+/**
+ * @brief Past the budget, a retry that came back another way under another subject is refused
+ *        `PERMISSION_DENIED`, not answered the entry (RFC-0021 Amendment 5); the same subject's
+ *        plain retry still answers it.
+ */
+void test_moved_way_back_past_budget() {
+    graph_t g;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup,
+               {&tr::testing::caller_is_subject_into, nullptr});
+    const vertex_handle_t p = g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
+    // A node that judges subjects reads a remote entry's right on the connection it delivers
+    // through, so the session is a real connection vertex, named `s1` for the budget.
+    static std::uint32_t conn = 0;
+    const auto slot = g.vertex_slot(g.register_vertex(path_t("/net/s1"), role_t::STORED_VALUE));
+    conn = slot ? slot->index : 0u;
+    budget_t budget;
+    install(g, &budget);
+    g.set_hook(&tr::graph::graph_hooks_t::link_name,
+               {[](void*, tr::graph::link_pair_t link, std::span<char>) -> std::string_view {
+                    return link.conn == conn ? std::string_view("s1") : std::string_view{};
+                },
+                nullptr});
+    const auto sub = [&](std::string_view subject, std::string_view target,
+                         std::string_view chain) -> std::optional<status_t> {
+        const auto r = g.subscribe_wire(
+            p, make_value({0x04, 0x40, 0x00, 0x00}), make_value(b_route("s1", target)), "s1",
+            make_value(b_route("via", chain)), subject, {}, tr::graph::link_pair_t{.conn = conn});
+        if (r) return std::nullopt;
+        return r.error();
+    };
+    check(!sub("alice", "kept", "c1"), "moved: alice's entry is admitted");
+    int filled = 0;
+    while (filled < 64 && !sub("alice", "t" + std::to_string(filled), "c1")) ++filled;
+    check(filled < 64 && budget.charged["s1"] == kBudget, "moved: the session's budget is spent");
+    check(sub("mallory", "kept", "c2") == status_t::PERMISSION_DENIED,
+          "moved: another subject's retry with a new chain is refused PERMISSION_DENIED");
+    check(!sub("alice", "kept", "c1"), "moved: alice's plain retry still answers her entry");
+    check(budget.charged["s1"] == kBudget, "moved: nothing was charged past the budget");
 }
 
 /** @brief A peer's edge into a vertex of this node has no connection in its target: it is
@@ -498,9 +526,10 @@ int main() {
         test_refused_landing_is_released();
         test_churn_gives_back();
         test_replace_is_net_zero();
-        test_route_refusal_and_retire_give_back();
+        test_retire_gives_back();
         test_local_subscription_is_not_offered();
         test_retry_past_budget_answers_its_entry();
+        test_moved_way_back_past_budget();
         test_peer_local_edge_has_no_session();
         test_observer_names_link_and_session();
         return tr::testing::summary("session_admission");

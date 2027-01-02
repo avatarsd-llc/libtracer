@@ -111,7 +111,7 @@ std::vector<std::byte> fwd_write(std::initializer_list<std::string_view> dst,
 int main() {
     bool ok = true;
     graph_t g;
-    tr::net::fwd_router_t router(g);
+    tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
 
     // This node knows exactly one next hop, under the name "b". That name is LOCAL to this
     // node: nothing downstream has to agree with it, which is what makes the route composable.
@@ -121,13 +121,15 @@ int main() {
         return 1;
     }
 
-    // A client on the link this node calls "cli" asks to write /b/sensor/temp.
-    router.on_frame("cli", fwd_write({"b", "sensor", "temp"}, {}));
+    // A client on the link this node calls "cli" asks to write /b/sensor/temp, with its answer
+    // at its own "ret": an empty `src` would ask for none, and no hop grows one (RFC-0030 §8.5).
+    router.on_frame("cli", fwd_write({"b", "sensor", "temp"}, {"ret"}));
     check(ok, to_b.sent.size() == 1, "the frame went out on the child whose mount run dst named");
     if (to_b.sent.size() != 1) return 1;
 
     // The hop, byte for byte: dst lost "b", src gained "cli", the payload is untouched.
-    const std::vector<std::byte> next_hop_would_build = fwd_write({"sensor", "temp"}, {"cli"});
+    const std::vector<std::byte> next_hop_would_build =
+        fwd_write({"sensor", "temp"}, {"cli", "ret"});
     check(ok, to_b.sent[0] == next_hop_would_build,
           "dst shrank by this child's mount run and src grew by the inbound one — byte-exact");
 
@@ -141,8 +143,8 @@ int main() {
     check(ok, to_b.sent.empty(),
           "\"bb\" is not \"b\" — a prefix in bytes is not a prefix in route segments");
 
-    std::printf("in : dst=/b/sensor/temp src=/        (%zu bytes)\n",
-                fwd_write({"b", "sensor", "temp"}, {}).size());
-    std::printf("out: dst=/sensor/temp   src=/cli     (%zu bytes)\n", next_hop_would_build.size());
+    std::printf("in : dst=/b/sensor/temp src=/ret     (%zu bytes)\n",
+                fwd_write({"b", "sensor", "temp"}, {"ret"}).size());
+    std::printf("out: dst=/sensor/temp   src=/cli/ret (%zu bytes)\n", next_hop_would_build.size());
     return ok ? 0 : 1;
 }

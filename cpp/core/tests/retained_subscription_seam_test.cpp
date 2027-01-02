@@ -49,7 +49,6 @@ namespace {
 using tr::graph::fwd_op_t;
 using tr::graph::op_resolver_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::testing::b_fwd;
 using tr::testing::b_path;
 using tr::wire::opt_t;
@@ -201,7 +200,7 @@ void a_refusing_retained_seam_answers_by_value() {
     op_resolver_t resolver(g, &flat, &egress, &retained);
 
     const auto reply = resolve_bytes(resolver, subscribe_fwd(), "link-a");
-    tr::testing::check(reply.has_value(), "exhaustion is a REPLY, never an abort or a throw");
+    tr::testing::check(reply.has_value(), "exhaustion is answered, never an abort or a throw");
     tr::testing::check(retained.refused > 0, "…and the refusal was seen at the seam");
     tr::testing::check(flat.allocs == 0,
                        "a refused retention does not silently fall back to `flat` — that would "
@@ -227,7 +226,8 @@ void a_router_draws_the_block_from_its_link_plane() {
     counting_backend_t flat("flat");
     counting_backend_t egress("egress");
     tr::net::fwd_router_t router(
-        g, {.link_src = &link_src, .rx = &rx, .flat = &flat, .egress = &egress});
+        g, tr::net::boot_epoch_t{1},
+        {.link_src = &link_src, .rx = &rx, .flat = &flat, .egress = &egress});
     null_link_t link;
     tr::testing::check(router.attach_link("link-a", link), "the link registers");
 

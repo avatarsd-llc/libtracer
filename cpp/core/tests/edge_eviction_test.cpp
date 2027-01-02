@@ -55,6 +55,7 @@
 #include "graph_sinks.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/path_pair.hpp"
+#include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/transport.hpp"
 #include "libtracer/tracer.hpp"
@@ -64,6 +65,11 @@
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
+
+/** @brief The reply token a subscriber seeds its `src` with (epoch 1, slot 0, generation 1): it
+ *         asks for the acknowledgement, and the producer drops it from the target and chain it
+ *         composes (RFC-0021 Amendment 4), which is then the subscriber's link itself. */
+constexpr std::string_view kToken = "~o00000001000000000001";
 
 using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
@@ -633,7 +639,7 @@ void test_index_insert_is_idempotent() {
 /**
  * @brief #1071: the index is a SUPERSET, and a stale entry is a no-op rather than a fault.
  *
- * Individual removals — an explicit unsubscribe, a route-scoped reclaim — deliberately do
+ * Individual removals — an explicit unsubscribe, a `:subscribers[N]` clear — deliberately do
  * NOT un-index their vertex, because the cost of being wrong in that direction is a wasted
  * comparison while the other direction leaks an edge. This pins the tolerated asymmetry so a
  * later "optimization" that prunes on unsubscribe has to argue with a test rather than with a
@@ -654,17 +660,20 @@ void test_stale_index_entries_are_harmless() {
     check(wire_sub(g, w, "cli", "a"), "and at /w, from the same route");
     check(g.link_edge_candidates("cli") == 2, "two candidate vertices");
 
-    // The route-scoped reclaim takes BOTH edges: they were made from one route. That leaves the
-    // link with no edges at all — and, by design, with both of its index entries still standing.
-    const std::vector<std::byte> route = b_path({"cli", "a"});
-    check(g.evict_route_edges("cli", tr::testing::test_link("cli"), route) == 2,
-          "the narrow route-scoped reclaim takes both edges");
+    // Clearing each edge through its `:subscribers[0]` door leaves the link with no edges at
+    // all — and, by design, with both of its index entries still standing.
+    const auto clear_fp = path_t::parse("/x:subscribers[0]");  // the field tail
+    check(clear_fp.has_value(), "the clear field-path parses");
+    if (!clear_fp) return;
+    for (const vertex_handle_t at : {v, w})
+        check(g.write(at, clear_fp->field(), make_value({0x09, 0x00, 0x00, 0x00})).has_value(),
+              "an individual :subscribers[0] clear lands");
     check(g.link_edge_candidates("cli") == 2,
-          "both index entries are now STALE — the narrow path does not un-index");
+          "both index entries are now STALE — an individual removal does not un-index");
 
     cli = 0;
-    check(g.write(v, make_value({0x01})).has_value(), "write /v after the narrow reclaim");
-    check(g.write(w, make_value({0x02})).has_value(), "write /w after the narrow reclaim");
+    check(g.write(v, make_value({0x01})).has_value(), "write /v after the clears");
+    check(g.write(w, make_value({0x02})).has_value(), "write /w after the clears");
     check(cli == 0, "the edges really are gone — the staleness is in the index, not the graph");
 
     // The whole-link eviction now runs against two vertices that hold nothing. The contract
@@ -695,7 +704,7 @@ void test_slot_replace_is_indexed_under_its_link() {
     // 'seed' and 'cli' are one principal; with no ACE anywhere every caller may replace any
     // slot (RFC-0036 Amendment 1), whoever made it.
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {one_principal, nullptr});
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_link_t seed_link;
     fake_link_t cli;
     (void)router.attach_link("seed", seed_link);
@@ -768,7 +777,7 @@ void test_slot_reuse_and_index_stability() {
 void test_router_link_down() {
     std::printf("fwd_router_t::link_down (evict):\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_link_t cli, other;
     (void)router.attach_link("cli", cli);
     (void)router.attach_link("other", other);
@@ -798,7 +807,7 @@ void test_router_link_down() {
 void test_departure_notifier_seam() {
     std::printf("departure-notifier seam (p2p down + bus peer-down):\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_link_t p2p;
     fake_bus_t bus;
     (void)router.attach_link("p2p", p2p);
@@ -858,7 +867,7 @@ void test_departure_notifier_seam() {
 void test_public_peer_door() {
     std::printf("#2237 public by-handle peer door:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_link_t p2p;
     fake_bus_t bus;
     (void)router.attach_link("p2p", p2p);
@@ -920,7 +929,7 @@ void test_mount_down_leaves_bus_peers() {
                     (*static_cast<decltype(held)*>(c))[link.peer] += up ? 1 : -1;
                 },
                 &held});
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_bus_t bus;
     (void)router.attach_link("bus", bus);
     (void)g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
@@ -963,7 +972,7 @@ void test_mount_down_leaves_bus_peers() {
 void test_default_route_bus_peer_hop_is_refused() {
     std::printf("a peer hop on a default-peer_route bus is refused (#3512):\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_bus_t bus;
     (void)router.attach_link("bus", bus);
     bus.peer_arrive("n5");
@@ -989,7 +998,7 @@ void test_default_route_bus_peer_hop_is_refused() {
 void test_local_edge_outlives_its_writer() {
     std::printf("an edge into this node outlives its writer's link:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_link_t cli;
     (void)router.attach_link("cli", cli);
 
@@ -1269,12 +1278,11 @@ void test_local_unsubscribe() {
 }
 
 /**
- * @brief The `FWD{REPLY, kind=ERROR, STATUS{ERROR{code}}}` refusal frame `reject_bus_name_hop`
- *        emits, hand-built so the test can vary the CODE — the reclaim's discriminator — and
- *        the op's width, which is one byte in every frame that is a refusal at all.
+ * @brief The retired refusal shape: `FWD{op=3, dst=<empty>, src=<refused route>, kind=ERROR,
+ *        STATUS{ERROR{code}}}`, as a pre-#1946 bus hop sent it to reclaim a route.
  */
 std::vector<std::byte> refusal_frame(const std::vector<std::byte>& refused_route,
-                                     std::uint16_t code, std::size_t op_width = 1) {
+                                     std::uint16_t code) {
     std::vector<std::byte> code_v;
     const std::byte c[2] = {static_cast<std::byte>(code & 0xFFU),
                             static_cast<std::byte>(code >> 8)};
@@ -1285,43 +1293,31 @@ std::vector<std::byte> refusal_frame(const std::vector<std::byte>& refused_route
     tr::wire::emit_tlv(status, type_t::STATUS, opt_t{.pl = true}, err);
     std::vector<std::byte> payload = b_value_u8(1);  // kind VALUE u8 = ERROR
     append(payload, status);
-    if (op_width == 1) return b_fwd(fwd_op_t::REPLY, b_path({}), refused_route, {}, payload);
-    // A REPLY op @p op_width bytes wide: malformed, since the op is a u8.
-    std::vector<std::byte> op_body(op_width, std::byte{0});
-    op_body[0] = std::byte{static_cast<std::uint8_t>(fwd_op_t::REPLY)};
-    std::vector<std::byte> body;
-    tr::wire::emit_tlv(body, type_t::VALUE, opt_t{}, op_body);
-    append(body, b_path({}));
-    append(body, refused_route);
-    append(body, payload);
-    return tr::testing::fwd_envelope(body);
+    return tr::testing::b_fwd_raw_op(tr::graph::kRetiredReplyOp, b_path({}), refused_route, {},
+                                     payload);
 }
 
 /**
- * @brief #1223 step 5 — a delivery refused `tr::path::invalid` (RFC-0020) reclaims the ONE
- *        edge that stored the refused route, with zero new wire bytes and no link bounce.
+ * @brief A delivery that bounces off a departed bus session is dropped in silence (#1946): a
+ *        delivery asks for no reply, so the hop sends no refusal back and the producer's edge
+ *        stays until the producer's own link to the hop ends it.
  *
  * Two nodes on one call stack. A hosts client sessions on a bus mount; B is the producer one
  * hop away (A names B "b", B names A "a"). Session `p0` subscribes THROUGH A to B's
  * `/sensor`, so B holds a remote edge keyed by the arrival link `"a"` whose stored return
- * route ends at `p0` — the #1223 leak shape: `p0`'s death is visible only to A, and B's
- * `link_down("a")` never fires because the A<->B link stays healthy.
- *
- * The reclaim closes the loop on frames that ALREADY ship: A's RFC-0020 bus-residual reject
- * echoes the refused route back as the reply `src` ("so it can correlate"), and B now
- * correlates. Assertions:
+ * route ends at `p0`. Assertions:
  *   - positive control FIRST (the #1223 refutation rule): live sessions receive;
- *   - one bounced publish after `p0` dies reclaims exactly `p0`'s edge — the next publish
- *     emits nothing for it, while a second live session's edge on the SAME mount and link
- *     survives and keeps delivering;
- *   - the discriminator is the STATUS code, proven order-dependently: a refusal echoing the
- *     LIVE session's route with a non-`path::invalid` code evicts nothing, then the same
- *     route with `tr::path::invalid` evicts — so the hold was the code, not the route.
+ *   - after `p0` dies, a publish still reaches the live session `q1`, and A sends NOTHING back
+ *     toward B for `p0`'s bounced delivery (the RFC-0020 bus-NAME rejection of a delivery is
+ *     silent); B keeps both edges;
+ *   - a retired REPLY-op refusal (the pre-#1946 step-5 reclaim frame), even with
+ *     `tr::path::invalid`, is dropped as malformed and evicts nothing;
+ *   - B's `link_down("a")` ends every edge the link carried.
  */
-void test_refused_route_reclaims_the_edge() {
-    std::printf("refused-route reclaim (#1223 step 5, the RFC-0020 producer side):\n");
+void test_bounced_delivery_is_silent() {
+    std::printf("a delivery bounced off a departed bus session is silent (#1946):\n");
     graph_t ga, gb;
-    fwd_router_t ra(ga), rb(gb);
+    fwd_router_t ra(ga, tr::net::boot_epoch_t{1}), rb(gb, tr::net::boot_epoch_t{1});
     pipe_link_t a_to_b, b_to_a;
     a_to_b.set_peer(b_to_a);
     b_to_a.set_peer(a_to_b);
@@ -1332,59 +1328,44 @@ void test_refused_route_reclaims_the_edge() {
     vertex_handle_t sensor = gb.register_vertex(path_t("/sensor"), role_t::STORED_VALUE);
 
     // Sessions p0 (doomed) and q1 (stays live) subscribe to /b/sensor through A.
-    bus.inject_peer("p0", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({}),
+    bus.inject_peer("p0", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({kToken}),
                                 b_field_subscribers_append(), b_subscriber("doomed")));
-    bus.inject_peer("q1", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({}),
+    bus.inject_peer("q1", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({kToken}),
                                 b_field_subscribers_append(), b_subscriber("alive")));
     const auto subs0 = tr::testing::read_subscribers(gb, sensor);
     check(subs0.has_value() && subs0->size() == 2, "B holds two remote edges");
 
     // Positive control FIRST (the #1223 refutation rule: no eviction claim without it).
-    // Counts are read as DELTAS: the subscribes above already put one ack on each session.
     std::size_t p0_seen = bus.peer("p0").count();
     std::size_t q1_seen = bus.peer("q1").count();
     check(gb.write(sensor, make_value(b_value_u8(0x11))).has_value(), "publish 1");
     check(bus.peer("p0").count() == p0_seen + 1 && bus.peer("q1").count() == q1_seen + 1,
           "positive control: both live sessions receive publish 1");
 
-    // p0 dies. A knows; B does not — the edge survives, and would forever (#1223).
+    // p0 dies. A knows; B does not.
     bus.peer_kill("p0");
-    const auto subs1 = tr::testing::read_subscribers(gb, sensor);
-    check(subs1.has_value() && subs1->size() == 2, "B still holds p0's edge (the leak shape)");
 
-    // Publish 2: p0's delivery bounces off A (its residual names no current peer — the
-    // RFC-0020 reject), and the addressed refusal reclaims exactly p0's edge on B.
+    // Publish 2: p0's delivery bounces off A (its residual names no current peer), in silence.
     q1_seen = bus.peer("q1").count();
+    const std::size_t toward_b = a_to_b.count();
     check(gb.write(sensor, make_value(b_value_u8(0x22))).has_value(),
           "publish 2 (one delivery bounces)");
-    const auto subs2 = tr::testing::read_subscribers(gb, sensor);
-    check(subs2.has_value() && subs2->size() == 1, "the refused route's edge is reclaimed");
     check(bus.peer("q1").count() == q1_seen + 1, "the live session still received publish 2");
+    check(a_to_b.count() == toward_b, "A sent nothing back toward B: a delivery draws no reply");
+    const auto subs2 = tr::testing::read_subscribers(gb, sensor);
+    check(subs2.has_value() && subs2->size() == 2, "B keeps both edges");
 
-    // Publish 3: B emits exactly ONE delivery toward A — the reclaimed edge is gone from
-    // the fan-out, and the A<->B link never went down.
-    const std::size_t before = b_to_a.count();
-    q1_seen = bus.peer("q1").count();
-    check(gb.write(sensor, make_value(b_value_u8(0x33))).has_value(), "publish 3");
-    check(b_to_a.count() == before + 1, "one delivery only: the dead edge left the fan-out");
-    check(bus.peer("q1").count() == q1_seen + 1, "the live session received publish 3");
+    // The retired reclaim frame is no refusal at all: op 3 is dropped and counted malformed.
+    const std::size_t malformed = rb.drop_stats().malformed_rx;
+    b_to_a.inject(refusal_frame(b_path({"bus", "p0"}), 0x0021));  // tr::path::invalid
+    check(rb.drop_stats().malformed_rx == malformed + 1, "an op-3 frame is counted malformed_rx");
+    const auto subs3 = tr::testing::read_subscribers(gb, sensor);
+    check(subs3.has_value() && subs3->size() == 2, "and evicts nothing");
 
-    // The discriminator is the STATUS code. A forged/other refusal echoing the LIVE route
-    // with a non-path::invalid code must not evict (a TIMEOUT names a live route having a
-    // bad day) — and the SAME route with path::invalid then does, which proves the first
-    // frame was held back by its code, not by a route mismatch.
-    const std::vector<std::byte> live_route = b_path({"bus", "q1"});
-    b_to_a.inject(refusal_frame(live_route, 0x0041));  // some code that is not 0x0021
-    check(tr::testing::read_subscribers(gb, sensor)->size() == 1,
-          "a non-invalid status evicts nothing");
-    // Nor does the right code under a malformed op: the op is a u8, and a REPLY op two bytes
-    // wide is no refusal, whatever follows it (#2479).
-    b_to_a.inject(refusal_frame(live_route, 0x0021, 2));
-    check(tr::testing::read_subscribers(gb, sensor)->size() == 1,
-          "a 2-byte REPLY op evicts nothing, even with tr::path::invalid");
-    b_to_a.inject(refusal_frame(live_route, 0x0021));  // tr::path::invalid
-    check(tr::testing::read_subscribers(gb, sensor)->empty(),
-          "the same route with tr::path::invalid evicts — the discriminator is the code");
+    // The link between the two ends every edge it carried.
+    rb.link_down("a");
+    const auto subs4 = tr::testing::read_subscribers(gb, sensor);
+    check(subs4.has_value() && subs4->empty(), "B's link_down(\"a\") ends both edges");
 }
 
 /**
@@ -1401,7 +1382,7 @@ void test_refused_route_reclaims_the_edge() {
 void test_reverse_mint_closes_the_disclosure() {
     std::printf("reverse mint closes the disclosure (#1223 steps 3+4):\n");
     graph_t ga, gb;
-    fwd_router_t ra(ga), rb(gb);
+    fwd_router_t ra(ga, tr::net::boot_epoch_t{1}), rb(gb, tr::net::boot_epoch_t{1});
     pipe_link_t a_to_b, b_to_a;
     a_to_b.set_peer(b_to_a);
     b_to_a.set_peer(a_to_b);
@@ -1424,7 +1405,7 @@ void test_reverse_mint_closes_the_disclosure() {
     bus.peer_arrive("p0");
     check(ga.find_session_anchor(fwd_router_t::session_anchor_id("srv", "p0")).has_value(),
           "p0's identity anchor exists on A");
-    bus.inject_peer("p0", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({}),
+    bus.inject_peer("p0", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({kToken}),
                                 b_field_subscribers_append(), b_subscriber("s1")));
     // RFC-0024 §7.1 amendment 2, on the wire: A's forwarded request carries the reverse list
     // as a TRAILING CHILD OF ITS OWN TYPE — `PATH_REF_REVERSE` (0x15), not a positionally
@@ -1447,13 +1428,15 @@ void test_reverse_mint_closes_the_disclosure() {
             const auto dec = tr::wire::decode(lg.back());
             reverse_is_last = dec.has_value() && !dec->children.empty() &&
                               dec->children.back().type == tr::wire::type_t::PATH_REF_REVERSE &&
-                              dec->children.back().payload.size() == tr::wire::kPathPairRecordBytes;
+                              dec->children.back().payload.size() ==
+                                  tr::wire::kPathPairRecordBytes + 1 + tr::wire::kReplyTokenChars;
             if (dec.has_value())
                 for (const auto& c : dec->children)
                     if (c.type == tr::wire::type_t::SUBSCRIBER) has_subscriber = true;
         }
         check(reverse_is_last,
-              "the forwarded request's LAST child is a one-PAIR PATH_REF_REVERSE (0x15)");
+              "the forwarded request's LAST child is a PATH_REF_REVERSE (0x15): one PAIR, then the "
+              "origin's src (its reply token, which the producer drops)");
         check(has_subscriber, "the forwarded request still carries its SUBSCRIBER payload");
     }
     const auto subs0 = tr::testing::read_subscribers(gb, sensor);
@@ -1500,20 +1483,22 @@ void test_reverse_mint_closes_the_disclosure() {
 
     // Publish 2 — THE DISCLOSURE PROBE. Pre-amendment, S2 (new socket, same name, no
     // subscription) received this byte-for-byte. Now the delivery's last element carries
-    // the RETIRED generation, A's deref refuses (§5.1), S2 receives NOTHING — and §5.3's
-    // NACK echo lets B's step-5 reclaim retire the stale edge on this very publish.
+    // the RETIRED generation, A's deref refuses (§5.1), S2 receives NOTHING. The refusal is
+    // silent (#1946: a delivery asks for no reply), so B keeps the stale edge until its link
+    // to A ends it.
     p0_seen = bus.peer("p0").count();
+    const std::size_t toward_b = a_to_b.count();
     check(gb.write(sensor, make_value(b_value_u8(0x22))).has_value(),
           "publish 2 (the dead session's delivery must refuse)");
     check(bus.peer("p0").count() == p0_seen,
           "THE FIX: the recycled session does NOT inherit the dead session's delivery");
+    check(a_to_b.count() == toward_b, "the refusal is silent: A sent nothing back toward B");
     const auto subs2 = tr::testing::read_subscribers(gb, sensor);
-    check(subs2.has_value() && subs2->empty(),
-          "the stale edge is reclaimed by the bound refusal (steps 4+5 compose)");
+    check(subs2.has_value() && subs2->size() == 1, "B keeps the stale edge");
 
     // And the recycled session is a fully working session: its own subscribe
     // binds at the REVIVED generation and deliveries flow to it.
-    bus.inject_peer("p0", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({}),
+    bus.inject_peer("p0", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({kToken}),
                                 b_field_subscribers_append(), b_subscriber("s2")));
     p0_seen = bus.peer("p0").count();
     check(gb.write(sensor, make_value(b_value_u8(0x33))).has_value(), "publish 3");
@@ -1531,7 +1516,7 @@ void test_reverse_mint_closes_the_disclosure() {
 void test_stale_first_element_takes_the_canonical_route() {
     std::printf("a stale stored element 0 delivers by the canonical route:\n");
     graph_t ga, gb;
-    fwd_router_t ra(ga), rb(gb);
+    fwd_router_t ra(ga, tr::net::boot_epoch_t{1}), rb(gb, tr::net::boot_epoch_t{1});
     pipe_link_t a_to_b, b_to_a, client;
     a_to_b.set_peer(b_to_a);
     b_to_a.set_peer(a_to_b);
@@ -1541,7 +1526,7 @@ void test_stale_first_element_takes_the_canonical_route() {
     const vertex_handle_t conn = gb.register_vertex(path_t("/a"), role_t::STORED_VALUE);
     (void)rb.attach_link("a", b_to_a);
     const vertex_handle_t sensor = gb.register_vertex(path_t("/sensor"), role_t::STORED_VALUE);
-    ra.on_frame("cli", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({}),
+    ra.on_frame("cli", b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({kToken}),
                              b_field_subscribers_append(), b_subscriber("s1")));
     const auto subs = tr::testing::read_subscribers(gb, sensor);
     check(subs.has_value() && subs->size() == 1, "B holds the remote edge");
@@ -1572,7 +1557,7 @@ void test_stale_first_element_takes_the_canonical_route() {
 void test_chain_delivery_carries_the_edges_token() {
     std::printf("a chain delivery carries the token of the connection its edge was made in:\n");
     graph_t ga, gb;
-    fwd_router_t ra(ga), rb(gb);
+    fwd_router_t ra(ga, tr::net::boot_epoch_t{1}), rb(gb, tr::net::boot_epoch_t{1});
     pipe_link_t a_to_b;
     epoch_pipe_t b_to_a;
     a_to_b.set_peer(b_to_a);
@@ -1585,7 +1570,7 @@ void test_chain_delivery_carries_the_edges_token() {
     const vertex_handle_t sensor = gb.register_vertex(path_t("/sensor"), role_t::STORED_VALUE);
     const auto subscribe = [&](std::string_view peer) {
         bus.peer_arrive(peer);
-        bus.inject_peer(peer, b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({}),
+        bus.inject_peer(peer, b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({kToken}),
                                     b_field_subscribers_append(), b_subscriber("s")));
     };
     // Every frame of the last publish, as the chain form: `dst` a one-PAIR PATH.
@@ -1635,7 +1620,8 @@ void test_chain_delivery_carries_the_edges_token() {
 void test_two_hop_subscribe_learns_its_chain() {
     std::printf("a two-hop subscribe learns its PAIR chain with no flag (#2245):\n");
     graph_t ga, gm, gb;
-    fwd_router_t ra(ga), rm(gm), rb(gb);
+    fwd_router_t ra(ga, tr::net::boot_epoch_t{1}), rm(gm, tr::net::boot_epoch_t{1}),
+        rb(gb, tr::net::boot_epoch_t{1});
     pipe_link_t a_to_m, m_to_a, m_to_b, b_to_m;
     a_to_m.set_peer(m_to_a);
     m_to_a.set_peer(a_to_m);
@@ -1655,7 +1641,7 @@ void test_two_hop_subscribe_learns_its_chain() {
     const vertex_handle_t sensor = gb.register_vertex(path_t("/sensor"), role_t::STORED_VALUE);
 
     bus.peer_arrive("p0");
-    bus.inject_peer("p0", b_fwd(fwd_op_t::WRITE, b_path({"m", "b", "sensor"}), b_path({}),
+    bus.inject_peer("p0", b_fwd(fwd_op_t::WRITE, b_path({"m", "b", "sensor"}), b_path({kToken}),
                                 b_field_subscribers_append(), b_subscriber("s1")));
     // On the wire M -> B: the reverse list holds TWO PAIRs (M's, then A's), +3 B per element
     // over the RFC-0024 8-byte form (RFC-0029 §7.1).
@@ -1666,8 +1652,10 @@ void test_two_hop_subscribe_learns_its_chain() {
             tr::wire::decode(lg.empty() ? std::span<const std::byte>{} : std::span(lg.back()));
         check(dec.has_value() && !dec->children.empty() &&
                   dec->children.back().type == tr::wire::type_t::PATH_REF_REVERSE &&
-                  dec->children.back().payload.size() == 2 * tr::wire::kPathPairRecordBytes,
-              "M forwards a two-PAIR reverse list, with no flag on the request");
+                  dec->children.back().payload.size() ==
+                      2 * tr::wire::kPathPairRecordBytes + 1 + tr::wire::kReplyTokenChars,
+              "M forwards a two-PAIR reverse list, then the origin's token, with no flag on the "
+              "request");
         check(dec.has_value() && !dec->children.empty() &&
                   std::to_integer<std::uint8_t>(dec->children[0].payload[0]) ==
                       static_cast<std::uint8_t>(fwd_op_t::WRITE),
@@ -1706,7 +1694,7 @@ void test_two_hop_subscribe_learns_its_chain() {
 void test_arrival_retenants_a_recycled_name() {
     std::printf("#1609 — arrival re-tenants a recycled session slot:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_bus_t bus;
     (void)router.attach_link("srv", bus);
     const vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
@@ -1770,7 +1758,7 @@ void test_arrival_retenants_a_recycled_name() {
 void test_late_departure_leaves_the_successor_anchor() {
     std::printf("#1609 — a late departure leaves the slot's successor alone:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_bus_t bus;
     (void)router.attach_link("srv", bus);
     const vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
@@ -1805,7 +1793,7 @@ void test_late_departure_leaves_the_successor_anchor() {
 void test_a_departed_tenancy_mints_no_successor_element() {
     std::printf("#2234 — a departed tenancy gets no PAIR for the slot's successor:\n");
     graph_t ga, gb;
-    fwd_router_t ra(ga), rb(gb);
+    fwd_router_t ra(ga, tr::net::boot_epoch_t{1}), rb(gb, tr::net::boot_epoch_t{1});
     pipe_link_t a_to_b, b_to_a;
     a_to_b.set_peer(b_to_a);
     b_to_a.set_peer(a_to_b);
@@ -1831,7 +1819,7 @@ void test_a_departed_tenancy_mints_no_successor_element() {
         return body.size() >= 2 && body[0] == std::byte{0x00} && body[1] == std::byte{0x16};
     };
     const auto subscribe = [&](std::string_view peer) {
-        bus.inject_peer(peer, b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({}),
+        bus.inject_peer(peer, b_fwd(fwd_op_t::WRITE, b_path({"b", "sensor"}), b_path({kToken}),
                                     b_field_subscribers_append(), b_subscriber("s")));
     };
 
@@ -1844,6 +1832,78 @@ void test_a_departed_tenancy_mints_no_successor_element() {
           "and its reverse list starts with no PAIR: the anchor is gen 8's");
     subscribe("p3~8");
     check(reverse_starts_with_pair(), "positive control: gen 8's own request carries its PAIR");
+}
+
+/**
+ * @brief A duplicate append whose way back moved refreshes the entry in place, by its own subject
+ *        only (RFC-0021 Amendment 5).
+ *
+ * One target, one entry: the append names the same return route over the same link, with a new
+ * reverse chain (a session back under the same name). By the entry's subject, or on a node that
+ * judges none, it keeps slot and generation and is counted; by another subject, or one the gate
+ * refuses, it is refused and the entry keeps its old chain.
+ */
+void test_duplicate_refreshes_its_way_back() {
+    std::printf("a duplicate append refreshes its way back by its own subject (Amendment 5):\n");
+    // The connection vertex the entries deliver through: a node that judges subjects reads its
+    // rights there (RFC-0014 Amendment 6).
+    const auto sub = [](graph_t& g, vertex_handle_t v, std::string_view chain,
+                        std::string_view caller, tr::graph::subscriber_entry_t& e) {
+        const auto conn = g.vertex_slot(*g.find(path_t("/net/L").key()));
+        const tr::graph::link_pair_t link{.conn = conn ? conn->index : 0u, .peer = {}};
+        return g.subscribe_wire(v, make_value(b_subscriber("m")), make_value(b_path({"L", "m"})),
+                                "L", make_value(b_path({chain})), caller, {}, link, &e);
+    };
+    {
+        graph_t g;
+        const vertex_handle_t v = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+        (void)g.register_vertex(path_t("/net/L"), role_t::STORED_VALUE);
+        tr::graph::subscriber_entry_t first{}, again{};
+        check(sub(g, v, "x1", {}, first).has_value(), "open node: the first append lands");
+        check(sub(g, v, "x2", {}, again).has_value(),
+              "open node: a duplicate with a new chain is admitted");
+        check(again.slot == first.slot && again.generation == first.generation,
+              "open node: the refresh keeps slot and generation");
+        check(g.subscription_refreshes() == 1, "open node: the refresh is counted");
+        const auto subs = tr::testing::read_subscribers(g, v);
+        check(subs.has_value() && subs->size() == 1, "open node: still one entry");
+    }
+    graph_t g;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup,
+               {&tr::testing::caller_is_subject_into, nullptr});
+    const vertex_handle_t v = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
+    (void)g.register_vertex(path_t("/net/L"), role_t::STORED_VALUE);
+    const auto allow = [](std::string_view subject) {
+        return tr::graph::ace_t{
+            .type = tr::graph::ace_type_t::ALLOW,
+            .flags = tr::graph::kAceInherit,
+            .subject = std::as_bytes(std::span<const char>(subject.data(), subject.size())),
+            .access_mask = static_cast<std::uint32_t>(tr::graph::acl_right_t::READ),
+            .expires_ns = 0,
+        };
+    };
+    const tr::graph::ace_t aces[2] = {allow("alice"), allow("mallory")};
+    const auto acl = tr::graph::encode_acl(std::span<const tr::graph::ace_t>(aces, 2));
+    check(g.write(path_t("/s:acl"), make_value(acl)).has_value() &&
+              g.write(path_t("/net/L:acl"), make_value(acl)).has_value(),
+          "alice and mallory hold READ on /s and on the connection, eve nothing");
+    tr::graph::subscriber_entry_t first{}, other{}, denied{}, own{}, back{};
+    check(sub(g, v, "x1", "alice", first).has_value(), "alice's append lands");
+    const auto by_other = sub(g, v, "x2", "mallory", other);
+    check(!by_other && by_other.error() == status_t::PERMISSION_DENIED,
+          "a duplicate from another subject is refused");
+    const auto by_eve = sub(g, v, "x2", "eve", denied);
+    check(!by_eve && by_eve.error() == status_t::PERMISSION_DENIED,
+          "a duplicate the gate refuses is refused");
+    check(g.subscription_refreshes() == 0, "neither refreshed anything");
+    check(sub(g, v, "x1", "alice", back).has_value() && back.generation == first.generation &&
+              g.subscription_refreshes() == 0,
+          "the entry kept its chain: alice's old way back is still a plain duplicate");
+    check(sub(g, v, "x2", "alice", own).has_value() && own.slot == first.slot &&
+              own.generation == first.generation && g.subscription_refreshes() == 1,
+          "alice's own duplicate with the new chain refreshes in place");
+    const auto subs = tr::testing::read_subscribers(g, v);
+    check(subs.has_value() && subs->size() == 1, "one entry throughout");
 }
 
 int main() {
@@ -1875,12 +1935,13 @@ int main() {
     test_public_peer_door();
     test_mount_down_leaves_bus_peers();
     test_default_route_bus_peer_hop_is_refused();
-    test_refused_route_reclaims_the_edge();
+    test_bounced_delivery_is_silent();
     test_reverse_mint_closes_the_disclosure();
     test_stale_first_element_takes_the_canonical_route();
     test_chain_delivery_carries_the_edges_token();
     test_two_hop_subscribe_learns_its_chain();
     test_arrival_retenants_a_recycled_name();
+    test_duplicate_refreshes_its_way_back();
     test_late_departure_leaves_the_successor_anchor();
     test_a_departed_tenancy_mints_no_successor_element();
     test_concurrent_evict_vs_writes();

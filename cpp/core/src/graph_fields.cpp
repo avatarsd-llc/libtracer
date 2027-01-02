@@ -512,11 +512,10 @@ namespace {
  *
  * @param record The record as written: one TLV, validated here.
  * @param s      Filled on success, its `source_view` the zero-copy retain a later
- *               `:subscribers[]` read ropes into the REPLY (ADR-0035) — kept as-is for a record
- *               a link carried; the field door, lent any other for the call (#3297), replaces
- *               it with its own copy; untouched on a type
- *               refusal. On a source refusal it may hold part of the record, and the door
- *               drops it: the slot was never admitted.
+ *               `:subscribers[]` read ropes into the reply write (ADR-0035) — kept as-is for a
+ *               record a link carried; the field door, lent any other for the call (#3297),
+ *               replaces it with its own copy; untouched on a type refusal. On a source refusal it
+ * may hold part of the record, and the door drops it: the slot was never admitted.
  * @param src    The graph's table source, which the cold half draws from.
  * @return TYPE_MISMATCH iff @p record is not one valid SUBSCRIBER TLV — the doors' one shared
  *         refusal of the record — and BACKPRESSURE when the key or the cold half could not be
@@ -649,7 +648,7 @@ struct graph_t::field_surface_t {
      *
      * This gate is not cosmetic (#580). The `[N]` arm below is an unconditional `clear_edge`,
      * so before it, `:subscribers[0].liveness.last_seen_ns` — or any typo'd tail at all —
-     * DESTROYED the slot and answered `kind=RESULT`, byte-identical to a legitimate `[0]`
+     * DESTROYED the slot and answered success, byte-identical to a legitimate `[0]`
      * clear. A caller aiming at a member wrote nothing, unbound a live subscriber, and was told
      * it succeeded. The read half already required `steps.size() == 1` (see
      * @ref read_subscribers), so this makes the two halves agree rather than inventing a rule.
@@ -707,7 +706,7 @@ struct graph_t::field_surface_t {
             }
             // §D.1 is payload-DISCRIMINATING. Before it, every indexed write cleared the slot
             // payload-blind, so a peer writing a SUBSCRIBER to slot N — plainly meaning to
-            // replace that edge — silently destroyed it and was told RESULT. The eviction
+            // replace that edge — silently destroyed it and was told it succeeded. The eviction
             // sentinel is an empty STATUS — no payload bytes and no children (`09 00 00 00`,
             // the smallest valid TLV); on an append it is no SUBSCRIBER, so the parse below
             // refuses it, as it refuses a record that does not decode at all.
@@ -729,7 +728,7 @@ struct graph_t::field_surface_t {
             // `[*]` sets indexed=true AND wildcard=true and never assigns `index` — so it
             // would arrive at the `[N]` arm with `index == 0`, OUTSIDE the validity window
             // path.hpp declares ("valid when indexed && !append && !wildcard"). Testing
-            // `indexed` alone therefore cleared SLOT 0 and answered RESULT: silent data loss
+            // `indexed` alone therefore cleared SLOT 0 and answered success: silent data loss
             // reported as success (#579). `field_selector` is what keeps that from ever being
             // retried: WILDCARD is decided before APPEND and SLOT, so neither arm can see a
             // wildcard step at all. The WRITE grammar has no wildcard axis, so a write bearing
@@ -884,7 +883,7 @@ struct graph_t::field_surface_t {
      *
      * `:children` is addressed WHOLE, like `:subscribers` (#581). `append` was the sole
      * predicate here, so `:children[].bogus` — or `[].a.b.c` — created the child exactly as
-     * the sanctioned `:children[]` does and answered `kind=RESULT`, byte-identical, with the
+     * the sanctioned `:children[]` does and answered success, byte-identical, with the
      * tail provably inert (two different tails produced the same reply and the same graph). On
      * `/net` that spelling built a LIVE connection vertex and wired it into the router. The
      * READ of the byte-identical selector already answered SCHEMA_NOT_FOUND, so the two halves

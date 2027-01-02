@@ -1,0 +1,32 @@
+{
+  "name": "segment-reserved-reply-token",
+  "category": "path",
+  "hex": "06001F0007646973706C6179167E6F3030303030303031303030303030303030303031",
+  "total_bytes": 35,
+  "decoded": {
+    "type": "0x06 PATH",
+    "opt": {
+      "raw": "0x00",
+      "PL": 0,
+      "TS": 0,
+      "CR": 0,
+      "LL": 0,
+      "CW": 0,
+      "TF": 0,
+      "reserved_bit7": 0,
+      "reserved_bit0": 0
+    },
+    "length": 31,
+    "trailer": {
+      "ts": null,
+      "crc": null
+    },
+    "meaning": "codec-legal bytes whose second NAME is NOT a valid vertex segment: it begins with the reserved reply-token prefix ~o",
+    "reserved_prefix": "~o",
+    "packed_segments": [
+      "display",
+      "~o00000001000000000001"
+    ],
+    "payload_hex": "07646973706C6179167E6F3030303030303031303030303030303030303031"
+  }
+}

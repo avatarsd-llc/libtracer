@@ -13,7 +13,8 @@
  * so every frame crosses a real socket, masked one way and unmasked the other. Both ends are
  * driven on the test's own thread (#3489). Three cases:
  *
- * - **accepted**: a canonical write's acknowledgement carries the target's PAIR in its `src`;
+ * - **accepted**: a canonical write's acknowledgement carries the target's PAIR in its
+ *   `PATH_REF_REVERSE` child (RFC-0030 §8.7);
  *   a write whose `dst` is that one PAIR is applied and acknowledged, and a read reads it back;
  * - **stale generation**: once the vertex is retired and the same path registered again, the
  *   learned PAIR names the old tenancy: the write answers `NOT_FOUND`, applies nothing, and the
@@ -50,7 +51,6 @@
 namespace {
 
 using tr::graph::fwd_op_t;
-using tr::graph::reply_kind_t;
 using tr::testing::b_fwd;
 using tr::testing::b_path;
 using tr::testing::b_path_pair;
@@ -69,10 +69,14 @@ struct reply_sink_t {
     void operator()(std::span<const std::byte> f) { frames.emplace_back(f.begin(), f.end()); }
 };
 
-/** @brief What one reply says: its kind, its error code, its `src` PAIR and token, its value. */
+/** @brief Which outcome a reply write carries: a result, or a top-level `ERROR`. */
+enum class kind_t : std::uint8_t { RESULT, ERROR };
+
+/** @brief What one reply says: its outcome, its error code, its reverse PAIR, its route, its
+ *         value. */
 struct reply_t {
     bool decoded = false;
-    reply_kind_t kind = reply_kind_t::RESULT;
+    kind_t kind = kind_t::RESULT;
     std::uint16_t code = 0;
     std::optional<tr::wire::path_pair_t> pair;
     std::vector<std::byte> dst_body;
@@ -82,20 +86,18 @@ struct reply_t {
 reply_t read_reply(const std::optional<std::vector<std::byte>>& frame) {
     reply_t out;
     if (!frame) return out;
-    const auto dec = tr::wire::decode(*frame);
-    if (!dec || dec->type != type_t::FWD || dec->children.size() < 4) return out;
+    const tr::testing::reply_t r = tr::testing::read_reply(*frame);
+    if (!r.ok) return out;
     out.decoded = true;
-    const auto& c = dec->children;
-    out.dst_body.assign(c[1].payload.begin(), c[1].payload.end());
-    out.kind = static_cast<reply_kind_t>(tr::detail::load_le<std::uint8_t>(c[3].payload));
-    // RFC-0029 §6.2: over one hop the reply's `src` is the terminus's PAIR and nothing else.
-    if (c[2].type == type_t::PATH && c[2].payload.size() == tr::wire::kPathPairRecordBytes)
-        out.pair = tr::wire::path_pair_at(c[2].payload, 0);
-    if (c.size() < 5) return out;
-    if (c[4].type == type_t::VALUE) out.value.assign(c[4].payload.begin(), c[4].payload.end());
-    if (c[4].type == type_t::STATUS && !c[4].children.empty() &&
-        c[4].children[0].type == type_t::ERROR && !c[4].children[0].children.empty())
-        out.code = tr::detail::load_le<std::uint16_t>(c[4].children[0].children[0].payload);
+    out.dst_body.assign(r.dst.begin(), r.dst.end());
+    out.kind = r.error ? kind_t::ERROR : kind_t::RESULT;
+    out.code = r.error.value_or(0);
+    // RFC-0030 §8.7: over one hop the reverse child is the terminus's one element: its PAIR
+    // for the vertex on success, the request's `dst` echoed on an error.
+    if (r.reverse.size() == tr::wire::kPathPairRecordBytes)
+        out.pair = tr::wire::path_pair_at(r.reverse, 0);
+    if (r.payload_type == type_t::VALUE)
+        out.value.assign(r.payload_body.begin(), r.payload_body.end());
     return out;
 }
 
@@ -119,7 +121,7 @@ std::vector<std::byte> token_body(std::string_view token) {
 struct rig_t {
     tr::net::wait_module_t io;
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     tr::net::ws_server_transport_t server{0, {.wait = &io}};
     reply_sink_t sink;
     std::optional<tr::net::ws_client_transport_t> client;
@@ -162,7 +164,7 @@ void test_accepted_element() {
     const auto canonical = b_path({"sensor", "temp"});
 
     const reply_t first = rig.ask(fwd_op_t::WRITE, canonical, "q1", b_value(0x11));
-    check(first.kind == reply_kind_t::RESULT && first.pair.has_value(),
+    check(first.kind == kind_t::RESULT && first.pair.has_value(),
           "the canonical write's acknowledgement carries the target's PAIR");
     const auto slot = rig.graph.vertex_slot(v);
     check(first.pair && slot && first.pair->index == slot->index &&
@@ -173,13 +175,13 @@ void test_accepted_element() {
     const auto compact = b_path_pair(first.pair->index, first.pair->generation);
     check(compact.size() < canonical.size(), "the compact dst is the shorter spelling");
     const reply_t second = rig.ask(fwd_op_t::WRITE, compact, "q2", b_value(0x22));
-    check(second.kind == reply_kind_t::RESULT, "the write by the PAIR is acknowledged");
+    check(second.kind == kind_t::RESULT, "the write by the PAIR is acknowledged");
     check(second.pair && second.pair->index == first.pair->index &&
               second.pair->generation == first.pair->generation,
           "and its acknowledgement re-teaches the same PAIR");
 
     const reply_t back = rig.ask(fwd_op_t::READ, canonical, "q3");
-    check(back.kind == reply_kind_t::RESULT && back.value == std::vector{std::byte{0x22}},
+    check(back.kind == kind_t::RESULT && back.value == std::vector{std::byte{0x22}},
           "the canonical read sees the value the PAIR wrote");
 }
 
@@ -207,17 +209,17 @@ void test_stale_generation() {
     const reply_t stale =
         rig.ask(fwd_op_t::WRITE, b_path_pair(learned.pair->index, learned.pair->generation), "q2",
                 b_value(0x44));
-    check(stale.kind == reply_kind_t::ERROR && stale.code == kNotFound,
+    check(stale.kind == kind_t::ERROR && stale.code == kNotFound,
           "the write by the stale PAIR answers NOT_FOUND");
-    // The refusal's `src` echoes the refused spelling, as every addressed refusal does, so the
-    // sender can tell which request was refused; it is an ERROR, so nothing is learned from it.
+    // The refusal's reverse child echoes the refused spelling, as every addressed refusal does,
+    // so the sender can tell which request was refused; it is an ERROR, so nothing is learned.
     check(stale.pair && stale.pair->generation == learned.pair->generation,
-          "and its src echoes the refused PAIR");
+          "and its reverse child echoes the refused PAIR");
     const reply_t untouched = rig.ask(fwd_op_t::READ, canonical, "q3");
     check(untouched.value == std::vector{std::byte{0x33}}, "and it applied nothing");
 
     const reply_t retry = rig.ask(fwd_op_t::WRITE, canonical, "q4", b_value(0x55));
-    check(retry.kind == reply_kind_t::RESULT && retry.pair &&
+    check(retry.kind == kind_t::RESULT && retry.pair &&
               retry.pair->generation == rig.graph.retire_generation(revived),
           "the canonical fallback is applied and re-teaches the current PAIR");
 }
@@ -229,9 +231,9 @@ void test_unknown_index() {
                                              tr::graph::role_t::STORED_VALUE);
     (void)rig.graph.write(v, tr::testing::make_value(b_value(0x33)));
     const reply_t r = rig.ask(fwd_op_t::WRITE, b_path_pair(0x00FF'FFF0u, 1), "q1", b_value(0x11));
-    check(r.kind == reply_kind_t::ERROR && r.code == kNotFound,
+    check(r.kind == kind_t::ERROR && r.code == kNotFound,
           "the write by an unknown index answers NOT_FOUND");
-    check(r.pair && r.pair->index == 0x00FF'FFF0u, "and its src echoes the refused PAIR");
+    check(r.pair && r.pair->index == 0x00FF'FFF0u, "and its reverse child echoes the refused PAIR");
     const reply_t untouched = rig.ask(fwd_op_t::READ, b_path({"sensor", "temp"}), "q2");
     check(untouched.value == std::vector{std::byte{0x33}}, "and it applied nothing");
 }

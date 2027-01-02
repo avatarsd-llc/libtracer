@@ -20,15 +20,16 @@ write's empty `src`.
 
 annex 05 §Reserved range, RFC-0004 Amendment 2: only a `WRITE` may go unacknowledged. A `READ`
 asks for a result and gives it nowhere to go, so it is malformed. The terminus drops it and emits
-no frame, because no route could carry a NACK. An `AWAIT` or a `:subscribers[]` subscribe with an
-empty `src` is malformed in the same way. The sibling `fwd/fwd-write-unacknowledged` is the legal
+no frame, because no route could carry a NACK. A `:subscribers[]` subscribe with an empty `src` is
+malformed in the same way. (The retired `AWAIT` opcode with an empty `src` is dropped as well,
+RFC-0030 §10.1; `fwd/op-await-retired`.) The sibling `fwd/fwd-write-unacknowledged` is the legal
 form of these bytes.
 
 ## Why this is an `input.bin` case
 
 The frame decodes, and only a terminus can tell a `READ` from a `WRITE`. The manifest declares
-`"malformed_input": true`, because the C++ legality pre-pass refuses a `READ` or an `AWAIT` whose
-`src` is empty.
+`"malformed_input": true`, because the C++ legality pre-pass refuses a `READ` whose `src` is
+empty.
 
 ## Bound by
 

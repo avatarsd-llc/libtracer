@@ -17,12 +17,13 @@
  *   than delivering into the new tenant;
  * - an out-of-range index drops, against an in-range one that lands;
  * - a residual that is not exactly one element drops, at both ends of the range;
- * - the PAIR a success reply's `src` carries is withheld wherever the operation is refused,
+ * - the PAIR a success reply's reverse child carries is withheld wherever the operation is refused,
  *   so a denied caller learns nothing;
  * - and the bound and canonical spellings of one operation produce byte-identical replies.
  *
- * Since #2245 nothing asks for the PAIR: every successful terminus reply seeds its `src` with
- * it, and the RFC-0024 op-byte flag that used to ask is an undefined opcode bit, refused.
+ * Since #2245 nothing asks for the PAIR: every successful terminus reply seeds its reverse
+ * child with it (RFC-0030 §8.4), and the RFC-0024 op-byte flag that used to ask is an undefined
+ * opcode bit, refused.
  */
 
 #include <algorithm>
@@ -59,7 +60,6 @@ using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::op_resolver_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::graph::vertex_handle_t;
 using tr::graph::vertex_slot_t;
@@ -140,39 +140,43 @@ std::vector<std::byte> reply_bytes(const tr::view::rope_t& reply) {
     return std::vector<std::byte>(b.begin(), b.end());
 }
 
-/** @brief What a decoded reply says: its kind, its error identity, and the PAIR its `src` holds. */
+/** @brief The payload TLV of a reply write (RFC-0030 §8.3), whole, or empty for any other frame. */
+std::vector<std::byte> reply_payload(const tr::view::rope_t& reply) {
+    const std::vector<std::byte> f = reply_bytes(reply);
+    const tr::testing::reply_t r = tr::testing::read_reply(f);
+    return r.ok ? std::vector<std::byte>(r.payload.begin(), r.payload.end())
+                : std::vector<std::byte>{};
+}
+
+/** @brief Which outcome a reply write carries: a result, or a top-level `ERROR`. */
+enum class kind_t : std::uint8_t { RESULT, ERROR };
+
+/**
+ * @brief What a decoded reply write says: its outcome, its error identity, and the PAIR its
+ *        `PATH_REF_REVERSE` child holds.
+ */
 struct reply_facts_t {
     bool decoded = false;
-    reply_kind_t kind = reply_kind_t::RESULT;
+    kind_t kind = kind_t::RESULT;
     std::uint16_t code = 0;
     bool has_mint = false;
     path_ref_element_t mint{};
-    std::size_t child_count = 0;
 };
 
 reply_facts_t reply_facts(const tr::view::rope_t& reply) {
-    const tr::view::view_t flat = reply.flatten();
-    const auto dec = tr::wire::decode(flat.bytes());
+    const std::vector<std::byte> f = reply_bytes(reply);
+    const tr::testing::reply_t r = tr::testing::read_reply(f);
     reply_facts_t out;
-    if (!dec || dec->children.size() < 4) return out;
+    if (!r.ok) return out;
     out.decoded = true;
-    out.child_count = dec->children.size();
-    out.kind =
-        static_cast<reply_kind_t>(tr::detail::load_le<std::uint8_t>(dec->children[3].payload));
-    // The terminus's PAIR is the reply's `src` (index 2), seeded on success (RFC-0029 §6.2):
-    // a PATH of exactly one PAIR record. An error keeps the residual NAMEs instead.
-    const tlv_t& src = dec->children[2];
-    if (src.type == type_t::PATH && src.payload.size() == tr::wire::kPathPairRecordBytes) {
-        if (const auto pair = tr::wire::path_pair_at(src.payload, 0)) {
+    out.kind = r.error ? kind_t::ERROR : kind_t::RESULT;
+    out.code = r.error.value_or(0);
+    // The terminus's PAIR seeds the reply's reverse child on success (RFC-0030 §8.4): exactly
+    // one PAIR record. An error carries the residual NAMEs instead.
+    if (r.reverse.size() == tr::wire::kPathPairRecordBytes) {
+        if (const auto pair = tr::wire::path_pair_at(r.reverse, 0)) {
             out.has_mint = true;
             out.mint = path_ref_element_t{.index = pair->index, .generation = pair->generation};
-        }
-    }
-    if (out.kind == reply_kind_t::ERROR && dec->children.size() >= 5) {
-        const tlv_t& status = dec->children[4];
-        if (status.type == type_t::STATUS && !status.children.empty() &&
-            status.children[0].type == type_t::ERROR && !status.children[0].children.empty()) {
-            out.code = tr::detail::load_le<std::uint16_t>(status.children[0].children[0].payload);
         }
     }
     return out;
@@ -367,23 +371,21 @@ void test_bound_read_matches_canonical() {
 
     const reply_facts_t cf = reply_facts(*canonical);
     const reply_facts_t bf = reply_facts(*bound);
-    check(cf.kind == reply_kind_t::RESULT && bf.kind == reply_kind_t::RESULT,
-          "both spellings answer kind=RESULT");
-    // Byte-identical whole frames: a success reply's `src` is the target's PAIR whichever way
-    // the request spelled its `dst` (RFC-0029 §6.2), and the payload is the same stored segment.
+    check(cf.kind == kind_t::RESULT && bf.kind == kind_t::RESULT,
+          "both spellings answer with a result");
+    // Byte-identical whole frames: a success reply's reverse child is the target's PAIR
+    // whichever way the request spelled its `dst` (RFC-0030 §8.4), and the payload is the same
+    // stored segment.
     const auto cb = reply_bytes(*canonical);
     const auto bb = reply_bytes(*bound);
     const std::vector<std::byte> val = b_value({0xD2, 0x04, 0x00, 0x00});
-    const auto ends_with = [&](const std::vector<std::byte>& frame) {
-        return frame.size() >= val.size() &&
-               std::equal(val.begin(), val.end(), frame.end() - static_cast<long>(val.size()));
-    };
-    check(ends_with(cb) && ends_with(bb), "both replies carry the same stored value verbatim");
+    check(reply_payload(*canonical) == val && reply_payload(*bound) == val,
+          "both replies carry the same stored value verbatim");
     check(bb == cb, "and the two replies are byte-identical — both answer with the PAIR");
 }
 
 void test_success_reply_carries_the_pair() {
-    std::printf("every success reply's src is the target's PAIR, unasked (RFC-0029 §6.2):\n");
+    std::printf("every success reply's reverse child is the target's PAIR, unasked (§8.4):\n");
     graph_t g;
     op_resolver_t resolver(g);
     const vertex_handle_t v = g.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
@@ -392,8 +394,8 @@ void test_success_reply_carries_the_pair() {
     const auto plain =
         resolve_bytes(resolver, b_fwd_raw_op(kRead, b_path({"sensor", "temp"}), b_path({"back"})));
     const reply_facts_t mf = plain ? reply_facts(*plain) : reply_facts_t{};
-    check(plain.has_value() && mf.kind == reply_kind_t::RESULT, "a plain READ answers RESULT");
-    check(mf.has_mint, "and its src is a PATH of one PAIR — no flag asked for it");
+    check(plain.has_value() && mf.kind == kind_t::RESULT, "a plain READ answers RESULT");
+    check(mf.has_mint, "and its reverse child is one PAIR — no flag asked for it");
     check(
         g.vertex_slot(v) == vertex_slot_t{.index = mf.mint.index, .generation = mf.mint.generation},
         "the PAIR is this node's own index + generation for the target");
@@ -402,20 +404,20 @@ void test_success_reply_carries_the_pair() {
     const auto reused = resolve_bytes(
         resolver,
         b_fwd_raw_op(kRead, b_path_ref_one(mf.mint.index, mf.mint.generation), b_path({"back"})));
-    check(reused.has_value() && reply_facts(*reused).kind == reply_kind_t::RESULT,
+    check(reused.has_value() && reply_facts(*reused).kind == kind_t::RESULT,
           "the learned PAIR addresses the same vertex on the next operation");
 
     // A WRITE's acknowledgement carries it too — the seed is the reply's, not one opcode's.
     const auto wrote = resolve_bytes(resolver, b_fwd_raw_op(kWrite, b_path({"sensor", "temp"}),
                                                             b_path({"back"}), {}, b_value({0x09})));
-    check(wrote.has_value() && reply_facts(*wrote).kind == reply_kind_t::RESULT &&
+    check(wrote.has_value() && reply_facts(*wrote).kind == kind_t::RESULT &&
               reply_facts(*wrote).has_mint,
           "a WRITE writes AND answers with the PAIR");
 
     // An error keeps the residual NAMEs: a route that does not resolve has no PAIR to give.
     const auto missing =
         resolve_bytes(resolver, b_fwd_raw_op(kRead, b_path({"sensor", "nope"}), b_path({"back"})));
-    check(missing.has_value() && reply_facts(*missing).kind == reply_kind_t::ERROR &&
+    check(missing.has_value() && reply_facts(*missing).kind == kind_t::ERROR &&
               !reply_facts(*missing).has_mint,
           "a NOT_FOUND carries no PAIR");
 }
@@ -433,7 +435,7 @@ void test_generation_mismatch_drops() {
     // below non-vacuous.
     const auto live =
         resolve_bytes(resolver, b_fwd_raw_op(kRead, b_path_ref_one(slot, gen), b_path({"back"})));
-    check(live.has_value() && reply_facts(*live).kind == reply_kind_t::RESULT,
+    check(live.has_value() && reply_facts(*live).kind == kind_t::RESULT,
           "before the retire, this exact frame is delivered");
 
     // Retire, then RE-CREATE the same address for a different owner — the confused-deputy
@@ -454,7 +456,7 @@ void test_generation_mismatch_drops() {
     const auto fresh = resolve_bytes(
         resolver,
         b_fwd_raw_op(kRead, b_path_ref_one(slot, g.retire_generation(revived)), b_path({"back"})));
-    check(fresh.has_value() && reply_facts(*fresh).kind == reply_kind_t::RESULT,
+    check(fresh.has_value() && reply_facts(*fresh).kind == kind_t::RESULT,
           "the new tenant answers on a re-minted binding");
 }
 
@@ -499,7 +501,7 @@ void test_residual_length_drops() {
     const auto pair = resolve_bytes(
         resolver,
         b_fwd_raw_op(kRead, b_path_ref_one(good.index, good.generation), b_path({"back"})));
-    check(pair.has_value() && reply_facts(*pair).kind == reply_kind_t::RESULT,
+    check(pair.has_value() && reply_facts(*pair).kind == kind_t::RESULT,
           "the same element spelled as a PAIR is delivered (the ablation)");
 
     const path_ref_element_t two[2] = {good, good};
@@ -525,16 +527,17 @@ void test_mint_denied_by_acl() {
     const auto denied =
         resolve_bytes(resolver, b_fwd_raw_op(kRead, b_path({"x"}), b_path({"back"})), "link-bad");
     const reply_facts_t df = reply_facts(*denied);
-    check(denied.has_value() && df.kind == reply_kind_t::ERROR && df.code == 0x0050,
+    check(denied.has_value() && df.kind == kind_t::ERROR && df.code == 0x0050,
           "the denied caller gets ERROR{tr::access::denied}");
     check(!df.has_mint,
-          "and NO PAIR in its src — never 'denied, and here is a handle to it' (the ablation "
+          "and NO PAIR in its reverse child — never 'denied, and here is a handle to it' (the "
+          "ablation "
           "below proves the same frame does mint when allowed)");
 
     const auto allowed =
         resolve_bytes(resolver, b_fwd_raw_op(kRead, b_path({"x"}), b_path({"back"})), "link-ok");
     const reply_facts_t af = reply_facts(*allowed);
-    check(allowed.has_value() && af.kind == reply_kind_t::RESULT && af.has_mint,
+    check(allowed.has_value() && af.kind == kind_t::RESULT && af.has_mint,
           "the granted caller gets the value AND the binding");
 
     // A binding is an address, never a capability: the denied caller cannot use the granted
@@ -544,7 +547,7 @@ void test_mint_denied_by_acl() {
         b_fwd_raw_op(kRead, b_path_ref_one(af.mint.index, af.mint.generation), b_path({"back"})),
         "link-bad");
     const reply_facts_t bf = reply_facts(*borrowed);
-    check(borrowed.has_value() && bf.kind == reply_kind_t::ERROR && bf.code == 0x0050,
+    check(borrowed.has_value() && bf.kind == kind_t::ERROR && bf.code == 0x0050,
           "a leaked binding is still denied — a generation match authorizes nothing");
 }
 
@@ -565,14 +568,14 @@ void test_revocation_is_immediate() {
     const std::vector<std::byte> bound_read =
         b_fwd_raw_op(kRead, b_path_ref_one(mf.mint.index, mf.mint.generation), b_path({"back"}));
     const auto through = resolve_bytes(resolver, bound_read, "link-ok");
-    check(through.has_value() && reply_facts(*through).kind == reply_kind_t::RESULT,
+    check(through.has_value() && reply_facts(*through).kind == kind_t::RESULT,
           "and reads through it");
 
     // Revoke by rewriting the ACL to grant someone else.
     (void)g.write(path_t("/x:acl"), make_value(allow_acl("link-other", bit(acl_right_t::READ))));
     const auto revoked = resolve_bytes(resolver, bound_read, "link-ok");
     const reply_facts_t after = revoked.has_value() ? reply_facts(*revoked) : reply_facts_t{};
-    check(revoked.has_value() && after.kind == reply_kind_t::ERROR && after.code == 0x0050,
+    check(revoked.has_value() && after.kind == kind_t::ERROR && after.code == 0x0050,
           "the very next op over the SAME binding is denied — no ACL state is cached in it");
 }
 
@@ -593,11 +596,11 @@ void test_bit7_is_refused() {
     check(pre.op_body_len == 1 && peeked == fwd_op_t::READ, "a bit-7 READ peeks as READ at a hop");
     // ...and the terminus refuses it: the RFC-0024 mint flag is retired, not ignored.
     const auto r = resolve_bytes(resolver, flagged);
-    check(r.has_value() && reply_facts(*r).kind == reply_kind_t::ERROR && !reply_facts(*r).has_mint,
-          "the terminus answers kind=ERROR, and with no PAIR");
+    check(r.has_value() && reply_facts(*r).kind == kind_t::ERROR && !reply_facts(*r).has_mint,
+          "the terminus answers an ERROR, and with no PAIR");
     // The ablation: the same frame without the bit answers.
     const auto ok = resolve_bytes(resolver, b_fwd_raw_op(kRead, b_path({"x"}), b_path({"back"})));
-    check(ok.has_value() && reply_facts(*ok).kind == reply_kind_t::RESULT,
+    check(ok.has_value() && reply_facts(*ok).kind == kind_t::RESULT,
           "the same READ without the bit answers RESULT");
 }
 
@@ -626,14 +629,14 @@ void test_reverse_list_is_typed_not_positional() {
     const auto read_back = [&]() {
         const auto r = resolve_bytes(
             resolver, b_fwd_raw_op(kRead, b_path({"sensor", "temp"}), b_path({"back"})));
-        return r.has_value() ? reply_bytes(*r) : std::vector<std::byte>{};
+        return r.has_value() ? reply_payload(*r) : std::vector<std::byte>{};
     };
 
     // (1) A WRITE whose PAYLOAD is a raw `PATH_REF` TLV — un-foreclosed.
     const std::vector<std::byte> ref_payload = b_path_ref_one(7u, 3u);
     const auto wrote_ref = resolve_bytes(resolver, b_fwd_raw_op(kWrite, b_path({"sensor", "temp"}),
                                                                 b_path({"back"}), {}, ref_payload));
-    check(wrote_ref.has_value() && reply_facts(*wrote_ref).kind == reply_kind_t::RESULT,
+    check(wrote_ref.has_value() && reply_facts(*wrote_ref).kind == kind_t::RESULT,
           "a WRITE whose payload is a raw PATH_REF still writes");
     check(ends_with(read_back(), ref_payload),
           "and the raw PATH_REF is what got STORED — the payload is no longer eaten by a "
@@ -653,7 +656,7 @@ void test_reverse_list_is_typed_not_positional() {
     tail.insert(tail.end(), reverse_child.begin(), reverse_child.end());
     const auto wrote_both = resolve_bytes(
         resolver, b_fwd_raw_op(kWrite, b_path({"sensor", "temp"}), b_path({"back"}), {}, tail));
-    check(wrote_both.has_value() && reply_facts(*wrote_both).kind == reply_kind_t::RESULT,
+    check(wrote_both.has_value() && reply_facts(*wrote_both).kind == kind_t::RESULT,
           "a WRITE carrying payload AND reverse list writes");
     const std::vector<std::byte> stored = read_back();
     check(ends_with(stored, value_payload),
@@ -684,22 +687,19 @@ void test_conformance_vectors() {
           "the vectors' index=2 generation=0 is what this graph really hands out");
 
     // The RFC-0024 mint vectors and the 0x14-dst §6.3 pair retired with the flag (#2245): the
-    // PAIR now rides every success reply's `src`, and the pair is re-bound on the PAIR spelling
-    // in path_pair_test.
+    // PAIR now rides every success reply's reverse child, and the pair is re-bound on the PAIR
+    // spelling in path_pair_test.
     const std::vector<std::byte> plain_req = vector_bytes("fwd/fwd-read");
     const auto learned = resolve_bytes(resolver, plain_req);
     const reply_facts_t lf = learned ? reply_facts(*learned) : reply_facts_t{};
     check(lf.has_mint && lf.mint.index == 2u && lf.mint.generation == 0u,
-          "fwd-read's reply src is the PAIR index=2 generation=0");
+          "fwd-read's reply reverse child is the PAIR index=2 generation=0");
     const auto bound =
         resolve_bytes(resolver, b_fwd_raw_op(kRead, b_path_ref_one(2u, 0u), b_path({"reply-ep"})));
     const auto canonical = resolve_bytes(resolver, plain_req);
     const std::vector<std::byte> val = b_value({0xD2, 0x04, 0x00, 0x00});
-    const auto tail = [&](const std::vector<std::byte>& f) {
-        return std::vector<std::byte>(f.end() - static_cast<long>(val.size()), f.end());
-    };
-    check(bound.has_value() && canonical.has_value() && tail(reply_bytes(*bound)) == val &&
-              tail(reply_bytes(*canonical)) == val,
+    check(bound.has_value() && canonical.has_value() && reply_payload(*bound) == val &&
+              reply_payload(*canonical) == val,
           "the PAIR spelling of the same READ serves the canonical RESULT bytes");
 }
 

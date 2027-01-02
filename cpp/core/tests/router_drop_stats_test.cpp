@@ -288,11 +288,11 @@ tr::view::rope_t as_rope(std::span<const std::byte> bytes, std::size_t links,
  */
 bool only_moved(const router_stats_t& a, const router_stats_t& b, std::size_t router_stats_t::*ex,
                 std::size_t by) {
-    const std::array<std::size_t router_stats_t::*, 7> all{
+    const std::array<std::size_t router_stats_t::*, 8> all{
         &router_stats_t::flatten_dropped,   &router_stats_t::forward_iov_dropped,
         &router_stats_t::arena_dropped,     &router_stats_t::assemble_dropped,
         &router_stats_t::reply_iov_dropped, &router_stats_t::delivery_iov_dropped,
-        &router_stats_t::malformed_rx};
+        &router_stats_t::malformed_rx,      &router_stats_t::reply_unmatched};
     return std::all_of(all.begin(), all.end(), [&](std::size_t router_stats_t::*f) {
         return b.*f - a.*f == (f == ex ? by : std::size_t{0});
     });
@@ -315,7 +315,7 @@ void test_seam_accessors_report_the_injected_objects() {
     arming_source_t rx_src;
     arming_backend_t flat;
     arming_backend_t egress;
-    fwd_router_t router(g,
+    fwd_router_t router(g, tr::net::boot_epoch_t{1},
                         {.link_src = &link_src, .rx = &rx_src, .flat = &flat, .egress = &egress});
 
     check(&router.link_source() == &link_src, "link_source() is the injected link source");
@@ -325,7 +325,7 @@ void test_seam_accessors_report_the_injected_objects() {
 
     // And the DEFAULTED router names the process-wide net sub-pool rather than nothing (#1777,
     // ADR-0083 Q21): a host that injected none of them can still poll all four.
-    fwd_router_t plain(g);
+    fwd_router_t plain(g, tr::net::boot_epoch_t{1});
     check(&plain.link_source() == &tr::mem::net_source(),
           "a defaulted router names the net sub-pool for link state");
     check(&plain.rx_source() == &tr::mem::net_source(), "and for rx");
@@ -354,7 +354,7 @@ void test_flatten_refusal_is_counted() {
     std::printf("a refused bus-name-rejection flatten is counted as flatten_dropped:\n");
     graph_t g;
     arming_backend_t fb;
-    fwd_router_t router(g, {.flat = &fb});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.flat = &fb});
     bus_link_impl_t bus;
     p2p_link_t alice;
     bus.peers.emplace_back("alice", &alice);
@@ -402,7 +402,7 @@ void test_arena_refusal_counts_apart_from_malformed() {
     graph_t g;
     (void)g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
     arming_source_t rx;
-    fwd_router_t router(g, {.rx = &rx});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.rx = &rx});
     rec_link_t up;
     (void)router.attach_link("up", up);
 
@@ -445,7 +445,7 @@ void test_malformed_frames_land_in_one_bucket() {
     std::printf("two unrelated malformed shapes share the one malformed_rx bucket:\n");
     graph_t g;
     (void)g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     rec_link_t up;
     rec_link_t rope_up(/*ropes=*/true);
     (void)router.attach_link("up", up);
@@ -475,6 +475,16 @@ void test_malformed_frames_land_in_one_bucket() {
     rope_up.inject(as_rope(truncated, 3));
     check(only_moved(mid, router.drop_stats(), &router_stats_t::malformed_rx, 1),
           "and so does a truncated frame arriving on the rope tier");
+
+    // The retired REPLY opcode (RFC-0030 §10.1): dropped by every receiving node, never
+    // answered, and counted in the same bucket.
+    const router_stats_t pre_retired = router.drop_stats();
+    const std::size_t answered = up.sent.size();
+    router.on_frame("up", tr::testing::b_fwd_raw_op(tr::graph::kRetiredReplyOp, b_path({"sink"}),
+                                                    b_path({"origin"}), {}, b_value_u32(4)));
+    check(only_moved(pre_retired, router.drop_stats(), &router_stats_t::malformed_rx, 1) &&
+              up.sent.size() == answered,
+          "and so does a frame with the retired REPLY op byte (3), unanswered");
 
     // The positive control: a GOOD frame of the same shape counts nothing.
     const router_stats_t after = router.drop_stats();
@@ -506,7 +516,7 @@ void test_unroutable_ropes_are_counted() {
     graph_t g;
     const path_t sink = *path_t::parse("/sink");
     (void)g.register_vertex(sink, role_t::STORED_VALUE);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     rec_link_t in(/*ropes=*/true);
     (void)router.attach_link("in", in);
     const std::vector<std::byte> write =
@@ -553,7 +563,7 @@ void test_unnamed_bus_peer_is_counted() {
     std::printf("a rope from a bus peer the link does not name is counted:\n");
     graph_t g;
     (void)g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     rope_bus_t bus;
     p2p_link_t alice;
     bus.peers.emplace_back("alice", &alice);
@@ -572,37 +582,39 @@ void test_unnamed_bus_peer_is_counted() {
           "control: the named peer is answered and counts nothing");
 }
 
-/** @brief An addressed refusal whose edge reclaim the byte backend refuses is counted. */
-void test_refused_reclaim_flatten_is_counted() {
-    std::printf("a refused reclaim flatten is counted as flatten_dropped:\n");
+/**
+ * @brief A reply write whose rope-tier flatten the byte backend refuses is counted as
+ *        `flatten_dropped`; served, it reaches the reply endpoint and, matching no pending
+ *        request, counts `reply_unmatched`.
+ */
+void test_reply_flatten_is_counted() {
+    std::printf("a refused reply-write flatten is counted as flatten_dropped:\n");
     graph_t g;
     arming_backend_t fb;
-    fwd_router_t router(g, {.flat = &fb});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.flat = &fb});
     rec_link_t in(/*ropes=*/true);
     (void)router.attach_link("in", in);
 
-    // FWD{ REPLY, dst, src = the refused route, kind = ERROR, STATUS{ERROR{path::invalid}} }.
-    std::vector<std::byte> code;
-    const std::array<std::byte, 2> invalid{std::byte{0x21}, std::byte{0x00}};
-    tr::wire::emit_tlv(code, type_t::VALUE, opt_t{}, invalid);
-    std::vector<std::byte> error;
-    tr::wire::emit_tlv(error, type_t::ERROR, opt_t{.pl = true}, code);
-    std::vector<std::byte> status;
-    tr::wire::emit_tlv(status, type_t::STATUS, opt_t{.pl = true}, error);
-    const std::vector<std::byte> refusal = tr::testing::b_fwd_reply(
-        tr::graph::reply_kind_t::ERROR, b_path({"origin"}), b_path({"gone"}), status);
+    // A reply write addressed to a token this node never issued (RFC-0030 §8.3).
+    const std::string token = tr::testing::reply_token(1, 0, 1);
+    const std::array<std::string_view, 1> segs{token};
+    const std::vector<std::byte> reply =
+        tr::testing::b_fwd_reply(tr::testing::b_path(segs), tr::testing::b_error(0x0021));
 
     const router_stats_t before = router.drop_stats();
     fb.arm();
-    in.inject(as_rope(refusal, 2));
+    in.inject(as_rope(reply, 2));
     const router_stats_t mid = router.drop_stats();
-    check(fb.refusals() == 1, "instrument: the reclaim asked the flatten seam and was refused");
+    check(fb.refusals() == 1,
+          "instrument: the reply endpoint asked the flatten seam and was refused");
     check(only_moved(before, mid, &router_stats_t::flatten_dropped, 1),
           "exactly one flatten_dropped, and no other counter moved");
     fb.disarm();
-    in.inject(as_rope(refusal, 2));
-    check(fb.draws() == 1 && only_moved(mid, router.drop_stats(), &router_stats_t::malformed_rx, 0),
-          "control: the served reclaim counts nothing");
+    in.inject(as_rope(reply, 2));
+    check(fb.draws() == 1 &&
+              only_moved(mid, router.drop_stats(), &router_stats_t::reply_unmatched, 1),
+          "control: served, it matches nothing and counts one reply_unmatched");
+    check(in.sent.empty(), "and neither is ever answered");
 }
 
 // --- delivery: the remote fan-out iov table -------------------------------------------
@@ -631,7 +643,7 @@ void test_delivery_draws_nothing_from_the_source() {
     std::printf("the fan-out leg draws nothing from the graph source (RFC-0028 slice 9):\n");
     arming_source_t ctl;
     graph_t g(ctl);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     rec_link_t client;
     (void)router.attach_link("client", client);
 
@@ -644,7 +656,7 @@ void test_delivery_draws_nothing_from_the_source() {
     // Warm both vertices so a first-write setup draw cannot skew the comparison below.
     (void)g.write(feed, as_rope(b_value_u32(0x01010101u), 1));
     (void)g.write(quiet, as_rope(b_value_u32(0x01010101u), 1));
-    client.sent.clear();  // discard the subscribe REPLY and the warm-up delivery
+    client.sent.clear();  // discard the subscribe's reply and the warm-up delivery
 
     // The unsubscribed twin is the yardstick: what a write costs with no fan-out at all.
     const router_stats_t start = router.drop_stats();
@@ -711,7 +723,7 @@ void test_terminus_rope_growth_refused() {
     graph_t g;
     const vertex_handle_t sink = g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
     arming_source_t rx;
-    fwd_router_t router(g, {.rx = &rx});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.rx = &rx});
     rec_link_t up(/*ropes=*/true);
     (void)router.attach_link("rope", up);
     const auto write = [](std::uint32_t v) {
@@ -777,15 +789,10 @@ std::vector<std::byte> b_value_48(std::uint32_t seq) {
     return out;
 }
 
-/** @brief The registered u16 code of the reply's `STATUS{ ERROR{ VALUE u16 } }`, 0 if none. */
+/** @brief The registered u16 code of a reply write's top-level `ERROR`, 0 if none. */
 std::uint16_t reply_status(std::span<const std::byte> frame) {
-    const auto dec = tr::wire::decode(frame);
-    if (!dec || dec->children.size() <= 4) return 0;
-    const tr::wire::tlv_t& st = dec->children[4];
-    if (st.type != type_t::STATUS || st.children.size() != 1) return 0;
-    const tr::wire::tlv_t& err = st.children[0];
-    if (err.children.empty() || err.children[0].payload.size() != 2) return 0;
-    return tr::detail::load_le<std::uint16_t>(err.children[0].payload);
+    const tr::testing::reply_t r = tr::testing::read_reply(frame);
+    return r.ok ? r.error.value_or(0) : 0;
 }
 
 /** @brief Whether @p t holds, anywhere below it, a `VALUE` carrying one pair (an identity). */
@@ -889,7 +896,7 @@ void test_terminus_refusal_at_every_draw() {
     std::printf("terminus refusal at every draw of the receiving link's source:\n");
     graph_t g;
     arming_source_t rx;
-    fwd_router_t router(g, {.rx = &rx});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.rx = &rx});
     rec_link_t up(/*ropes=*/true);
     (void)router.attach_link("rope", up);
 
@@ -975,7 +982,7 @@ void test_subscribe_refusal_at_every_flatten() {
     std::printf("remote subscribe refusal at every flatten:\n");
     graph_t g;
     arming_backend_t flat;
-    fwd_router_t router(g, {.flat = &flat});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.flat = &flat});
     rec_link_t up(/*ropes=*/true);
     (void)router.attach_link("rope", up);
     const vertex_handle_t sensor =
@@ -1051,7 +1058,7 @@ int main() {
     else
         std::printf("unnamed bus peer: SKIPPED (kBusLinks = false)\n");
     std::printf("\n");
-    test_refused_reclaim_flatten_is_counted();
+    test_reply_flatten_is_counted();
     std::printf("\n");
     test_delivery_draws_nothing_from_the_source();
     std::printf("\n");

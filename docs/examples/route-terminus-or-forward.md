@@ -18,10 +18,12 @@ share one namespace on purpose (`CONTEXT.md` §Path-as-route).
 - **The example wires the ambiguity deliberately.** One node holds a child named `b` *and* a
   local vertex at `/sensor/temp`, and both arms are exercised against it — so the forward arm
   proves the local vertex was not touched, and the terminus arm proves it can be.
-- **The terminus failure is ADDRESSED, not dropped.** A `dst` that resolves to no local vertex
-  answers `FWD{REPLY}` with `kind=ERROR`, source-routed home along the `src` the request
-  accumulated. A forwarder that silently swallowed unroutable frames would turn every
-  addressing typo into a timeout instead of a status
+- **The terminus failure is ADDRESSED, not dropped.** For a request that asked for a reply (a
+  non-empty `src`), a `dst` that resolves to no local vertex is answered with a reply write
+  carrying a top-level `ERROR`, source-routed home along the `src` the request accumulated. A
+  request with an empty `src` asked for no reply and gets none, error or not. A forwarder that
+  silently swallowed unroutable frames would turn every addressing typo into a timeout instead
+  of a status
   ([RFC-0002](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0002-protocol-error-model.md)'s
   model, carried on the FWD plane).
 - **The reply goes out on the link the request arrived on.** That is the per-hop retrace, not a

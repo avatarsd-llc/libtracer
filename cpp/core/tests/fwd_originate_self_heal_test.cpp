@@ -43,7 +43,6 @@
 namespace {
 
 using tr::graph::graph_t;
-using tr::graph::reply_kind_t;
 using tr::net::fwd_router_t;
 using tr::net::transport_t;
 using tr::wire::opt_t;
@@ -69,38 +68,16 @@ class conn_t final : public transport_t {
     std::deque<std::vector<std::byte>> sent; /**< @brief Frames sent over the connection. */
 };
 
-/** @brief What a record's sink saw: how many replies, and the last one's bytes and tree. */
+/** @brief What a handle's sink saw: how many ends, and the last one's error. */
 struct got_t {
     int calls = 0;
-    std::vector<std::byte> bytes;
-    std::optional<tr::wire::tlv_t> reply;
+    std::optional<tr::graph::status_t> error;
 };
 
-void on_got(void* ctx, const tr::view::rope_t& reply) {
+void on_got(void* ctx, const tr::graph::pending_outcome_t& out) {
     auto* g = static_cast<got_t*>(ctx);
     ++g->calls;
-    const tr::view::view_t m = reply.materialize();
-    g->bytes.assign(m.bytes().begin(), m.bytes().end());
-    g->reply.reset();
-    if (auto d = tr::wire::decode(g->bytes)) g->reply = std::move(*d);
-}
-
-/** @brief The reply's `kind` (child 3), or 0xFF when there is none. */
-std::uint8_t kind_of(const got_t& g) {
-    if (!g.reply || g.reply->children.size() < 4) return 0xFF;
-    return tr::detail::load_le<std::uint8_t>(g.reply->children[3].payload);
-}
-
-/** @brief The error code an `ERROR` reply carries in its `STATUS{ ERROR{ VALUE u16 } }`. */
-std::optional<std::uint16_t> err_of(const got_t& g) {
-    if (kind_of(g) != static_cast<std::uint8_t>(reply_kind_t::ERROR) ||
-        g.reply->children.size() < 5)
-        return std::nullopt;
-    const auto& st = g.reply->children[4];
-    if (st.children.empty() || st.children[0].children.empty()) return std::nullopt;
-    const auto& v = st.children[0].children[0].payload;
-    if (v.size() != 2) return std::nullopt;
-    return tr::detail::load_le<std::uint16_t>(v);
+    g->error = out.error;
 }
 
 /** @brief An opaque `VALUE` TLV holding a little-endian `u32`. */
@@ -112,11 +89,10 @@ std::vector<std::byte> b_value_u32(std::uint32_t v) {
     return out;
 }
 
-/** @brief The answer a far side sends to the router's request number @p n. */
-std::vector<std::byte> answer_to(char n) {
-    const std::string token = std::string("~o10000000") + n;
-    return tr::testing::b_fwd_reply(reply_kind_t::RESULT, b_path({token}),
-                                    b_path({"sensor", "temp"}), b_value_u32(21));
+/** @brief The answer a far side sends to the request in slot 0 at generation @p gen. */
+std::vector<std::byte> answer_to(std::uint32_t gen) {
+    const std::string token = tr::testing::reply_token(1, 0, gen);
+    return tr::testing::b_fwd_reply(b_path({token}), b_value_u32(21));
 }
 
 /** @brief Spin (with yields) until @p ready holds, for at most about two seconds. */
@@ -143,9 +119,7 @@ int run() {
             },
             tr::net::conn_settings_t{}, {}, false, tr::mem::heap_source());
         graph_t g;
-        fwd_router_t a{g};
-        int stray = 0;
-        a.on_reply([](void* c, const tr::view::rope_t&) { ++*static_cast<int*>(c); }, &stray);
+        fwd_router_t a{g, tr::net::boot_epoch_t{1}};
         (void)a.attach_link("net/sh/b", link);
         // The owner's part, with no vertex to write: each state handed back is dropped.
         for (auto s = link.born(); s; s = link.born()) {
@@ -164,10 +138,10 @@ int run() {
         tr::graph::pending_t s1{&on_got, &first};
         check(g.read(*temp, s1).has_value(), "  the read went through the door");
         check(conns[0]->sent.size() == 1, "  the request went over the connection");
-        conns[0]->push(answer_to('0'));
-        check(first.calls == 1 && kind_of(first) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              "  its reply, delivered by the engine, is paired");
-        check(a.drop_stats().reply_arrival_dropped == 0 && stray == 0, "  nothing refused");
+        conns[0]->push(answer_to(0));
+        check(first.calls == 1 && !first.error, "  its reply, delivered by the engine, matches");
+        check(a.drop_stats().reply_arrival_dropped == 0 && a.drop_stats().reply_unmatched == 0,
+              "  nothing refused");
 
         std::printf("a reconnect ends the pending request; its late reply pairs nothing\n");
         got_t second;
@@ -177,8 +151,7 @@ int run() {
         for (auto s = link.born(); s; s = link.born()) {  // the owner takes the states owed
         }
         check(wait_for([&] { return second.calls == 1; }), "  the request ended");
-        check(!s2.armed() &&
-                  err_of(second) == static_cast<std::uint16_t>(tr::wire::err_t::TRANSPORT_DOWN),
+        check(!s2.armed() && second.error == tr::graph::status_t::TRANSPORT_DOWN,
               "  its sink got TRANSPORT_DOWN");
         check(a.origin_link_downs() == 1, "  the end is counted");
         for (auto s = link.acquire(); s; s = link.born()) {
@@ -186,8 +159,9 @@ int run() {
         check(wait_for(
                   [&] { return link.state() == tr::net::link_state_t::UP && conns.size() == 2; }),
               "  the link is up again on a new connection");
-        if (conns.size() == 2) conns[1]->push(answer_to('1'));
-        check(second.calls == 1 && stray == 1, "  the late reply pairs nothing");
+        if (conns.size() == 2) conns[1]->push(answer_to(1));
+        check(second.calls == 1 && a.drop_stats().reply_unmatched == 1,
+              "  the late reply matches nothing");
         return tr::testing::summary("fwd_originate_self_heal");
     }
 }

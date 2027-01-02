@@ -301,7 +301,7 @@ void test_delivery_iov_on_the_seam() {
     std::printf("deliver_remote draws no egress iov table (retained send, RFC-0028 §6.9):\n");
     gated_source_t src;
     graph_t g(src);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     counting_link_t link;
     (void)router.attach_link("client", link);
 
@@ -372,7 +372,7 @@ void test_reply_iov_on_the_seam() {
     graph_t g;
     // The router's THIRD ctor parameter is the receive source; the label source stays the
     // default heap so a label allocation cannot be mistaken for this table's.
-    fwd_router_t router(g, {.rx = &rx});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.rx = &rx});
     counting_link_t link;
     (void)router.attach_link("client", link);
 

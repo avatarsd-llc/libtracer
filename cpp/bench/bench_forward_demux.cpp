@@ -427,7 +427,7 @@ double run_point(std::size_t links, std::size_t target_pos, const char* mode,
     if (pair && !acl)
         (void)graph.register_vertex(tr::graph::path_t("/net/ws-client/out"),
                                     tr::graph::role_t::STORED_VALUE);
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     capture_transport_t in_link;
     capture_transport_t out_link;
     // Stable storage: add_child holds a reference for the transport's lifetime.

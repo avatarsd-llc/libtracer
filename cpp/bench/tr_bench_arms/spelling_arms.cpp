@@ -80,7 +80,7 @@ std::expected<void, tr::wire::err_t> caller_is_subject(void*, std::string_view c
 struct node_t {
     graph_t graph;
     session_link_t link;  // before the router, so the router is destroyed first
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
 };
 
 /**

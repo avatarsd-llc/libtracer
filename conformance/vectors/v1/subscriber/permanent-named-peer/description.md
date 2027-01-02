@@ -20,7 +20,7 @@ listener that carries them decides.
 ([RFC-0021](../../../../../docs/spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md) Amendment
 2, rule 2). A peer whose lasting name is `cam` sends this frame over the listener `/net/hall`:
 
-- the append answers `REPLY{kind=RESULT}` with the entry's identity, and `:subscribers[]` lists the
+- the append answers a reply write carrying the entry's 8-byte identity, and `:subscribers[]` lists the
   target `/net/hall/cam/x`;
 - when the peer leaves, the entry stays and nothing is delivered, also not to another peer that takes
   the connection's place;

@@ -18,7 +18,7 @@
  * Amendment 1, RFC-0014 Amendment 6); denial = PERMISSION_DENIED, and fan-in
  * re-dispatch is gated by the TARGET's WRITE right under the edge's stored
  * caller context. The remote path (op_resolver_t with an inbound_link) replies
- * kind=ERROR STATUS{ERROR{VALUE 0x0050 tr::access::denied}}.
+ * ERROR{VALUE 0x0050 tr::access::denied}.
  *
  * The resolver's ERROR arm is a DENY at every one of those gates (#905): the
  * trusted channel is the EMPTY caller context and nothing else, settled before
@@ -63,7 +63,6 @@ using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::op_resolver_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::graph::status_t;
 using tr::graph::vertex_handle_t;
@@ -268,28 +267,25 @@ tr::graph::result_t<tr::view::rope_t> resolve_bytes(op_resolver_t& resolver,
     return resolver.resolve(*arena, inbound_link);
 }
 
+/** @brief How a reply write answered (RFC-0030 §8.3): a result, or a top-level `ERROR`. */
+enum class outcome_t : std::uint8_t { NONE, RESULT, ERROR };
+
 /**
- * @brief The reply kind and — for kind=ERROR — the registered u16 code of the STATUS{ERROR{VALUE
- *        u16 LE}} payload (RFC-0002 §C).
+ * @brief The reply's outcome and — for an `ERROR` — the registered u16 code of its top-level
+ *        `ERROR{VALUE u16 LE}` payload (RFC-0030 §8.6). A frame that is not a reply write is
+ *        `NONE`.
  */
 struct reply_info_t {
-    reply_kind_t kind{};
+    outcome_t kind = outcome_t::NONE;
     std::uint16_t code = 0;
 };
 reply_info_t reply_info(const tr::view::rope_t& reply) {
     const tr::view::view_t flat = reply.flatten();
-    const auto dec = tr::wire::decode(flat.bytes());
+    const tr::testing::reply_t r = tr::testing::read_reply(flat.bytes());
     reply_info_t out;
-    if (!dec || dec->children.size() < 4) return out;
-    out.kind =
-        static_cast<reply_kind_t>(tr::detail::load_le<std::uint8_t>(dec->children[3].payload));
-    if (out.kind == reply_kind_t::ERROR && dec->children.size() >= 5) {
-        const tlv_t& status = dec->children[4];
-        if (status.type == type_t::STATUS && !status.children.empty() &&
-            status.children[0].type == type_t::ERROR && !status.children[0].children.empty()) {
-            out.code = tr::detail::load_le<std::uint16_t>(status.children[0].children[0].payload);
-        }
-    }
+    if (!r.ok) return out;
+    out.kind = r.error ? outcome_t::ERROR : outcome_t::RESULT;
+    out.code = r.error.value_or(0);
     return out;
 }
 
@@ -1049,25 +1045,25 @@ void test_remote_path() {
     const std::byte one[1] = {std::byte{1}};
     tr::wire::emit_tlv(payload, type_t::VALUE, opt_t{}, one);
 
-    {  // FWD WRITE denied => kind=ERROR STATUS{ERROR{VALUE 0x0050}}
+    {  // FWD WRITE denied => ERROR{VALUE 0x0050}
         const auto fwd = b_fwd(fwd_op_t::WRITE, b_path({"x"}), b_path({"ret"}), {}, payload);
         const auto reply = resolve_bytes(resolver, fwd, "link-bad");
         const reply_info_t info = reply_info(*reply);
-        check(reply.has_value() && info.kind == reply_kind_t::ERROR && info.code == 0x0050,
-              "denied FWD WRITE replies kind=ERROR STATUS{ERROR{VALUE 0x0050}}");
+        check(reply.has_value() && info.kind == outcome_t::ERROR && info.code == 0x0050,
+              "denied FWD WRITE replies ERROR{VALUE 0x0050}");
     }
     {  // the same WRITE from the granted link succeeds
         const auto fwd = b_fwd(fwd_op_t::WRITE, b_path({"x"}), b_path({"ret"}), {}, payload);
         const auto reply = resolve_bytes(resolver, fwd, "link-ok");
-        check(reply.has_value() && reply_info(*reply).kind == reply_kind_t::RESULT,
-              "granted FWD WRITE replies kind=RESULT");
+        check(reply.has_value() && reply_info(*reply).kind == outcome_t::RESULT,
+              "granted FWD WRITE replies a result");
     }
     {  // FWD READ denied the same way
         const auto fwd = b_fwd(fwd_op_t::READ, b_path({"x"}), b_path({"ret"}));
         const auto reply = resolve_bytes(resolver, fwd, "link-bad");
         const reply_info_t info = reply_info(*reply);
-        check(reply.has_value() && info.kind == reply_kind_t::ERROR && info.code == 0x0050,
-              "denied FWD READ replies kind=ERROR STATUS{ERROR{VALUE 0x0050}}");
+        check(reply.has_value() && info.kind == outcome_t::ERROR && info.code == 0x0050,
+              "denied FWD READ replies ERROR{VALUE 0x0050}");
     }
     {  // a remote subscribe (SUBSCRIBER into :subscribers[]) — denied vs granted link.
         // Build FWD WRITE with a FIELD selector: NAME "subscribers" + index_mode=ELEMENT.
@@ -1086,11 +1082,11 @@ void test_remote_path() {
 
         const auto denied_reply = resolve_bytes(resolver, fwd, "link-bad");
         const reply_info_t info = reply_info(*denied_reply);
-        check(denied_reply.has_value() && info.kind == reply_kind_t::ERROR && info.code == 0x0050,
-              "denied remote subscribe replies kind=ERROR STATUS{ERROR{VALUE 0x0050}}");
+        check(denied_reply.has_value() && info.kind == outcome_t::ERROR && info.code == 0x0050,
+              "denied remote subscribe replies ERROR{VALUE 0x0050}");
         const auto ok_reply = resolve_bytes(resolver, fwd, "link-ok");
-        check(ok_reply.has_value() && reply_info(*ok_reply).kind == reply_kind_t::RESULT,
-              "granted remote subscribe replies kind=RESULT");
+        check(ok_reply.has_value() && reply_info(*ok_reply).kind == outcome_t::RESULT,
+              "granted remote subscribe replies a result");
     }
 }
 
@@ -1675,12 +1671,12 @@ void test_remote_target_is_judged_on_its_connection_vertex() {
 
     const auto refused = resolve_bytes(resolver, fwd, "link-ok");
     const reply_info_t info = reply_info(*refused);
-    check(refused.has_value() && info.kind == reply_kind_t::ERROR && info.code == 0x0050,
+    check(refused.has_value() && info.kind == outcome_t::ERROR && info.code == 0x0050,
           "READ on /x and WRITE alone on its connection vertex: the remote subscribe is 0x0050");
     (void)g.write(path_t("/net/l:acl"),
                   make_value(make_acl({{.subject = "link-ok", .mask = bit(acl_right_t::READ)}})));
     const auto admitted = resolve_bytes(resolver, fwd, "link-ok");
-    check(admitted.has_value() && reply_info(*admitted).kind == reply_kind_t::RESULT,
+    check(admitted.has_value() && reply_info(*admitted).kind == outcome_t::RESULT,
           "with READ on the connection vertex it is admitted");
 
     const std::vector<std::byte> clear = empty_status();
@@ -1701,9 +1697,8 @@ void test_remote_target_is_judged_on_its_connection_vertex() {
         make_value(make_acl({{.subject = "link-ok", .mask = bit(acl_right_t::READ)},
                              {.subject = "link-other", .mask = bit(acl_right_t::READ)}})));
     const auto again = resolve_bytes(resolver, fwd, "link-ok");
-    check(
-        again.has_value() && reply_info(*again).kind == reply_kind_t::RESULT && slot_live(g, x, 0),
-        "the remote subscriber subscribes again");
+    check(again.has_value() && reply_info(*again).kind == outcome_t::RESULT && slot_live(g, x, 0),
+          "the remote subscriber subscribes again");
     check(g.retire(conn).has_value(), "its connection vertex retires");
     check(denied(write_subscribers(g, x, "/x:subscribers[0]", clear, "link-other")),
           "a clear judged on a retired connection vertex is refused");

@@ -287,7 +287,7 @@ class PointsAreDocumented(unittest.TestCase):
              30: "thirty",
              **{30 + i: f"thirty-{w}" for i, w in enumerate(
                  ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine"),
-                 start=1)}}
+                 start=1)}, 40: "forty"}
 
     def test_methodology_names_every_point(self):
         if not self.DOC.exists():          # cpp/bench/ checked out alone

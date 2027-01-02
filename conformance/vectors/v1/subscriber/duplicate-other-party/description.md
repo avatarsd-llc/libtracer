@@ -16,7 +16,7 @@ FWD { op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/x,
 **Behavioural expectation.** The producer has `/sensor/temp` and a link mounted at
 `/net/ws-client/client1`. Two peers on two other links each send this frame:
 
-- both appends answer `REPLY{kind=RESULT}` with the same slot and generation;
+- both appends answer a reply write carrying the same slot and generation;
 - `:subscribers[]` lists one entry;
 - the next write to `/sensor/temp` sends one `FWD{WRITE}` over the mounted link, with
   `dst=/control/input`, and none to either writer.

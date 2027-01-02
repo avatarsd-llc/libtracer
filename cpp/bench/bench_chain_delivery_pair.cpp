@@ -199,7 +199,7 @@ struct wire_link_t : transport_t {
 
 struct node_t {
     graph_t g;
-    fwd_router_t r{g};
+    fwd_router_t r{g, tr::net::boot_epoch_t{1}};
     transport_vertex_t net{g, r};
 };
 

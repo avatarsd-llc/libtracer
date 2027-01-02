@@ -91,7 +91,7 @@ runs, with its expected output on the page, and each adds one thing to the one b
 | [One NAME, one slot](route-child-table.md) | L4 routing | `add_child`'s `[[nodiscard]] bool`; a refusal registers nothing; removal tombstones |
 | [A mount run is consumed whole](route-qualified-mount.md) | L4 routing | RFC-0014 strip-K and its grow-K dual; longest prefix, per-slot width |
 | [Three nodes, and a forwarder that stores nothing](route-multi-hop.md) | L4 routing | the one-hop rule again; memory bounded by topology, not by traffic |
-| [The `src` you accumulated is the way home](route-reply-home.md) | L4 routing | the REPLY retraces per hop; no reply address, no correlation id |
+| [The `src` you accumulated is the way home](route-reply-home.md) | L4 routing | the reply is a write that retraces per hop; no correlation table on any hop |
 | [One seam, every wire technology](net-transport-seam.md) | transport plane | the three calls a kind implements; the gathered iovec fallback; zero TLV semantics |
 | [A kind is a NAME, resolved twice](net-kind-catalog.md) | transport plane | `register_transport_type` + `register_module`; an unregistered kind is refused, not defaulted |
 | [DIAL and LISTEN are two constructors](net-dial-and-listen.md) | transport plane, `tcp` | the role is the constructor; `ok()` is came-up, `link_up()` is now |

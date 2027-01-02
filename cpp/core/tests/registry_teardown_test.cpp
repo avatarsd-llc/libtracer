@@ -104,7 +104,7 @@ bool create_conn(graph_t& g, transport_vertex_t& net, sink_link_t& link, std::st
 void test_removed_name_stops_resolving() {
     std::printf("removed NAME stops resolving\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     transport_vertex_t net(g, router);
     sink_link_t link;
 
@@ -174,7 +174,7 @@ void test_churn_reuses_tombstones() {
 void test_remove_unknown_and_idempotent() {
     std::printf("removing an absent connection\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     transport_vertex_t net(g, router);
     sink_link_t link;
 
@@ -192,7 +192,7 @@ void test_remove_unknown_and_idempotent() {
 void test_name_is_reusable_after_removal() {
     std::printf("a removed NAME can be created again\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     transport_vertex_t net(g, router);
     sink_link_t first;
     sink_link_t second;

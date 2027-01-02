@@ -15,7 +15,7 @@
  *   `BACKPRESSURE` reply each, the (N+1)-th; closing the run resets both counts.
  * - A session alone in a run is never refused, however many READs it sends; the first READ of
  *   a second session puts the first one's surplus under the budget.
- * - Under contention, with both sessions over budget: a WRITE, a SUBSCRIBE, a REPLY, a READ
+ * - Under contention, with both sessions over budget: a WRITE, a SUBSCRIBE, a reply write, a READ
  *   this node forwards and a READ through the public by-name door are never refused.
  * - `close_read_run` is safe from other threads: two closers racing each other while two
  *   sessions READ on their own threads leaves every READ answered exactly once (run under TSan).
@@ -70,7 +70,6 @@ using namespace std::chrono_literals;
 using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::net::fwd_router_t;
 using tr::net::transport_t;
@@ -101,20 +100,12 @@ static_assert(tr::net::no_read_tally_t::refused_count() == 0, "off, nothing is e
 /** @brief What a reply frame answered: a result, a `BACKPRESSURE`, or something else. */
 enum class answer_t : std::uint8_t { RESULT, BACKPRESSURE, OTHER };
 
-/** @brief Classify one `FWD{REPLY}` by its kind and, for an error, its registered code. */
+/** @brief Classify one reply write by its payload: a result, or an error's registered code. */
 answer_t classify(std::span<const std::byte> frame) {
-    const auto d = tr::wire::decode(frame);
-    if (!d || d->type != type_t::FWD || d->children.size() < 4) return answer_t::OTHER;
-    const auto& c = d->children;
-    if (c[3].type != type_t::VALUE || c[3].payload.size() != 1) return answer_t::OTHER;
-    const auto kind = static_cast<reply_kind_t>(std::to_integer<std::uint8_t>(c[3].payload[0]));
-    if (kind == reply_kind_t::RESULT) return answer_t::RESULT;
-    if (kind != reply_kind_t::ERROR || c.size() != 5 || c[4].children.size() != 1)
-        return answer_t::OTHER;
-    const auto& err = c[4].children[0];
-    if (err.children.size() != 1 || err.children[0].payload.size() != 2) return answer_t::OTHER;
-    return tr::detail::load_le<std::uint16_t>(err.children[0].payload) ==
-                   std::to_underlying(tr::wire::err_t::FLOW_BACKPRESSURE)
+    const tr::testing::reply_t r = tr::testing::read_reply(frame);
+    if (!r.ok) return answer_t::OTHER;
+    if (!r.error) return answer_t::RESULT;
+    return *r.error == std::to_underlying(tr::wire::err_t::FLOW_BACKPRESSURE)
                ? answer_t::BACKPRESSURE
                : answer_t::OTHER;
 }
@@ -207,7 +198,7 @@ void seed(graph_t& g) {
 /** @brief The node: one value, two session links, a mount `c` a READ can be forwarded to. */
 struct node_t {
     graph_t g;
-    fwd_router_t router{g};
+    fwd_router_t router{g, tr::net::boot_epoch_t{1}};
     session_link_t a;
     session_link_t b;
     session_link_t c;
@@ -267,7 +258,7 @@ void several_sessions(std::size_t n) {
         "attribute\n");
     graph_t g;
     seed(g);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     sessions_link_t s;
     session_link_t b;
     check(router.attach_link("s", s) && router.attach_link("b", b), "  links s and b attach");
@@ -318,12 +309,14 @@ void never_refused(std::size_t n) {
                         b_field_subscribers_append(), b_subscriber()));
     check(node.a.got.result == before.result + 2 && node.a.got.backpressure == 1,
           "  a SUBSCRIBE is acknowledged");
-    std::size_t replies = 0;
-    node.router.on_reply(
-        [](void* ctx, const tr::view::rope_t&) { ++*static_cast<std::size_t*>(ctx); }, &replies);
-    node.a.inject(
-        tr::testing::b_fwd_reply(reply_kind_t::RESULT, b_path({}), b_path({"x"}), b_value_u8(1)));
-    check(replies == 1 && node.a.got.backpressure == 1, "  a REPLY reaches the reply sink");
+    // A reply write (its dst ends in a `~o` token) goes to the reply endpoint, never to the
+    // budget: this one matches no pending request, so it is dropped and counted unmatched.
+    const std::size_t unmatched = node.router.drop_stats().reply_unmatched;
+    const std::string token = tr::testing::reply_token(1, 0, 1);
+    node.a.inject(tr::testing::b_fwd_reply(b_path({token}), b_value_u8(1)));
+    check(node.router.drop_stats().reply_unmatched == unmatched + 1 &&
+              node.a.got.backpressure == 1 && node.a.got.result == before.result + 2,
+          "  a reply write reaches the reply endpoint, unrefused and unanswered");
     const std::size_t c_before = node.c.sent;
     node.a.inject(b_fwd(fwd_op_t::READ, b_path({"c", "deep"}), b_path({"back"})));
     check(node.c.sent == c_before + 1 && node.a.got.backpressure == 1,
@@ -465,7 +458,7 @@ void tcp_slots(std::size_t n, bool peer_named) {
                 peer_named ? "peer-named" : "flat");
     graph_t g;
     seed(g);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     auto server = std::make_unique<tr::net::tcp_server_transport_t>(
         0, tr::net::tcp_server_config_t{.max_peers = 4, .peer_named = peer_named});
     check(server->ok() && router.attach_link("srv", *server), "  the listener mounts");

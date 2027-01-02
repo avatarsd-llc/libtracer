@@ -149,7 +149,7 @@ void declare_builtin_modules(transport_vertex_t& net) {
 void test_create_connection_vertex() {
     std::printf("Create a connection via a /net/<module>/conn SPEC; it is a / vertex:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     // ADR-0073 §4: the application mints the module name; RFC-0014 §1: the module fixes the
     // role, so the DIAL below is declared here and said nowhere on the wire.
@@ -179,7 +179,7 @@ void test_create_connection_vertex() {
 void test_await_link_state() {
     std::printf("await(/net/<conn>) fires on link up/down (ADR-0021 poll):\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     tr::net::loopback_channel_t channel;
     (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);
@@ -262,7 +262,7 @@ constexpr bool kBuiltinDialIsEngineManaged = tr::net::kSelfHealLinks;
 void test_liveness_enum_value() {
     std::printf("Link-liveness value is the RFC-0014 6-state enum (S1):\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     tr::net::loopback_channel_t channel;
     (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);
@@ -283,7 +283,7 @@ void test_liveness_enum_value() {
 void test_constructed_link_reports_role_state() {
     std::printf("A config-constructed socket self-reports UP (DIAL) / LISTENING (LISTEN):\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_builtin_modules(net);  // ADR-0073 §4: the application mints the module names
 
@@ -315,7 +315,7 @@ void test_constructed_link_reports_role_state() {
 void test_backoff_connect_timeout_parsed() {
     std::printf("conn_settings_t parses backoff / connect_timeout (dormant until S5):\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     tr::net::loopback_channel_t channel;
     (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);
@@ -334,11 +334,11 @@ void test_fwd_still_routes() {
     // node B's fwd_router owns channel.b() directly (the pre-Stage-1 wiring). A FWD
     // written to node A's router routes out /net/ws-client/up exactly as add_child wired it.
     graph_t node_a;
-    fwd_router_t router_a(node_a);
+    fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
     transport_vertex_t net_a(node_a, router_a);
 
     graph_t node_b;
-    fwd_router_t router_b(node_b);
+    fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
     (void)node_b.register_vertex(path_t("/temp"), role_t::STORED_VALUE);
 
     // Observe what A sends toward B. A FWD{WRITE dst=/up/temp} from A: A strips "up" and
@@ -396,7 +396,7 @@ void test_local_path_untouched() {
     // ordinary vertex never touches it. This asserts the shell adds no local-path cost:
     // the fan-out is the same inline callback as before (no transport, no /net lookup).
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);  // present, but off the local path
 
     (void)node.register_vertex(path_t("/sensor"), role_t::STORED_VALUE);
@@ -432,14 +432,14 @@ void test_slim_net_reports_its_injected_egress_store() {
     tr::mem::bump_source_t store(std::span<std::byte>(slab), tr::mem::null_source());
 
     graph_t injected_graph;
-    fwd_router_t injected_router(injected_graph);
+    fwd_router_t injected_router(injected_graph, tr::net::boot_epoch_t{1});
     transport_vertex_t injected(injected_graph, injected_router, "/net", &tr::mem::heap_backend(),
                                 tr::net::slim_net, &store);
     check(&injected.egress_source() == &store,
           "a SLIM node reports the store its constructor was given");
 
     graph_t defaulted_graph;
-    fwd_router_t defaulted_router(defaulted_graph);
+    fwd_router_t defaulted_router(defaulted_graph, tr::net::boot_epoch_t{1});
     transport_vertex_t defaulted(defaulted_graph, defaulted_router, "/net",
                                  &tr::mem::heap_backend(), tr::net::slim_net);
     check(&defaulted.egress_source() == &tr::mem::net_source(),
@@ -449,14 +449,14 @@ void test_slim_net_reports_its_injected_egress_store() {
     // BOTH doors — an explicit null means the default (the net sub-pool, #1777), not a null
     // dereference.
     graph_t null_graph;
-    fwd_router_t null_router(null_graph);
+    fwd_router_t null_router(null_graph, tr::net::boot_epoch_t{1});
     transport_vertex_t null_slim(null_graph, null_router, "/net", &tr::mem::heap_backend(),
                                  tr::net::slim_net, nullptr);
     check(&null_slim.egress_source() == &tr::mem::net_source(),
           "an explicit nullptr on the SLIM ctor is the default, the net sub-pool");
 
     graph_t full_graph;
-    fwd_router_t full_router(full_graph);
+    fwd_router_t full_router(full_graph, tr::net::boot_epoch_t{1});
     transport_vertex_t full(full_graph, full_router, "/net", &tr::mem::heap_backend(), &store);
     check(&full.egress_source() == &store, "and the FULL ctor still threads its own store");
 }
@@ -468,6 +468,36 @@ std::vector<std::byte> fwd_read(std::initializer_list<std::string_view> dst,
                               tr::testing::b_path(src));
 }
 
+/**
+ * @brief A host-API read through a door, and where its answer lands: the pending record's sink
+ *        hands the payload TLV to a promise (the link's receive thread ends it).
+ *
+ * Declared before the router it is armed on, so the record outlives the router's teardown.
+ */
+struct remote_read_t {
+    std::promise<std::vector<std::byte>> got;
+    std::atomic<bool> ended{false};
+    tr::graph::pending_t slot{&remote_read_t::on_end, this};
+
+    /** @brief The record's sink: the payload of an answer, or nothing for an error. */
+    static void on_end(void* ctx, const tr::graph::pending_outcome_t& out) {
+        auto* const self = static_cast<remote_read_t*>(ctx);
+        if (self->ended.exchange(true)) return;
+        std::vector<std::byte> bytes;
+        if (!out.error) {
+            const tr::view::view_t mat = out.payload.materialize();
+            bytes.assign(mat.bytes().begin(), mat.bytes().end());
+        }
+        self->got.set_value(std::move(bytes));
+    }
+};
+
+/** @brief True when @p payload is a one-byte `VALUE` holding @p want. */
+bool is_value_byte(std::span<const std::byte> payload, std::byte want) {
+    const auto dec = tr::wire::decode(payload);
+    return dec && dec->type == type_t::VALUE && dec->payload.size() == 1 && dec->payload[0] == want;
+}
+
 void test_config_constructed_udp() {
     std::printf("Config-constructed sockets: two nodes over UDP from endpoint SPECs:\n");
     // No provide_link anywhere — both nodes' transports are CONSTRUCTED from the SPEC
@@ -476,29 +506,17 @@ void test_config_constructed_udp() {
     // is declared AFTER the router it feeds, so it destructs FIRST.
     graph_t node_a;
     graph_t node_b;
-    fwd_router_t router_a(node_a);
-    fwd_router_t router_b(node_b);
+    // A's pending read, declared BEFORE the router and the sockets: a config-constructed
+    // transport's recv thread is live the moment the SPEC write returns, and the record must
+    // outlive every end the router can give it.
+    remote_read_t read;
+    auto fut = read.got.get_future();
+    fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
     transport_vertex_t net_a(node_a, router_a);
     transport_vertex_t net_b(node_b, router_b);
     declare_builtin_modules(net_a);  // ADR-0073 §4: the application mints the module names
     declare_builtin_modules(net_b);
-
-    // A's reply sink is set BEFORE the sockets exist: a config-constructed transport's
-    // recv thread is live the moment the SPEC write returns, so router sinks follow
-    // the same "configure before frames flow" contract as add_child.
-    std::promise<std::vector<std::byte>> got;
-    auto fut = got.get_future();
-    router_a.on_reply(
-        [](void* ctx, const tr::view::rope_t& reply) {
-            try {
-                const tr::view::view_t mat = reply.materialize();
-                const auto b = mat.bytes();
-                static_cast<std::promise<std::vector<std::byte>>*>(ctx)->set_value(
-                    std::vector<std::byte>(b.begin(), b.end()));
-            } catch (...) {
-            }
-        },
-        &got);
 
     // B: a stored value at /temp (an encoded VALUE TLV — the reply embeds the LKV
     // verbatim), and a udp LISTENER on a fixed localhost port.
@@ -535,35 +553,31 @@ void test_config_constructed_udp() {
                                            : static_cast<std::uint8_t>(link_state_t::UP)),
           "A: the DIAL link's creation-time liveness matches this build's dial model");
 
-    // End-to-end: FWD{READ dst=/b/temp} from A crosses A's socket to B's terminus, and the
-    // REPLY source-routes back to A's reply sink — B's listener learned A's ephemeral source
-    // address from the request datagram. On an engine-managed dial the first READ only kicks
-    // the dormant link and is dropped (RFC-0014 Amendment 5), so it is sent again once UP.
-    router_a.on_frame("self", fwd_read({"net", "udp-client", "b", "temp"}, {"reply-ep"}));
+    // End-to-end: a host-API read of /net/udp-client/b/temp on A crosses A's socket to B's
+    // terminus, and B's reply write comes back to A's pending record — B's listener learned A's
+    // ephemeral source address from the request datagram. On an engine-managed dial the first
+    // frame only kicks the dormant link and is dropped (RFC-0014 Amendment 5), so the link is
+    // kicked by a READ that asks for no reply, and the read is sent once it is UP.
+    router_a.on_frame("self", fwd_read({"net", "udp-client", "b", "temp"}, {}));
     check(await_link_state_byte(node_a, "/net/udp-client/b",
                                 static_cast<std::uint8_t>(link_state_t::UP)),
           "A: the link is UP — the op woke it if this build's dial model is the engine's");
-    if (kBuiltinDialIsEngineManaged)
-        router_a.on_frame("self", fwd_read({"net", "udp-client", "b", "temp"}, {"reply-ep"}));
+    auto target = node_a.make_path("/net/udp-client/b/temp");
+    check(target.has_value(), "A: B's /temp is a path below A's door");
+    if (!target) return;
+    const auto sent = node_a.read(*target, read.slot);
+    check(sent.has_value() && !*sent, "A: the read went through the door");
     const bool replied = fut.wait_for(3s) == std::future_status::ready;
-    check(replied, "the READ reached B and the REPLY returned over the learned peer");
-    if (replied) {
-        const std::vector<std::byte> reply_bytes = fut.get();  // owns; decode borrows
-        const auto dec = tr::wire::decode(reply_bytes);
-        bool has_value = false;
-        if (dec && dec->type == type_t::FWD)
-            for (const auto& c : dec->children)
-                if (c.type == type_t::VALUE && c.payload.size() == 1 &&
-                    c.payload[0] == std::byte{0x2A})
-                    has_value = true;
-        check(has_value, "the REPLY carries B's stored /temp value");
-    }
+    check(replied, "the READ reached B and its reply write returned over the learned peer");
+    if (replied)
+        check(is_value_byte(fut.get(), std::byte{0x2A}),
+              "the reply carries B's stored /temp value");
 }
 
 void test_provide_link_wins() {
     std::printf("provide_link precedence: a staged link beats config construction:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_builtin_modules(net);  // kind=udp + DIAL is declared to mount under udp-client
     tr::net::loopback_channel_t channel;
@@ -623,7 +637,7 @@ void declare_stub_kind(transport_vertex_t& net, std::string module, std::string 
 void test_builtin_factory_refusal_names_the_key() {
     std::printf("#3551: a built-in factory's refusal names the SPEC key:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     for (const std::string_view kind : {"udp", "tcp", "ws"}) {
         std::printf("  %.*s:\n", static_cast<int>(kind.size()), kind.data());
@@ -686,7 +700,7 @@ void test_builtin_factory_refusal_names_the_key() {
 void test_same_leaf_name_under_two_modules() {
     std::printf("#883: two links staged under different modules, same leaf NAME:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_stub_kind(net, "mod-a", "stub-a", conn_role_t::DIAL);
     declare_stub_kind(net, "mod-b", "stub-b", conn_role_t::DIAL);
@@ -732,7 +746,7 @@ void test_same_leaf_name_under_two_modules() {
 void test_ambiguous_leaf_name_refused() {
     std::printf("#883: a kind-less SPEC matching two declarations is refused, not guessed:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     // ONE module, two kinds — the shape that leaves a kind-less SPEC nothing to choose by.
     declare_stub_kind(net, "mod", "stub-a", conn_role_t::DIAL);
@@ -770,7 +784,7 @@ void test_ambiguous_leaf_name_refused() {
 void test_kind_module_beats_unrelated_staging() {
     std::printf("#883: an endpoint SPEC is not captured by a staging under another module:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_stub_kind(net, "mod-a", "stub-a", conn_role_t::DIAL);
     declare_stub_kind(net, "mod-b", "stub-b", conn_role_t::DIAL);
@@ -831,7 +845,7 @@ struct arm_probe_link_t : tr::net::transport_t {
 void test_link_is_armed_after_wiring() {
     std::printf("creation arms the link only after add_child wired it (#1025):\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);
 
@@ -1000,7 +1014,7 @@ void test_factory_built_ws_dial_delivers_push_on_connect() {
     };
 
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     (void)node.register_vertex(path_t("/temp"), role_t::STORED_VALUE);
     (void)node.subscribe(path_t("/temp"), on_temp);
     const int before = temp_writes.load(std::memory_order_relaxed);
@@ -1153,7 +1167,7 @@ void test_ws_dial_frame_cut_short_never_crosses_a_redial() {
     });
 
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     {
         // The heap as the egress store, so the factory-built client can build an 8 MiB frame.
         transport_vertex_t net(node, router, "/net", &tr::mem::net_backend(),
@@ -1288,7 +1302,7 @@ void test_factory_built_tcp_dial_delivers_push_on_connect() {
     };
 
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     (void)node.register_vertex(path_t("/temp"), role_t::STORED_VALUE);
     (void)node.subscribe(path_t("/temp"), on_temp);
     const int before = temp_writes.load(std::memory_order_relaxed);
@@ -1356,7 +1370,7 @@ void test_factory_built_tcp_dial_delivers_push_on_connect() {
 void test_creation_errors() {
     std::printf("Creation errors are clean statuses, never crashes:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_builtin_modules(net);  // ADR-0073 §4: the application mints the module names
 
@@ -1442,7 +1456,7 @@ void test_ws_listen_half_is_optional() {
     std::printf("the ws kind's LISTEN half is its own TU; without it LISTEN is unknown (#2816):\n");
     const auto run = [](bool with_listen, std::string_view srv, std::string_view cli) {
         graph_t node;
-        fwd_router_t router(node);
+        fwd_router_t router(node, tr::net::boot_epoch_t{1});
         transport_vertex_t net(node, router, "/net", &tr::mem::net_backend(), tr::net::slim_net);
         tr::net::ws_halves_t ws{};
         if (with_listen) tr::net::register_ws_listen_transport(ws);
@@ -1476,7 +1490,7 @@ void test_ws_listen_half_is_optional() {
 void test_with_link_accessor() {
     std::printf("with_link reaches a SPEC-constructed owned transport (#374):\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_builtin_modules(net);  // ADR-0073 §4: the application mints the module names
 
@@ -1509,7 +1523,7 @@ void test_with_link_accessor() {
 void test_link_name_collision_rejected() {
     std::printf("Bug #373 is closed by ADDRESSING: a link may share a first-level name:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);
     // A first-level vertex the link would shadow.
@@ -1544,7 +1558,7 @@ void test_link_name_collision_rejected() {
 void test_link_name_collision_placeholder_parent() {
     std::printf("Bug #373: a link name matching a PLACEHOLDER first-level parent is fine too:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);
     // Only /system/mode is registered, so /system stays a structural placeholder. Under the
@@ -1656,7 +1670,7 @@ bool wait_until(Pred pred, std::chrono::milliseconds budget) {
 void test_udp_max_frame_reaches_the_transport() {
     std::printf("#926: a config max_frame reaches the SPEC-constructed udp transport:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_builtin_modules(net);
 
@@ -1696,7 +1710,7 @@ void test_udp_max_frame_reaches_the_transport() {
 void test_ws_peer_named_config() {
     std::printf("#408: the ws-private peer_named key wires ADR-0044 peer enumeration in-band:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_builtin_modules(net);  // ADR-0073 §4: the application mints the module names
 
@@ -1808,7 +1822,7 @@ void test_ws_peer_named_config() {
 void test_refused_dial_is_transport_down() {
     std::printf("#929: a refused dial reports TRANSPORT_DOWN (transient), not NOT_FOUND:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     check(net.register_module(std::string(tr::net::kTcpClientSuggestedModule), "tcp",
                               conn_role_t::DIAL)
@@ -1877,7 +1891,7 @@ void test_refused_dial_is_transport_down() {
 void test_unregistered_kind_is_schema_not_found() {
     std::printf("#621: an undeclared module has no creator endpoint (no derived name):\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     // Deliberately NO register_module: `udp` has a transport FACTORY (linked built-in),
     // but this application never declared a module for it.
@@ -1909,7 +1923,7 @@ void test_unregistered_kind_is_schema_not_found() {
 void test_conn_endpoint_spec_creates() {
     std::printf("RFC-0014 S2b: a SPEC write to /net/<module>/conn materializes a connection:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     check(net.register_module("ws-client", "ws", conn_role_t::DIAL).has_value(),
           "the application declares the module");
@@ -1938,7 +1952,7 @@ void test_conn_endpoint_spec_creates() {
 void test_conn_endpoint_constructs_socket() {
     std::printf("RFC-0014 S2b: an endpoint SPEC drives the transport factory:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     check(net.register_module("udp-server", "udp", conn_role_t::LISTEN).has_value(),
           "declare the listen module");
@@ -1975,7 +1989,7 @@ void test_conn_endpoint_constructs_socket() {
 void test_builtin_dial_traits_track_the_build_knob() {
     std::printf("RFC-0014 S5 (#1548): the built-in tcp DIAL kind follows kSelfHealLinks:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     check(net.register_module("tcp-client", "tcp", conn_role_t::DIAL).has_value(),
           "declare the tcp dial module");
@@ -2030,7 +2044,7 @@ struct gone_at_birth_link_t : tr::net::transport_t {
 void test_down_replayed_at_birth() {
     std::printf("#2857: a down replayed at creation: DIAL is DORMANT, LISTEN stays LISTENING:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     net.register_transport_type(
         "gone",
@@ -2059,7 +2073,7 @@ void test_eager_dial_state_follows_its_connection() {
         return;
     }
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     check(net.register_module("tcp-client", "tcp", conn_role_t::DIAL).has_value(),
           "declare the tcp dial module");
@@ -2116,7 +2130,7 @@ void test_eager_dial_state_follows_its_connection() {
 void test_conn_endpoint_malformed_refuses() {
     std::printf("RFC-0014 S2b: a malformed SPEC refuses with no side effects:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     (void)net.register_module("udp-client", "udp", conn_role_t::DIAL);
     const auto endpoint = path_t("/net/udp-client/conn");
@@ -2173,7 +2187,7 @@ void test_conn_endpoint_malformed_refuses() {
 void test_conn_endpoint_spec_in_use_is_idempotent_safe() {
     std::printf("RFC-0014 S2b: a re-sent SPEC answers PATH_IN_USE (retry-idempotent):\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);
     tr::net::loopback_channel_t channel;
@@ -2192,7 +2206,7 @@ void test_conn_endpoint_spec_in_use_is_idempotent_safe() {
 void test_conn_endpoint_name_removes() {
     std::printf("RFC-0014 S2b: a NAME write to /net/<module>/conn removes the connection:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);
     tr::net::loopback_channel_t channel;
@@ -2235,7 +2249,7 @@ void test_conn_endpoint_name_removes() {
 void test_conn_endpoint_is_hidden_from_enumeration() {
     std::printf("RFC-0014 §3 (S4): the conn endpoint is unlisted but still addressable:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);
 
@@ -2270,7 +2284,7 @@ void test_conn_endpoint_is_hidden_from_enumeration() {
 void test_register_module_rejects_reserved_chars() {
     std::printf("#621: register_module gates the name with the shared segment predicate:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     for (const char* bad : {"a/b", "a:b", "a.b", "a*b", "a?b", ""}) {
         const auto r = net.register_module(bad, "udp", conn_role_t::DIAL);
@@ -2305,7 +2319,7 @@ void test_register_module_rejects_reserved_chars() {
 void test_register_module_refuses_a_second_module_for_one_pair() {
     std::printf("register_module: a (kind, role) pair is declared once, loudly:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
 
     check(net.register_module("ws-client", "ws", conn_role_t::DIAL).has_value(),
@@ -2351,28 +2365,16 @@ void test_app_chosen_root_and_module() {
     std::printf("#621: app-chosen custom root + module name, end-to-end over UDP:\n");
     graph_t node_a;
     graph_t node_b;
-    fwd_router_t router_a(node_a);
-    fwd_router_t router_b(node_b);
+    remote_read_t read;  // before the router: the record outlives its teardown
+    auto fut = read.got.get_future();
+    fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
     transport_vertex_t net_a(node_a, router_a, "/io");
     transport_vertex_t net_b(node_b, router_b, "/io");
     // The application's naming decisions: dial links mount under /io/w, listeners under
     // /io/l — nothing resembling the built-ins' suggested "<kind>-client" shape.
     (void)net_a.register_module("w", "udp", conn_role_t::DIAL);
     (void)net_b.register_module("l", "udp", conn_role_t::LISTEN);
-
-    std::promise<std::vector<std::byte>> got;
-    auto fut = got.get_future();
-    router_a.on_reply(
-        [](void* ctx, const tr::view::rope_t& reply) {
-            try {
-                const tr::view::view_t mat = reply.materialize();
-                const auto b = mat.bytes();
-                static_cast<std::promise<std::vector<std::byte>>*>(ctx)->set_value(
-                    std::vector<std::byte>(b.begin(), b.end()));
-            } catch (...) {
-            }
-        },
-        &got);
 
     // B: a stored value and a listener created through the app-chosen names.
     (void)node_b.register_vertex(path_t("/temp"), role_t::STORED_VALUE);
@@ -2398,27 +2400,22 @@ void test_app_chosen_root_and_module() {
     check(s.has_value() && s->kind == "udp" && s->port == b_port,
           "A: settings_of resolves by the app-chosen qualified key");
 
-    // End-to-end: a READ routed through /io/w/b reaches B and the reply returns. On an
-    // engine-managed dial the first READ only kicks the dormant link and is dropped (RFC-0014
-    // Amendment 5), so it is sent again once the link is UP.
-    router_a.on_frame("self", fwd_read({"io", "w", "b", "temp"}, {"reply-ep"}));
+    // End-to-end: a host-API read through /io/w/b reaches B and the reply write returns. On
+    // an engine-managed dial the first frame only kicks the dormant link and is dropped
+    // (RFC-0014 Amendment 5), so a READ that asks for no reply kicks it first.
+    router_a.on_frame("self", fwd_read({"io", "w", "b", "temp"}, {}));
     check(await_link_state_byte(node_a, "/io/w/b", static_cast<std::uint8_t>(link_state_t::UP)),
           "A: the /io/w/b link is UP");
-    if (kBuiltinDialIsEngineManaged)
-        router_a.on_frame("self", fwd_read({"io", "w", "b", "temp"}, {"reply-ep"}));
+    auto target = node_a.make_path("/io/w/b/temp");
+    check(target.has_value(), "A: B's /temp is a path below A's door");
+    if (!target) return;
+    const auto sent = node_a.read(*target, read.slot);
+    check(sent.has_value() && !*sent, "A: the read went through the door");
     const bool replied = fut.wait_for(3s) == std::future_status::ready;
-    check(replied, "the READ crossed the /io/w link and the REPLY returned");
-    if (replied) {
-        const std::vector<std::byte> reply_bytes = fut.get();
-        const auto dec = tr::wire::decode(reply_bytes);
-        bool has_value = false;
-        if (dec && dec->type == type_t::FWD)
-            for (const auto& c : dec->children)
-                if (c.type == type_t::VALUE && c.payload.size() == 1 &&
-                    c.payload[0] == std::byte{0x5C})
-                    has_value = true;
-        check(has_value, "the REPLY carries B's stored /temp value");
-    }
+    check(replied, "the READ crossed the /io/w link and its reply write returned");
+    if (replied)
+        check(is_value_byte(fut.get(), std::byte{0x5C}),
+              "the reply carries B's stored /temp value");
 }
 
 /**
@@ -2435,7 +2432,7 @@ void test_app_chosen_root_and_module() {
 void test_structural_vertex_partition() {
     std::printf("#1096: for_each_vertex partitions structural vertices from value vertices:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);
 
@@ -2487,7 +2484,7 @@ void test_structural_vertex_partition() {
 void test_structural_vertex_edges() {
     std::printf("#1096: structural-vertex edges (custom root, undeclared module, conn):\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router, "/io");
     tr::net::loopback_channel_t channel;
     // The KIND-LESS spelling: the module is declared for no kind at all, so nothing can be
@@ -2558,7 +2555,7 @@ void test_structural_vertex_edges() {
 void test_wire_name_reaches_add_child() {
     std::printf("#688 trace: endpoint_write -> make_connection -> add_child, predicate first:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_builtin_modules(net);  // ADR-0073 §4: the application mints the module names
 
@@ -2702,40 +2699,26 @@ tr::graph::result_t<tr::view::rope_t> resolve_bytes(tr::graph::op_resolver_t& re
     return resolver.resolve(*arena, {});
 }
 
-/**
- * @brief The registered u16 error identity of a `STATUS{ ERROR{ VALUE u16 LE } }` reply payload
- *        (RFC-0002 §C) — `0` when the shape does not match, which no registered code is.
- */
-std::uint16_t status_error_code(const tr::wire::tlv_t& status) {
-    if (status.type != type_t::STATUS || status.children.size() != 1) return 0;
-    const tr::wire::tlv_t& err = status.children[0];
-    if (err.type != type_t::ERROR || !err.opt.pl || err.children.empty()) return 0;
-    const tr::wire::tlv_t& id = err.children[0];
-    if (id.type != type_t::VALUE || id.payload.size() != 2) return 0;
-    return tr::detail::load_le<std::uint16_t>(id.payload);
-}
+/** @brief A reply write's outcome, as @ref reply_parts_t::kind spells it. */
+constexpr std::uint8_t kReplyResult = 0;
+/** @brief ... and an error reply's. */
+constexpr std::uint8_t kReplyError = 1;
 
-/** @brief The `kind` byte and the `STATUS`/payload child of a decoded FWD{REPLY}. */
+/** @brief The outcome and error identity of a decoded reply write (RFC-0030 §8.3). */
 struct reply_parts_t {
-    tr::view::view_t flat;       /**< @brief The flattened reply the tlv below borrows. */
-    tr::wire::tlv_t tlv;         /**< @brief The decoded FWD{REPLY}. */
-    std::uint8_t kind = 0xFF;    /**< @brief `reply_kind_t` — RESULT or ERROR. */
-    std::uint16_t code = 0xFFFF; /**< @brief The registered error identity, when kind is ERROR. */
+    std::uint8_t kind = 0xFF;    /**< @brief @ref kReplyResult or @ref kReplyError. */
+    std::uint16_t code = 0xFFFF; /**< @brief The registered error identity, when an error. */
 };
 
-/** @brief Flatten, decode and split a reply rope into @ref reply_parts_t. */
+/** @brief Flatten and read a reply rope into @ref reply_parts_t. */
 reply_parts_t reply_parts(const tr::view::rope_t& reply) {
     reply_parts_t out;
-    out.flat = reply.flatten();
-    const auto dec = tr::wire::decode(out.flat.bytes());
-    if (!dec) return out;
-    out.tlv = *dec;
-    // `op, dst, src, kind [, payload]` — a RESULT that carries nothing (an executed WRITE) has
-    // four children, an ERROR always has the STATUS as its fifth.
-    if (out.tlv.children.size() < 4) return out;
-    if (out.tlv.children[3].type == type_t::VALUE && !out.tlv.children[3].payload.empty())
-        out.kind = tr::detail::load_le<std::uint8_t>(out.tlv.children[3].payload);
-    out.code = out.tlv.children.size() >= 5 ? status_error_code(out.tlv.children[4]) : 0;
+    const tr::view::view_t flat = reply.flatten();
+    const tr::testing::reply_t r = tr::testing::read_reply(flat.bytes());
+    if (!r.ok) return out;
+    // A top-level ERROR is a failure (RFC-0030 §8.6); any other payload is the op's result.
+    out.kind = r.error ? kReplyError : kReplyResult;
+    out.code = r.error.value_or(0);
     return out;
 }
 
@@ -2804,7 +2787,7 @@ void test_conformance_vectors() {
     // --- the effects, through the live endpoint ------------------------------------------
     {
         graph_t node;
-        fwd_router_t router(node);
+        fwd_router_t router(node, tr::net::boot_epoch_t{1});
         transport_vertex_t net(node, router);
         check(net.register_module("ws-client", "ws", conn_role_t::DIAL).has_value(),
               "the application declares the module that mints the endpoint");
@@ -2881,7 +2864,7 @@ void test_conformance_vectors() {
     // clause-kind rule the identity is what code plus this vector pin. Raised on #492.
     {
         graph_t node;
-        fwd_router_t router(node);
+        fwd_router_t router(node, tr::net::boot_epoch_t{1});
         transport_vertex_t net(node, router);
         tr::graph::op_resolver_t resolver(node);
         (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);
@@ -2900,28 +2883,24 @@ void test_conformance_vectors() {
         };
 
         const auto created = answer(v_create);
-        check(created.kind == static_cast<std::uint8_t>(tr::graph::reply_kind_t::RESULT),
-              "a SPEC over the wire answers RESULT — the control arm for the four below");
+        check(created.kind == kReplyResult,
+              "a SPEC over the wire answers a result — the control arm for the four below");
 
         const auto in_use = answer(v_in_use);
-        check(in_use.kind == static_cast<std::uint8_t>(tr::graph::reply_kind_t::ERROR) &&
-                  in_use.code == 0x0022,
+        check(in_use.kind == kReplyError && in_use.code == 0x0022,
               "conn/spec-name-in-use answers ERROR{ tr::path::in_use 0x0022 }");
         const auto bad = answer(v_bad_type);
-        check(bad.kind == static_cast<std::uint8_t>(tr::graph::reply_kind_t::ERROR) &&
-                  bad.code == 0x0030,
+        check(bad.kind == kReplyError && bad.code == 0x0030,
               "conn/bad-payload-type answers ERROR{ tr::schema::type_mismatch 0x0030 }");
         const auto reserved = answer(v_reserved);
-        check(reserved.kind == static_cast<std::uint8_t>(tr::graph::reply_kind_t::ERROR) &&
-                  reserved.code == 0x0050,
+        check(reserved.kind == kReplyError && reserved.code == 0x0050,
               "conn/remove-reserved-rejected answers ERROR{ tr::access::denied 0x0050 } — the "
               "REGISTERED identity, not RFC-0014 §2's unregistered `tr::acl::permission_denied`");
         const auto noop = answer(v_noop);
-        check(noop.kind == static_cast<std::uint8_t>(tr::graph::reply_kind_t::RESULT),
+        check(noop.kind == kReplyResult,
               "conn/remove-nonexistent-noop answers RESULT — a no-op SUCCESS, not an error");
         const auto removed = answer(v_remove);
-        check(removed.kind == static_cast<std::uint8_t>(tr::graph::reply_kind_t::RESULT),
-              "conn/remove-via-name answers RESULT");
+        check(removed.kind == kReplyResult, "conn/remove-via-name answers RESULT");
         channel.shutdown();
     }
 
@@ -2931,7 +2910,7 @@ void test_conformance_vectors() {
     // for — so the declared node is the ablation, not a courtesy.
     {
         graph_t node;
-        fwd_router_t router(node);
+        fwd_router_t router(node, tr::net::boot_epoch_t{1});
         transport_vertex_t net(node, router);
         tr::graph::op_resolver_t resolver(node);
         (void)net.register_module("ws-client", "ws", conn_role_t::DIAL);  // some OTHER module
@@ -2939,16 +2918,15 @@ void test_conformance_vectors() {
         const auto absent = resolve_bytes(resolver, v_probe);
         check(absent.has_value(), "the probe resolved to a reply");
         const auto a = absent.has_value() ? reply_parts(*absent) : reply_parts_t{};
-        check(
-            a.kind == static_cast<std::uint8_t>(tr::graph::reply_kind_t::ERROR) && a.code == 0x0020,
-            "no `can` module => ERROR{ tr::path::not_found 0x0020 } — \"not creatable\"");
+        check(a.kind == kReplyError && a.code == 0x0020,
+              "no `can` module => ERROR{ tr::path::not_found 0x0020 } — \"not creatable\"");
         check(a.code != 0x0031,
               "... and NOT tr::schema::not_found, which §Compatibility reserves for a PRESENT "
               "endpoint refusing an unknown config type");
     }
     {
         graph_t node;
-        fwd_router_t router(node);
+        fwd_router_t router(node, tr::net::boot_epoch_t{1});
         transport_vertex_t net(node, router);
         tr::graph::op_resolver_t resolver(node);
         check(net.register_module("can", "can", conn_role_t::DIAL).has_value(),
@@ -2956,7 +2934,7 @@ void test_conformance_vectors() {
         const auto present = resolve_bytes(resolver, v_probe);
         check(present.has_value(), "the probe resolved to a reply");
         const auto p = present.has_value() ? reply_parts(*present) : reply_parts_t{};
-        check(p.kind == static_cast<std::uint8_t>(tr::graph::reply_kind_t::RESULT),
+        check(p.kind == kReplyResult,
               "the IDENTICAL bytes now answer RESULT — the frame carries no error of its own");
     }
 }

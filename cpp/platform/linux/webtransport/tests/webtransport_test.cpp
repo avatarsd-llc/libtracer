@@ -589,13 +589,6 @@ void test_view_delivery_and_backpressure() {
           "no malformed prefixes — the stream never desynced");
 }
 
-// FWD{ op=READ, dst, src } — a remote read whose REPLY source-routes back.
-std::vector<std::byte> fwd_read(std::initializer_list<std::string_view> dst,
-                                std::initializer_list<std::string_view> src) {
-    return tr::testing::b_fwd(tr::graph::fwd_op_t::READ, tr::testing::b_path(dst),
-                              tr::testing::b_path(src));
-}
-
 view_t owned(std::span<const std::byte> bytes) {
     tr::view::segment_ptr_t seg = tr::view::heap_alloc(bytes.size());
     if (!bytes.empty()) std::memcpy(seg->bytes.data(), bytes.data(), bytes.size());
@@ -603,21 +596,32 @@ view_t owned(std::span<const std::byte> bytes) {
 }
 
 // The #92 shape, kept entirely in C++: a WebTransport CLIENT reaches a node's
-// graph — FWD{READ dst=/b/temp} crosses the session's frame stream to B's
-// terminus and the FWD{REPLY} source-routes back over the same session.
+// graph — a read of /b/sensor/temp through the door crosses the session's frame
+// stream to B's terminus and the reply write comes back over the same session.
 void test_fwd_read_round_trip() {
     std::printf("Two nodes over WebTransport — FWD READ round-trip (the #92 shape):\n");
     graph_t node_a, node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
-    // A's reply sink, declared BEFORE the transports and therefore destroyed AFTER them
-    // (#1489). The router-vs-transport half of the contract was already documented here;
-    // the SINK half was not. msquic's callback thread lives inside `ta`, and only
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
+    // A's reply record and its promise, declared BEFORE the transports and therefore
+    // destroyed AFTER them (#1489). msquic's callback thread lives inside `ta`, and only
     // `~webtransport_transport_t` drains it — so a promise declared "just above first
     // use" would have its shared state freed while a late or duplicate reply could still
     // be mid-`set_value`. `test_view_delivery_and_backpressure` already gets this right.
     std::promise<std::vector<std::byte>> got;
     auto fut = got.get_future();
+    tr::graph::pending_t slot{
+        [](void* ctx, const tr::graph::pending_outcome_t& out) {
+            if (out.error) return;
+            try {
+                const tr::view::view_t mat = out.payload.materialize();
+                const auto b = mat.bytes();
+                static_cast<std::promise<std::vector<std::byte>>*>(ctx)->set_value(
+                    std::vector<std::byte>(b.begin(), b.end()));
+            } catch (...) {
+            }
+        },
+        &got};
 
     // Transports AFTER the routers (destruct first — drain msquic callbacks
     // before the routers die), the quic_test declaration-order contract.
@@ -635,31 +639,18 @@ void test_fwd_read_round_trip() {
     router_b.attach_link("a", tb);
     ta.start_receiving();
 
-    router_a.on_reply(
-        [](void* ctx, const tr::view::rope_t& reply) {
-            try {
-                const tr::view::view_t mat = reply.materialize();
-                const auto b = mat.bytes();
-                static_cast<std::promise<std::vector<std::byte>>*>(ctx)->set_value(
-                    std::vector<std::byte>(b.begin(), b.end()));
-            } catch (...) {
-            }
-        },
-        &got);
-
-    router_a.on_frame("self", fwd_read({"b", "sensor", "temp"}, {"reply-ep"}));
-    const bool replied = fut.wait_for(4s) == std::future_status::ready;
-    check(replied, "the READ reached B over WebTransport and the REPLY returned");
+    const auto temp_b = node_a.make_path("/b/sensor/temp");
+    check(temp_b.has_value(), "A: a path object names B's /sensor/temp through the door");
+    const bool sent = temp_b && node_a.read(*temp_b, slot).has_value();
+    const bool replied = sent && fut.wait_for(4s) == std::future_status::ready;
+    (void)slot.cancel();
+    check(replied, "the READ reached B over WebTransport and the reply returned");
     if (replied) {
-        const std::vector<std::byte> reply_bytes = fut.get();  // owns; decode borrows
-        const auto dec = tr::wire::decode(reply_bytes);
-        bool has_value = false;
-        if (dec && dec->type == type_t::FWD)
-            for (const auto& c : dec->children)
-                if (c.type == type_t::VALUE && c.payload.size() == 1 &&
-                    c.payload[0] == std::byte{0x2A})
-                    has_value = true;
-        check(has_value, "the REPLY carries B's stored /sensor/temp value");
+        const std::vector<std::byte> payload = fut.get();  // owns; decode borrows
+        const auto dec = tr::wire::decode(payload);
+        check(dec && dec->type == type_t::VALUE && dec->payload.size() == 1 &&
+                  dec->payload[0] == std::byte{0x2A},
+              "the reply carries B's stored /sensor/temp value");
     }
 }
 
@@ -698,8 +689,8 @@ void test_config_constructed_webtransport() {
     std::printf("Config-constructed endpoints: kind=webtransport from creator-endpoint SPECs:\n");
     graph_t node_a;
     graph_t node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
     tr::net::transport_vertex_t net_a(node_a, router_a);
     tr::net::transport_vertex_t net_b(node_b, router_b);
     // The module plugs into the catalog through the extension seam — the core
@@ -775,8 +766,8 @@ void test_spec_dial_trust_keys() {
     std::printf("SPEC dial certificate validation (#918):\n");
     graph_t node_a;
     graph_t node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
     tr::net::transport_vertex_t net_a(node_a, router_a);
     tr::net::transport_vertex_t net_b(node_b, router_b);
     net_a.register_transport_type("webtransport",
@@ -873,7 +864,7 @@ void test_spec_dial_trust_keys() {
 void test_spec_cannot_name_tls_files() {
     std::printf("SPEC cannot name TLS files (ca/cert/key are not config keys):\n");
     graph_t node;
-    tr::net::fwd_router_t router(node);
+    tr::net::fwd_router_t router(node, tr::net::boot_epoch_t{1});
     tr::net::transport_vertex_t net(node, router);
     net.register_transport_type("webtransport",
                                 tr::net::webtransport_transport_factory(g_profiles));
@@ -926,7 +917,7 @@ void test_app_default_profile() {
     const std::array<tr::net::tls_profile_t, 1> defaults{tr::net::tls_profile_t{
         .name = "", .ca_file = g_cert, .cert_file = g_cert, .key_file = g_key}};
     graph_t node;
-    tr::net::fwd_router_t router(node);
+    tr::net::fwd_router_t router(node, tr::net::boot_epoch_t{1});
     tr::net::transport_vertex_t net(node, router);
     net.register_transport_type("webtransport", tr::net::webtransport_transport_factory(defaults));
     (void)net.register_module("webtransport-client", "webtransport", tr::net::conn_role_t::DIAL);
@@ -985,7 +976,7 @@ void test_app_default_profile() {
 void test_spec_dial_connect_path() {
     std::printf("SPEC dial extended-CONNECT :path (#1023):\n");
     graph_t node_a;
-    tr::net::fwd_router_t router_a(node_a);
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
     tr::net::transport_vertex_t net_a(node_a, router_a);
     net_a.register_transport_type("webtransport",
                                   tr::net::webtransport_transport_factory(g_profiles));

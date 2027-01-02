@@ -410,7 +410,7 @@ void credential_passes_through_unread() {
 void unknown_key_is_refused() {
     std::printf("an unknown key is refused and answered by nothing:\n");
     graph_t g;
-    tr::net::fwd_router_t router(g);
+    tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
     (void)g.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
     // The links after the router, so they are destroyed first.
     mem_pair_t<fake_host_t> n;
@@ -448,17 +448,19 @@ std::expected<void, tr::wire::err_t> record_caller(void* ctx, std::string_view c
     return tr::testing::caller_is_subject_into(nullptr, caller, out, now);
 }
 
-/** @brief A reply's record. */
+/** @brief A request's end, as its record's sink saw it. */
 struct got_t {
-    int calls = 0;                /**< @brief Replies seen. */
-    std::vector<std::byte> bytes; /**< @brief The last reply. */
+    int calls = 0;                            /**< @brief Ends seen. */
+    std::optional<tr::graph::status_t> error; /**< @brief The last end's error, if refused. */
+    std::vector<std::byte> bytes;             /**< @brief The last end's payload TLV. */
 };
 
-/** @brief The reply sink. */
-void on_got(void* ctx, const tr::view::rope_t& reply) {
+/** @brief The record's sink: copy the outcome out. */
+void on_got(void* ctx, const tr::graph::pending_outcome_t& out) {
     auto* g = static_cast<got_t*>(ctx);
-    const tr::view::view_t m = reply.materialize();
+    const tr::view::view_t m = out.payload.materialize();
     g->bytes.assign(m.bytes().begin(), m.bytes().end());
+    g->error = out.error;
     ++g->calls;
 }
 
@@ -470,8 +472,8 @@ void on_got(void* ctx, const tr::view::rope_t& reply) {
 bool read_as(std::string_view subject, callers_t& callers) {
     graph_t ga;
     graph_t gb;
-    tr::net::fwd_router_t ra(ga);
-    tr::net::fwd_router_t rb(gb);
+    tr::net::fwd_router_t ra(ga, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t rb(gb, tr::net::boot_epoch_t{1});
     gb.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {record_caller, &callers});
     const auto temp = gb.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
     (void)gb.write(temp, tr::testing::make_value(value_frame("21.5")));
@@ -497,9 +499,9 @@ bool read_as(std::string_view subject, callers_t& callers) {
     n.settle();
     const auto want = value_frame("21.5");
     const auto decoded = tr::wire::decode(got.bytes);
-    const bool value = got.calls == 1 && decoded && decoded->children.size() >= 5 &&
-                       decoded->children[4].payload.size() == 4 &&
-                       std::memcmp(decoded->children[4].payload.data(), want.data() + 4, 4) == 0;
+    const bool value = got.calls == 1 && !got.error && decoded &&
+                       decoded->type == tr::wire::type_t::VALUE && decoded->payload.size() == 4 &&
+                       std::memcmp(decoded->payload.data(), want.data() + 4, 4) == 0;
 
     return value;
 }

@@ -14,6 +14,9 @@
  *     A (consumer)  <--ws dial--  B (producer)  <--ws-->  C (orchestrator, departs)
  *
  * The recipe under test is the ADR-0073 §Consequences three-write contract:
+ * C speaks through its own host API: each write goes through C's connection vertex toward B
+ * (its door) and arms a pending record that B's reply write ends (RFC-0030 §6.1, §9).
+ *
  *   1. C, connected to B, creates B's link toward A through B's creator surface — a SPEC
  *      written to B's DIAL-module creator endpoint `/net/ws-client/conn` (RFC-0014 §2; S7
  *      retired the `:children[]` creation spelling, reference/13 "Realisation status") —
@@ -25,8 +28,8 @@
  *
  * Assertions:
  *   - negative control: BEFORE the subscription write, a producer write reaches A never;
- *   - step 1: the creator write round-trips RESULT and B's dial toward A is live;
- *   - step 2: the subscription write round-trips RESULT;
+ *   - step 1: the creator write is answered with a result and B's dial toward A is live;
+ *   - step 2: the subscription write is answered with a result;
  *   - step 3 + proof: AFTER C's departure, a producer write on B is delivered to A's
  *     `/sink/val` (delivery-is-a-write), byte-exact.
  *
@@ -64,10 +67,8 @@
 namespace {
 
 using namespace std::chrono_literals;
-using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::net::conn_role_t;
 using tr::net::fwd_router_t;
@@ -87,20 +88,11 @@ void check(bool ok, std::string_view what) {
 }
 
 // --- wire builders (canonical bytes via the production emit helpers) ---------
-void append(std::vector<std::byte>& dst, const std::vector<std::byte>& src) {
-    dst.insert(dst.end(), src.begin(), src.end());
-}
 std::vector<std::byte> b_path(std::initializer_list<std::string_view> segs) {
     std::vector<std::byte> body;
     for (std::string_view s : segs) (void)tr::wire::emit_path_segment(body, s);
     std::vector<std::byte> out;
     tr::wire::emit_tlv(out, type_t::PATH, opt_t{}, body);
-    return out;
-}
-std::vector<std::byte> b_value_u8(std::uint8_t v) {
-    const std::byte b{v};
-    std::vector<std::byte> out;
-    tr::wire::emit_tlv(out, type_t::VALUE, opt_t{}, std::span<const std::byte>(&b, 1));
     return out;
 }
 std::vector<std::byte> b_value_u32(std::uint32_t v) {
@@ -110,34 +102,10 @@ std::vector<std::byte> b_value_u32(std::uint32_t v) {
     tr::wire::emit_tlv(out, type_t::VALUE, opt_t{}, p);
     return out;
 }
-/** @brief FIELD{ NAME @p name, VALUE u8 index_mode=ELEMENT } — the ":<name>[]" append. */
-std::vector<std::byte> b_field_append(std::string_view name) {
-    std::vector<std::byte> body;
-    tr::wire::emit_name(body, name);
-    append(body, b_value_u8(1));  // index_mode = ELEMENT (append)
-    std::vector<std::byte> out;
-    tr::wire::emit_tlv(out, type_t::FIELD, opt_t{.pl = true}, body);
-    return out;
-}
 /** @brief SUBSCRIBER{ PATH target } — the consumer-initiated subscribe payload (ADR-0026). */
 std::vector<std::byte> b_subscriber(const std::vector<std::byte>& target) {
     std::vector<std::byte> out;
     tr::wire::emit_tlv(out, type_t::SUBSCRIBER, opt_t{.pl = true}, target);
-    return out;
-}
-/** @brief FWD{ op, dst[, field], src[, payload] } — the spec child order (RFC-0004). */
-std::vector<std::byte> b_fwd(fwd_op_t op, const std::vector<std::byte>& dst,
-                             const std::vector<std::byte>& src,
-                             const std::vector<std::byte>& field = {},
-                             const std::vector<std::byte>& payload = {}) {
-    std::vector<std::byte> body;
-    append(body, b_value_u8(static_cast<std::uint8_t>(op)));
-    append(body, dst);
-    if (!field.empty()) append(body, field);
-    append(body, src);
-    if (!payload.empty()) append(body, payload);
-    std::vector<std::byte> out;
-    tr::wire::emit_tlv(out, type_t::FWD, opt_t{.pl = true}, body);
     return out;
 }
 
@@ -197,18 +165,17 @@ struct mailbox_t {
     }
 };
 
-/** @brief The u8 payload of a VALUE child (or -1). */
-int value_u8(const tlv_t& v) {
-    if (v.type != type_t::VALUE || v.payload.empty()) return -1;
-    return std::to_integer<int>(v.payload[0]);
-}
+/** @brief How a pending request C's door sent ended: how many times, and with which error. */
+struct outcome_t {
+    int calls = 0;
+    std::optional<tr::graph::status_t> error; /**< @brief Empty when answered with a result. */
+};
 
-/** @brief Decode a REPLY frame and return its kind byte (or -1 on any shape mismatch). */
-int reply_kind(std::span<const std::byte> frame) {
-    const auto dec = tr::wire::decode(frame);
-    if (!dec || dec->type != type_t::FWD || dec->children.size() < 4) return -1;
-    if (value_u8(dec->children[0]) != static_cast<int>(fwd_op_t::REPLY)) return -1;
-    return value_u8(dec->children[3]);
+/** @brief The pending record's sink: note the end. */
+void on_outcome(void* ctx, const tr::graph::pending_outcome_t& out) {
+    auto* const o = static_cast<outcome_t*>(ctx);
+    ++o->calls;
+    o->error = out.error;
 }
 
 /** @brief The trailing u32 VALUE payload of a delivered value (A's consumer sink). */
@@ -249,7 +216,7 @@ int main() {
     // the ws LISTEN module's creator endpoint — the identical code path an inbound creator
     // write takes.
     graph_t graph_a;
-    fwd_router_t router_a(graph_a);
+    fwd_router_t router_a(graph_a, tr::net::boot_epoch_t{1});
     // A's delivery mailbox, declared BEFORE `net_a` and therefore destroyed AFTER it
     // (#1489). The subscription below hands `&a_rx` to A's graph, and what pushes into it
     // is `net_a`'s links — `graph_t::unsubscribe` is not a barrier against an in-flight
@@ -285,7 +252,7 @@ int main() {
 
     // ===== node B: the PRODUCER =====================================================
     graph_t graph_b;
-    fwd_router_t router_b(graph_b);
+    fwd_router_t router_b(graph_b, tr::net::boot_epoch_t{1});
     transport_vertex_t net_b(graph_b, router_b, "/net", &tr::mem::net_backend(), nullptr, nullptr,
                              &io);
     (void)net_b.register_module(std::string(tr::net::kWsClientSuggestedModule), "ws",
@@ -317,22 +284,17 @@ int main() {
     std::uint32_t kAfter = 0x0491'C0DE;
     {
         graph_t graph_c;
-        fwd_router_t router_c(graph_c);
-        // C's reply sink, declared BEFORE `net_c` and therefore destroyed AFTER
-        // it (#1489). It is fed by the links `net_c` owns, so `~transport_vertex_t` is the
-        // only barrier there is.
-        mailbox_t c_replies;
+        // C's pending records and what ended them, declared BEFORE the router and its links
+        // and therefore destroyed AFTER them (#1489): a record must outlive every end.
+        outcome_t made;
+        outcome_t subscribed;
+        tr::graph::pending_t made_slot{&on_outcome, &made};
+        tr::graph::pending_t sub_slot{&on_outcome, &subscribed};
+        fwd_router_t router_c(graph_c, tr::net::boot_epoch_t{1});
         transport_vertex_t net_c(graph_c, router_c, "/net", &tr::mem::net_backend(), nullptr,
                                  nullptr, &io);
         (void)net_c.register_module(std::string(tr::net::kWsClientSuggestedModule), "ws",
                                     conn_role_t::DIAL);
-        router_c.on_reply(
-            [](void* ctx, const tr::view::rope_t& reply) {
-                const view_t mat = reply.materialize();
-                const auto b = mat.bytes();
-                static_cast<mailbox_t*>(ctx)->push(std::vector<std::byte>(b.begin(), b.end()));
-            },
-            &c_replies);
         {
             const auto w = graph_c.write(path_t("/net/ws-client/conn"),
                                          conn_spec_view("b", b_port, "ws", "127.0.0.1"));
@@ -359,15 +321,19 @@ int main() {
         std::printf("\nStep 1 — C creates B's dial toward A through the creator surface:\n");
         // The remote door is B's DIAL-module creator endpoint: a plain FWD{WRITE} at
         // `/net/ws-client/conn` — no `:children[]` field, because the endpoint IS the vertex
-        // and the module segment carries both the transport kind and the role.
-        c_to_b->send(b_fwd(fwd_op_t::WRITE, b_path({"net", "ws-client", "conn"}),
-                           b_path({"reply-ep"}), {},
-                           conn_spec_bytes("a-link", a_port, "ws", "127.0.0.1")));
+        // and the module segment carries both the transport kind and the role. C writes it
+        // below its own door toward B, `/net/ws-client/b`.
         {
-            const auto r = c_replies.wait(io, kBudget);
-            check(r.has_value(), "C received a REPLY for the creator write");
-            check(r && reply_kind(*r) == static_cast<int>(reply_kind_t::RESULT),
-                  "creator write answered kind == RESULT");
+            auto creator = graph_c.make_path("/net/ws-client/b/net/ws-client/conn");
+            check(creator.has_value(), "C: B's creator endpoint is a path below C's door");
+            if (!creator) return 1;
+            const auto sent = graph_c.write(
+                *creator, owned(conn_spec_bytes("a-link", a_port, "ws", "127.0.0.1")), made_slot);
+            check(sent.has_value() && *sent, "C: the creator write went through the door to B");
+            check(pump(
+                      io, [&] { return made.calls != 0; }, kBudget),
+                  "C received the reply write for the creator write");
+            check(made.calls == 1 && !made.error, "creator write answered with a result");
         }
         check(tr::testing::link_of(net_b, "net/ws-client/a-link") != nullptr,
               "B now owns a live dial toward A at /net/ws-client/a-link (C's name)");
@@ -376,13 +342,19 @@ int main() {
         std::printf("\nStep 2 — C writes the subscription with the B-rooted target:\n");
         // /net/<module>/<name>/<consumer-path>, from the name C minted in step 1.
         const std::vector<std::byte> target = b_path({"net", "ws-client", "a-link", "sink", "val"});
-        c_to_b->send(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}),
-                           b_field_append("subscribers"), b_subscriber(target)));
         {
-            const auto r = c_replies.wait(io, kBudget);
-            check(r.has_value(), "C received a REPLY for the subscription write");
-            check(r && reply_kind(*r) == static_cast<int>(reply_kind_t::RESULT),
-                  "subscription write answered kind == RESULT");
+            auto producer = graph_c.make_path("/net/ws-client/b/sensor/temp");
+            check(producer.has_value(), "C: B's producer is a path below C's door");
+            if (!producer) return 1;
+            const tr::graph::path_t append("/x:subscribers[]");
+            const auto sent =
+                graph_c.write(*producer, append.field(), owned(b_subscriber(target)), sub_slot);
+            check(sent.has_value() && *sent, "C: the subscription write went through the door");
+            check(pump(
+                      io, [&] { return subscribed.calls != 0; }, kBudget),
+                  "C received the reply write for the subscription write");
+            check(subscribed.calls == 1 && !subscribed.error,
+                  "subscription write answered with a result (the entry identity)");
         }
 
         // The subscription is a standing binding on B's link toward A, which kicks its dial

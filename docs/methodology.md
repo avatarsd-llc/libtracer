@@ -395,7 +395,7 @@ Details that make these trustworthy:
   and the flag records the measured p75 and max. The worst row alone is not the test: on a
   clean host the median row sits near 0.9 % and two rows of 45 can still exceed 6 %. Rows
   over 6 % are marked one by one for the charts, whatever the sample's verdict.
-- The per-PR gate watches **thirty-seven canonical points** — a representative slice of the
+- The per-PR gate watches **forty canonical points** — a representative slice of the
   fan-out / payload / topic sweeps plus a fold-width point, one per *gated* family
   (`inproc` and `inproc-borrow` share one), so a pullback on any of those legs is caught and
   not just the 1:1 write. They are **not** the whole dispatch surface, and this page should
@@ -524,14 +524,17 @@ Details that make these trustworthy:
   `try_alloc` fires on every write — **does not exist**, and neither does one for the ring's
   resident bytes. Both are gaps in this page, not numbers it is withholding.
 
-  Fourteen of the thirty-seven come from OTHER bench binaries, because a routing or delivery
+  Seventeen of the forty come from OTHER bench binaries, because a routing or delivery
   pullback moves none of `bench_libtracer`'s rows. They are `chain-forward/64/1/1` and
   `chain-terminus/64/1/1` — a stream delivery's forward hop and its terminus over the PAIR
   chain, from `bench_chain_delivery`; and
   `fwd-demux-fixed/61/1/1` and `fwd-demux-scan/61/64/64` — the fixed-slot and scanning
   arms of the FWD demux, from `bench_forward_demux`; plus the two 16 KiB ladder rows from
-  those binaries, named above; and the eight store-latency rows from `bench_store_sweep`,
-  also named above. Each `POINTS` entry names the binary that produces it. The chain and
+  those binaries, named above; the eight store-latency rows from `bench_store_sweep`,
+  also named above; and `door-rt-read/64/1/1`, `door-rt-read/16384/1/1` and
+  `door-rt-write/64/1/1` — one request round trip through a door, the requester's door,
+  token and reply match plus the responder's terminus, from `bench_door_round_trip`. A
+  baseline that predates that binary reads those three as not gated. Each `POINTS` entry names the binary that produces it. The chain and
   demux binaries emit the same 12-column `RESULT` format; `bench_store_sweep`'s
   `RESULT_STORE_LAT` row is folded into that shape by the gate. This costs three extra
   processes per arm per pair.

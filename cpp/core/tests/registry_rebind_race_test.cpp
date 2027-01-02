@@ -84,7 +84,7 @@ class fake_link_t : public transport_t {
  */
 void rebind_race() {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_link_t cli;
     fake_link_t up;
     (void)router.attach_link("cli", cli);  // the inbound link a "reconnect" re-adds

@@ -180,7 +180,7 @@ void transport_vertex_control_plane_churn() {
         "(#881)\n");
 
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     transport_vertex_t net(g, router);
 
     // The churned connections' module, declared once up front: `register_module` mints the
@@ -298,7 +298,7 @@ void settings_read_vs_create_remove() {
         "\ntransport_vertex_t: settings read vs other connections' create/remove (#2241)\n");
 
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     transport_vertex_t net(g, router);
     check(net.register_module(std::string(kChurnModule), "", conn_role_t::DIAL).has_value(),
           "the module is declared");
@@ -365,7 +365,7 @@ int main() {
     std::printf("control-plane create/remove churn against a live forward reader (ADR-0063)\n");
 
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
 
     // The inbound link is registered once and never churned — the reader needs a stable door.
     sink_t inbound;

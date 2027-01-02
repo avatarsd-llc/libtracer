@@ -31,10 +31,13 @@
  *   - hop 2 at B consumes `strip_k = 3` (5 in, 2 out) and forwards `dst=/sensor/temp`,
  *     `src=/net/downlink/a/net/downlink/cli/reply-ep` — byte-exact, so `src` grew by the FULL
  *     mount run at both hops, never a bare NAME (the ADR-0061 erratum);
- *   - the terminus at C serves the stored VALUE and the REPLY source-routes home over both
- *     mounts, arriving at the client with `dst` fully consumed to `/reply-ep`.
+ *   - the terminus at C serves the stored VALUE in a reply write that routes home over both
+ *     mounts, arriving at the client with `dst` fully consumed to `/reply-ep`, an empty `src`,
+ *     and a reverse child of three PAIRs: A's and B's for the link it came back on, then C's
+ *     for the target (RFC-0030 §8.4).
  */
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -51,6 +54,7 @@
 
 #include "fwd_frame_builder.hpp"
 #include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/path_pair.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/loopback.hpp"
 #include "libtracer/tracer.hpp"
@@ -64,7 +68,6 @@ using namespace std::chrono_literals;
 using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::net::conn_role_t;
 using tr::net::fwd_router_t;
@@ -168,8 +171,12 @@ struct hop_probe_t {
 
 constexpr auto kBudget = 5000ms;
 
-/** @brief Read a 1-byte VALUE child as a `u8` (the `op`/`kind` discriminators). */
-std::uint8_t value_u8(const tlv_t& v) { return tr::detail::load_le<std::uint8_t>(v.payload); }
+/** @brief The PAIR element at @p at of @p body equals @p slot. */
+bool pair_is(std::span<const std::byte> body, std::size_t at,
+             std::optional<tr::graph::vertex_slot_t> slot) {
+    const auto e = tr::wire::path_pair_at(body, at);
+    return e && slot && e->index == slot->index && e->generation == slot->generation;
+}
 
 }  // namespace
 
@@ -179,19 +186,19 @@ int main() {
     // ----- the four nodes. Each owns a graph, a router and a /net vertex; every link
     //       is bound through the production `/net/<module>/conn` SPEC door.
     graph_t g_cli;
-    fwd_router_t r_cli(g_cli);
+    fwd_router_t r_cli(g_cli, tr::net::boot_epoch_t{1});
     transport_vertex_t net_cli(g_cli, r_cli);
 
     graph_t g_a;
-    fwd_router_t r_a(g_a);
+    fwd_router_t r_a(g_a, tr::net::boot_epoch_t{1});
     transport_vertex_t net_a(g_a, r_a);
 
     graph_t g_b;
-    fwd_router_t r_b(g_b);
+    fwd_router_t r_b(g_b, tr::net::boot_epoch_t{1});
     transport_vertex_t net_b(g_b, r_b);
 
     graph_t g_c;
-    fwd_router_t r_c(g_c);
+    fwd_router_t r_c(g_c, tr::net::boot_epoch_t{1});
     transport_vertex_t net_c(g_c, r_c);
 
     // The terminus value, three nodes away from the originator.
@@ -207,8 +214,14 @@ int main() {
     tr::net::loopback_channel_t ch_ab;   // A <-> B
     tr::net::loopback_channel_t ch_bc;   // B <-> C
 
+    // The client's replies, read where they come home: what A sends on the client's link.
+    mailbox_t inbox;
+    const auto to_cli = [&inbox](std::span<const std::byte> f) {
+        inbox.push(std::vector<std::byte>(f.begin(), f.end()));
+    };
+    tr::testing::send_tap_t a_to_cli(ch_cli.b(), to_cli);
     net_cli.provide_link("uplink", "a", ch_cli.a());
-    net_a.provide_link("downlink", "cli", ch_cli.b());
+    net_a.provide_link("downlink", "cli", a_to_cli);
     // ----- the per-hop probes: what B and C receive is what A and B send toward them.
     hop_probe_t at_b;
     const auto to_b = [&at_b](std::span<const std::byte> f) { at_b.observe(f); };
@@ -241,16 +254,6 @@ int main() {
               mk(g_b, "uplink", "c").has_value() && mk(g_c, "downlink", "b").has_value(),
           "all six connections created through the /net/<module>/conn creator endpoint "
           "(production wiring)");
-
-    // ----- the client's reply sink.
-    mailbox_t inbox;
-    r_cli.on_reply(
-        [](void* ctx, const tr::view::rope_t& reply) {
-            const view_t mat = reply.materialize();
-            const auto b = mat.bytes();
-            static_cast<mailbox_t*>(ctx)->push(std::vector<std::byte>(b.begin(), b.end()));
-        },
-        &inbox);
 
     // ===== the origin frame — byte-identical to fwd/fwd-routed-two-mount's input.bin =====
     const std::vector<std::byte> origin = b_fwd(
@@ -291,20 +294,28 @@ int main() {
     // ===== the terminus, at C, and the reply home over both mounts ======================
     std::printf("Terminus at C, reply source-routed home over both mounts:\n");
     const auto reply = inbox.wait(kBudget);
-    check(reply.has_value(), "the client received a REPLY three nodes away");
+    check(reply.has_value(), "the client received a reply three nodes away");
     if (reply) {
-        const auto dec = tr::wire::decode(*reply);
-        check(dec.has_value() && dec->type == type_t::FWD, "the REPLY decodes as a FWD");
-        const tlv_t& r = *dec;
-        check(r.children.size() == 5, "REPLY has 5 children (op, dst, src, kind, value)");
-        check(value_u8(r.children[0]) == static_cast<std::uint8_t>(fwd_op_t::REPLY), "op == REPLY");
-        check(value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              "kind == RESULT (the terminus resolved /sensor/temp, no error)");
-        check(tr::wire::encode(r.children[1]) == b_path({"reply-ep"}),
-              "REPLY dst fully consumed to /reply-ep — both mounts stripped on the way back");
-        check(r.children[4].type == type_t::VALUE && r.children[4].payload.size() == 4 &&
-                  tr::detail::load_le<std::uint32_t>(r.children[4].payload) == kStored,
-              "REPLY payload == C's exact stored VALUE u32=0xC0FFEE01 (byte-exact end to end)");
+        const tr::testing::reply_t r = tr::testing::read_reply(*reply);
+        check(r.ok, "it is a reply write: WRITE, empty src, one payload, the reverse child last");
+        check(r.result(), "with a result (the terminus resolved /sensor/temp, no error)");
+        const auto ep_bytes = b_path({"reply-ep"});  // the decoded tree borrows these
+        const auto ep = tr::wire::decode(ep_bytes);
+        check(ep && std::ranges::equal(r.dst, ep->payload),
+              "reply dst fully consumed to /reply-ep — both mounts stripped on the way back");
+        check(r.payload_type == type_t::VALUE && r.payload_body.size() == 4 &&
+                  tr::detail::load_le<std::uint32_t>(r.payload_body) == kStored,
+              "reply payload == C's exact stored VALUE u32=0xC0FFEE01 (byte-exact end to end)");
+        constexpr std::size_t kPair = tr::wire::kPathPairRecordBytes;
+        const auto slot_of = [](graph_t& g, std::string_view p) {
+            const auto v = g.find(path_t(p).key());
+            return v ? g.vertex_slot(*v) : std::nullopt;
+        };
+        check(r.reverse.size() == 3 * kPair &&
+                  pair_is(r.reverse, 0, slot_of(g_a, "/net/uplink/b")) &&
+                  pair_is(r.reverse, kPair, slot_of(g_b, "/net/uplink/c")) &&
+                  pair_is(r.reverse, 2 * kPair, g_c.vertex_slot(vC)),
+              "reverse child: A's PAIR for net/uplink/b, B's for net/uplink/c, C's for the target");
     }
 
     ch_bc.shutdown();

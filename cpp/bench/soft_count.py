@@ -98,11 +98,14 @@ def run_counted(exe: pathlib.Path, key: str, args: tuple[str, ...],
             if "instr" in v}
 
 
-def compare(base: dict[str, float], cand: dict[str, float],
-            wanted: list[str]) -> tuple[list[tuple[str, float, float, float]], list[str]]:
+def compare(base: dict[str, float], cand: dict[str, float], wanted: list[str],
+            predates: frozenset[str] = frozenset()) -> tuple[list[tuple[str, float, float, float]],
+                                                          list[str]]:
     """@brief (rows, uncounted): each row as (key, base, cand, change), and every wanted or
-    one-armed key an arm has no count for."""
-    keys = wanted + sorted((set(base) | set(cand)) - set(wanted) - pg.MULTI_THREADED)
+    one-armed key an arm has no count for. A key in @p predates comes from a binary the
+    baseline does not build (it predates it), so it is not gated, as perf_gate.py reads it."""
+    keys = [k for k in wanted if k not in predates]
+    keys += sorted((set(base) | set(cand)) - set(keys) - pg.MULTI_THREADED - predates)
     rows = [(k, base[k], cand[k], cand[k] / base[k] - 1)
             for k in keys if base.get(k, 0) > 0 and cand.get(k, 0) > 0]
     counted = {r[0] for r in rows}
@@ -158,9 +161,16 @@ def main() -> int:
     cpus: queue.Queue = queue.Queue()
     for cpu in sorted(os.sched_getaffinity(0))[:max(1, a.jobs)]:
         cpus.put(cpu)
+    # A sibling binary the baseline does not build is one it predates: its rows are not gated.
+    absent = {k for k, _ in steps
+              if not (a.baseline_build.resolve() / pg.BENCH_BY_KEY[k]).exists()}
+    predates = frozenset(f"{m}/{s}/{f}/{e}" for (b, m, s, f, e) in pg.POINTS if b in absent)
+    for k in sorted(absent):
+        print(f"soft_count: the baseline predates {pg.BENCH_BY_KEY[k]}: not gated", file=sys.stderr)
     with concurrent.futures.ThreadPoolExecutor(max_workers=cpus.qsize()) as pool:
         runs = {pool.submit(count, b, k, args, cpus): (arm, k, args)
-                for k, args in steps for arm, b in arms.items()}
+                for k, args in steps for arm, b in arms.items()
+                if not (arm == "base" and k in absent)}
         for f in concurrent.futures.as_completed(runs):
             arm, k, args = runs[f]
             name = " ".join([pg.BENCH_BY_KEY[k], *args])
@@ -169,7 +179,7 @@ def main() -> int:
                 print(f"soft_count: {arm} {name} counted", file=sys.stderr)
             except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
                 print(f"::error::soft_count: {arm} {name}: {e}", file=sys.stderr)
-    rows, uncounted = compare(got["base"], got["cand"], gated_rows())
+    rows, uncounted = compare(got["base"], got["cand"], gated_rows(), predates)
     print(report(rows, uncounted))
     if a.json:
         a.json.write_text(json.dumps(got, indent=1, sort_keys=True) + "\n")

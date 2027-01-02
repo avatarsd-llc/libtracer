@@ -102,7 +102,7 @@ void run_arm(const kind_arm_t& arm) {
     const std::vector<long> before = thread_ids();
     {
         tr::graph::graph_t g;
-        tr::net::fwd_router_t router(g);
+        tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
         tr::net::transport_vertex_t net(g, router, "/net", &tr::mem::net_backend(),
                                         &tr::mem::net_source(), nullptr, &module);
         check(net.wait_module() == &module, "wait_module() answers what the ctor was given");

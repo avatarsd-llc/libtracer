@@ -17,7 +17,7 @@
  *     from the client returns the peer POINTs;
  *   - FWD{READ, dst=/n5/a/b} forwards through T DIRECTED to P (bystander Q, on the
  *     same broadcast bus, delivers nothing), resolves at P's terminus, and the
- *     REPLY routes back per-peer (P answers over `n1`, T forwards to `cli`) —
+ *     reply write routes back per-peer (P answers over `n1`, T forwards to `cli`) —
  *     byte-exact stored VALUE at the client, zero per-request state anywhere;
  *   - a silent peer expires from the enumeration after `peer_ttl` (design (b) of
  *     ADR-0044's implementation note: passive last-heard table);
@@ -25,6 +25,7 @@
  *     bounded by the 13-bit id space) and re-announcing is idempotent.
  */
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -70,7 +71,6 @@ namespace can = tr::net::can;
 using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::net::fwd_router_t;
 using tr::net::transport_vertex_t;
@@ -255,7 +255,7 @@ bool wait_until(Pred pred, std::chrono::milliseconds budget) {
     return pred();
 }
 
-std::uint8_t value_u8(const tlv_t& v) { return tr::detail::load_le<std::uint8_t>(v.payload); }
+using tr::testing::read_reply;
 
 // ---------------------------------------------------------------------------
 // The end-to-end topology test.
@@ -273,7 +273,7 @@ void test_enumeration_and_forwarding() {
     // direction is the loopback's own thread forwarding INTO tcan_t; declaration
     // order cannot cover both, so the test shuts the channel down at its end (#2396).
     graph_t graph_t_;
-    fwd_router_t router_t(graph_t_);
+    fwd_router_t router_t(graph_t_, tr::net::boot_epoch_t{1});
     transport_vertex_t net_t(graph_t_, router_t);
 
     // The client link: a raw loopback endpoint on the far side. The named
@@ -302,7 +302,7 @@ void test_enumeration_and_forwarding() {
     const std::uint32_t kStored = 0xCAFEF00Du;
     tr::graph::vertex_handle_t vp = graph_p.register_vertex(path_t("/a/b"), role_t::STORED_VALUE);
     (void)graph_p.write(vp, owned(b_value_u32(kStored)));
-    fwd_router_t router_p(graph_p);
+    fwd_router_t router_p(graph_p, tr::net::boot_epoch_t{1});
     tr::net::can_transport_t tcan_p(tr::mem::make_poly<fake_link_t>(tr::mem::net_source(), bus),
                                     {0, 5, tr::net::can::can_frame_mode_t::CLASSIC, "boardB"});
     (void)router_p.attach_link("can0", tcan_p);
@@ -339,52 +339,47 @@ void test_enumeration_and_forwarding() {
     channel.b().send(b_fwd(fwd_op_t::READ, b_path({"net", "can", "can0"}), b_path({"reply-ep"}),
                            b_field_children()));
     const auto r_enum = inbox.wait(kBudget);
-    check(r_enum.has_value(), "client received a REPLY for the remote :children[] READ");
+    check(r_enum.has_value(), "client received a reply for the remote :children[] READ");
     if (r_enum) {
-        const auto dec = tr::wire::decode(*r_enum);
-        check(dec && dec->type == type_t::FWD && dec->children.size() == 5 &&
-                  value_u8(dec->children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT) &&
-                  dec->children[4].type == type_t::POINT &&
-                  member_names(dec->children[4]) == std::set<std::string>{"n5", "n7"},
-              "the REPLY carries POINT{ POINT{NAME n5}, POINT{NAME n7} }");
+        const auto rep = read_reply(*r_enum);
+        const auto payload = tr::wire::decode(rep.payload);
+        check(rep.result() && payload && payload->type == type_t::POINT &&
+                  member_names(*payload) == std::set<std::string>{"n5", "n7"},
+              "the reply write carries POINT{ POINT{NAME n5}, POINT{NAME n7} }");
     }
 
     // ----- 3) FWD READ through: /n5/a/b resolves at P, reply routes back. -----
     channel.b().send(b_fwd(fwd_op_t::READ, b_path({"net", "can", "can0", "n5", "a", "b"}),
                            b_path({"reply-ep"})));
     const auto r_read = inbox.wait(kBudget);
-    check(r_read.has_value(), "client received a REPLY for the forwarded READ via peer n5");
+    check(r_read.has_value(), "client received a reply for the forwarded READ via peer n5");
     if (r_read) {
-        const auto dec = tr::wire::decode(*r_read);
-        check(dec && dec->type == type_t::FWD && dec->children.size() == 5,
-              "REPLY decodes as FWD (op,dst,src,kind,value)");
-        if (dec && dec->children.size() == 5) {
-            const tlv_t& r = *dec;
-            check(value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-                  "kind == RESULT");
-            check(tr::wire::equal(r.children[1], *tr::wire::decode(b_path({"reply-ep"}))),
-                  "REPLY dst fully consumed to /reply-ep at the client");
-            check(r.children[4].type == type_t::VALUE && r.children[4].payload.size() == 4 &&
-                      tr::detail::load_le<std::uint32_t>(r.children[4].payload) == kStored,
-                  "REPLY payload == P's stored VALUE (byte-exact through the bus)");
-        }
+        const auto rep = read_reply(*r_read);
+        check(rep.ok, "it is a reply write (WRITE, dst, empty src, payload, reverse child)");
+        check(rep.result(), "with a result");
+        const auto ep_bytes = b_path({"reply-ep"});  // the decoded tree borrows these
+        const auto ep = tr::wire::decode(ep_bytes);
+        check(ep && std::ranges::equal(rep.dst, ep->payload),
+              "reply dst fully consumed to /reply-ep at the client");
+        check(rep.payload_type == type_t::VALUE && rep.payload_body.size() == 4 &&
+                  tr::detail::load_le<std::uint32_t>(rep.payload_body) == kStored,
+              "reply payload == P's stored VALUE (byte-exact through the bus)");
     }
     check(q_deliveries.load() == 0,
           "bystander Q delivered NOTHING (directed groups skip non-addressed peers)");
 
-    // ----- 4) FWD WRITE through: the peer's LKV updates, RESULT acks. ---------
+    // ----- 4) FWD WRITE through: the peer's LKV updates, the empty STATUS acks. -
     const std::uint32_t kWritten = 0x0BADF00Du;
     {
         channel.b().send(b_fwd(fwd_op_t::WRITE, b_path({"net", "can", "can0", "n5", "a", "b"}),
                                b_path({"reply-ep"}), {}, b_value_u32(kWritten)));
     }
     const auto r_write = inbox.wait(kBudget);
-    check(r_write.has_value(), "client received a REPLY for the forwarded WRITE via n5");
+    check(r_write.has_value(), "client received a reply for the forwarded WRITE via n5");
     if (r_write) {
-        const auto dec = tr::wire::decode(*r_write);
-        check(dec && dec->children.size() == 4 &&
-                  value_u8(dec->children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              "WRITE REPLY kind == RESULT (no payload)");
+        const auto rep = read_reply(*r_write);
+        check(rep.result() && rep.payload_type == type_t::STATUS && rep.payload_body.empty(),
+              "the WRITE is acknowledged with the empty STATUS");
     }
     const auto stored = graph_p.read(vp);
     std::optional<tlv_t> inner;
@@ -534,7 +529,7 @@ void test_peer_door_takes_only_minted_handles() {
     std::printf("#2237 by-handle door on a CAN mount (minted handles only):\n");
     fake_can_bus_t bus;
     graph_t graph;
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     tr::net::can_transport_t tcan(tr::mem::make_poly<fake_link_t>(tr::mem::net_source(), bus),
                                   {0, 1, tr::net::can::can_frame_mode_t::CLASSIC, "obs"});
     (void)router.attach_link("can0", tcan);

@@ -54,7 +54,6 @@ using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::handlers_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::result_t;
 using tr::graph::role_t;
 using tr::graph::status_t;
@@ -149,7 +148,7 @@ int main() {
     std::printf("App-field read seam (#1878): a read answers the owner's live value\n");
 
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     transport_vertex_t net(g, router);
 
     // /dev: the owner keeps `mode` in its own struct, refuses remote writes to it through the
@@ -221,13 +220,10 @@ int main() {
     std::printf("vector 2 — a FWD{READ} over a link:\n");
     ch_peer.a().send(b_fwd(fwd_op_t::READ, b_path({"dev"}), reply_ep, mode_field));
     const std::vector<std::byte> r2 = inbox.wait(kBudget).value_or(std::vector<std::byte>{});
-    const auto d2 = tr::wire::decode(r2);
-    check(d2 && d2->children.size() >= 5 && d2->children[3].payload.size() == 1 &&
-              static_cast<reply_kind_t>(std::to_integer<std::uint8_t>(
-                  d2->children[3].payload[0])) == reply_kind_t::RESULT,
-          "the wire read is answered RESULT");
-    check(d2 && d2->children.size() >= 5 && d2->children[4].type == type_t::VALUE &&
-              d2->children[4].payload.size() == 1 && d2->children[4].payload[0] == std::byte{0x12},
+    const tr::testing::reply_t d2 = tr::testing::read_reply(r2);
+    check(d2.result(), "the wire read is answered with a result");
+    check(d2.result() && d2.payload_type == type_t::VALUE && d2.payload_body.size() == 1 &&
+              d2.payload_body[0] == std::byte{0x12},
           "carrying the owner's live value");
 
     // ----- 3. a refused client write never reads back -----
