@@ -155,10 +155,10 @@ void test_router_seam_is_live() {
     const auto fresh = tr::wire::decode(fresh_bytes);
     check(fresh && fresh->type == type_t::SETTINGS && fresh->opt.pl,
           "the answer is ONE structured SETTINGS TLV, the Amendment 1 §D.3 shape");
-    check(fresh && fresh->children.size() == 18, "nine NAME/VALUE pairs — every per-cause noun");
+    check(fresh && fresh->children.size() == 20, "ten NAME/VALUE pairs — every per-cause noun");
     check(fresh && counter(*fresh, "malformed_rx") == 0 && counter(*fresh, "arena_dropped") == 0 &&
               counter(*fresh, "flatten_dropped") == 0 && counter(*fresh, "retired_rx") == 0,
-          "…and all nine are zero on a router that has seen nothing");
+          "…and all ten are zero on a router that has seen nothing");
     // These bytes are the `settings/stats-seam-net-router` conformance vector.
     const std::string expect =
         "0b403e01"                                            // SETTINGS PL=1, len=318
