@@ -170,7 +170,10 @@ export interface HandshakeInit {
   remoteStatic?: Uint8Array;
   /** @brief The 32-byte PSK of a PSK pattern. */
   psk?: Uint8Array;
-  /** @brief Draws this handshake's ephemeral private key, once, when the `e` token is written. */
+  /**
+   * @brief Draws this handshake's ephemeral private key, once, when the `e` token is written. It
+   * returns an array no one else holds: the state keeps it and wipes it.
+   */
   ephemeral: () => Uint8Array;
 }
 
@@ -368,7 +371,7 @@ export class HandshakeState {
     const parts: Uint8Array[] = [];
     for (const t of this.next(true)) {
       if (t === 'e') {
-        const privateKey = this.drawEphemeral().slice(); // a copy: the caller's array is not kept
+        const privateKey = this.drawEphemeral(); // owned by this state from now on, and wiped by wipe()
         this.x25519Ops++;
         this.e = { privateKey, publicKey: x25519.getPublicKey(privateKey) };
         parts.push(this.e.publicKey);

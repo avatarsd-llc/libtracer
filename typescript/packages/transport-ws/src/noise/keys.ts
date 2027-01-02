@@ -26,7 +26,10 @@ export function generateStaticKey(randomBytes?: (n: number) => Uint8Array): KeyP
   if (!(privateKey instanceof Uint8Array) || privateKey.length !== KEY_LEN) {
     throw new Error('the random source returned the wrong length');
   }
-  return { privateKey: privateKey.slice(), publicKey: x25519Public(privateKey) };
+  // An array the default source made is handed over as is, so no unwiped copy is left behind;
+  // an injected source's output is copied, since the caller keeps its own array.
+  const owned = randomBytes ? privateKey.slice() : privateKey;
+  return { privateKey: owned, publicKey: x25519Public(owned) };
 }
 
 /** @brief The X25519 public key of a stored static private key. */
