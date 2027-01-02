@@ -2294,13 +2294,13 @@ class fwd_router_t {
      *        The forward hop calls it before the send, on its arm for a frame with no mount
      *        run; a frame with an @p inbound_name is a hop and records nothing.
      *
-     * Nothing on the rope tier: `door` enters through the span tier, so its
-     * `Cursor` instantiation compiles to no code and the rope hop is unchanged.
+     * Both tiers: `door` enters through the rope tier, so its head and the caller's value
+     * links are gathered with no copy (#3441).
      */
     template <class Cursor>
     void note_origin_egress(std::string_view inbound_name, const peer_route_t& egress,
                             std::uint64_t to) noexcept;
-    /** @brief `note_origin_egress`'s body, out of line and cold: the span tier's call. */
+    /** @brief `note_origin_egress`'s body, out of line and cold. */
     [[gnu::cold, gnu::noinline]] void arm_origin_egress(std::string_view inbound_name,
                                                         const peer_route_t& egress,
                                                         std::uint64_t to) noexcept;

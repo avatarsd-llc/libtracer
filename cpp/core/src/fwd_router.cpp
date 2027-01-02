@@ -2354,8 +2354,7 @@ template <class Cursor>
 inline void fwd_router_t::note_origin_egress(std::string_view inbound_name,
                                              const peer_route_t& egress,
                                              std::uint64_t to) noexcept {
-    if constexpr (std::is_same_v<Cursor, wire::grammar::span_cursor_t>)
-        arm_origin_egress(inbound_name, egress, to);
+    arm_origin_egress(inbound_name, egress, to);
 }
 
 template <class Cursor>
