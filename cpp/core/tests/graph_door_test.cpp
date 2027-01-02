@@ -489,6 +489,10 @@ struct bus_double_t : transport_t, tr::net::bus_link_t {
                                              std::span<char>) const override {
         return peer.valid() && peer.index == 0 ? std::string_view{"alice"} : std::string_view{};
     }
+    /** @brief Push @p frame up the bus's receiver as sent by the peer at @p index. */
+    void from(std::uint32_t index, std::span<const std::byte> frame) {
+        peer_rx_.deliver_borrowed(tr::net::peer_handle_t{index, 1}, frame);
+    }
 };
 
 /**
@@ -578,6 +582,18 @@ void bus_peer_leaves_unanswered() {
     check(bus.alice.q_.empty() && bus.broadcasts == 0, "  ... which the forward hop refused");
     check(got.calls == 0, "  no answer could be built");
     check(r.drop_stats().door_refused == 1, "  the refusal is counted");
+    // The handle stays armed with no egress: its request never left. A reply from the bus, by a
+    // peer that no longer resolves to an endpoint, is not the in-process one it could only
+    // have been, so it pairs with nothing (RFC-0030 §9.2 rule 2).
+    check(slot.armed(), "  the handle stays armed: its request never left");
+    int stray = 0;
+    r.on_reply([](void* c, const tr::view::rope_t&) { ++*static_cast<int*>(c); }, &stray);
+    // The router's first handle carries the first token, `~o100000000`.
+    bus.from(0, tr::testing::b_fwd_reply(reply_kind_t::RESULT, b_path({"~o100000000"}),
+                                         b_path({"sensor", "temp"}), b_value_u32(21)));
+    check(slot.armed() && got.calls == 0 && stray == 0,
+          "  a reply from a peer with no endpoint reaches no sink, the handle still armed");
+    check(r.drop_stats().reply_arrival_dropped == 1, "  ... and is counted as an arrival drop");
     (void)slot.cancel();  // the caller's deadline
 }
 
@@ -676,28 +692,6 @@ void reply_only_from_its_request_peer() {
     check(got.calls == 1 && u32_of(got) == 21u, "  the same reply from n7 is paired");
     check(!slot.armed() && stray == 0, "  disarmed by it, on_reply untouched");
     check(a.drop_stats().reply_arrival_dropped == 1, "  and it is not counted as refused");
-}
-
-void reply_from_a_peer_with_no_endpoint() {
-    std::printf("a bus peer that resolves to no endpoint cannot answer a request\n");
-    graph_t ga;
-    fwd_router_t a{ga};
-    two_peer_bus_t bus;
-    (void)a.attach_link("net/can/bus", bus);
-    int stray = 0;
-    a.on_reply([](void* c, const tr::view::rope_t&) { ++*static_cast<int*>(c); }, &stray);
-    got_t got;
-    pending_t slot{&on_got, &got};
-    // n9 has no endpoint, so the request leaves by no link: the door or its hop refuses it,
-    // and the handle is not left armed.
-    (void)door_read(ga, "/net/can/bus/n9/sensor/temp", slot);
-    check(bus.n7.q_.empty() && bus.n8.q_.empty(), "  nothing was sent to a peer");
-    check(!slot.armed(), "  the handle is not left armed");
-    const int ended = got.calls;
-    const auto reply = tr::testing::b_fwd_reply(reply_kind_t::RESULT, b_path({"~o100000000"}),
-                                                b_path({"sensor", "temp"}), b_value_u32(21));
-    bus.inject(2, reply);
-    check(got.calls == ended, "  the reply from n9 pairs with nothing");
 }
 
 /** @brief A listener whose one slot, `s0`, is held by one session after another: the
@@ -893,7 +887,6 @@ int main() {
     reply_only_on_its_request_link();
     if constexpr (tr::net::kBusLinks) {  // a bus build only
         reply_only_from_its_request_peer();
-        reply_from_a_peer_with_no_endpoint();
         reply_only_from_its_request_session();
     }
     link_down_ends_the_record();
