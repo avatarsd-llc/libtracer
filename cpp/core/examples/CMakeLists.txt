@@ -103,7 +103,8 @@ endif()
 # above line 97 moves an anchored citation on `docs/examples/index.md`.
 #
 # None of these needs the FWD net plane (they are pure in-process graph), so all nine are
-# unconditional; none needs Threads except `graph_await`, which parks a waiter thread.
+# unconditional; none needs Threads except `graph_await`, whose application waits on a
+# condition variable.
 set(LIBTRACER_GRAPH_EXAMPLES
     graph_register
     graph_read_write

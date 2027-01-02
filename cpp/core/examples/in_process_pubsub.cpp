@@ -11,7 +11,7 @@
  * `/sensor/temp`; three subscribers receive the value three different ways:
  *   1. a direct in-process callback  — `subscribe(src, callback)` sugar;
  *   2. a spec-faithful target vertex — `subscribe(src, target)` → a handler sink;
- *   3. a thread blocking in `await()` — the single-shot primitive.
+ *   3. an `await()` — a one-shot subscription, ended by the first write.
  * Delivery to (1) and (2) is a refcount-bump clone of the same rope value — no
  * byte copy.
  *
@@ -20,13 +20,10 @@
  * behavior (each subscriber sees the write) rather than merely exiting cleanly.
  */
 
-#include <atomic>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
-#include <thread>
 
 #include "libtracer/tracer.hpp"
 
@@ -60,22 +57,12 @@ void check(bool& ok, bool cond, const char* what) {
     }
 }
 
-/** @brief This application's clock, in milliseconds: the `now` it hands the graph. */
-std::uint64_t now_ms() {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                          std::chrono::steady_clock::now().time_since_epoch())
-                                          .count());
-}
-
-/**
- * @brief The application's side of an await's deadline: pass `now` to expire_awaits until
- *        @p done is set. libtracer reads no clock, so this loop is what ends a wait that is due.
- */
-void drive_until(tr::graph::graph_t& g, const std::atomic<bool>& done) {
-    while (!done.load(std::memory_order_acquire)) {
-        (void)g.expire_awaits(now_ms());
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+/** @brief Subscriber 3's sink: the await's one end, on the writer's thread. */
+void on_await(void* ctx, const tr::graph::pending_outcome_t& out) {
+    if (out.error) return;
+    auto& got = *static_cast<std::uint32_t*>(ctx);
+    got = as_u32(out.payload.materialize());
+    std::printf("  [await sub] received %u\n", got);
 }
 
 }  // namespace
@@ -116,29 +103,14 @@ int main() {
     // subscriber_t 2 — spec-faithful target-path subscription -> /log/temp.
     (void)g.subscribe(path_t("/sensor/temp"), path_t("/log/temp"));
 
-    // subscriber_t 3 — a thread blocking in await().
-    // Its deadline is 2 s on this app's clock (libtracer reads none), so a write that never
-    // comes costs a TIMEOUT, never a hang.
-    std::atomic<bool> answered{false};
-    std::thread waiter([&] {
-        const std::uint64_t now = now_ms();
-        auto r = g.await(temp, now, now + 2000);
-        if (r) {
-            await_got = as_u32((*r)->only());
-            std::printf("  [await sub] received %u\n", await_got);
-        }
-        answered.store(true, std::memory_order_release);
-    });
-    // Write only once that await has begun: from then on it answers any write. `expire_awaits`
-    // returns the earliest deadline still pending, 0 while there is none, and a `now` of 0 is
-    // past no deadline, so here it only asks.
-    while (g.expire_awaits(0) == 0 && !answered.load(std::memory_order_acquire))
-        std::this_thread::yield();
+    // subscriber_t 3 — an await: a one-shot subscription that the next write ends. It returns
+    // at once; libtracer waits for nothing.
+    const auto temp_path = g.make_path("/sensor/temp");
+    tr::graph::await_t awaiting{&on_await, &await_got};
+    if (!temp_path || !g.await(*temp_path, awaiting)) return 1;
 
     std::printf("publisher: write /sensor/temp = %u\n", kSent);
-    (void)g.write(temp, value_u32(kSent));
-    drive_until(g, answered);
-    waiter.join();  // joins-after-write: every delivery is complete + visible here
+    (void)g.write(temp, value_u32(kSent));  // every delivery is complete when it returns
 
     // Read back the last-known-value (a clone — keeps the segment alive for us).
     auto rb = g.read(temp);

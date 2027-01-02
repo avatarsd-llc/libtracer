@@ -116,24 +116,6 @@
       ],
       "file": "cpp/platform/linux/webtransport/src/wt_h3.hpp"
     },
-    "tr::wire::err_disposition": {
-      "ccn": [
-        16
-      ],
-      "file": "cpp/core/include/libtracer/core/error.hpp"
-    },
-    "tr::wire::err_path": {
-      "ccn": [
-        16
-      ],
-      "file": "cpp/core/include/libtracer/core/error.hpp"
-    },
-    "tr::wire::err_severity": {
-      "ccn": [
-        16
-      ],
-      "file": "cpp/core/include/libtracer/core/error.hpp"
-    },
     "tr::wire::grammar::parse_header": {
       "ccn": [
         20

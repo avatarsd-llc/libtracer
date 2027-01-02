@@ -1798,7 +1798,13 @@ result_t<std::size_t> graph_t::expire_subscriptions() {
                 continue;
             // As the owner: the empty context, so the counters unwind and the admission is
             // released exactly as a `:subscribers[N]` clear by the owner does it.
-            cleared += clear_subscriber_slot(v, slot, generation, {}, {}, nullptr);
+            if (!clear_subscriber_slot(v, slot, generation, {}, {}, nullptr)) continue;
+            ++cleared;
+            // A callback edge carries a subject only when an await made it for a caller: the
+            // await ends here, refused, so the write after the revocation reaches nobody.
+            if (admitted.callback != nullptr)
+                end_callback_edge(admitted.callback, admitted.callback_ctx,
+                                  wire::err_t::ACCESS_DENIED);
         }
     }
     return cleared;

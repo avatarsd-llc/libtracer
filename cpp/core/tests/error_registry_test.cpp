@@ -35,7 +35,7 @@ struct row_t {
 };
 
 /** @brief The registry table, transcribed row for row from the reference. */
-constexpr std::array<row_t, 15> kRegistry{{
+constexpr std::array<row_t, 16> kRegistry{{
     {err_t::FRAME_TRUNCATED, "tr::frame::truncated", err_severity_t::ERROR,
      err_disposition_t::TRANSIENT},
     {err_t::FRAME_INVALID, "tr::frame::invalid", err_severity_t::ERROR,
@@ -56,6 +56,8 @@ constexpr std::array<row_t, 15> kRegistry{{
      err_disposition_t::TRANSIENT},
     {err_t::FLOW_TIMEOUT, "tr::flow::timeout", err_severity_t::WARN, err_disposition_t::TRANSIENT},
     {err_t::FLOW_ADDRESS_SHIFT_GAP, "tr::flow::address_shift_gap", err_severity_t::ERROR,
+     err_disposition_t::PERMANENT},
+    {err_t::FLOW_NOT_SUPPORTED, "tr::flow::not_supported", err_severity_t::WARN,
      err_disposition_t::PERMANENT},
     {err_t::ACCESS_DENIED, "tr::access::denied", err_severity_t::ERROR,
      err_disposition_t::PERMANENT},

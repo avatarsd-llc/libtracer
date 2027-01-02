@@ -1,0 +1,12 @@
+{
+  "name": "policy-one-shot",
+  "category": "subscriber",
+  "hex": "04402A0006000900036C6F670474656D700B40190002000F0064656C69766572795F706F6C696379010002000001",
+  "total_bytes": 46,
+  "decoded": {
+    "type": "0x04 SUBSCRIBER",
+    "structured": true,
+    "meaning": "SUBSCRIBER{ PATH{ /log/temp }, SETTINGS{ NAME \"delivery_policy\" VALUE u16=0x0100 } } — bit 8 set: a one-shot entry, which the producer removes in the step that emits its first delivery (RFC-0030 §10.4)",
+    "note": "reading the bit is codec work; the single delivery is behaviour, bound by the C++ suite (HARNESS.md)"
+  }
+}

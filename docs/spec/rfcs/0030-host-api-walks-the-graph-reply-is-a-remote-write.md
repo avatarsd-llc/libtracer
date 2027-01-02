@@ -725,6 +725,13 @@ producer MUST remove an edge whose `one_shot` bit is set immediately after it em
 delivery on that edge. That delivery is an ordinary `FWD{WRITE, src = <empty>}` to the edge's target
 (RFC-0004 §D). Bits 9–15 stay reserved.
 
+> **Note (2027-01-02, [#3713](https://github.com/avatarsd-llc/libtracer/issues/3713)).** The
+> reference implementation honours `one_shot`. Its producer takes a one-shot entry out of the
+> lock-free delivery copy and delivers it only through the clear that ends it, so the removal and
+> the one delivery are one step: of two racing writes, or a write and a clear, exactly one ends
+> the entry, and only that one delivers. A `durability_request` beside the bit makes the latched
+> value that delivery. Vector `subscriber/policy-one-shot`.
+
 > **Note (2026-12-30).** Bit 9 is `suspended`
 > ([RFC-0035](0035-subscribers-slot-surface-suspend-and-manage.md) §3) and bit 10 is `permanent`
 > ([RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3), so bits 11–15 stay
@@ -1134,11 +1141,19 @@ of §9, made as §12 was folded into v1.
    and no write. An `ERROR` reply teaches nothing. Nor does a chain that holds a reply token (a NAME segment
    beginning `~o`, rule 1) anywhere in it: a token names one request and no vertex, and a
    chain that carried one would send every later request to it.
+6. **`tr::flow::not_supported` (`0x0043`) is registered** (warn, permanent; folded in by the maintainer ruling of 2027-01-02,
+   [#3713](https://github.com/avatarsd-llc/libtracer/issues/3713)). It means the answering node
+   cannot carry the operation out in the form it was asked for, by construction, whatever its
+   state: the reference use is a synchronous host-API read through a door, which would have to wait
+   while the library waits nowhere (§10.3). It MUST NOT be used as a generic failure: a missing
+   path, a refusal, a shortage or a timeout keeps its own code. This amends the RFC-0002 §D
+   registry by one row.
 
 **What does not change.** The token's three parts, the matching rule's four conditions, the
-arrival count of Amendment 2 and every frame shape. The reference spelling is recorded in §9.1.
+arrival count of Amendment 2 and every frame shape. Rule 6 adds one error code and changes no
+existing one. The reference spelling is recorded in §9.1.
 
 **Text at the fold.** [docs/spec/v1.md](../v1.md) §1, §2, §3 and §3.1.4,
 [reference/05](../../reference/05-protocol-tlvs.md) §`0x04`, §`0x06`, §`0x08`, §`0x0F` and §`0x15`,
 and [reference/03](../../reference/03-addressing.md) §Reserved segment prefix, per §12.1–§12.3 and
-this amendment.
+this amendment; rule 6 in reference/05 §Error codes.

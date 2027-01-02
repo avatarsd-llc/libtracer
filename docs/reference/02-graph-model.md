@@ -548,7 +548,7 @@ new wire structure — as one packed 16-bit value under the key `delivery_policy
 | 2–4 | `priority` | `0`–`7`, `0` = default |
 | 5 | `durability_request` | `1` = deliver the producer's latched last value on join |
 | 6–7 | `delivery_class` | `0` = conflate (default), `1` = immediate, `2` = batch, `3` = stream ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1) — assigned, not yet honoured |
-| 8 | `one_shot` | `1` = the entry ends with its first delivery — assigned, not yet honoured |
+| 8 | `one_shot` | `1` = the entry ends with its first delivery — honoured: removed in the step that delivers it ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §10.4) |
 | 9 | `suspended` | `1` = the entry is held in its slot and receives nothing — assigned, not yet honoured |
 | 10 | `permanent` | `1` = the entry outlives the connection its target routes through; `0` = temporary ([05 §Entry lifetime](05-protocol-tlvs.md#entry-lifetime)) |
 | 11–15 | reserved | written `0` and **ignored** on read, never rejected ([05 §`0x04` SUBSCRIBER](05-protocol-tlvs.md)) |

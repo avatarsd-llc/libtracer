@@ -87,7 +87,7 @@ PAGES = {
         "transport_factory.hpp",
     ],
     "platform.md": [
-        "blocks/std/sync.hpp", "blocks/inline/inline_sync.hpp",
+        "blocks/std/sync.hpp", "blocks/std/waiter.hpp", "blocks/inline/inline_sync.hpp",
         "linux/thread_id.hpp", "linux/random.hpp", "blocks/freertos/thread_id.hpp",
         "blocks/freertos/sync.hpp", "blocks/freertos/critical_guard.hpp",
         "blocks/freertos/critical_pool.hpp", "esp-idf/random.hpp",

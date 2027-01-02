@@ -1294,6 +1294,10 @@ result_t<void> graph_t::retire(vertex_handle_t vh, std::size_t reserved, retire_
     // event names none. An edge with no link or no session gives back nothing on that side.
     for (const detached_edges_t& table : gone)
         table.for_each_edge([this](const pub_edge_t& e) { release_admission(e.remote, nullptr); });
+    // A local await on a retired vertex ends at once (RFC-0030 §9.4): its one-shot callback is
+    // handed `ERROR{tr::path::not_found}`, which no write can deliver (an ERROR is never a value).
+    // Detached, the entry can be claimed by no write, so this is its one end.
+    for (const detached_edges_t& table : gone) table.for_each_edge(end_one_shot_on_retire);
     // Drop the retired vertices from the sweep sets — AFTER releasing the map lock, so the
     // sweep lock is not held across the retire walk. A stale entry would otherwise (a) leak, and
     // worse (b) silently re-enroll a revived vertex into UNCONDITIONAL sweeping through the leaked
@@ -2380,6 +2384,53 @@ void graph_t::fan_out(vertex_t* v, const value_t& value) {
             remote_frame.cover(e);
             dispatch_edge(e, value);
         }
+    // Each live one-shot edge minted before this write; one a delivery arms again waits for the
+    // next write.
+    if (drops.one_shots != 0)
+        fire_one_shots(v, value, entry_gen_.load(std::memory_order_relaxed) - kOneShotWindow,
+                       kOneShotWindow);
+}
+
+void graph_t::end_one_shot_on_retire(const pub_edge_t& e) {
+    if (e.callback != nullptr &&
+        e.active.load(std::memory_order_relaxed) == (pub_edge_t::kLive | pub_edge_t::kOneShot))
+        end_callback_edge(e.callback, e.callback_ctx, wire::err_t::PATH_NOT_FOUND);
+}
+
+void graph_t::end_callback_edge(subscriber_fn_t fn, void* ctx, wire::err_t why) {
+    // `ERROR{ VALUE u16 why }`, in a segment of its own, as a sink may keep what it is handed; a
+    // refused one ends nothing, and the await ends on its application's deadline instead.
+    const auto code = std::to_underlying(why);
+    const std::array<std::byte, 10> gone{
+        static_cast<std::byte>(std::to_underlying(wire::type_t::ERROR)),
+        std::byte{0x40},  // PL: ERROR{ VALUE u16 }
+        std::byte{6},
+        std::byte{0},
+        static_cast<std::byte>(std::to_underlying(wire::type_t::VALUE)),
+        std::byte{0},
+        std::byte{2},
+        std::byte{0},
+        static_cast<std::byte>(code & 0xFF),
+        static_cast<std::byte>(code >> 8)};
+    const std::optional<view::view_t> bytes = view::over_bytes(gone);
+    if (!bytes) return;
+    const value_storage_t<1> sv{*bytes, nullptr};
+    const dispatch_scope_t dispatch_scope;
+    fn(ctx, sv.get());
+}
+
+void graph_t::fire_one_shots(vertex_t* v, const value_t& value, std::uint32_t lo, std::uint32_t n) {
+    // Each live one-shot edge of a generation in [lo, lo + n) is taken once (RFC-0030 §10.4): its
+    // clear is the claim, under the stripe lock, so of two writes, or a write and the owner's
+    // clear, exactly one ends it and only that one delivers.
+    remote_frame_t remote_frame;
+    std::size_t from = 0;
+    while (const std::optional<vertex_t::one_shot_t> o = v->next_one_shot(from, lo, n)) {
+        from = o->slot + 1;
+        if (!clear_subscriber_slot(v, o->slot, o->generation, {}, {}, nullptr)) continue;
+        remote_frame.cover(o->edge);
+        dispatch_edge(o->edge, value);
+    }
 }
 
 result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32_t gen,
@@ -2445,7 +2496,6 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, role_t role, std::uint32
     // that admitted the write cannot disagree about who wrote. The ctx is a borrowed
     // view the caller built on its stack — no allocation, nothing stored on the vertex.
     if (result_t<void> r = h.on_write(value, ctx); !r) return std::unexpected(r.error());
-    v->wake_waiters();
     return h.deliver_written;  // the snapshot's own flag; the handler consumed the value
 }
 
@@ -2603,7 +2653,6 @@ result_t<value_ref_t> graph_t::publish_value(vertex_t* v, role_t role, std::uint
     // adopts the source's block, and a branch landing site.
     if (v->retains_none()) {
         if (!sp) return std::unexpected(status_t::BACKPRESSURE);  // the block was refused
-        v->wake_waiters();
         return sp;
     }
     // The store's own role reading decides the ring arm (#2115), never a second load: a write
@@ -2815,7 +2864,6 @@ result_t<void> graph_t::relay_write(vertex_t* v, std::uint32_t gen, view::rope_t
         if (!decided) return std::unexpected(decided.error());
         if (*decided) value = std::move(**decided);
     }
-    v->wake_waiters();
     // The width read is the edge-table load; the registration is tested after it (the fence
     // orders the two), so a write that overlaps a retire and a new registration — and any
     // subscriber the new one took — is refused rather than delivered to a later registration's
@@ -3399,120 +3447,6 @@ result_t<void> graph_t::write(vertex_handle_t vh, const field_path_t& field, vie
         write_ctx_t{.subject = caller, .link = link, .session = session, .back = back}, entry);
 }
 
-result_t<value_ref_t> graph_t::await(vertex_handle_t vh, std::uint64_t now, std::uint64_t deadline,
-                                     std::string_view caller) {
-    vertex_t* v = vh.get();
-    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
-    // ARM FIRST (#2655): the arm is where this await begins. Nothing before it reads the
-    // vertex, so a write ordered before it is exactly a write before the call, and every write
-    // after it unlinks the waiter, the gate below included (the subject seam is application
-    // code and may write). Disarmed on every exit, a throwing wait included. The generation is
-    // read here too, ahead of the gate: the gate's answer and the value served after the wake
-    // then belong to one registration (RFC-0009 §B.6.2).
-    const reg_read_t reg{.gen = vh.gen(), .checked = true};
-    await_deadline_t d{.owner = this, .deadline = deadline};
-    await_waiter_t w{.ctx = &d};
-    v->arm_waiter(w, reg.gen);
-    struct disarm_on_exit_t {
-        await_waiter_t& w;
-        ~disarm_on_exit_t() { (void)vertex_t::disarm_waiter(w); }
-    } const disarm{w};
-    // A vertex that is not registered has no registration to await under: NOT_FOUND, as a read
-    // of it answers (§C.2). One test suffices: a retire after it moves the generation, which the
-    // wake re-tests.
-    if (!reg.holds(v)) return std::unexpected(status_t::NOT_FOUND);
-    // await is the readiness form of a data READ — same gate, and a denied caller never
-    // sleeps: it leaves before the wait, its waiter unlinked on the way out.
-    if (!acl_allows(v, caller, acl_right_t::READ))
-        return std::unexpected(status_t::PERMISSION_DENIED);
-    if (deadline <= now) return std::unexpected(status_t::TIMEOUT);
-    // One executor (#2596): nothing else can write or expire while this call runs, so a change
-    // that has not landed yet cannot land before it returns. It answers as an expired deadline
-    // does instead of waiting. Its own thread wrote any change that did land (the gate may write).
-    if constexpr (tr::kSingleExecutor) {
-        if (w.armed) return std::unexpected(status_t::TIMEOUT);
-    }
-    if (!vertex_t::wait_for_change(w)) return std::unexpected(status_t::TIMEOUT);
-    return await_value(vh, w);
-}
-
-std::uint64_t graph_t::expire_awaits(std::uint64_t now) noexcept {
-    // The stripes are process-wide, so a blocking waiter names its graph; one that is this
-    // graph's and due leaves the list exactly as a change takes it, and its thread wakes on
-    // the notify. A stripe with no waiter of either kind costs one load.
-    std::uint64_t next = kNoDeadline;
-    for (std::size_t idx = 0; idx < kVertexLockStripes; ++idx) {
-        vertex_stripe_t& st = vertex_stripe_at(idx);
-        if (st.waiters.load(std::memory_order_seq_cst) == 0) continue;
-        const std::lock_guard lock(st.m);
-        bool expired = false;  // notify only a stripe whose waiter this call ended
-        for (await_waiter_t** p = &st.armed; *p != nullptr;) {
-            await_waiter_t* const w = *p;
-            // Only a blocking waiter (no fire) carries a deadline; an armed one's ctx is its own.
-            auto* const d = w->fire == nullptr ? static_cast<await_deadline_t*>(w->ctx) : nullptr;
-            const bool mine = d != nullptr && d->owner == this;
-            if (!mine || d->deadline > now) {
-                if (mine) next = std::min(next, d->deadline);
-                p = &w->next;
-                continue;
-            }
-            *p = w->next;
-            w->armed = false;
-            w->next = nullptr;
-            d->expired = true;  // the waiter reads it under st.m
-            st.waiters.fetch_sub(1, std::memory_order_seq_cst);
-            expired = true;
-        }
-        if (expired) vertex_stripe_cv(idx).notify_all();
-    }
-    return next == kNoDeadline ? 0 : next;
-}
-
-result_t<value_ref_t> graph_t::await_value(vertex_handle_t vh, const await_waiter_t& w) const {
-    vertex_t* v = vh.get();
-    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
-    // The registration the await was armed under, re-tested after what is read or run below, as
-    // `read` re-tests its own: a waiter stays armed across a retire, and the write that wakes it
-    // may belong to a later registration at this address (RFC-0009 §B.6.2). Local awaits too.
-    const reg_read_t reg{.gen = w.gen, .checked = true};
-    // Serve the woken value through the SAME ROLE DISPATCH `read` runs (RFC-0008 Amendment 2).
-    // A HANDLER vertex answers `read` from its `on_read` seam and stores nothing, so the old
-    // `read_stored()` here answered NOT_FOUND *after* the awaited write landed — await
-    // contradicting the read contract it names as its own. The degradation that remains is the
-    // read contract's: a handler with no `on_read` still answers NOT_FOUND, exactly as `read`
-    // does. ACL was checked up front, so the arm is entered already gated.
-    //
-    // A RETAINING vertex (STORED_VALUE / STREAM) keeps the published fast path below,
-    // untouched — the branch/leaf fork `read` takes is deliberately NOT mirrored here: await
-    // observes assigns at ITS OWN vertex (RFC-0008 §A), so a branch vertex's await hands back
-    // that vertex's own last-known-value, as it always has, not the composed subtree fold.
-    if (v->role() == role_t::HANDLER) return read_handler_gated(v, reg);
-    value_ref_t sp = v->read_stored();
-    // never assigned, or assigned under a registration this await did not begin under
-    if (!sp || !reg.holds(v)) return std::unexpected(status_t::NOT_FOUND);
-    return sp;
-}
-
-result_t<void> graph_t::arm_await(vertex_handle_t vh, await_waiter_t& w, std::string_view caller) {
-    vertex_t* v = vh.get();
-    if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
-    // The registration the handle names, re-tested before the gate, so the gate's answer is
-    // never recorded under a later registration. A vertex that is not registered parks nothing:
-    // NOT_FOUND, as `await` answers.
-    const reg_read_t reg{.gen = vh.gen(), .checked = true};
-    if (!reg.holds(v)) return std::unexpected(status_t::NOT_FOUND);
-    // The same up-front gate `await` runs: a denied caller cannot park a waiter either.
-    if (!acl_allows(v, caller, acl_right_t::READ))
-        return std::unexpected(status_t::PERMISSION_DENIED);
-    // A waiter with no fire is a blocking await's (#2579): armed here it would be read as one,
-    // its ctx taken for an await_deadline_t, and never fired.
-    if (w.fire == nullptr) return std::unexpected(status_t::TYPE_MISMATCH);
-    v->arm_waiter(w, reg.gen);
-    return {};
-}
-
-bool graph_t::disarm_await(await_waiter_t& w) noexcept { return vertex_t::disarm_waiter(w); }
-
 result_t<std::size_t> graph_t::history(vertex_handle_t vh, std::span<value_ref_t> out) const {
     vertex_t* v = vh.get();
     if (v == nullptr) return std::unexpected(status_t::NOT_FOUND);  // a stale handle (#3428)
@@ -3786,24 +3720,29 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
         notify_subscription(sub_event_t::kind_t::REMOVED, v, caller, link, match.remote,
                             match.record, idx, match.generation);
 
-    // The ADR-0049 durability latch is the one dispatch that does NOT come through `fan_out`,
-    // so it brackets itself: a latched replay invokes the same user callback a publish does,
-    // and an `unsubscribe()` issued from inside it is just as re-entrant (ADR-0080). Scoped to
-    // the `if`, so an admission that latched nothing constructs nothing.
-    if (latch.value) {
-        const dispatch_scope_t dispatch_scope;
-        dispatch_edge(latch.edge, *latch.value);
-    }
-    // Last, and only on the success path: an edge the caller was told about is an edge that
-    // landed. No graph lock is held here — the slot verb released the vertex stripe lock and
-    // its block released the map hold — and the durability latch has already been
-    // dispatched, so the observer never runs interleaved with this subscription's own replay.
+    // On the success path only: an edge the caller is told about is an edge that landed. No
+    // graph lock is held here — the slot verb released the vertex stripe lock and its block
+    // released the map hold — and the durability latch is dispatched after it, so the observer
+    // never runs interleaved with this subscription's own replay.
     // The identity the edge landed with: minted, or the entry's own, kept by a refresh (RFC-0021
     // Amendment 5), which is counted.
     subscription_refreshes_.fetch_add(match.refreshed, std::memory_order_relaxed);
     const std::uint32_t landed[] = {minted, match.generation};
     notify_subscription(sub_event_t::kind_t::ADDED, v, caller, link, admitted, admitted_record, idx,
                         landed[match.refreshed]);
+    // The ADR-0049 durability latch is the one dispatch that does NOT come through `fan_out`,
+    // so it brackets itself: a latched replay invokes the same user callback a publish does,
+    // and an `unsubscribe()` issued from inside it is just as re-entrant (ADR-0080). Scoped to
+    // the `if`, so an admission that latched nothing constructs nothing.
+    // The latched value, after the ADDED the observer was told, so a one-shot edge's removal
+    // follows its addition. A one-shot edge's view is empty here: its latch is its first
+    // delivery, taken as a write takes it, by the claim (RFC-0030 §10.4), so a write that took
+    // it first leaves the latch nothing to deliver.
+    if (latch.value) {
+        const dispatch_scope_t dispatch_scope;
+        dispatch_edge(latch.edge, *latch.value);
+        fire_one_shots(v, *latch.value, landed[match.refreshed], 1);
+    }
     return subscription_t{v, {static_cast<std::uint32_t>(idx), landed[match.refreshed]}};
 }
 
@@ -4760,16 +4699,6 @@ result_t<void> graph_t::write_miss(const path_t& path, view::rope_t value) {
         find_or_create_ptr(path.key(), {}, [&]() -> const view::rope_t& { return value; });
     if (!made) return std::unexpected(made.error());
     return write(handle_of(*made), path.field(), std::move(value));
-}
-
-result_t<value_ref_t> graph_t::await(const path_t& path, std::uint64_t now,
-                                     std::uint64_t deadline) {
-    vertex_t* v = find_ptr(path.key());
-    if (!v) return std::unexpected(status_t::NOT_FOUND);
-    // Nothing can ever wake a wait on a field (RFC-0010 §C), so refuse it, as the field door
-    // refuses an unserved field, instead of waiting on the whole vertex until the timeout (#2113).
-    if (!path.field().empty()) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
-    return await(handle_of(v), now, deadline);
 }
 
 }  // namespace tr::graph

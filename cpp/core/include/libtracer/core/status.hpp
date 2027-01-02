@@ -44,6 +44,16 @@ enum class status_t {
      * Collapsing the two told a peer to stop retrying a link that would have come back (#929).
      */
     TRANSPORT_DOWN,
+    /**
+     * @brief This build cannot carry the operation out in the form it was asked for
+     *        (`wire::err_t::FLOW_NOT_SUPPORTED`, RFC-0030 Amendment 3, #3713).
+     *
+     * Only where the operation is impossible here by construction, whatever the state: a
+     * synchronous read through a door, which would have to wait, and libtracer waits nowhere
+     * (its asynchronous form, or a platform waiter, does it). Never a generic failure, a missing
+     * path, a refusal or a resource shortage: those keep their own codes.
+     */
+    NOT_SUPPORTED,
 };
 
 /**
@@ -90,6 +100,8 @@ using result_t = std::expected<T, status_t>;
             return "path_in_use";
         case status_t::TRANSPORT_DOWN:
             return "transport_down";
+        case status_t::NOT_SUPPORTED:
+            return "not_supported";
     }
     std::unreachable();
 }

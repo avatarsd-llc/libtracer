@@ -289,7 +289,7 @@ struct delivery_drops_t {
 | `denied` | a subscription edge's delivery was refused by the target's `:acl`, gated on the **edge's stored caller**, not the writer's | `graph.cpp:graph_t::dispatch_edge_target` |
 | `denied` | a WRITE was refused at the graph's own gate — the API write and the `FWD{WRITE}` terminus enter through it | `graph.cpp:graph_t::write_impl` |
 | `out_of_memory` | a target delivery's store was declined — the slot publish, the receiving ring's admission, or the clone a HANDLER target still takes | `graph.cpp:graph_t::dispatch_edge_target` |
-| `fan_out_truncated` | the wide-fan-out overflow buffer could not be reserved, so every edge past the inline prefix was abandoned | `vertex.hpp:if (src[i].active.load(std::memory_order_acquire)) ++drops.truncated` |
+| `fan_out_truncated` | the wide-fan-out overflow buffer could not be reserved, so every edge past the inline prefix was abandoned | `vertex.hpp:++drops.truncated` |
 
 **Two `out_of_memory` sites used to sit in this table and no longer can**, both removed the same
 way — by deleting the allocation rather than the report.

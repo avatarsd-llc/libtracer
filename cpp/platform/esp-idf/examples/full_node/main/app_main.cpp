@@ -628,24 +628,28 @@ int run_host_probe(device_node_t& dev) {
     check(latched, "a durability_request subscribe latched the current value");
 
     // 3) Producer fan-out: a plain device-side graph.write fans a FWD{WRITE}
-    //    out to us; observed with graph.await on the host side (await is the
-    //    consumer's poll — armed BEFORE the write, so no race).
-    // libtracer reads no clock: this app gives the wait 3 s on its own clock, then ends it
-    // through the graph's clock door.
-    std::optional<std::uint32_t> delivered;
-    std::atomic<bool> answered{false};
-    std::thread awaiter([&graph, &probe_path, &delivered, &answered] {
-        const auto d = graph.await(probe_path, 0, tr::graph::kNoDeadline);
-        if (d.has_value()) delivered = value_u32_of((*d)->only());
-        answered.store(true, std::memory_order_release);
-    });
-    std::this_thread::sleep_for(100ms);  // let await arm
+    //    out to us; observed with an await on the host side, a one-shot subscription armed
+    //    BEFORE the write, whose sink runs on the delivering thread. libtracer reads no clock:
+    //    this app gives it 3 s on its own clock, then cancels it.
+    struct awaited_t {
+        std::optional<std::uint32_t> value;
+        std::atomic<bool> answered{false};
+    } awaited;
+    const auto on_end = [](void* ctx, const tr::graph::pending_outcome_t& out) {
+        auto& a = *static_cast<awaited_t*>(ctx);
+        if (!out.error) a.value = value_u32_of(out.payload.materialize());
+        a.answered.store(true, std::memory_order_release);
+    };
+    const auto probe_object = graph.make_path(probe_path.key());
+    tr::graph::await_t awaiting{on_end, &awaited};
+    check(probe_object && graph.await(*probe_object, awaiting).has_value(),
+          "host: await armed on the probe");
     check(dev.write_sensor(22), "device: write /sensor/temp = 22");
-    for (int i = 0; i < 60 && !answered.load(std::memory_order_acquire); ++i)
+    for (int i = 0; i < 60 && !awaited.answered.load(std::memory_order_acquire); ++i)
         std::this_thread::sleep_for(50ms);
-    while (!answered.load(std::memory_order_acquire))
-        (void)graph.expire_awaits(tr::graph::kNoDeadline);
-    awaiter.join();
+    (void)awaiting.cancel();
+    while (awaiting.armed()) std::this_thread::yield();
+    const std::optional<std::uint32_t> delivered = awaited.value;
     check(delivered.has_value() && *delivered == 22,
           "remote fan-out delivered 22 to the host peer (await fired)");
 

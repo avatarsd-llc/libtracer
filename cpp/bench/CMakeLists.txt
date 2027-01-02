@@ -177,17 +177,12 @@ target_compile_options(bench_subscription_selector PRIVATE -Wall -Wextra)
 
 # Many-core contention microbenchmarks (Wave 0e; the ADR-0032 measurement-first
 # answer to the 128-core scaling question). bench_fanout_clone_storm measures
-# segment-refcount cacheline contention under wide fan-out; bench_await_wakeup_storm
-# measures condvar/await fan-in scaling. DIAGNOSTIC ONLY — thread-contention numbers
+# segment-refcount cacheline contention under wide fan-out. DIAGNOSTIC ONLY — thread-contention numbers
 # are runner-dependent, so these are NOT wired into perf.yml's regression gate; run
 # them on the real many-core host (the nightly row).
 add_executable(bench_fanout_clone_storm bench_fanout_clone_storm.cpp)
 target_link_libraries(bench_fanout_clone_storm PRIVATE libtracer)
 target_compile_options(bench_fanout_clone_storm PRIVATE -Wall -Wextra)
-
-add_executable(bench_await_wakeup_storm bench_await_wakeup_storm.cpp)
-target_link_libraries(bench_await_wakeup_storm PRIVATE libtracer)
-target_compile_options(bench_await_wakeup_storm PRIVATE -Wall -Wextra)
 
 # The FWD router's RX failable-source topology (ADR-0067 3, #625): shared heap vs one
 # shared pool vs one pool per child, swept over T receive threads. Diagnostic, not a perf

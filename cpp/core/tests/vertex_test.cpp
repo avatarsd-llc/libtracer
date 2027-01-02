@@ -8,9 +8,8 @@
  *
  * Covers: the #867 / #1300 visibility guard (the map-lock mutators AND the storage funnel are
  * graph_t's, enforced by `static_assert` because no runtime test can observe access control),
- * the wake_waiters/read_stored readiness verbs, wait_for_change wake/timeout, snapshot_edges
- * under a concurrent add_edge storm (inline→heap crossover included), clear_edge, the edge slot
- * table, and set_acl/with_acl/with_aces.
+ * snapshot_edges under a concurrent add_edge storm (inline→heap crossover included), clear_edge,
+ * the edge slot table, and set_acl/with_acl/with_aces.
  *
  * NOT here since #1300: the LKV publish, the STREAM ring keep-last trim, the RFC-0008 §E drain
  * cursor and the transient-local latch all need a stored value, and `vertex_t::store()` is
@@ -35,7 +34,6 @@
 #include <vector>
 
 #include "libtracer/core/view.hpp"
-#include "test_await.hpp"
 #include "test_support.hpp"
 
 namespace {
@@ -109,45 +107,6 @@ std::span<const std::byte> key_of(std::uint8_t b) {
     static std::byte names[256];
     names[b] = std::byte{b};
     return {&names[b], 1};
-}
-
-/**
- * @brief The readiness verb on a BARE vertex: @ref wake_waiters publishes nothing.
- *
- * `store()` is `graph_t`'s alone since #1300, so what remains testable here is the readiness
- * half. The LKV facts this suite used to assert on `store()` are restated through the handle
- * in `graph_test.cpp::test_assign_lkv_and_seq_bump`.
- */
-void test_wake_and_empty_lkv() {
-    std::printf("wake_waiters / read_stored — a wake publishes nothing:\n");
-    vertex_t v{role_t::STORED_VALUE, key_of({0x01}), {}};
-    check(v.read_stored() == nullptr, "a never-assigned vertex holds no LKV");
-    v.wake_waiters();
-    v.wake_waiters();
-    check(v.read_stored() == nullptr, "a waiterless wake publishes nothing");
-}
-
-void test_await_wake_and_timeout() {
-    std::printf("wait_for_change — wake on a write, timeout when idle:\n");
-    vertex_t v{role_t::STORED_VALUE, key_of({0x03}), {}};
-    tr::graph::graph_t g;  // owns the waits' deadlines; its expire_awaits ends them
-    check(!tr::testing::wait_for_change_within(g, v, 20ms), "no writer => timeout (returns false)");
-
-    // EDGE-triggered: the wait sees a write ordered after its arm, so the waker re-wakes until
-    // the waiter is out (#1418), with a backstop past the 2 s deadline.
-    std::atomic<bool> woke{false};
-    std::atomic<bool> done{false};
-    std::thread waiter([&] {
-        if (tr::testing::wait_for_change_within(g, v, 2s)) woke.store(true);
-        done.store(true, std::memory_order_release);
-    });
-    const auto backstop = std::chrono::steady_clock::now() + 30s;
-    while (!done.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < backstop) {
-        v.wake_waiters();
-        std::this_thread::sleep_for(2ms);
-    }
-    waiter.join();
-    check(woke.load(), "a write's wake ends a blocked waiter (returns true)");
 }
 
 /**
@@ -371,8 +330,6 @@ void test_bookkeeping_counters() {
 }  // namespace
 
 int main() {
-    test_wake_and_empty_lkv();
-    test_await_wake_and_timeout();
     test_edges_snapshot_clear_latch();
     test_slot_write_checked_against_its_edge();
     test_snapshot_under_concurrent_add();

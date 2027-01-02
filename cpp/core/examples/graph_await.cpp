@@ -5,26 +5,24 @@
 
 /**
  * @file
- * @brief ONE CONCEPT — the readiness plane: `await` blocks until the next store here.
+ * @brief ONE CONCEPT — `await` is a one-shot subscription: the next write here ends it, once.
  *
- * `await` is the third of the three data calls (`CONTEXT.md` §read / write / await). It is
- * single-shot and lives wholly in the state plane: it observes assigns AT ITS OWN VERTEX and
- * is not subtree-scoped, so a write to a descendant does not wake it
- * (`docs/reference/02-graph-model.md` §Assign, propagate). A deadline that expires answers
- * `TIMEOUT`, which is why a consumer can tell a quiet vertex from a delivered value.
+ * `await` arms a `graph::await_t` and returns at once (RFC-0030 §10.4): the first write after it
+ * is delivered to the record's sink, and the edge is gone in the same step, so a second write
+ * delivers nothing. libtracer waits for nothing and reads no clock. A synchronous await is the
+ * application's own wait on that record, with its own deadline: `tr::platform::await_sync`
+ * waits on a condition variable, and a deadline that passes first answers `TIMEOUT`, which is
+ * how a consumer tells a quiet vertex from a delivered value.
  *
  * Runs under ctest as `example_graph_await`; returns non-zero on any failed check.
  */
 
-#include <atomic>
 #include <chrono>
-#include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <span>
 #include <string_view>
-#include <thread>
 
+#include "libtracer/platform/waiter.hpp"
 #include "libtracer/tracer.hpp"
 
 namespace {
@@ -44,22 +42,17 @@ void check(bool& ok, bool cond, const char* what) {
     ok = ok && cond;
 }
 
-/** @brief This application's clock, in milliseconds: the `now` it hands the graph. */
-std::uint64_t now_ms() {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                          std::chrono::steady_clock::now().time_since_epoch())
-                                          .count());
-}
+/** @brief What the await's sink saw. */
+struct seen_t {
+    int ends = 0;
+    std::size_t bytes = 0;
+};
 
-/**
- * @brief The application's side of an await's deadline: pass `now` to expire_awaits until
- *        @p done is set. libtracer reads no clock, so this loop is what ends a wait that is due.
- */
-void drive_until(tr::graph::graph_t& g, const std::atomic<bool>& done) {
-    while (!done.load(std::memory_order_acquire)) {
-        (void)g.expire_awaits(now_ms());
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+/** @brief The await's sink: it runs once, on the writer's thread. */
+void on_end(void* ctx, const tr::graph::pending_outcome_t& out) {
+    auto& s = *static_cast<seen_t*>(ctx);
+    ++s.ends;
+    s.bytes = out.error ? 0 : out.payload.total_length();
 }
 
 }  // namespace
@@ -69,42 +62,24 @@ int main() {
     bool ok = true;
 
     const auto temp = g.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
-    const auto child = g.register_vertex(path_t("/sensor/temp/raw"), role_t::STORED_VALUE);
+    const auto p = g.make_path("/sensor/temp");
+    if (!p) return 1;
 
-    // A waiter parks in await(); the writer wakes it with the value it stored. Its deadline,
-    // 2 s on this app's clock, is only the guard against a hang.
-    bool woke = false;
-    std::atomic<bool> answered{false};
-    std::thread waiter([&] {
-        const std::uint64_t now = now_ms();
-        const auto r = g.await(temp, now, now + 2000);
-        woke = r && (*r)->only().bytes().size() == 5;
-        answered.store(true, std::memory_order_release);
-    });
-    // Write only once the waiter is parked. Its deadline pending is the sign: expire_awaits
-    // answers the earliest deadline still pending, 0 while none is. A write any time after the
-    // park wakes it, whether or not its thread has gone to sleep yet.
-    while (g.expire_awaits(now_ms()) == 0 && !answered.load(std::memory_order_acquire))
-        std::this_thread::yield();
-
-    (void)g.write(child, value_of("noise"));  // a DESCENDANT write — not this vertex
+    // Armed, then written twice: the first write ends the await, the second finds no edge.
+    seen_t seen;
+    tr::graph::await_t a{&on_end, &seen};
+    check(ok, g.await(*p, a).has_value(), "await arms and returns at once");
     (void)g.write(temp, value_of("21.5C"));
-    drive_until(g, answered);
-    waiter.join();
-    check(ok, woke, "await returns the value assigned at its own vertex");
+    (void)g.write(temp, value_of("22.0C"));
+    check(ok, seen.ends == 1 && seen.bytes != 0 && !a.armed(),
+          "the first write ends it with the value, and only once");
 
-    // await is not subtree-scoped, and the deadline is honoured: nothing writes /sensor/temp
-    // again, so this one expires rather than picking up the descendant write above.
-    tr::graph::result_t<tr::graph::value_ref_t> quiet;
-    std::atomic<bool> done{false};
-    std::thread late([&] {
-        const std::uint64_t now = now_ms();
-        quiet = g.await(temp, now, now + 20);
-        done.store(true, std::memory_order_release);
-    });
-    drive_until(g, done);
-    late.join();
+    // The application's wait: nothing writes /sensor/temp again, so its deadline, 20 ms on the
+    // application's own clock, passes first and the await ends as TIMEOUT.
+    tr::platform::posix_waiter_t w;
+    const auto quiet = tr::platform::await_sync(
+        g, *p, w, tr::platform::posix_waiter_t::clock_t::now() + std::chrono::milliseconds(20));
     check(ok, !quiet && quiet.error() == status_t::TIMEOUT, "an expired deadline answers TIMEOUT");
-    std::printf("await woke once and timed out once, as expected\n");
+    std::printf("await ended once and timed out once, as expected\n");
     return ok ? 0 : 1;
 }

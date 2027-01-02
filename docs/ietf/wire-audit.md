@@ -127,7 +127,7 @@ The 24 verdicts that need a new instrument fold into 12 proposed follow-ups (F1�
 | `priority` | policy bits 2–4 | stored, not yet honoured | stored and read back | — | **keep**: the one egress hint; honouring it is transport work. | |
 | `durability_request` | policy bit 5 | honoured | the latch; `subscriber/policy-durability` | — | **keep** | |
 | `delivery_class` | policy bits 6–7 | decoded, not yet honoured | all three cores decode it; `subscriber/policy-reserved-bits` | — | **keep**: phase 3 of #1204 (delivery classes) honours it. | |
-| `one_shot`, `suspended` | policy bits 8 and 9 | assigned, not yet honoured | RFC-0030 §10.4, RFC-0035 §3 | — | **keep** | |
+| `one_shot`, `suspended` | policy bits 8 and 9 | `one_shot` honoured (#3713); `suspended` assigned, not yet honoured | RFC-0030 §10.4, RFC-0035 §3; `subscriber/policy-one-shot` | — | **keep** | |
 | `permanent` | policy bit 10 | honoured | entry lifetime, RFC-0021 Amendment 3; `subscriber/policy-permanent` | — | **keep** | |
 | reserved policy bits | bits 11–15 | `MUST` write 0, `MUST` ignore | `subscriber/policy-reserved-bits` | — | **keep** | |
 | per-vertex `delivery_mode` | `:settings` key | "deferred" wire spelling | none: the core namespace is empty | — | **delete**: host-only state; the text contradicts RFC-0022. Done: erratum, PR [#2013](https://github.com/avatarsd-llc/libtracer/pull/2013). | F4 |

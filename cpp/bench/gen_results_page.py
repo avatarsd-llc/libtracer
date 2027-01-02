@@ -580,11 +580,6 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "primitive, with T standing in for fan-out width — as T scales 1 → 128.",
         "clone+release/s, aggregate and per thread"),
     instrument_t(
-        "bench_await_wakeup_storm.cpp", "scaling", (),
-        "One writer storms writes at a hot vertex while W threads each loop on `await` for it, "
-        "as W scales 1 → 128.",
-        "writes/s · wakeups/s"),
-    instrument_t(
         "bench_rx_source_topology.cpp", "scaling", (),
         "T receive threads forward rope frames with the RX block source shared across all "
         "children, one pool shared, or one pool per child. One seam; the whole-node instrument "

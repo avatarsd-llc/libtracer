@@ -60,22 +60,17 @@ std::uint32_t as_u32(const tr::view::view_t& view) {
     return v;
 }
 
-/** @brief Set by the await task once its wait has answered. */
-std::atomic<bool> g_await_done{false};
-
-/** @brief A FreeRTOS task that parks in await() and reports the next value written. */
-void await_task(void*) {
-    // libtracer reads no clock: the wait ends on the write, or when app_main ends it below.
-    ESP_LOGI(kTag, "await: parking on /sensor/temp (no deadline)");
-    auto r = g_graph.await(*g_temp, 0, tr::graph::kNoDeadline);
-    if (r) {
-        ESP_LOGI(kTag, "await: woke with value = %" PRIu32, as_u32((*r)->only()));
-    } else {
+/** @brief The await's sink: the first write after the await ends it, on the writer's task. */
+void on_await(void*, const tr::graph::pending_outcome_t& out) {
+    if (out.error) {
         ESP_LOGW(kTag, "await: ended with no write");
+        return;
     }
-    g_await_done.store(true, std::memory_order_release);
-    vTaskDelete(nullptr);
+    ESP_LOGI(kTag, "await: ended with value = %" PRIu32, as_u32(out.payload.materialize()));
 }
+
+/** @brief The await: a one-shot subscription, armed before the write (RFC-0030 §10.4). */
+tr::graph::await_t g_await{&on_await, nullptr};
 
 }  // namespace
 
@@ -85,9 +80,12 @@ extern "C" void app_main(void) {
     // 1) Register a path (infallible on a literal — ADR-0056).
     g_temp = g_graph.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
 
-    // 2) Spawn the await waiter, then let it park before the write.
-    xTaskCreate(await_task, "tr_await", 4096, nullptr, 5, nullptr);
-    vTaskDelay(pdMS_TO_TICKS(100));
+    // 2) Await the next write: it returns at once, and the write below ends it.
+    const auto temp_path = g_graph.make_path("/sensor/temp");
+    if (!temp_path || !g_graph.await(*temp_path, g_await)) {
+        ESP_LOGE(kTag, "await failed");
+        return;
+    }
 
     // 3) Write a value.
     ESP_LOGI(kTag, "write: /sensor/temp = 23");
@@ -103,13 +101,6 @@ extern "C" void app_main(void) {
         ESP_LOGE(kTag, "read failed");
     }
 
-    // End the wait if the write did not, then let the await task drain its log line before
-    // app_main returns. Repeated until the task answers: one call made before the task armed
-    // would end nothing.
-    while (!g_await_done.load(std::memory_order_acquire)) {
-        (void)g_graph.expire_awaits(tr::graph::kNoDeadline);
-        vTaskDelay(1);
-    }
     vTaskDelay(pdMS_TO_TICKS(200));
     ESP_LOGI(kTag, "in-process mirror smoke complete");
 }

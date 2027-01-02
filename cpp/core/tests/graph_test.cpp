@@ -139,42 +139,6 @@ void test_assign_lkv_and_seq_bump() {
     r = g.read(v);
     check(r.has_value() && std::to_integer<int>((*r)->only().bytes()[0]) == 0x43,
           "a later assign wins (last-writer-wins)");
-
-    // The "bump without storing" half: a HANDLER whose on_write consumes and whose on_read is
-    // unset. The write wakes a blocked awaiter and nothing lands, so the
-    // wake answers NOT_FOUND rather than TIMEOUT. That is the HANDLER wake observed through the
-    // only public seam that can see it.
-    tr::graph::handlers_t h;
-    auto h_on_write = [](const tr::graph::value_t&,
-                         const tr::graph::write_ctx_t&) -> tr::graph::result_t<void> { return {}; };
-    h.on_write = tr::graph::thunk(h_on_write);
-    tr::graph::vertex_handle_t hv =
-        g.register_vertex(path_t("/lkv/sink"), role_t::HANDLER, std::move(h));
-    // The #1418 edge-trigger again, on the HANDLER arm: `await` sees a write ordered after it
-    // arms, so a write that beats this thread into `await` is missed and
-    // the await times out — which would report TIMEOUT where the assertion demands NOT_FOUND.
-    // Re-arm from the writer under a deadline, exactly as `test_await` below does.
-    std::atomic<bool> awaited{false};
-    std::thread writer([&] {
-        // A pure BACKSTOP against an `await` that never returns, not a synchronization window:
-        // in every reachable case the latch is set within (scheduling delay + the 2 s await
-        // timeout), because a broken wake path still makes `await` return TIMEOUT and release
-        // this loop. So the deadline never fires in a real failure — the assertion below does,
-        // at ~2 s — and making it generous costs nothing while removing the one way this fix
-        // could reintroduce the very defect it removes: giving up re-arming while the awaiting
-        // thread is merely starved (observed reachable under 16-way oversubscription).
-        const auto deadline = std::chrono::steady_clock::now() + 30s;
-        while (!awaited.load(std::memory_order_acquire) &&
-               std::chrono::steady_clock::now() < deadline) {
-            (void)g.write(hv, make_value({0x99}));
-            std::this_thread::sleep_for(2ms);
-        }
-    });
-    const auto woke = tr::testing::await_within(g, hv, 2s);
-    awaited.store(true, std::memory_order_release);
-    writer.join();
-    check(!woke.has_value() && woke.error() == status_t::NOT_FOUND,
-          "a handler write bumps the await cursor without storing (a wake, not a timeout)");
 }
 
 void test_stream() {
@@ -308,41 +272,6 @@ void test_await() {
         g.register_vertex(path_t("/sensor/idle"), role_t::STORED_VALUE);
     auto t = tr::testing::await_within(g, idle, 20ms);
     check(!t.has_value() && t.error() == status_t::TIMEOUT, "await times out with no write");
-
-    // The deadline is the application's (#2579): a past one answers at once, a pending one
-    // ends only through expire_awaits, which answers the next deadline still owed.
-    tr::graph::await_waiter_t no_fire;
-    const auto refused = g.arm_await(idle, no_fire);
-    check(!refused && refused.error() == status_t::TYPE_MISMATCH && !no_fire.armed,
-          "arm_await refuses a waiter with no fire (the blocking form's shape)");
-    auto past = g.await(idle, 5, 5);
-    check(!past.has_value() && past.error() == status_t::TIMEOUT,
-          "a deadline at or before now answers TIMEOUT without waiting");
-    check(g.expire_awaits(0) == 0, "no blocking await: nothing is owed");
-    tr::graph::result_t<tr::graph::value_ref_t> timed;
-    std::thread waiter([&] { timed = g.await(idle, 10, 100); });
-    while (g.expire_awaits(50) != 100) std::this_thread::yield();  // armed, not yet due
-    graph_t other;
-    (void)other.expire_awaits(tr::graph::kNoDeadline);
-    check(g.expire_awaits(50) == 100, "another graph's expiry leaves this graph's await pending");
-    check(g.expire_awaits(100) == 0, "a now that reaches the deadline ends the await");
-    waiter.join();
-    check(!timed.has_value() && timed.error() == status_t::TIMEOUT,
-          "the expired await answers TIMEOUT");
-
-    tr::graph::result_t<tr::graph::value_ref_t> forever;
-    std::atomic<bool> back{false};
-    std::thread unbounded([&] {
-        forever = g.await(idle, 0, tr::graph::kNoDeadline);
-        back.store(true, std::memory_order_release);
-    });
-    while (!back.load(std::memory_order_acquire)) {
-        (void)g.expire_awaits(tr::graph::kNoDeadline);
-        std::this_thread::yield();
-    }
-    unbounded.join();
-    check(!forever.has_value() && forever.error() == status_t::TIMEOUT,
-          "expire_awaits(kNoDeadline) ends even an await with no deadline");
 }
 
 void test_concurrent_stress() {

@@ -28,7 +28,6 @@ for a local `preview.html` of the same charts.
 | `bench_forward_heap` | **16KB-RAM zero-heap gate**: a global `operator new` counter measures how many heap allocations one FWD *forward hop* costs (ADR-0038). Drives a **stub** link — see [what it does not cover](#bench_forward_heap--the-16kb-ram-zero-heap-forward-gate-adr-0038). |
 | `bench_transport_iov` | **the term the zero-heap gate cannot see**: at what scatter-gather width does a *real* transport start allocating per frame? Measured spill: 17 caller spans / ~288 B, against a structural `kFwdMaxIov` of 9. |
 | `bench_fanout_clone_storm` | **many-core refcount contention**: T threads clone+release one shared segment — the per-subscriber fan-out primitive under wide fan-out (ADR-0032 128-core row). |
-| `bench_await_wakeup_storm` | **many-core await fan-in**: one writer storms writes while W threads `await` one vertex — condvar/notify_all + vertex-lock scaling (ADR-0032 128-core row). |
 | `bench_chain_delivery` | **steady-state stream delivery over the PAIR chain** (#1951): the Nth `FWD{WRITE}` of an established stream resolved at its terminus (`chain-terminus`) or forwarded one hop (`chain-forward`), over the payload ladder to 64 KiB, plus the per-link state a hop keeps (`mode=link-state`). Gated: `chain-forward` 64 B and 16 KiB, `chain-terminus` 64 B. |
 | `bench_conn_ram` | **per-connection RAM census**: what one connection costs on each transport (TCP / WS / UDP / CAN) — link base, per-connection bytes, what a peer keeps after a 16 KiB frame, what survives teardown, and what one remote subscription costs per link kind. **Gated (warn)** on the pinned host — see [the RAM censuses in CI](#the-ram-censuses-in-ci-1228). |
 | `bench_peer_counts` | **the counted-metrics ledger's WIDE rows** (#2137): copies, libc-interposed syscalls and task switches per relayed frame at 64 B to 16 KiB over TCP and WS, and from UDP into every egress kind, and idle wakeups per second with 32 peers. Counts, not times. **Gated (fail) on every PR** — see [the counted-metrics ledger](#the-counted-metrics-ledger-2137). |
@@ -242,16 +241,16 @@ leg runs the audit pass alone (`COMPOSE_AUDIT_ONLY=1`) and takes no rate.
 
 The 128-core scaling review left two data-plane questions to *measurement, not
 redesign* (the 2026-07-04 architecture review, "128-core scaling", in git history): segment-refcount cacheline contention under wide fan-out, and
-`await`/condvar wakeup scaling. These two benches answer them. Both are **diagnostic**
+`await`/condvar wakeup scaling. The first bench answers the first; the second question went
+with the condition variable (an await is a one-shot subscription since #3713). It is **diagnostic**
 — thread-contention numbers are hardware-dependent, so they are deliberately **not**
 wired into `perf.yml`'s regression gate; run them on the real many-core target (the
 nightly row), not a shared CI runner.
 
 ```sh
 cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release
-cmake --build cpp/bench/build --target bench_fanout_clone_storm bench_await_wakeup_storm -j
+cmake --build cpp/bench/build --target bench_fanout_clone_storm -j
 ./cpp/bench/build/bench_fanout_clone_storm   # RESULT mode=clone_storm, fanout=T threads
-./cpp/bench/build/bench_await_wakeup_storm   # RESULT mode=wake_storm,  fanout=W waiters
 ```
 
 - **`bench_fanout_clone_storm`** parks T threads on one shared value view and has each
@@ -260,12 +259,6 @@ cmake --build cpp/bench/build --target bench_fanout_clone_storm bench_await_wake
   The contention signature is **aggregate plateauing while per-thread collapses ~1/T** —
   the single refcount cacheline saturating. (A 24-core run: aggregate holds ~30–56 M
   ops/s from T=2 up, while per-thread falls 90 M → 0.25 M and per-op climbs 11 ns → ~4 µs.)
-- **`bench_await_wakeup_storm`** runs one writer storming writes while W threads `await`
-  the same vertex, in steady state. `pub_per_s` is writer throughput (falls as `notify_all`
-  + the contended vertex lock get costlier — a 24-core run: ~2.1 M writes/s at W=1 down to
-  ~39 k at W=128, i.e. 0.47 µs → ~26 µs per write); `deliv_per_s` is aggregate wakeups/s.
-  Steady-state throughput is used over single-shot latency so no fragile "all W parked"
-  barrier is needed — the bench is not flaky.
 
 ### `bench_ram_census_tcp` — what a 100-vertex node costs over TCP
 
@@ -2154,8 +2147,7 @@ in `bench_common.hpp`:
 The `lkv-*` rows time their whole loop as one block, so they have exactly one measurement:
 **throughput** (also charted as ns/delivery). Their p50 and mean columns read 0; they used to
 repeat `1e9 / ops` truncated to whole ns, which the gate counted as three legs agreeing. The
-ungated bulk-window benches follow the same rule (#1904): `bench_fanout_clone_storm`,
-`bench_await_wakeup_storm`, `bench_rx_source_topology`,
+ungated bulk-window benches follow the same rule (#1904): `bench_fanout_clone_storm`, `bench_rx_source_topology`,
 `bench_writer_fanin` and `bench_hazard_node` print their rate and 0 in every latency column,
 and `bench_hazard_node` no longer follows its rows with a `RESULT_TAIL`. `test_perf_gate.py`
 fails any bench source that builds a `Summary` from one figure repeated, any gated binary that

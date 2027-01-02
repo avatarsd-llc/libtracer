@@ -155,6 +155,18 @@ single-executor policy (below). On a Linux host, `-DLIBTRACER_LINUX_LWIP_RAW=ON`
 the block's dispatch has its IPv4 socket calls routed to the table by the linker's `--wrap`, and
 `build-test-lwip-unix` runs them there.
 
+## Waiting on a pending handle
+
+libtracer waits nowhere and reads no clock: a read through a door and an `await` return a
+pending handle that ends on a reply, a delivery or a link down. An application that wants to
+block uses the std block's waiter, `libtracer/platform/waiter.hpp`, which core never includes.
+`tr::platform::posix_waiter_t` is a condition variable with the two operations
+[RFC-0030](../spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §10.3 names,
+`wake()` and `block_until(deadline)`, on the application's `std::chrono::steady_clock`.
+`read_sync` and `await_sync` are the synchronous read and await over it. A deadline that passes
+first cancels the handle and answers `TIMEOUT`. Without a waiter, a synchronous read through a
+door answers `tr::flow::not_supported`.
+
 ## The single-executor policy
 
 A build where one context runs all libtracer work (the application's task drives the wait

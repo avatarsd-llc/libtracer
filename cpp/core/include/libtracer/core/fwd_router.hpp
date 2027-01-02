@@ -1063,6 +1063,9 @@ class fwd_router_t {
 
     /** @brief End @p slot's request without waiting (`graph::pending_t::cancel`). */
     graph::pending_t::cancel_t cancel(graph::pending_t& slot) noexcept;
+    /** @brief @ref cancel as the pending handle calls it, through the pointer its arming stored:
+     *         so a graph that never arms one links no router (#3713). */
+    static graph::pending_t::cancel_t cancel_of(fwd_router_t* r, graph::pending_t& rec) noexcept;
 
     /**
      * @brief This node's reply endpoint (RFC-0030 §8.1, §9.2): a WRITE whose `dst` ended in a
@@ -1128,12 +1131,13 @@ class fwd_router_t {
     /** @brief Give back the slot `reserve_for` reserved for @p rec; nothing for no record. */
     void unreserve(const graph::pending_t* rec, std::uint32_t slot) noexcept;
     /** @brief File @p rec, when there is one, under its reserved @p slot: record the request's
-     *         egress, shape and path object, then publish it pending. @return false when a
-     *         departure ran since the door read @p seen (`departures_`) before its hop: the
-     *         request has then ended with `TRANSPORT_DOWN`, and nothing may be sent for it. */
+     *         egress, the payload @p shape its answer takes and its path object, then publish it
+     *         pending. @return false when a departure ran since the door read @p seen
+     *         (`departures_`) before its hop: the request has then ended with `TRANSPORT_DOWN`, and
+     *         nothing may be sent for it. */
     [[nodiscard]] bool arm(graph::pending_t* rec, const graph::door_request_t& req,
                            const graph::wire_target_split_t& split, std::uint32_t slot,
-                           std::uint32_t seen) noexcept;
+                           std::uint32_t seen, std::uint8_t shape) noexcept;
 
     /**
      * @brief End, with `TRANSPORT_DOWN`, every pending request whose request left by @p link

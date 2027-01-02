@@ -40,9 +40,12 @@ enum class err_t : std::uint16_t {
     FLOW_BACKPRESSURE = 0x0040,      /**< `tr::flow::backpressure` */
     FLOW_TIMEOUT = 0x0041,           /**< `tr::flow::timeout` */
     FLOW_ADDRESS_SHIFT_GAP = 0x0042, /**< `tr::flow::address_shift_gap` */
-    ACCESS_DENIED = 0x0050,          /**< `tr::access::denied` */
-    TRANSPORT_DOWN = 0x0060,         /**< `tr::transport::down` */
-    VERSION_MISMATCH = 0x0070,       /**< `tr::version::mismatch` */
+    /** @brief `tr::flow::not_supported` — this build cannot carry the operation out at all, in
+     *  this form (RFC-0030 Amendment 3, #3713). Never a generic failure. */
+    FLOW_NOT_SUPPORTED = 0x0043,
+    ACCESS_DENIED = 0x0050,    /**< `tr::access::denied` */
+    TRANSPORT_DOWN = 0x0060,   /**< `tr::transport::down` */
+    VERSION_MISMATCH = 0x0070, /**< `tr::version::mismatch` */
 };
 
 /**
@@ -65,108 +68,81 @@ enum class err_disposition_t : std::uint8_t {
     FATAL,     /**< Tear down the peer relationship. */
 };
 
+/** @brief One row of the registry (RFC-0002 §D): a code and what the registry says of it. */
+struct err_row_t {
+    err_t code;                    /**< @brief The u16 wire code. */
+    std::string_view path;         /**< @brief Its frozen `tr::<concept>::<error>` path. */
+    err_severity_t severity;       /**< @brief Registry severity. */
+    err_disposition_t disposition; /**< @brief Registry disposition. */
+};
+
+/**
+ * @brief The registry, one row per registered code, as reference/05 §Error codes tables it.
+ *
+ * A table rather than three switches (#3713): a code is added as one row, and its path,
+ * severity and disposition cannot be added apart. `error_registry_test` checks every row.
+ */
+inline constexpr err_row_t kErrRegistry[] = {
+    {err_t::FRAME_TRUNCATED, "tr::frame::truncated", err_severity_t::ERROR,
+     err_disposition_t::TRANSIENT},
+    {err_t::FRAME_INVALID, "tr::frame::invalid", err_severity_t::ERROR,
+     err_disposition_t::PERMANENT},
+    {err_t::FRAME_CRC_FAIL, "tr::frame::crc_fail", err_severity_t::ERROR,
+     err_disposition_t::TRANSIENT},
+    {err_t::TLV_NESTING_TOO_DEEP, "tr::tlv::nesting_too_deep", err_severity_t::ERROR,
+     err_disposition_t::PERMANENT},
+    {err_t::PATH_NOT_FOUND, "tr::path::not_found", err_severity_t::WARN,
+     err_disposition_t::PERMANENT},
+    {err_t::PATH_INVALID, "tr::path::invalid", err_severity_t::WARN, err_disposition_t::PERMANENT},
+    {err_t::PATH_IN_USE, "tr::path::in_use", err_severity_t::WARN, err_disposition_t::PERMANENT},
+    {err_t::SCHEMA_TYPE_MISMATCH, "tr::schema::type_mismatch", err_severity_t::ERROR,
+     err_disposition_t::PERMANENT},
+    {err_t::SCHEMA_NOT_FOUND, "tr::schema::not_found", err_severity_t::WARN,
+     err_disposition_t::PERMANENT},
+    {err_t::FLOW_BACKPRESSURE, "tr::flow::backpressure", err_severity_t::WARN,
+     err_disposition_t::TRANSIENT},
+    {err_t::FLOW_TIMEOUT, "tr::flow::timeout", err_severity_t::WARN, err_disposition_t::TRANSIENT},
+    {err_t::FLOW_ADDRESS_SHIFT_GAP, "tr::flow::address_shift_gap", err_severity_t::ERROR,
+     err_disposition_t::PERMANENT},
+    {err_t::FLOW_NOT_SUPPORTED, "tr::flow::not_supported", err_severity_t::WARN,
+     err_disposition_t::PERMANENT},
+    {err_t::ACCESS_DENIED, "tr::access::denied", err_severity_t::ERROR,
+     err_disposition_t::PERMANENT},
+    {err_t::TRANSPORT_DOWN, "tr::transport::down", err_severity_t::ERROR,
+     err_disposition_t::TRANSIENT},
+    {err_t::VERSION_MISMATCH, "tr::version::mismatch", err_severity_t::CRITICAL,
+     err_disposition_t::FATAL},
+};
+
+/** @brief The registry row of @p e, or null for an unregistered value. */
+[[nodiscard]] constexpr const err_row_t* err_row(err_t e) noexcept {
+    for (const err_row_t& r : kErrRegistry)
+        if (r.code == e) return &r;
+    return nullptr;
+}
+
 /**
  * @brief The canonical `tr::…` namespace path of a registered error code
  *        (RFC-0002 §A/§D) — the string identity a NAME-form ERROR would carry.
- *
- * @param e the registered error code
- * @return the frozen `tr::<concept>::<error>` path (empty for an unregistered
- *         value)
+ * @return the frozen `tr::<concept>::<error>` path (empty for an unregistered value)
  */
 [[nodiscard]] constexpr std::string_view err_path(err_t e) noexcept {
-    switch (e) {
-        case err_t::FRAME_TRUNCATED:
-            return "tr::frame::truncated";
-        case err_t::FRAME_INVALID:
-            return "tr::frame::invalid";
-        case err_t::FRAME_CRC_FAIL:
-            return "tr::frame::crc_fail";
-        case err_t::TLV_NESTING_TOO_DEEP:
-            return "tr::tlv::nesting_too_deep";
-        case err_t::PATH_NOT_FOUND:
-            return "tr::path::not_found";
-        case err_t::PATH_INVALID:
-            return "tr::path::invalid";
-        case err_t::PATH_IN_USE:
-            return "tr::path::in_use";
-        case err_t::SCHEMA_TYPE_MISMATCH:
-            return "tr::schema::type_mismatch";
-        case err_t::SCHEMA_NOT_FOUND:
-            return "tr::schema::not_found";
-        case err_t::FLOW_BACKPRESSURE:
-            return "tr::flow::backpressure";
-        case err_t::FLOW_TIMEOUT:
-            return "tr::flow::timeout";
-        case err_t::FLOW_ADDRESS_SHIFT_GAP:
-            return "tr::flow::address_shift_gap";
-        case err_t::ACCESS_DENIED:
-            return "tr::access::denied";
-        case err_t::TRANSPORT_DOWN:
-            return "tr::transport::down";
-        case err_t::VERSION_MISMATCH:
-            return "tr::version::mismatch";
-    }
-    return {};
+    const err_row_t* const r = err_row(e);
+    return r != nullptr ? r->path : std::string_view{};
 }
 
-/**
- * @brief The registry severity of a registered error code (RFC-0002 §D).
- *
- * @param e the registered error code
- * @return `WARN` / `ERROR` / `CRITICAL` per the frozen registry table
- */
+/** @brief The registry severity of a registered error code (RFC-0002 §D); `ERROR` for an
+ *         unregistered value. */
 [[nodiscard]] constexpr err_severity_t err_severity(err_t e) noexcept {
-    switch (e) {
-        case err_t::PATH_NOT_FOUND:
-        case err_t::PATH_INVALID:
-        case err_t::PATH_IN_USE:
-        case err_t::SCHEMA_NOT_FOUND:
-        case err_t::FLOW_BACKPRESSURE:
-        case err_t::FLOW_TIMEOUT:
-            return err_severity_t::WARN;
-        case err_t::VERSION_MISMATCH:
-            return err_severity_t::CRITICAL;
-        case err_t::FRAME_TRUNCATED:
-        case err_t::FRAME_INVALID:
-        case err_t::FRAME_CRC_FAIL:
-        case err_t::TLV_NESTING_TOO_DEEP:
-        case err_t::SCHEMA_TYPE_MISMATCH:
-        case err_t::FLOW_ADDRESS_SHIFT_GAP:
-        case err_t::ACCESS_DENIED:
-        case err_t::TRANSPORT_DOWN:
-            return err_severity_t::ERROR;
-    }
-    return err_severity_t::ERROR;
+    const err_row_t* const r = err_row(e);
+    return r != nullptr ? r->severity : err_severity_t::ERROR;
 }
 
-/**
- * @brief The registry disposition of a registered error code (RFC-0002 §D).
- *
- * @param e the registered error code
- * @return `TRANSIENT` / `PERMANENT` / `FATAL` per the frozen registry table
- */
+/** @brief The registry disposition of a registered error code (RFC-0002 §D); `PERMANENT` for
+ *         an unregistered value. */
 [[nodiscard]] constexpr err_disposition_t err_disposition(err_t e) noexcept {
-    switch (e) {
-        case err_t::FRAME_TRUNCATED:
-        case err_t::FRAME_CRC_FAIL:
-        case err_t::FLOW_BACKPRESSURE:
-        case err_t::FLOW_TIMEOUT:
-        case err_t::TRANSPORT_DOWN:
-            return err_disposition_t::TRANSIENT;
-        case err_t::VERSION_MISMATCH:
-            return err_disposition_t::FATAL;
-        case err_t::FRAME_INVALID:
-        case err_t::TLV_NESTING_TOO_DEEP:
-        case err_t::PATH_NOT_FOUND:
-        case err_t::PATH_INVALID:
-        case err_t::PATH_IN_USE:
-        case err_t::SCHEMA_TYPE_MISMATCH:
-        case err_t::SCHEMA_NOT_FOUND:
-        case err_t::FLOW_ADDRESS_SHIFT_GAP:
-        case err_t::ACCESS_DENIED:
-            return err_disposition_t::PERMANENT;
-    }
-    return err_disposition_t::PERMANENT;
+    const err_row_t* const r = err_row(e);
+    return r != nullptr ? r->disposition : err_disposition_t::PERMANENT;
 }
 
 }  // namespace tr::wire

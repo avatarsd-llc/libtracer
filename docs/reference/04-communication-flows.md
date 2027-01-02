@@ -18,7 +18,7 @@ The entire control and data surface is three operations. Every flow below decomp
 | ---- | ---- | ---- | ---- |
 | `read(path)` | Fetch the last-known-value at `path` | No (configurable: blocks under `reliable`) | TLV view (ownership transferred to caller) or NOT_FOUND |
 | `write(path, tlv)` | Push `tlv` to `path`, fan out to subscribers | No (back-pressure may queue) | OK or error code |
-| `await(path, now, deadline)` | Block until next write at a local `path`, or until the deadline passes on the application's clock | Yes | TLV view or TIMEOUT |
+| `await(path)` | A one-shot subscription: the next write at `path`, local or below a connection vertex, ends it once | No (the application's waiter blocks, with its own deadline) | the value, to the record's sink; TIMEOUT from the waiter |
 
 Subscriptions, QoS and ACL — every control surface — are encoded as **writes to fields under the `:` separator**. There is no separate `subscribe()`, `connect()` or `set_qos()` verb.
 
@@ -115,45 +115,40 @@ Each edge carries exactly one `target`, and the target is **subscription-unaware
 
 ---
 
-## Await: block for the next write
+## Await: a one-shot subscription
 
 ```
-Subscriber                     Vertex
+Application                   Vertex (local, or the remote's below a door)
    |                              |
-   | await("/sensor/temp", now,   |
-   |       deadline)              |
-   |─────────────────────────────>|
-   |                              |── enqueue caller in waiter list
+   | await(path, record)          |
+   |─────────────────────────────>|── install a :subscribers[] entry, one_shot
+   | <── returns at once ─────────|
    |                              |
-   ...                            ... waiting ...
+   ...                            ... the application's waiter blocks, or not ...
    |                              |
    |                              | <── publisher write happens
-   |                              |── dequeue waiter, deliver view
+   |                              |── clear the entry, deliver once
+   | <── the value, to the sink ──|
    |                              |
-   | <── TLV view ────────────────|
-   |                              |
 ```
 
-Or on timeout. A local `await` reads no clock: its deadline is on the application's clock, and
-it ends when the application passes a `now` at or past it to `graph_t::expire_awaits`
-([#2579](https://github.com/avatarsd-llc/libtracer/issues/2579)). Without that call it ends only
-on the next write.
+`await` installs an entry with `delivery_policy` bit 8 (`one_shot`,
+[RFC-0030](../spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md)
+§10.4). The producer removes it in the step that emits its first delivery, so no second delivery
+leaves, and of two racing writes exactly one delivers. libtracer never waits and reads no clock:
+a synchronous await is the application waiting on the record (the std block's `posix_waiter_t`,
+[#3713](https://github.com/avatarsd-llc/libtracer/issues/3713)) with a deadline on its own clock,
+and a deadline that passes first cancels the record and answers `TIMEOUT`.
 
-```
-   | <── STATUS=ERROR(TIMEOUT) ───|
-```
-
-**There is no remote `await`.** On the wire, `await` is not an operation: opcode 2 is retired,
-and a terminus answers an `AWAIT` that asked for a reply with `ERROR{tr::schema::type_mismatch}`
-and drops one that did not ([05 §Reserved range](05-protocol-tlvs.md#reserved-range-0x0f--0x1f)).
-A requester that wants the next write of a remote vertex subscribes to it, so the terminus holds
-no waiter, no deadline and no parked reply for it: the only state is the subscription entry, on
-the producer, charged as every entry is. An `await` on the host API over a one-shot
-subscription, so that an application waits on a remote vertex as it waits on a local one, is
-planned for the second slice of [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946);
-it adds no opcode.
-
-`await` is logically equivalent to `subscribe + receive-one + unsubscribe`. An implementation MAY make it cheaper than the literal sequence, for instance by not creating a persistent SUBSCRIBER record.
+**There is no remote `await` operation.** On the wire, opcode 2 is retired, and a terminus answers
+an `AWAIT` that asked for a reply with `ERROR{tr::schema::type_mismatch}` and drops one that did
+not ([05 §Reserved range](05-protocol-tlvs.md#reserved-range-0x0f--0x1f)). An await below a
+connection vertex is an ordinary `:subscribers[]` append with the `one_shot` bit and no `PATH`,
+whose `src` ends in two reply tokens: the await's own, which the entry's one delivery is matched
+to, then the append's, whose answer is the entry's identity. A cancel clears the entry by that
+identity; an entry nobody clears goes when it fires once (a late reply, dropped) or with its link.
+The terminus holds no waiter, no deadline and no parked reply: the only state is the entry, on
+the producer, charged as every entry is.
 
 A subscriber that wants persistent, callback-driven delivery uses **subscribe via field-write** (next flow), not repeated `await` calls.
 

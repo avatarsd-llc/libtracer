@@ -13,7 +13,7 @@
  * vertex_handle_t returned by graph_t::register_vertex (ADR-0056). The read/write LKV hot path is
  * lock-free (an atomic shared_ptr swap, the orderings M2 already pays for); the
  * shared lock STRIPE (#361 §2, `vertex_stripe_of`) guards only the history ring,
- * the subscriber list (M3b), the ACL state, and the await waiter accounting.
+ * the subscriber list (M3b) and the ACL state.
  *
  * This header is the vertex CORE and nothing else (#868). It used to fuse five concerns into
  * one 3421-line hub that `graph.hpp` — and therefore every net-plane TU — pulled whole, so a
@@ -1014,13 +1014,12 @@ struct vertex_ext_t {
  * @brief An L4 graph vertex: a named, addressable position holding a value, a bounded
  *        history, or a user handler (docs/reference/11 §roles).
  *
- * Pinned in place (the atomic last-known-value slot + mutex + condvar are non-movable) and
+ * Pinned in place (the atomic last-known-value slot is non-movable) and
  * always handled via a `vertex_handle_t` returned by `graph_t::register_vertex` (ADR-0056). The
  * read/write hot path takes no vertex lock (an atomic shared_ptr swap); the mutex guards only the
- * history ring, the subscriber list, and the await waiter accounting. Non-copyable.
+ * history ring and the subscriber list. Non-copyable.
  *
- * The public surface is a VERB interface — reading the stored value (@ref read_stored),
- * readiness (@ref wake_waiters / @ref wait_for_change), edges
+ * The public surface is a VERB interface — reading the stored value (@ref read_stored), edges
  * (@ref add_edge / @ref clear_edge / @ref snapshot_edges), and ACL state (@ref set_acl /
  * @ref with_acl / @ref with_aces / @ref with_effective_aces) — each verb taking the vertex mutex
  * internally (the LKV slot stays
@@ -1637,8 +1636,8 @@ class vertex_t {
         PUBLISHED, /**< @brief It is the vertex's last-known value. */
     };
     /**
-     * @brief Publish @p value as this vertex's state: swap the last-known-value (lock-free),
-     *        and wake awaiters. **A PRODUCER NEVER QUEUES.**
+     * @brief Publish @p value as this vertex's state: swap the last-known-value (lock-free).
+     *        **A PRODUCER NEVER QUEUES.**
      *
      * ONE tail, for every role (RFC-0025 §4.6.1 Amendment 2, clause 1). The producer-side ring
      * machinery this verb used to run — the `kRingAppendProbe = 1024` heuristic, the deque
@@ -1652,7 +1651,7 @@ class vertex_t {
      * Zero allocations here: the caller minted the one `value_t` block the publish costs
      * (RFC-0028 §5.1; `graph_t::store_value` draws it from the graph's source) and this verb
      * only publishes it. Not for Handler-role writes — the graph runs `handlers().on_write`
-     * and calls @ref wake_waiters instead.
+     * instead.
      *
      * @note **Cross-writer total order is no longer implied here.** The stripe mutex used to
      *       serialize STREAM appends, so ring order doubled as a global order across writers.
@@ -1675,9 +1674,7 @@ class vertex_t {
      *              check and the clear cannot interleave.
      * @retval PUBLISHED Published.
      * @retval DROPPED   A retire overtook the store: the slot released the value and nothing is
-     *         held. Awaiters are still woken (RFC-0009 §B.6.2: a waiter stays armed on the
-     *         address, and answers `NOT_FOUND` once its registration is gone), and the graph
-     *         counts the store and delivers nothing.
+     *         held, and the graph counts the store and delivers nothing.
      * @retval DECLINED  The slot declined (a lazily-reclaiming policy could not obtain its
      *         node): NOTHING was published and @p value is still only the caller's (#477 nothrow
      *         soft-fail — the graph maps this to `BACKPRESSURE`; the store verb never aborts
@@ -1718,7 +1715,6 @@ class vertex_t {
             value_t::release(v);
             return store_result_t::DECLINED;
         }
-        wake_waiters();
         return kept ? store_result_t::PUBLISHED : store_result_t::DROPPED;
     }
 
@@ -1921,140 +1917,8 @@ class vertex_t {
     }
 
    public:
-    /**
-     * @brief Wake this vertex's awaiters after a write: the blocking ones, and the armed
-     *        one-shot ones (ADR-0084), which fire on this thread.
-     *
-     * Every write calls it once, after its effect: `%store()` after the publish, and the
-     * graph after a Handler-role write or a write to a vertex that retains nothing. There is
-     * no write sequence (#2655): a waiter wakes because a write unlinks it.
-     *
-     * WAITERLESS: nobody in `await` on this stripe ⇒ one load and no lock at all (#555).
-     * Measured, the stripe mutex here sat immediately downstream of the `lkv_` publish, so the
-     * two serializing regions landed back-to-back on the critical dependency chain and cost
-     * ~38 cycles of the write's ~335.
-     *
-     * Why this cannot lose a wakeup. A waiter raises `waiters` (seq_cst) under the stripe
-     * mutex, in @ref arm_waiter, before it blocks, and it blocks until a write or an expiry
-     * UNLINKS it: it reads nothing of the vertex to decide. This load is seq_cst too, so the
-     * two share one total order. If it reads 0, the arm is ordered after it, so this write
-     * preceded the wait and is not the waiter's to see. Otherwise the slow path takes the
-     * stripe mutex the arm held, finds the waiter linked and unlinks it. Neither interleaving
-     * leaves a sleeper that this write should have woken.
-     *
-     * A spurious slow path is harmless: `waiters` is per STRIPE, so an unrelated vertex's
-     * awaiter makes this write take the lock needlessly. The slow path unlinks only THIS
-     * vertex's waiters; the collision costs a notify and a re-check (`vertex_stripe_t`).
-     *
-     * The fired waiters are unlinked under the stripe mutex and called AFTER it is released,
-     * so a fire that sends a reply, or arms a fresh waiter on this very stripe, cannot
-     * deadlock against it. `next` is read before each call because the callee owns its
-     * waiter and may release it.
-     */
-    void wake_waiters() noexcept {
-        vertex_stripe_t& st = vertex_stripe_of(this);                 // one lookup per verb (#370)
-        if (st.waiters.load(std::memory_order_seq_cst) == 0) return;  // waiterless (#555)
-        await_waiter_t* fired = nullptr;
-        {
-            const std::lock_guard lock(st.m);
-            vertex_stripe_cv(vertex_stripe_index(this)).notify_all();
-            for (await_waiter_t** p = &st.armed; *p != nullptr;) {
-                await_waiter_t* const w = *p;
-                if (w->vertex != this) {
-                    p = &w->next;
-                    continue;
-                }
-                *p = w->next;
-                w->armed = false;
-                w->next = nullptr;
-                st.waiters.fetch_sub(1, std::memory_order_seq_cst);
-                // A blocking await's waiter (no fire) only leaves the list: the notify above
-                // wakes its thread, which owns it from here and may already be returning.
-                if (w->fire == nullptr) continue;
-                w->next = fired;
-                fired = w;
-            }
-        }
-        while (fired != nullptr) {
-            await_waiter_t* const next = fired->next;
-            fired->next = nullptr;
-            fired->fire(fired->ctx, *fired);
-            fired = next;
-        }
-    }
-
-    /**
-     * @brief Arm the one-shot waiter @p w on this vertex (ADR-0084): it fires on the next
-     *        change, on the writer's thread, instead of blocking the caller.
-     *
-     * The non-blocking twin of @ref wait_for_change, and the waiter's half of the ordering
-     * argued on @ref wake_waiters. The waiter count is raised (seq_cst) under the stripe mutex
-     * before this returns, so a write ordered after the arm takes the slow path and finds
-     * @p w, and a write ordered before it is a change that preceded the wait.
-     * @param w   An unarmed waiter whose `fire` is set; it must stay alive until it fires or
-     *            @ref disarm_waiter returns true for it.
-     * @param gen The @ref retire_gen the caller read when the await began, before anything it
-     *            decided about this vertex (its gate included). Recorded in @p w: a woken await
-     *            is answered only while that registration holds (RFC-0009 §B.6.2).
-     */
-    void arm_waiter(await_waiter_t& w, std::uint32_t gen) noexcept {
-        vertex_stripe_t& st = vertex_stripe_of(this);
-        const std::lock_guard lock(st.m);
-        w.vertex = this;
-        w.gen = gen;
-        w.next = st.armed;
-        w.armed = true;
-        st.armed = &w;
-        st.waiters.fetch_add(1, std::memory_order_seq_cst);
-    }
-
-    /**
-     * @brief Unlink @p w if it has not fired yet (a timeout or a cancel).
-     *
-     * Needs no live vertex: the stripe is derived from the address @p w recorded.
-     * @retval true  @p w was still armed and is now the caller's; the waiter's fire callback
-     *               will never be called for it.
-     * @retval false A publish already took it: its fire runs (or ran) on the writer's thread.
-     */
-    [[nodiscard]] static bool disarm_waiter(await_waiter_t& w) noexcept {
-        vertex_stripe_t& st = vertex_stripe_of(w.vertex);
-        const std::lock_guard lock(st.m);
-        if (!w.armed) return false;
-        for (await_waiter_t** p = &st.armed; *p != nullptr; p = &(*p)->next) {
-            if (*p == &w) {
-                *p = w.next;
-                break;
-            }
-        }
-        w.armed = false;
-        w.next = nullptr;
-        st.waiters.fetch_sub(1, std::memory_order_seq_cst);
-        return true;
-    }
-
     /** @brief The stored last-known-value (lock-free; null ⇒ never assigned / Handler role). */
     [[nodiscard]] value_ref_t read_stored() const { return lkv_.load(); }
-
-    /**
-     * @brief Block until a write unlinks the ARMED blocking waiter @p w, or until
-     *        `graph_t::expire_awaits` is passed a `now` that reaches its deadline.
-     *
-     * The caller arms @p w first (@ref arm_waiter, no `fire`, `ctx` pointing at its
-     * `%await_deadline_t`) and disarms it on every exit (@ref disarm_waiter). Between the two
-     * it may do anything: a write that lands after the arm has already unlinked @p w, so this
-     * returns at once and nothing is lost. That is why `graph_t::await` arms BEFORE its gate
-     * (#2655): the arm is where the wait begins, and no write after it can be missed. No timed
-     * wait runs: the deadline is the application's, and an expiry unlinks @p w the same way a
-     * write does, marking its deadline expired.
-     * @param w An armed blocking waiter whose `ctx` is its `%await_deadline_t`.
-     * @return true iff a write ended the wait; false on expiry.
-     */
-    [[nodiscard]] static bool wait_for_change(await_waiter_t& w) {
-        const std::size_t idx = vertex_stripe_index(w.vertex);
-        std::unique_lock lock(vertex_stripe_at(idx).m);
-        vertex_stripe_cv(idx).wait(lock, [&] { return !w.armed; });
-        return !static_cast<const await_deadline_t*>(w.ctx)->expired;  // written under this mutex
-    }
 
     /**
      * @brief Advance the STREAM drain cursor to "now" WITHOUT draining (RFC-0008 §E):
@@ -2353,7 +2217,8 @@ class vertex_t {
                 // Read BEFORE the republish retires its array, as `replace_edge` does.
                 const std::size_t at = live_entry(*b, idx);
                 const pub_edge_t& old = b->published()[at];
-                match->was_suspended = !old.active.load(std::memory_order_relaxed);
+                match->was_suspended =
+                    (old.active.load(std::memory_order_relaxed) & pub_edge_t::kLive) == 0;
                 match->remote = old.remote;
                 match->record = b->published_views()[at];
                 // A refresh keeps the entry's identity; a replace lands a new one.
@@ -2368,6 +2233,10 @@ class vertex_t {
                 if (value_ref_t lkv = lkv_.load()) {
                     latch->value = std::move(lkv);
                     latch->edge = edge_view_of(s);
+                    // A one-shot edge's latch is its first delivery, which its claim makes
+                    // (`graph_t::fire_one_shots`): the view is left empty, so the latch
+                    // dispatch alone delivers nothing to it.
+                    if (s.policy.one_shot()) latch->edge = {};
                 }
             }
         }
@@ -2411,7 +2280,8 @@ class vertex_t {
             if (retired_ctx != nullptr) *retired_ctx = e.callback_ctx;
             if (retired_remote != nullptr) *retired_remote = e.remote;  // a share of the record
             if (was_suspended != nullptr)
-                *was_suspended = !e.active.load(std::memory_order_relaxed);
+                *was_suspended =
+                    (e.active.load(std::memory_order_relaxed) & pub_edge_t::kLive) == 0;
             // RECLAIM in place, not merely deactivate: the slot's retained view's segment pin is
             // released here, so an unsubscribed edge keeps no frame segment alive. The slot
             // stays in the table — RFC-0009 §D.2 makes `:subscribers[]` indices stable, so
@@ -2423,7 +2293,7 @@ class vertex_t {
             // is what releases the entry's target key and cold half, and it is allowed to
             // fail: the dead entry waits for the next one, and an @ref edge_view_t snapshot
             // HOLDS both by refcount anyway (ADR-0041 §2, #1448).
-            e.active.store(false, std::memory_order_release);
+            e.active.store(0, std::memory_order_release);
             (void)try_publish_edges(*b);
         }
         scan_retired_edges(*b);
@@ -2510,7 +2380,8 @@ class vertex_t {
                 return edge_replace_t::EDGE_CHANGED;
             if (was_active) {
                 const pub_edge_t& old = b->published()[at];
-                was_suspended = !old.active.load(std::memory_order_relaxed);
+                was_suspended =
+                    (old.active.load(std::memory_order_relaxed) & pub_edge_t::kLive) == 0;
                 old_edge = {
                     .generation = expect, .remote = old.remote, .record = b->published_views()[at]};
             }
@@ -2520,6 +2391,10 @@ class vertex_t {
                 if (value_ref_t lkv = lkv_.load()) {
                     latch->value = std::move(lkv);
                     latch->edge = edge_view_of(s);
+                    // A one-shot edge's latch is its first delivery, which its claim makes
+                    // (`graph_t::fire_one_shots`): the view is left empty, so the latch
+                    // dispatch alone delivers nothing to it.
+                    if (s.policy.one_shot()) latch->edge = {};
                 }
             }
             result = !was_active     ? edge_replace_t::FILLED_EMPTY
@@ -2565,10 +2440,44 @@ class vertex_t {
         const std::size_t at = b == nullptr ? kNoSlot : live_entry(*b, idx);
         if (at == kNoSlot || b->published()[at].generation != expect)
             return edge_suspend_t::NOT_FOUND;
-        std::atomic<bool>& live = b->published()[at].active;
-        if (live.load(std::memory_order_relaxed) != suspended) return edge_suspend_t::UNCHANGED;
-        live.store(!suspended, std::memory_order_release);
+        std::atomic<std::uint8_t>& live = b->published()[at].active;
+        const std::uint8_t was = live.load(std::memory_order_relaxed);
+        if (((was & pub_edge_t::kLive) == 0) == suspended) return edge_suspend_t::UNCHANGED;
+        live.store(static_cast<std::uint8_t>(was ^ pub_edge_t::kLive), std::memory_order_release);
         return edge_suspend_t::CHANGED;
+    }
+
+    /** @brief A live one-shot entry, as @ref next_one_shot found it: its identity and a
+     *         dispatch view that holds what it delivers through. */
+    struct one_shot_t {
+        std::size_t slot = 0;         /**< @brief Its `:subscribers[N]` slot. */
+        std::uint32_t generation = 0; /**< @brief Its generation. */
+        edge_view_t edge;             /**< @brief Its dispatch view. */
+    };
+
+    /**
+     * @brief The live one-shot entry (RFC-0030 §10.4) with the lowest slot at or above @p from
+     *        whose generation is in the @p n generations from @p lo (modulo 2^32), or `nullopt`.
+     *
+     * Only found, under the stripe lock: the caller's clear of that slot and generation is the
+     * claim that decides which write delivers it. Cold: it walks every entry.
+     */
+    [[nodiscard, gnu::cold]] std::optional<one_shot_t> next_one_shot(std::size_t from,
+                                                                     std::uint32_t lo,
+                                                                     std::uint32_t n) const {
+        constexpr std::uint8_t kArmed = pub_edge_t::kLive | pub_edge_t::kOneShot;
+        const std::lock_guard lock(vertex_stripe_of(this).m);
+        const edge_block_t* b = edges_locked();
+        if (b == nullptr) return std::nullopt;
+        for (const pub_edge_t& e : b->published()) {
+            if (e.cleared || e.slot < from || e.active.load(std::memory_order_relaxed) != kArmed ||
+                e.generation - lo >= n)
+                continue;
+            one_shot_t o{.slot = e.slot, .generation = e.generation, .edge = {}};
+            copy_entry(e, o.edge);
+            return o;
+        }
+        return std::nullopt;
     }
 
     /** @brief How many entries this vertex's published edge array holds — the entries one
@@ -2589,7 +2498,7 @@ class vertex_t {
         const edge_block_t* b = edges_locked();
         const std::size_t at = b == nullptr ? kNoSlot : live_entry(*b, idx);
         if (at == kNoSlot || b->published()[at].generation != expect) return std::nullopt;
-        return !b->published()[at].active.load(std::memory_order_relaxed);
+        return (b->published()[at].active.load(std::memory_order_relaxed) & pub_edge_t::kLive) == 0;
     }
 
     /**
@@ -2641,10 +2550,11 @@ class vertex_t {
                     ++kept;
                     continue;
                 }
-                suspended += static_cast<std::size_t>(!e.active.load(std::memory_order_relaxed));
+                suspended += static_cast<std::size_t>(
+                    (e.active.load(std::memory_order_relaxed) & pub_edge_t::kLive) == 0);
                 e.cleared = true;
-                p->views()[&e - p->entries()] = {};  // frees the retained view in place
-                e.active.store(false, std::memory_order_release);  // the departed peer stops
+                p->views()[&e - p->entries()] = {};            // frees the retained view in place
+                e.active.store(0, std::memory_order_release);  // the departed peer stops
                 ++n;
             }
             if (n != 0) (void)try_publish_edges(*b);
@@ -2678,6 +2588,9 @@ class vertex_t {
         /** @brief Edges past the inline prefix, abandoned because the overflow buffer for a
          *         wide fan-out could not be reserved — the capacity degrade. */
         std::uint32_t truncated = 0;
+        /** @brief Live one-shot entries the copy loop skipped (RFC-0030 §10.4): not a shed, but
+         *         the caller's to take, each once, under the stripe lock. */
+        std::uint32_t one_shots = 0;
         /** @brief Did this snapshot shed anything? The ONE test a clean fan-out pays. */
         [[nodiscard]] bool any() const noexcept { return truncated != 0; }
     };
@@ -3918,8 +3831,8 @@ class vertex_t {
             // Every field COPY-CONSTRUCTED in place, never assigned over a default (see above).
             // The cold half is SHARED, not copied (#1442): the entry names the admitting
             // door's record instead of reproducing it. The retained view is a refcount clone.
-            const auto put = [np, dst, dst_views](const auto& e, const view::view_t& v, bool live,
-                                                  std::size_t slot) noexcept {
+            const auto put = [np, dst, dst_views](const auto& e, const view::view_t& v,
+                                                  std::uint8_t live, std::size_t slot) noexcept {
                 ::new (static_cast<void*>(dst_views + np->count)) view::view_t(v);
                 ::new (static_cast<void*>(dst + np->count)) pub_edge_t{
                     .callback = e.callback,
@@ -3936,17 +3849,22 @@ class vertex_t {
             // `pending` is the fill's slot until it is placed, then (or with no fill) a value no
             // entry's slot reaches, so the one test both places it and stops.
             std::size_t pending = at;
+            // The fill is live, and a one-shot one is marked so for the copy loop to skip.
+            const auto fresh = static_cast<std::uint8_t>(
+                fill == nullptr
+                    ? 0
+                    : pub_edge_t::kLive | (fill->policy.one_shot() * pub_edge_t::kOneShot));
             const view::view_t* const old_views = b.published_views();
             for (std::size_t i = 0; i < old.size(); ++i) {
                 const pub_edge_t& e = old[i];
                 if (e.slot >= pending) {
-                    put(*fill, fill->source_view, true, at);
+                    put(*fill, fill->source_view, fresh, at);
                     pending = kNoSlot;
                 }
                 if (e.slot != at && !e.cleared)
                     put(e, old_views[i], e.active.load(std::memory_order_relaxed), e.slot);
             }
-            if (pending != kNoSlot) put(*fill, fill->source_view, true, at);
+            if (pending != kNoSlot) put(*fill, fill->source_view, fresh, at);
         }
         // seq_cst, not release: this exchange and the pinned reader's validating load must
         // share ONE total order for the announce/scan protocol to hold (see pin_t::acquire).
@@ -3982,14 +3900,22 @@ class vertex_t {
         const pub_edge_t* src = p->entries();
         std::size_t n = 0;
         for (std::uint32_t i = 0; i < p->count; ++i) {
-            if (!src[i].active.load(std::memory_order_acquire)) continue;
+            // Only an entry that is live and no one-shot is copied. A live one-shot is counted,
+            // and the caller takes it under the stripe lock, once (RFC-0030 §10.4).
+            const std::uint8_t a = src[i].active.load(std::memory_order_acquire);
+            if (a != pub_edge_t::kLive) {
+                drops.one_shots +=
+                    static_cast<std::uint32_t>(a == (pub_edge_t::kLive | pub_edge_t::kOneShot));
+                continue;
+            }
             // OOM fallback (reserve failed on a wide list): the inline prefix delivers,
             // the remainder of this fan-out is dropped — never an abort. Walk the tail
             // rather than breaking blind: the abandoned edges are N deliveries, and a
             // counter that said "1" for a truncated fan-out of N would be its own defect.
             if (!use_heap && n == edge_snapshot_t::kCapacity) {
                 for (; i < p->count; ++i)
-                    if (src[i].active.load(std::memory_order_acquire)) ++drops.truncated;
+                    if (src[i].active.load(std::memory_order_acquire) == pub_edge_t::kLive)
+                        ++drops.truncated;
                 break;
             }
             // The wide arm fills its slot IN PLACE (reserved above, so it cannot be refused).
