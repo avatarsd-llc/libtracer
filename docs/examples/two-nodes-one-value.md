@@ -22,12 +22,12 @@ flowchart LR
   end
   S -- ":subscribers[] edge" --> MA
   MA == "link · FWD{WRITE}" ==> D
-  APP -. "originate READ / WRITE" .-> MB
+  APP -. "read / write through the door" .-> MB
   MB == "link" ==> S
 ```
 
 Rounded boxes are vertices, the stadium is A's application, thick edges are the link, and the
-dotted edge is a request A's application originates.
+dotted edge is a request A's application makes through its own graph.
 
 ## What you need
 
@@ -83,10 +83,13 @@ the edge today, and they make the same edge.
 
 ### 3a. From A, the consumer: an append through the mount
 
-A sends the append through its mount with the router's `originate`. The payload is an empty
-`SUBSCRIBER{}`: a record that names no target means its writer. The return route, `reply_to`, is A's
-sink, so B composes the target from the link the request came over and that route, and every later
-write lands on the sink. A `PATH` in the record would be read from B's root, not A's.
+A writes the append with its own graph, on a path object below the connection vertex
+`/net/mem/b`. The connection vertex is a **door**: A has no vertex at `/net/mem/b/sensor/temp`,
+so the write goes through the mount to B, and nothing is made on A. The payload is an empty
+`SUBSCRIBER{}`: a record that names no target means its writer. The return route, the pending
+handle's `reply_to`, is A's sink, so B composes the target from the link the request came over
+and that route, and every later write lands on the sink. A `PATH` in the record would be read
+from B's root, not A's.
 
 ```{literalinclude} /cpp/core/examples/two_nodes_one_value.cpp
 :language: cpp
@@ -94,9 +97,9 @@ write lands on the sink. A `PATH` in the record would be read from B's root, not
 :end-before: "// 3b."
 ```
 
-The `origin_t` record is the caller's own storage for the one outstanding request. Its sink runs
-once, with B's reply, on the thread that delivered it. Nothing in the router waits or times out.
-When your application stops waiting, it calls `router_a.cancel(record)` from its own clock.
+The `pending_t` handle is the caller's own storage for the one outstanding request. Its sink
+runs once, with B's reply, on the thread that delivered it. Nothing in the library waits or times
+out. When your application stops waiting, it calls `handle.cancel()` from its own clock.
 
 ### 3b. From B, the producer: `graph_t::subscribe`
 
@@ -114,9 +117,10 @@ A plain local write at B now reaches both of A's sinks.
 
 ## 4. Write and read B's vertex from A
 
-A remote write and a remote read are `originate(WRITE)` and `originate(READ)` on a path through
-the mount. The write payload is one whole TLV. The read's reply is a `FWD{REPLY}` frame handed to
-the record's sink, whose result child is the TLV B stores.
+A remote write and a remote read are `node_a.write` and `node_a.read` on the same path object.
+The write payload is one whole TLV. The read takes a pending handle and answers `nullopt`: the
+value is B's to give, and its reply is a `FWD{REPLY}` frame handed to the handle's sink, whose
+result child is the TLV B stores. A write without a handle is sent asking for no reply.
 
 ```{literalinclude} /cpp/core/examples/two_nodes_one_value.cpp
 :language: cpp
@@ -127,18 +131,18 @@ the record's sink, whose result child is the TLV B stores.
 The write lands on B's vertex, so B's subscribers see it, and A's sink receives it back as a
 delivery.
 
-```{admonition} Where this gets simpler
-#1944 (host-API read and write below a connection vertex reaches the remote) makes the plain
-host API walk through a mount. A's step 3a and step 4 become `node_a.subscribe`,
-`node_a.write` and `node_a.read` on `/net/mem/b/sensor/temp`. The `originate` door, its record
-and the hand-built `SUBSCRIBER` payload retire. This page changes with it.
+```{admonition} Interim until #1946
+A read without a pending handle answers `NOT_FOUND` below a door, because it has nothing to wait
+on, and a reply to a handle-less write that a hop beyond the first still sends reaches the
+router's `on_reply` sink. #1946 (the reply is a remote write; AWAIT and REPLY retire) ships in
+the same release and closes both.
 ```
 
 ## What the program prints
 
 ```text
 A subscribes /display/temp to B's /sensor/temp:
-  [ok] the append was routed toward B
+  [ok] the append went through the door toward B
   [ok] B acknowledged the subscription
 B binds its /sensor/temp to A's /display/copy:
   [ok] subscribe resolved the mount and admitted the edge
@@ -146,11 +150,11 @@ B writes /sensor/temp locally:
   [ok] A's /display/temp received 21.5C
   [ok] A's /display/copy received 21.5C
 A writes B's /sensor/temp through the mount:
-  [ok] the write was routed toward B
+  [ok] the write went through the door toward B
   [ok] B acknowledged the write
   [ok] the write came back to A's sink as a delivery
 A reads B's /sensor/temp through the mount:
-  [ok] the read was routed toward B
+  [ok] the read went through the door toward B
   [ok] the reply carries 22.0C
 two nodes, one value OK
 ```
@@ -168,16 +172,18 @@ two nodes, one value OK
 
 ## Pitfalls
 
-- **Symptom:** the append succeeds but no delivery reaches A. **Cause:** no `reply_to`, so the
-  router spelled a one-off return route for the reply, and the edge delivers there. **Fix:** pass
-  the sink as `reply_to`.
+- **Symptom:** the append succeeds but no delivery reaches A. **Cause:** no `reply_to` on the
+  pending handle, so the router spelled a one-off return route for the reply, and the edge
+  delivers there. **Fix:** pass the sink as `reply_to`.
 - **Symptom:** `subscribe` returns `INVALID_PATH`. **Cause:** the target names a mount it
   cannot deliver through: the mount itself with nothing below it, a bus link's own name, or a
   peer on a bus that answers no session for its peers (CAN). **Fix:** spell the target from this
   node's root, through a directed link's mount run, or through a TCP or WebSocket server's peer.
-- **Symptom:** `originate` returns `BACKPRESSURE`. **Cause:** the record is still armed with
-  an earlier request. **Fix:** one record per outstanding request; reuse it after its sink has
-  run or after `cancel`.
+- **Symptom:** a write or read through the door returns `BACKPRESSURE`. **Cause:** the pending
+  handle is still armed with an earlier request. **Fix:** one handle per outstanding request;
+  reuse it after its sink has run or after `cancel`.
+- **Symptom:** a read below the door returns `NOT_FOUND`. **Cause:** the read took no pending
+  handle, and the synchronous form answers only for local vertices. **Fix:** pass a handle.
 
 ## Source
 

@@ -65,6 +65,11 @@ class tlv_node_t;  // fwd-decl: the child factory takes a `const tlv_node_t*` co
                    // pull-in).
 }
 
+namespace tr::net {
+class fwd_router_t;  // fwd-decl: the door that arms a `graph::pending_t` (no net pull-in).
+class transport_t;   // fwd-decl: the link a `graph::pending_t`'s request left by.
+}  // namespace tr::net
+
 namespace tr::detail {
 
 /**
@@ -492,6 +497,14 @@ struct wire_target_split_t {
      *        owner may have a permanent subscription wait for it.
      */
     [[no_unique_address]] lasting_name_t absent{};
+    /**
+     * @brief Set with @ref unroutable exactly when the hop is REFUSED: the first hop below a
+     *        bus link is the bus's own NAME (ADR-0073 §3 / RFC-0020), or a lasting name that
+     *        no session holds now (@ref absent). A bus PEER first hop leaves it clear, because
+     *        the forward hop routes that one. A request through a door answers it
+     *        `INVALID_PATH` rather than sending a frame nobody would answer (#1944).
+     */
+    bool refused = false;
 };
 
 /**
@@ -508,6 +521,148 @@ struct wire_target_split_t {
  *       never on the delivery path.
  */
 using wire_target_fn_t = wire_target_split_t (*)(void* ctx, std::span<const std::byte> key);
+
+/** @brief The `FWD` opcode (RFC-0004 §B), declared opaquely; `op_resolve.hpp` defines it. */
+enum class fwd_op_t : std::uint8_t;
+
+/**
+ * @brief Where the reply to a request through a door goes: @p ctx, then the reply frame, read
+ *        in place (rope-native, ADR-0055). The frame is borrowed for the call.
+ */
+using pending_reply_fn_t = void (*)(void* ctx, const view::rope_t& reply);
+
+/**
+ * @brief The caller-owned record of ONE request that a host-API call handed to a door
+ *        (RFC-0030 §6.1 step 2, §10.2): the pending handle.
+ *
+ * The requester owns correlation and deadline, so the state an outstanding request needs lives
+ * here, in storage the caller provides. The door that sends the request (the transport plane's
+ * router) threads armed records through an intrusive list it only borrows; it allocates
+ * nothing per request and keeps nothing once a record leaves.
+ *
+ * A record is armed when a host-API call hands its request to a door, and disarmed exactly
+ * once, by whichever comes first: the reply (the sink runs, then the record is free again), the
+ * link the request left by going down (the sink runs with a `TRANSPORT_DOWN` error reply,
+ * RFC-0030 §9.4), or @ref cancel, which is how the caller's own deadline ends a request. A reply
+ * is accepted only on the link, connection and peer its request used (§9.2 rule 2). The library
+ * holds no timer and reads no clock; how long to wait is the caller's decision. Destroying an
+ * armed record cancels it.
+ *
+ * Not copyable and not movable: the door holds its address while it is armed.
+ */
+class pending_t {
+   public:
+    /**
+     * @brief A record whose reply goes to @p fn with @p ctx.
+     * @param fn       Called once with @p ctx and the frame that ends the record: the reply,
+     *                 or a `TRANSPORT_DOWN` error reply when its link goes down first. It runs
+     *                 on the thread that ends it: for a reply a transport receive thread, or
+     *                 the caller's own thread inside the host-API call when the reply is
+     *                 produced synchronously (a synchronous link); for a link going down the
+     *                 thread that reports it, which may be the caller's inside `remove_child`
+     *                 or any call that drives a self-healing link. The record is already
+     *                 disarmed when it runs, so it may be armed again from inside @p fn. It must
+     *                 not hold a lock the reporting thread may take.
+     * @param ctx      Handed back as @p fn's first argument. It must outlive every dispatch:
+     *                 when @ref cancel returns `false` a reply was, or is being, delivered,
+     *                 and the caller synchronizes with its own @p fn.
+     * @param reply_to Optional return route, a local path that does not cross a door. A
+     *                 request through this record carries it as its `src`, which a
+     *                 `:subscribers[]` append whose `SUBSCRIBER` names no target needs (the
+     *                 producer delivers to the request's `src`). Borrowed: it must outlive
+     *                 every request made through this record. Without it the door mints a
+     *                 fresh one-segment route per request, so the reply pairs exactly;
+     *                 requests that share a route pair oldest-first.
+     */
+    pending_t(pending_reply_fn_t fn, void* ctx, const path_t* reply_to = nullptr) noexcept
+        : fn_(fn), ctx_(ctx), reply_to_(reply_to) {}
+    /** @brief Cancels the record if it is still armed. */
+    ~pending_t();
+    pending_t(const pending_t&) = delete;
+    pending_t& operator=(const pending_t&) = delete;
+
+    /** @brief True from the call that handed the request to a door until it ends: its reply,
+     *         its link going down, or @ref cancel. */
+    [[nodiscard]] bool armed() const noexcept {
+        return owner_.load(std::memory_order_acquire) != nullptr;
+    }
+
+    /**
+     * @brief Disarm the record: the caller's deadline expired, or it no longer wants the reply.
+     * @return `true` iff the record was armed: its sink will not run for this request. `false`
+     *         if it was not armed: its reply was, or is being, delivered.
+     */
+    bool cancel() noexcept;
+
+   private:
+    friend class tr::net::fwd_router_t;
+    /** @brief The door this record is armed on, or null. Written under the door's lock. */
+    std::atomic<tr::net::fwd_router_t*> owner_{nullptr};
+    pending_t* next_ = nullptr; /**< @brief Next-newer-to-older link, under the door's lock. */
+    pending_reply_fn_t fn_;     /**< @brief Reply sink. */
+    void* ctx_;                 /**< @brief Reply sink context. */
+    const path_t* reply_to_;    /**< @brief The caller's return route, or null. */
+    /** @brief The armed request's return route: `token_`, or the key of `reply_to_`. */
+    std::span<const std::byte> route_{};
+    /** @brief Storage for a minted one-segment return route. */
+    std::array<std::byte, 16> token_{};
+    /** @brief The link the request left by, null for one resolved in process: the only link
+     *         its reply is accepted on (RFC-0030 §9.2 rule 2). Written under the door's lock. */
+    tr::net::transport_t* via_ = nullptr;
+    /** @brief The session or connection the request was sent to: the `to` the forward hop
+     *         passed the link (`transport_t::send_on`), one read. Not valid when it named
+     *         neither, as on a link with no epoch on the sending thread. */
+    tr::net::peer_handle_t to_{};
+    /** @brief The door's sequence number at arming: a link-down pass ends only records armed
+     *         before it began. Compared as a signed distance, so it orders correctly while
+     *         fewer than 2^31 records are armed during one pass. */
+    std::uint32_t seq_ = 0;
+    /** @brief The connection-vertex slot of the mount the request's `dst` names, the key a
+     *         link-down event carries; `link_pair_t::kNoConn` for none. */
+    std::uint32_t door_ = link_pair_t::kNoConn;
+};
+
+/**
+ * @brief One host-API request whose walk missed locally, offered to the door seam
+ *        (@ref graph_hooks_t::door). Every member is borrowed for the call.
+ */
+struct door_request_t {
+    fwd_op_t op;                    /**< @brief `READ` or `WRITE`. */
+    std::span<const std::byte> key; /**< @brief The target's canonical key, from the root. */
+    const field_path_t& field;      /**< @brief The `:field` selector; empty for the value. */
+    const view::rope_t& payload;    /**< @brief A `WRITE`'s value; empty for a `READ`. */
+    /** @brief The caller's record for the reply, or null when no reply is wanted. */
+    pending_t* pending = nullptr;
+};
+
+/**
+ * @brief The DOOR seam (RFC-0030 §6.1): hand a host-API request whose target is not a local
+ *        vertex to the link of the connection vertex its path crosses.
+ *
+ * The graph asks it only after the local walk missed, so a vertex that exists locally never
+ * reaches it and the local hot path pays nothing. The transport plane installs it, because
+ * which connection vertex is a door, and to which link, is the router's binding. A caller that
+ * is not the local owner has been judged already, by the graph, at the deepest vertex the path
+ * names here (the door's connection vertex when the path crosses one).
+ *
+ * @param ctx The caller-owned context installed beside the function.
+ * @param req The request.
+ * @return `false` when the path crosses no door, and the local miss stands; `true` once the
+ *         request was handed to the door's link (with @p req.pending armed when given). A
+ *         refusal is the error: `INVALID_PATH` for a return route that crosses a door,
+ *         `TYPE_MISMATCH` for a `WRITE` without a value or one the CPU cannot read,
+ *         `BACKPRESSURE` when the record is already armed or the egress source refused the
+ *         frame, and `INVALID_PATH` too when the residual below a bus link names no current
+ *         peer (its own NAME, RFC-0020): that request is refused before anything is armed or
+ *         sent.
+ *
+ * @note Interim until #1946 (AWAIT/REPLY retire), which ships in the same release: a
+ *       synchronous read through a door returns `NOT_FOUND` until #1946, because it has no
+ *       waiter; and a synchronous write through a door asks for no reply, but a hop beyond the
+ *       first can still answer it, and that stray reply reaches the router's `on_reply` sink
+ *       until #1946 stamps an empty `src` as "no reply" (RFC-0030 §8.5).
+ */
+using door_fn_t = result_t<bool> (*)(void* ctx, const door_request_t& req);
 
 /**
  * @brief One member of a `:stats` census block — a noun and its value (RFC-0010 Am. 2).
@@ -809,6 +964,15 @@ struct graph_hooks_t {
      * mount, the residual below it)` (#491), whichever door made it (#3447).
      */
     graph_hook_t<wire_target_fn_t> wire_target{};
+
+    /**
+     * @brief The DOOR seam (RFC-0030 §6.1, @ref door_fn_t): where a host-API read or write whose
+     *        target is below a connection vertex goes; the router installs it.
+     *
+     * Null ⇒ the graph has no doors, and a local miss is the answer, every graph without a
+     * router. Asked only after the local walk missed, so it is off every hot path.
+     */
+    graph_hook_t<door_fn_t> door{};
 
     /**
      * @brief The NET-PLANE `:stats` seam sampler (RFC-0010 Amendment 2, #1503); the router
@@ -3281,8 +3445,13 @@ class graph_t {
      * `:schema`) is routed to the field surface.
      */
     [[nodiscard]] result_t<value_ref_t> read(const path_t& path) const;
-    /** @brief Write by path — resolve the key once, then @ref write(vertex_handle_t, view::rope_t,
-     * std::string_view, const net::link_kind_t*). */
+    /**
+     * @brief Write by path — resolve the key once, then @ref write(vertex_handle_t, view::rope_t,
+     *        std::string_view, const net::link_kind_t*).
+     *
+     * A target below a connection vertex is written on the remote device, with no reply asked
+     * for, as the path-object form does (RFC-0030 §6.1).
+     */
     [[nodiscard]] result_t<void> write(const path_t& path, view::rope_t value);
     /** @brief Await by path — resolve the key once, then @ref await(vertex_handle_t,
      * std::uint64_t, std::uint64_t, std::string_view). A path with a `:field` tail answers
@@ -3331,25 +3500,79 @@ class graph_t {
      */
     [[nodiscard]] std::optional<vertex_handle_t> resolve(const path_object_t& p) const;
 
-    /** @brief The handle read, through a path object; `NOT_FOUND` when it resolves to
-     *         nothing. */
+    /**
+     * @brief The handle read, through a path object; `NOT_FOUND` when it resolves to nothing
+     *        here.
+     *
+     * A read whose target is below a connection vertex needs the remote's answer, which this
+     * form cannot wait for: it sends nothing and answers `NOT_FOUND`, as before. The
+     * asynchronous form, which takes a @ref pending_t, reaches the remote.
+     *
+     * @note Interim: a synchronous read through a door returns `NOT_FOUND` until #1946
+     *       (AWAIT/REPLY retire) gives it a waiter.
+     */
     [[nodiscard]] result_t<value_ref_t> read(const path_object_t& p,
                                              std::string_view caller = {}) const;
-    /** @brief The handle field read, through a path object. */
+    /** @brief The handle field read, through a path object; local only, as the value read. */
     [[nodiscard]] result_t<value_ref_t> read(const path_object_t& p, const field_path_t& field,
                                              std::string_view caller = {}) const;
     /**
+     * @brief The asynchronous read, through a path object (RFC-0030 §6.1, §10.2).
+     *
+     * A local target answers at once, exactly as the synchronous form, and @p pending is not
+     * armed: the local path takes no slot. A target below a connection vertex (a door) is read
+     * from the remote device's own root: the remainder of the path goes to the door's link as a
+     * `FWD{READ}`, @p pending is armed, and the remote's answer reaches its sink. No local
+     * vertex below the door is read or made (§6.2).
+     *
+     * @return The value when the target is local; `nullopt` when the request went through a
+     *         door and its answer will reach @p pending. `NOT_FOUND` when neither a local vertex
+     *         nor a door is on the path, and any refusal of @ref door_fn_t.
+     */
+    [[nodiscard]] result_t<std::optional<value_ref_t>> read(const path_object_t& p,
+                                                            pending_t& pending,
+                                                            std::string_view caller = {}) const;
+    /** @brief The asynchronous field read, through a path object; through a door the
+     *         `:field` rides as the request's `FIELD` selector. */
+    [[nodiscard]] result_t<std::optional<value_ref_t>> read(const path_object_t& p,
+                                                            const field_path_t& field,
+                                                            pending_t& pending,
+                                                            std::string_view caller = {}) const;
+    /**
      * @brief The handle write, through a path object.
      *
-     * A miss answers as the string form does: `NOT_FOUND`, unless a parent's creation hook
-     * creates the target (RFC-0030 §7), and then the object learns the new vertex.
+     * A target below a connection vertex (a door) is written on the remote device: the
+     * remainder of the path goes to the door's link as a `FWD{WRITE}` that asks for no reply,
+     * and success means it was sent (RFC-0030 §6.1, §10.2). No local vertex below the door is
+     * written or made (§6.2). Any other miss answers as the string form does: `NOT_FOUND`,
+     * unless a parent's creation hook creates the target (§7), and then the object learns the
+     * new vertex.
+     *
+     * @note Interim until #1946 (AWAIT/REPLY retire): a hop beyond the first can still answer
+     *       this write, and that stray reply reaches the router's `on_reply` sink.
      */
     [[nodiscard]] result_t<void> write(const path_object_t& p, view::rope_t value,
                                        std::string_view caller = {});
-    /** @brief The handle field write, through a path object. A field write never creates, so
-     *         a miss is `NOT_FOUND`. */
+    /** @brief The handle field write, through a path object. Through a door it is sent as
+     *         the value write is; a field write never creates, so any other miss is
+     *         `NOT_FOUND`. */
     [[nodiscard]] result_t<void> write(const path_object_t& p, const field_path_t& field,
                                        view::rope_t value, std::string_view caller = {});
+    /**
+     * @brief The asynchronous write, through a path object (RFC-0030 §6.1, §10.2): the
+     *        synchronous form, except that a write through a door asks for the remote's
+     *        answer, and @p pending is armed to receive it.
+     * @return `false` when the write was applied here (@p pending is not armed); `true` when it
+     *         went through a door and its answer will reach @p pending. Errors as the
+     *         synchronous form.
+     */
+    [[nodiscard]] result_t<bool> write(const path_object_t& p, view::rope_t value,
+                                       pending_t& pending, std::string_view caller = {});
+    /** @brief The asynchronous field write, through a path object; an append through a door
+     *         (`:subscribers[]`) answers its entry identity to @p pending (RFC-0030 §9.7). */
+    [[nodiscard]] result_t<bool> write(const path_object_t& p, const field_path_t& field,
+                                       view::rope_t value, pending_t& pending,
+                                       std::string_view caller = {});
     /** @brief The callback subscribe, with the source named by a path object. */
     [[nodiscard]] result_t<subscription_t> subscribe(const path_object_t& src, subscriber_fn_t fn,
                                                      void* ctx, delivery_policy_t policy = {});
@@ -3611,6 +3834,19 @@ class graph_t {
     [[nodiscard]] result_t<vertex_t*> find_or_create_ptr(
         std::span<const std::byte> key, std::string_view caller,
         function_ref_t<const view::rope_t&()> payload);
+    // Offer a request whose local walk missed to the door seam (RFC-0030 §6.1): `false` when
+    // no seam is installed or the path crosses no door. A `caller` that is not the local owner
+    // is judged first, for the op's right, at the deepest vertex the path names here: the
+    // door's connection vertex when it crosses one, as its own write there would be.
+    [[nodiscard]] result_t<bool> door(const door_request_t& req, std::string_view caller) const;
+    // A path write that found no vertex: the door, else creation. Out of line and cold, so the
+    // hit's body is the one lookup and the write it always was.
+    [[gnu::cold, gnu::noinline]] result_t<void> write_miss(const path_t& path, view::rope_t value);
+    // Every path-object write form, one body: the local hit, then the door (with `pending`, or
+    // asking for no reply), then creation for a value write. `true` when it went through a door.
+    [[nodiscard]] result_t<bool> write_through(const path_object_t& p, const field_path_t& field,
+                                               view::rope_t value, std::string_view caller,
+                                               pending_t* pending);
     // The whole body of @ref register_vertex_key, over BORROWED key bytes. The descent never
     // retains the key, so the public owning-vector overload is a convenience wrapper and the
     // graph's own callers (path registration) pass a span rather than paying a
@@ -4132,7 +4368,7 @@ class graph_t {
         return std::get<slot_t&>(
             std::tie(self.remote_sink_, self.subject_lookup_, self.subscription_observer_,
                      self.wire_target_, self.stats_sampler_, self.link_hold_,
-                     self.session_admission_, self.link_name_, self.peer_names_));
+                     self.session_admission_, self.link_name_, self.peer_names_, self.door_));
     }
     // Subtree-precise ADR-0050 cache invalidation: mark `v` and every descendant's
     // cached effective-ACE merge stale (release stores) after a :acl write on `v`,
@@ -4581,6 +4817,7 @@ class graph_t {
     tr::sink_slot_t<subject_lookup_fn_t> subject_lookup_;       // read by the ACL gate
     tr::sink_slot_t<sub_observer_fn_t> subscription_observer_;  // read on subscribe/clear
     tr::sink_slot_t<wire_target_fn_t> wire_target_;             // read on a wire subscribe only
+    tr::sink_slot_t<door_fn_t> door_;                           // read on a host-API miss only
     // The FIFTH (RFC-0010 Amendment 2): the net plane's `:stats` seam sampler, installed by
     // the router's constructor beside the other five it runs there. Read ONLY inside the
     // already-cold `:stats` field-read path, so it is off every hot path by construction —

@@ -318,7 +318,9 @@ producer's application gives the device a **lasting name** (`/net/<module>/<list
 edge waits for that name: it pauses when the device leaves, delivers nothing to whoever takes the
 connection's place, and resumes when the device is named again, on any connection
 ([RFC-0031](../spec/rfcs/0031-bus-session-anchors-are-children-of-their-door.md)
-Amendment 1).
+Amendment 1). Only an edge waits: a host-API read or write below a lasting name that no session
+holds now is refused with `INVALID_PATH`, with nothing sent and no pending handle armed
+([#1944](https://github.com/avatarsd-llc/libtracer/issues/1944)).
 
 So an orchestrator that wires two devices sets the `permanent` bit of `delivery_policy`, and it
 clears what it no longer wants. A `SUBSCRIBER` with **no** `PATH` means its writer: the producer

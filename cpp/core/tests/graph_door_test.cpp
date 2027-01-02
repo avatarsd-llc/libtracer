@@ -1,29 +1,31 @@
 /**
  * @file
- * @brief #1645 — a node originates a forwarded READ, WRITE or append through
- *        `fwd_router_t::originate`, with no wire bytes built by the caller and no fake
- *        inbound link.
+ * @brief #1944 — a host-API read or write below a connection vertex reaches the remote
+ *        (RFC-0030 §6): the graph's own `read` / `write` through a path object, with no wire
+ *        bytes built by the caller, no fake inbound link and no shadow vertex.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * Two nodes, A and B, joined by an in-memory link whose frames queue until the test pumps
- * them, so a reply arrives AFTER `originate` returns — the asynchronous shape every real
+ * them, so a reply arrives AFTER the host-API call returns — the asynchronous shape every real
  * transport has. A mounts the link as `/net/mem/b`, B as `/net/mem/a`.
  *
  * What is pinned:
- *   - READ, WRITE and a `:subscribers[]` append each reach B and pair their reply to the
- *     caller's record, never to the router-wide `on_reply` sink;
+ *   - a write below the door is applied at B and no local vertex appears below the door at A;
+ *     the synchronous write asks for no reply, so B sends nothing back;
+ *   - a read below the door goes to B: the asynchronous form pairs B's answer to the caller's
+ *     pending handle, and reads back what the write put there; the synchronous form sends
+ *     nothing and answers `NOT_FOUND`;
  *   - B sees `src` = the origin's generated route and nothing else: the origin is not a hop,
  *     so no inbound mount is prepended and no made-up child name rides the frame;
+ *   - a `:subscribers[]` append through the door, its entry identity and a clear by identity;
  *   - two outstanding requests answered in REVERSE order each get their own answer;
- *   - `cancel` (the caller's deadline) disarms the record, and the late reply falls to the
+ *   - `cancel` (the caller's deadline) disarms the handle, and the late reply falls to the
  *     `on_reply` sink instead;
- *   - a local `dst` is answered synchronously into the record;
- *   - a reply is accepted only on the link, and from the bus peer, its request used
- *     (RFC-0030 §9.2 rule 2): the same reply bytes arriving on another link, or from another
- *     peer of the same bus, pair with nothing and reach neither the record nor `on_reply`;
- *   - the argument refusals.
+ *   - a local target answers at once and arms nothing;
+ *   - the door's `:acl` gates a caller that is not the local owner;
+ *   - the refusals.
  */
 
 #include <cstddef>
@@ -38,8 +40,11 @@
 #include <vector>
 
 #include "fwd_frame_builder.hpp"
+#include "graph_sinks.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
 #include "peer_link_by_name.hpp"
@@ -49,9 +54,11 @@
 
 namespace {
 
-using tr::graph::fwd_op_t;
+using tr::graph::field_path_t;
 using tr::graph::graph_t;
+using tr::graph::path_object_t;
 using tr::graph::path_t;
+using tr::graph::pending_t;
 using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::graph::status_t;
@@ -201,61 +208,93 @@ struct pair_t {
     }
 };
 
-void remote_read() {
-    std::printf("READ: reply paired to the record, src carries no made-up child\n");
+/** @brief A path object @p g makes for @p text (the test's paths are all valid). */
+path_object_t path_of(graph_t& g, std::string_view text) { return std::move(*g.make_path(text)); }
+
+void remote_write() {
+    std::printf("WRITE below the door: applied at B, no shadow vertex at A, no reply asked\n");
     pair_t n;
+    const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
+    check(n.ga.write(p, make_value(b_value_u32(99))).has_value(), "  the write was sent");
+    check(n.a_to_b.q_.size() == 1, "  one frame toward B");
+    n.to_b();
+    check(stored_u32(n.gb, n.temp) == 99u, "  B stored the value");
+    check(!n.ga.find(p.key()) && !n.ga.resolve(p), "  no local vertex below the door");
+    const auto src = tr::wire::decode(n.src);
+    check(src && src->type == type_t::PATH && src->payload.empty(),
+          "  src is empty: the synchronous write asks for no reply");
+    check(n.b_to_a.q_.empty(), "  B sent nothing back");
+    // The string form walks into the door the same way.
+    check(n.ga.write(path_t("/net/mem/b/sensor/hum"), make_value(b_value_u32(66))).has_value(),
+          "  the string form was sent");
+    n.to_b();
+    check(stored_u32(n.gb, n.hum) == 66u && !n.ga.find(path_t("/net/mem/b/sensor/hum").key()),
+          "  ... applied at B, nothing made at A");
+}
+
+void remote_read() {
+    std::printf("READ below the door: B answers into the pending handle\n");
+    pair_t n;
+    const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
     got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    const path_t dst("/net/mem/b/sensor/temp");
-    check(n.a.originate(slot, fwd_op_t::READ, dst).has_value(), "  originate accepted");
-    check(slot.armed(), "  record armed while the request is outstanding");
+    pending_t slot{&on_got, &got};
+    const auto r = n.ga.read(p, slot);
+    check(r.has_value() && !r->has_value(), "  the asynchronous read went through the door");
+    check(slot.armed(), "  handle armed while the request is outstanding");
     n.to_b();
     // B's src is exactly the origin's ONE generated record: the origin is no hop, so no
     // inbound mount was prepended and no made-up child name rides the frame.
     const auto src = tr::wire::decode(n.src);
-    check(src && src->type == type_t::PATH && src->payload.size() == 11 &&
-              src->payload[0] == std::byte{10} && src->payload[1] == std::byte{'~'} &&
+    check(src && src->type == type_t::PATH && src->payload.size() == 12 &&
+              src->payload[0] == std::byte{11} && src->payload[1] == std::byte{'~'} &&
               src->payload[2] == std::byte{'o'},
           "  src = the generated one-record `~o…` route, nothing else");
     n.to_a();
-    check(got.calls == 1, "  record sink ran once");
+    check(got.calls == 1, "  handle sink ran once");
     check(kind_of(got) == static_cast<std::uint8_t>(reply_kind_t::RESULT), "  kind = RESULT");
     check(u32_of(got) == 21u, "  the stored value came back");
-    check(!slot.armed(), "  record disarmed by its reply");
+    check(!slot.armed(), "  handle disarmed by its reply");
     check(n.stray == 0, "  on_reply sink untouched");
+    check(!n.ga.find(p.key()), "  no local vertex below the door");
 }
 
-void remote_write() {
-    std::printf("WRITE: applied at B, acknowledged into the record\n");
+void write_then_read_back() {
+    std::printf("write, then read it back: both go to B\n");
     pair_t n;
-    got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    const auto v = b_value_u32(99);
-    check(n.a.originate(slot, fwd_op_t::WRITE, path_t("/net/mem/b/sensor/temp"), v).has_value(),
-          "  originate accepted");
+    const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
+    got_t ack;
+    pending_t ws{&on_got, &ack};
+    const auto w = n.ga.write(p, make_value(b_value_u32(77)), ws);
+    check(w.has_value() && *w, "  the asynchronous write went through the door");
     n.to_b();
     n.to_a();
-    check(got.calls == 1 && kind_of(got) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-          "  RESULT into the record");
-    check(stored_u32(n.gb, n.temp) == 99u, "  B stored the value");
-    check(n.stray == 0, "  on_reply sink untouched");
+    check(ack.calls == 1 && kind_of(ack) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
+          "  RESULT into the handle");
+    got_t got;
+    pending_t rs{&on_got, &got};
+    check(n.ga.read(p, rs).has_value(), "  read sent");
+    n.to_b();
+    n.to_a();
+    check(u32_of(got) == 77u, "  the read answers what the write put at B");
+    check(!n.ga.find(p.key()), "  and A still has no vertex below the door");
 }
 
 void remote_append() {
     std::printf("append (`:subscribers[]`): binds at B, deliveries reach reply_to\n");
     pair_t n;
-    got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
     const path_t reply_to("/probe");
+    got_t got;
+    pending_t slot{&on_got, &got, &reply_to};
     const auto sub = b_subscriber({});
-    check(n.a.originate(slot, fwd_op_t::WRITE, path_t("/net/mem/b/sensor/temp:subscribers[]"), sub,
-                        &reply_to)
-              .has_value(),
-          "  originate accepted");
+    // The append selector; a field path's step names are views into the path that holds it.
+    const path_t append("/x:subscribers[]");
+    const auto w =
+        n.ga.write(path_of(n.ga, "/net/mem/b/sensor/temp"), append.field(), make_value(sub), slot);
+    check(w.has_value() && *w, "  append sent");
     n.to_b();
     n.to_a();
     check(got.calls == 1 && kind_of(got) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-          "  RESULT into the record");
+          "  RESULT into the handle");
     check(n.stray == 0, "  on_reply sink untouched");
     // The subscription is live: a write at B is delivered home to A's /probe.
     (void)n.gb.write(n.temp, make_value(b_value_u32(31)));
@@ -276,20 +315,20 @@ void remote_unsubscribe_by_identity() {
     pair_t n;
     const path_t reply_to("/probe");
     const auto sub = b_subscriber({});
-    const path_t append("/net/mem/b/sensor/temp:subscribers[]");
+    const path_object_t temp = path_of(n.ga, "/net/mem/b/sensor/temp");
+    const path_t append_at("/x:subscribers[]");
+    const field_path_t& append = append_at.field();
     got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    check(n.a.originate(slot, fwd_op_t::WRITE, append, sub, &reply_to).has_value(),
-          "  append accepted");
+    pending_t slot{&on_got, &got, &reply_to};
+    check(n.ga.write(temp, append, make_value(sub), slot).has_value(), "  append accepted");
     n.to_b();
     n.to_a();
     const auto id = identity_of(got);
     check(id && id->generation != 0, "  the RESULT is the entry's slot and generation");
     // The same append again, as a requester whose first reply was lost would send it.
     got_t again;
-    fwd_router_t::origin_t retry{&on_got, &again};
-    check(n.a.originate(retry, fwd_op_t::WRITE, append, sub, &reply_to).has_value(),
-          "  retry accepted");
+    pending_t retry{&on_got, &again, &reply_to};
+    check(n.ga.write(temp, append, make_value(sub), retry).has_value(), "  retry accepted");
     n.to_b();
     n.to_a();
     check(id && identity_of(again) && identity_of(again)->index == id->index &&
@@ -300,16 +339,15 @@ void remote_unsubscribe_by_identity() {
     n.to_a();
     if (!id) return;
     // Removal by identity, one round trip. A stale generation first: not_found, nothing goes.
-    const auto entry =
-        path_t::parse("/net/mem/b/sensor/temp:subscribers[" + std::to_string(id->index) + "]");
+    const auto entry = path_t::parse("/x:subscribers[" + std::to_string(id->index) + "]");
     check(entry.has_value(), "  the entry's address parses");
     if (!entry) return;
     path_t stale = *entry;
     check(stale.set_generation(id->generation + 1), "  a [N] address takes a generation");
     const std::vector<std::byte> clear{std::byte{0x09}, std::byte{0}, std::byte{0}, std::byte{0}};
     got_t refused;
-    fwd_router_t::origin_t s2{&on_got, &refused};
-    check(n.a.originate(s2, fwd_op_t::WRITE, stale, clear).has_value(), "  stale clear sent");
+    pending_t s2{&on_got, &refused};
+    check(n.ga.write(temp, stale.field(), make_value(clear), s2).has_value(), "  stale clear sent");
     n.to_b();
     n.to_a();
     check(kind_of(refused) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
@@ -317,8 +355,8 @@ void remote_unsubscribe_by_identity() {
     path_t exact = *entry;
     check(exact.set_generation(id->generation), "  the exact identity");
     got_t cleared;
-    fwd_router_t::origin_t s3{&on_got, &cleared};
-    check(n.a.originate(s3, fwd_op_t::WRITE, exact, clear).has_value(), "  clear sent");
+    pending_t s3{&on_got, &cleared};
+    check(n.ga.write(temp, exact.field(), make_value(clear), s3).has_value(), "  clear sent");
     n.to_b();
     n.to_a();
     check(kind_of(cleared) == static_cast<std::uint8_t>(reply_kind_t::RESULT), "  cleared");
@@ -333,50 +371,236 @@ void reordered_replies() {
     pair_t n;
     got_t g1;
     got_t g2;
-    fwd_router_t::origin_t s1{&on_got, &g1};
-    fwd_router_t::origin_t s2{&on_got, &g2};
-    check(n.a.originate(s1, fwd_op_t::READ, path_t("/net/mem/b/sensor/temp")).has_value() &&
-              n.a.originate(s2, fwd_op_t::READ, path_t("/net/mem/b/sensor/hum")).has_value(),
-          "  both accepted");
+    pending_t s1{&on_got, &g1};
+    pending_t s2{&on_got, &g2};
+    check(n.ga.read(path_of(n.ga, "/net/mem/b/sensor/temp"), s1).has_value() &&
+              n.ga.read(path_of(n.ga, "/net/mem/b/sensor/hum"), s2).has_value(),
+          "  both sent");
     n.to_b();
     n.to_a(/*reversed=*/true);
-    check(g1.calls == 1 && u32_of(g1) == 21u, "  first record got temp");
-    check(g2.calls == 1 && u32_of(g2) == 55u, "  second record got hum");
+    check(g1.calls == 1 && u32_of(g1) == 21u, "  first handle got temp");
+    check(g2.calls == 1 && u32_of(g2) == 55u, "  second handle got hum");
 }
 
 void cancelled() {
     std::printf("cancel (the caller's deadline): the late reply goes to on_reply\n");
     pair_t n;
+    const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
     got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    check(n.a.originate(slot, fwd_op_t::READ, path_t("/net/mem/b/sensor/temp")).has_value(),
-          "  originate accepted");
-    check(n.a.cancel(slot), "  cancel disarmed an armed record");
-    check(!n.a.cancel(slot), "  a second cancel finds nothing");
+    pending_t slot{&on_got, &got};
+    check(n.ga.read(p, slot).has_value(), "  read sent");
+    check(slot.cancel(), "  cancel disarmed an armed handle");
+    check(!slot.cancel(), "  a second cancel finds nothing");
     n.to_b();
     n.to_a();
-    check(got.calls == 0, "  record sink did not run");
+    check(got.calls == 0, "  handle sink did not run");
     check(n.stray == 1, "  the reply fell to on_reply");
     {
         got_t g2;
-        fwd_router_t::origin_t scoped{&on_got, &g2};
-        check(n.a.originate(scoped, fwd_op_t::READ, path_t("/net/mem/b/sensor/temp")).has_value(),
-              "  scoped originate accepted");
+        pending_t scoped{&on_got, &g2};
+        check(n.ga.read(p, scoped).has_value(), "  scoped read sent");
     }  // destroyed armed ⇒ cancelled
     n.to_b();
     n.to_a();
-    check(n.stray == 2, "  a destroyed record's reply fell to on_reply");
+    check(n.stray == 2, "  a destroyed handle's reply fell to on_reply");
 }
 
-void local_terminus() {
-    std::printf("a local dst is answered synchronously into the record\n");
+void local_target() {
+    std::printf("a local target answers at once and arms nothing\n");
     pair_t n;
     (void)n.ga.write(n.probe, make_value(b_value_u32(7)));
     got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    check(n.a.originate(slot, fwd_op_t::READ, path_t("/probe")).has_value(), "  accepted");
-    check(got.calls == 1 && u32_of(got) == 7u, "  answered before originate returned");
-    check(!slot.armed() && n.a_to_b.q_.empty(), "  disarmed, nothing on the wire");
+    pending_t slot{&on_got, &got};
+    const path_object_t p = path_of(n.ga, "/probe");
+    const auto r = n.ga.read(p, slot);
+    check(r.has_value() && r->has_value(), "  the value, not a pending request");
+    const auto w = n.ga.write(p, make_value(b_value_u32(8)), slot);
+    check(w.has_value() && !*w && stored_u32(n.ga, n.probe) == 8u, "  the write applied here");
+    check(got.calls == 0 && !slot.armed() && n.a_to_b.q_.empty(), "  unarmed, nothing on the wire");
+}
+
+void door_acl() {
+    std::printf("the door's :acl gates a caller that is not the local owner\n");
+    pair_t n;
+    n.ga.set_hook(&tr::graph::graph_hooks_t::subject_lookup,
+                  {&tr::testing::caller_is_subject_into, nullptr});
+    const std::string_view admin = "admin";
+    const tr::graph::ace_t ace{
+        .type = tr::graph::ace_type_t::ALLOW,
+        .flags = tr::graph::kAceInherit,
+        .subject = std::as_bytes(std::span<const char>(admin.data(), admin.size())),
+        .access_mask = tr::graph::kAceRights,
+        .expires_ns = 0,
+    };
+    const auto acl = tr::graph::encode_acl(std::span<const tr::graph::ace_t>(&ace, 1));
+    check(n.ga.write(path_t("/net/mem/b:acl"), make_value(acl)).has_value(),
+          "  the owner set the door's :acl");
+    const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
+    check(n.ga.write(p, make_value(b_value_u32(5)), "guest").error() == status_t::PERMISSION_DENIED,
+          "  a guest is refused at the door");
+    got_t got;
+    pending_t slot{&on_got, &got};
+    check(n.ga.read(p, slot, "guest").error() == status_t::PERMISSION_DENIED && !slot.armed(),
+          "  ... for a read too, with nothing armed");
+    check(n.a_to_b.q_.empty(), "  nothing sent for the guest");
+    check(n.ga.write(p, make_value(b_value_u32(6)), "admin").has_value(), "  admin passes");
+    n.to_b();
+    check(stored_u32(n.gb, n.temp) == 6u, "  ... and B applied it");
+}
+
+/**
+ * @brief The INTERIM a synchronous read through a door answers until #1946 (AWAIT/REPLY
+ *        retire) gives it a waiter: NOT_FOUND, and nothing sent.
+ *
+ * Pinned so that #1946 has to flip this test on purpose: once a synchronous read can wait
+ * for the remote's answer, it returns the remote's value here instead.
+ */
+void sync_read_interim() {
+    std::printf("INTERIM until #1946: a synchronous read through a door answers NOT_FOUND\n");
+    pair_t n;
+    const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
+    check(n.ga.read(p).error() == status_t::NOT_FOUND, "  NOT_FOUND, though B holds the value");
+    check(n.a_to_b.q_.empty(), "  nothing sent");
+}
+
+/** @brief A bus link whose peer table is one name, @c "alice", and which counts broadcasts. */
+struct bus_double_t : transport_t, tr::net::bus_link_t {
+    queue_link_t alice;         /**< @brief The one peer's directed endpoint. */
+    std::size_t broadcasts = 0; /**< @brief Frames sent on the bus endpoint itself. */
+    bool alice_here = true;     /**< @brief Whether @c alice is a current peer. */
+    /** @brief @c alice leaves right after the next lookup finds her: the door's check sees her,
+     *         the forward hop that follows does not. */
+    bool alice_leaves = false;
+    void send(std::span<const std::byte>) override { ++broadcasts; }
+    void send(std::span<const std::span<const std::byte>>) override { ++broadcasts; }
+    tr::net::bus_link_t* bus() override { return this; }
+    transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
+    transport_t* peer_link(std::string_view name) override {
+        if (name != "alice" || !alice_here) return nullptr;
+        alice_here = !alice_leaves;
+        return &alice;
+    }
+    void enumerate_peers(const tr::net::bus_link_t::peer_visitor_t& visit) const override {
+        visit("alice");
+    }
+    [[nodiscard]] std::string_view peer_name(tr::net::peer_handle_t peer,
+                                             std::span<char>) const override {
+        return peer.valid() && peer.index == 0 ? std::string_view{"alice"} : std::string_view{};
+    }
+    /** @brief Push @p frame up the bus's receiver as sent by the peer at @p index. */
+    void from(std::uint32_t index, std::span<const std::byte> frame) {
+        peer_rx_.deliver_borrowed(tr::net::peer_handle_t{index, 1}, frame);
+    }
+};
+
+/**
+ * @brief A request through a bus door whose residual names no peer (the bus's own NAME,
+ *        RFC-0020) is refused to the caller with INVALID_PATH: never sent, never left armed.
+ */
+void bus_own_name() {
+    std::printf("bus door: a residual that names no peer is refused, nothing armed\n");
+    graph_t g;
+    fwd_router_t r{g};
+    bus_double_t bus;
+    (void)r.attach_link("net/ws/srv", bus);
+    got_t got;
+    pending_t slot{&on_got, &got};
+    const path_object_t own = path_of(g, "/net/ws/srv/sensor/temp");
+    check(g.read(own, slot).error() == status_t::INVALID_PATH && !slot.armed(),
+          "  an async read is refused, with nothing armed");
+    check(g.write(own, make_value(b_value_u32(1))).error() == status_t::INVALID_PATH,
+          "  a sync write is refused too");
+    check(bus.broadcasts == 0 && bus.alice.q_.empty(), "  nothing sent, nothing broadcast");
+    check(r.drop_stats().door_refused == 2, "  each refusal is counted");
+    check(g.read(path_of(g, "/net/ws/srv/alice/sensor/temp"), slot).has_value() && slot.armed(),
+          "  a peer name below the same bus still goes through the door");
+    check(bus.alice.q_.size() == 1 && bus.broadcasts == 0, "  ... directed to that peer");
+    check(r.drop_stats().door_refused == 2, "  ... and counts no refusal");
+}
+
+/**
+ * @brief A bus peer that leaves between the door's check and the send: the forward hop's
+ *        refusal comes back to the door's own reply token, answers the pending record with
+ *        the error and disarms it, so the record is never left armed.
+ */
+void bus_peer_leaves() {
+    std::printf("bus door: the peer leaves between the check and the send, the caller is told\n");
+    graph_t g;
+    fwd_router_t r{g};
+    bus_double_t bus;
+    (void)r.attach_link("net/ws/srv", bus);
+    int stray = 0;
+    r.on_reply([](void* c, const tr::view::rope_t&) { ++*static_cast<int*>(c); }, &stray);
+    bus.alice_leaves = true;
+    got_t got;
+    pending_t slot{&on_got, &got};
+    check(g.read(path_of(g, "/net/ws/srv/alice/sensor/temp"), slot).has_value(),
+          "  the door saw the peer and sent the read");
+    check(bus.alice.q_.empty() && bus.broadcasts == 0, "  ... which the forward hop refused");
+    check(got.calls == 1 && kind_of(got) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
+          "  the record got the refusal: one ERROR reply");
+    check(!slot.armed(), "  ... and is disarmed, nothing left armed");
+    check(stray == 0, "  the refusal did not reach the unpaired-reply sink");
+    check(r.drop_stats().door_refused == 1, "  the hop's refusal is counted");
+}
+
+/** @brief A backend that serves @ref left allocations from the heap, then refuses. */
+class budget_backend_t final : public tr::mem::mem_backend_t {
+   public:
+    budget_backend_t() noexcept : mem_backend_t("test_budget") {}
+    [[nodiscard]] tr::view::segment_t* alloc(
+        std::size_t size, tr::mem::alloc_hint_t hint = tr::mem::alloc_hint_t::NONE) override {
+        if (left == 0) return nullptr;
+        --left;
+        return tr::mem::heap_backend().alloc(size, hint);
+    }
+    void destroy(tr::view::segment_t* seg) noexcept override {
+        tr::mem::heap_backend().destroy(seg);
+    }
+    std::size_t left = static_cast<std::size_t>(-1); /**< @brief Allocations still served. */
+};
+
+/**
+ * @brief The forward hop refuses a door request, and the egress cannot build the answer: the
+ *        refusal is counted all the same (the no-silent-drop rule, #3587).
+ */
+void bus_peer_leaves_unanswered() {
+    std::printf("bus door: a hop refusal that cannot be answered is still counted\n");
+    graph_t g;
+    budget_backend_t egress;
+    fwd_router_t r{g, {.egress = &egress}};
+    bus_double_t bus;
+    (void)r.attach_link("net/ws/srv", bus);
+    bus.alice_leaves = true;
+    got_t got;
+    pending_t slot{&on_got, &got};
+    const path_object_t p = path_of(g, "/net/ws/srv/alice/sensor/temp");
+    egress.left = 1;  // the request's segment, and nothing for the refusal's answer
+    check(g.read(p, slot).has_value(), "  the door saw the peer and sent the read");
+    check(bus.alice.q_.empty() && bus.broadcasts == 0, "  ... which the forward hop refused");
+    check(got.calls == 0, "  no answer could be built");
+    check(r.drop_stats().door_refused == 1, "  the refusal is counted");
+    // The handle stays armed with no egress: its request never left. A reply from the bus, by a
+    // peer that no longer resolves to an endpoint, is not the in-process one it could only
+    // have been, so it pairs with nothing (RFC-0030 §9.2 rule 2).
+    check(slot.armed(), "  the handle stays armed: its request never left");
+    int stray = 0;
+    r.on_reply([](void* c, const tr::view::rope_t&) { ++*static_cast<int*>(c); }, &stray);
+    // The router's first handle carries the first token, `~o100000000`.
+    bus.from(0, tr::testing::b_fwd_reply(reply_kind_t::RESULT, b_path({"~o100000000"}),
+                                         b_path({"sensor", "temp"}), b_value_u32(21)));
+    check(slot.armed() && got.calls == 0 && stray == 0,
+          "  a reply from a peer with no endpoint reaches no sink, the handle still armed");
+    check(r.drop_stats().reply_arrival_dropped == 1, "  ... and is counted as an arrival drop");
+    (void)slot.cancel();  // the caller's deadline
+}
+
+/** @brief A read of @p path through @p g's door into @p rec; true iff the door took it. */
+bool door_read(graph_t& g, std::string_view path, pending_t& rec) {
+    const auto p = g.make_path(path);
+    return p && g.read(*p, rec).has_value();
 }
 
 void reply_only_on_its_request_link() {
@@ -385,9 +609,8 @@ void reply_only_on_its_request_link() {
     queue_link_t a_to_c;  // a second link of A's, which the request does not take
     (void)n.a.attach_link("net/mem/c", a_to_c);
     got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    check(n.a.originate(slot, fwd_op_t::READ, path_t("/net/mem/b/sensor/temp")).has_value(),
-          "  originate accepted");
+    pending_t slot{&on_got, &got};
+    check(door_read(n.ga, "/net/mem/b/sensor/temp", slot), "  the read went through the door");
     check(a_to_c.q_.empty(), "  the request left by net/mem/b alone");
     n.to_b();
     check(n.b_to_a.q_.size() == 1, "  B answered");
@@ -452,9 +675,8 @@ void reply_only_from_its_request_peer() {
     int stray = 0;
     a.on_reply([](void* c, const tr::view::rope_t&) { ++*static_cast<int*>(c); }, &stray);
     got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    check(a.originate(slot, fwd_op_t::READ, path_t("/net/can/bus/n7/sensor/temp")).has_value(),
-          "  originate accepted");
+    pending_t slot{&on_got, &got};
+    check(door_read(ga, "/net/can/bus/n7/sensor/temp", slot), "  the read went through the door");
     check(bus.n7.q_.size() == 1 && bus.n8.q_.empty(), "  the request went to n7 alone");
     if (bus.n7.q_.empty()) return;
     b.on_frame("net/can/a", bus.n7.q_.front());
@@ -470,31 +692,6 @@ void reply_only_from_its_request_peer() {
     check(got.calls == 1 && u32_of(got) == 21u, "  the same reply from n7 is paired");
     check(!slot.armed() && stray == 0, "  disarmed by it, on_reply untouched");
     check(a.drop_stats().reply_arrival_dropped == 1, "  and it is not counted as refused");
-}
-
-void reply_from_a_peer_with_no_endpoint() {
-    std::printf("a bus peer that resolves to no endpoint cannot answer a request kept here\n");
-    graph_t ga;
-    fwd_router_t a{ga};
-    two_peer_bus_t bus;
-    (void)a.attach_link("net/can/bus", bus);
-    int stray = 0;
-    a.on_reply([](void* c, const tr::view::rope_t&) { ++*static_cast<int*>(c); }, &stray);
-    got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    // n9 has no endpoint, so the request leaves by no link and its record holds none.
-    check(a.originate(slot, fwd_op_t::READ, path_t("/net/can/bus/n9/sensor/temp")).has_value(),
-          "  originate accepted");
-    check(slot.armed() && bus.n7.q_.empty() && bus.n8.q_.empty(),
-          "  nothing was sent and the record stays armed");
-    // The router's first record carries the first token, `~o00000000`.
-    const auto reply = tr::testing::b_fwd_reply(reply_kind_t::RESULT, b_path({"~o00000000"}),
-                                                b_path({"sensor", "temp"}), b_value_u32(21));
-    bus.inject(2, reply);
-    check(got.calls == 0, "  the reply from n9 is not paired with the record");
-    check(stray == 0, "  ...and does not reach the on_reply sink either");
-    check(slot.armed(), "  the record stays armed");
-    check(a.drop_stats().reply_arrival_dropped == 1, "  the refused reply is counted");
 }
 
 /** @brief A listener whose one slot, `s0`, is held by one session after another: the
@@ -539,9 +736,8 @@ void reply_only_from_its_request_session() {
         gb.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
     (void)gb.write(temp, make_value(b_value_u32(21)));
     got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    check(a.originate(slot, fwd_op_t::READ, path_t("/net/tcp/srv/s0/sensor/temp")).has_value(),
-          "  originate accepted");
+    pending_t slot{&on_got, &got};
+    check(door_read(ga, "/net/tcp/srv/s0/sensor/temp", slot), "  the read went through the door");
     check(srv.s0.q_.size() == 1, "  the request went to session 1 of slot s0");
     if (srv.s0.q_.empty()) return;
     b.on_frame("net/tcp/a", srv.s0.q_.front());
@@ -561,9 +757,8 @@ void link_down_ends_the_record() {
         "link down ends the record: TRANSPORT_DOWN, counted; a later reply pairs nothing\n");
     pair_t n;
     got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    check(n.a.originate(slot, fwd_op_t::READ, path_t("/net/mem/b/sensor/temp")).has_value(),
-          "  originate accepted");
+    pending_t slot{&on_got, &got};
+    check(door_read(n.ga, "/net/mem/b/sensor/temp", slot), "  the read went through the door");
     n.to_b();  // B answers into its queue; the answer is held back
     n.a_to_b.down();
     check(got.calls == 1 && !slot.armed(), "  the record ended at link down");
@@ -578,28 +773,26 @@ void link_down_ends_the_record() {
           "  it is an unmatched reply, for on_reply, not a refused one");
 }
 
-/** @brief A record whose sink originates again through the same mount whenever it ends. */
+/** @brief A handle whose sink reads again through the same mount whenever it ends. */
 struct again_t {
-    fwd_router_t* router = nullptr;
-    fwd_router_t::origin_t* slot = nullptr;
+    graph_t* graph = nullptr;
+    pending_t* slot = nullptr;
     int calls = 0;
 };
 
 void on_again(void* ctx, const tr::view::rope_t&) {
     auto* const a = static_cast<again_t*>(ctx);
     // Bounded, so a pass that kept ending what its sinks re-arm fails rather than hangs.
-    if (++a->calls < 50)
-        (void)a->router->originate(*a->slot, fwd_op_t::READ, path_t("/net/mem/b/sensor/temp"));
+    if (++a->calls < 50) (void)door_read(*a->graph, "/net/mem/b/sensor/temp", *a->slot);
 }
 
 void link_down_pass_ends_only_what_it_found() {
     std::printf("a link-down pass ends only the records armed before it began\n");
     pair_t n;
-    again_t again{.router = &n.a};
-    fwd_router_t::origin_t slot{&on_again, &again};
+    again_t again{.graph = &n.ga};
+    pending_t slot{&on_again, &again};
     again.slot = &slot;
-    check(n.a.originate(slot, fwd_op_t::READ, path_t("/net/mem/b/sensor/temp")).has_value(),
-          "  originate accepted");
+    check(door_read(n.ga, "/net/mem/b/sensor/temp", slot), "  the read went through the door");
     n.a_to_b.down();
     check(again.calls == 1, "  the record ended once, and the pass returned");
     check(slot.armed(), "  the request its sink sent again is armed, untouched by that pass");
@@ -611,9 +804,8 @@ void reply_only_in_its_request_connection() {
     pair_t n;
     n.a_to_b.epoch = tr::net::peer_handle_t{tr::net::link_epoch_t::kIndex, 1};
     got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    check(n.a.originate(slot, fwd_op_t::READ, path_t("/net/mem/b/sensor/temp")).has_value(),
-          "  originate accepted");
+    pending_t slot{&on_got, &got};
+    check(door_read(n.ga, "/net/mem/b/sensor/temp", slot), "  the read went through the door");
     n.to_b();
     // The transport reconnected without a link-down event reaching the router.
     n.a_to_b.epoch = tr::net::peer_handle_t{tr::net::link_epoch_t::kIndex, 2};
@@ -638,9 +830,8 @@ void remove_child_ends_the_record() {
     const transport_t* const first = &*link;
     (void)a.attach_link("net/mem/x", *link);
     got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    check(a.originate(slot, fwd_op_t::READ, path_t("/net/mem/x/sensor/temp")).has_value(),
-          "  originate accepted");
+    pending_t slot{&on_got, &got};
+    check(door_read(g, "/net/mem/x/sensor/temp", slot), "  the read went through the door");
     check(a.remove_child("net/mem/x"), "  the link is removed");
     check(got.calls == 1 && !slot.armed() &&
               err_of(got) == static_cast<std::uint16_t>(tr::wire::err_t::TRANSPORT_DOWN),
@@ -650,8 +841,8 @@ void remove_child_ends_the_record() {
     link.emplace();
     check(&*link == first, "  the new link sits at the old one's address");
     (void)a.attach_link("net/mem/x", *link);
-    // The router's first record carried the first token, `~o00000000`.
-    const auto reply = tr::testing::b_fwd_reply(reply_kind_t::RESULT, b_path({"~o00000000"}),
+    // The router's first handle carried the first token, `~o100000000`.
+    const auto reply = tr::testing::b_fwd_reply(reply_kind_t::RESULT, b_path({"~o100000000"}),
                                                 b_path({"sensor", "temp"}), b_value_u32(21));
     a.on_frame("net/mem/x", reply);
     check(got.calls == 1 && stray == 1, "  the late reply pairs nothing");
@@ -661,41 +852,41 @@ void refusals() {
     std::printf("refusals\n");
     pair_t n;
     got_t got;
-    fwd_router_t::origin_t slot{&on_got, &got};
-    const path_t dst("/net/mem/b/sensor/temp");
-    const auto v = b_value_u32(1);
-    check(n.a.originate(slot, fwd_op_t::AWAIT, dst).error() == status_t::TYPE_MISMATCH,
-          "  AWAIT is not originated here");
-    check(n.a.originate(slot, fwd_op_t::READ, dst, v).error() == status_t::TYPE_MISMATCH,
-          "  READ with a payload");
-    check(n.a.originate(slot, fwd_op_t::WRITE, dst).error() == status_t::TYPE_MISMATCH,
-          "  WRITE without a payload");
+    pending_t slot{&on_got, &got};
+    const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
+    check(n.ga.write(p, tr::view::rope_t{}, slot).error() == status_t::TYPE_MISMATCH,
+          "  a WRITE with no value");
     const path_t via_mount("/net/mem/b/x");
-    check(
-        n.a.originate(slot, fwd_op_t::READ, dst, {}, &via_mount).error() == status_t::INVALID_PATH,
-        "  reply_to through a mount");
-    check(!slot.armed() && n.a_to_b.q_.empty(), "  nothing armed, nothing sent");
-    check(n.a.originate(slot, fwd_op_t::READ, dst).has_value(), "  first originate");
-    check(n.a.originate(slot, fwd_op_t::READ, dst).error() == status_t::BACKPRESSURE,
-          "  an armed record is refused");
+    got_t g2;
+    pending_t bad{&on_got, &g2, &via_mount};
+    check(n.ga.read(p, bad).error() == status_t::INVALID_PATH, "  reply_to through a mount");
+    check(n.ga.read(path_of(n.ga, "/nowhere/x"), slot).error() == status_t::NOT_FOUND &&
+              n.ga.write(path_of(n.ga, "/nowhere/x"), make_value(b_value_u32(1))).error() ==
+                  status_t::NOT_FOUND,
+          "  a path that crosses no door is the local miss");
+    check(!slot.armed() && !bad.armed() && n.a_to_b.q_.empty(), "  nothing armed, nothing sent");
+    check(n.ga.read(p, slot).has_value(), "  first read");
+    check(n.ga.read(p, slot).error() == status_t::BACKPRESSURE, "  an armed handle is refused");
     check(n.a_to_b.q_.size() == 1, "  only the first went out");
 }
 
 }  // namespace
 
 int main() {
-    std::printf("#1645 — fwd_router_t::originate\n\n");
-    remote_read();
+    std::printf(
+        "#1944 — a host-API read or write below a connection vertex reaches the remote\n\n");
     remote_write();
+    remote_read();
+    write_then_read_back();
     remote_append();
     remote_unsubscribe_by_identity();
     reordered_replies();
     cancelled();
-    local_terminus();
+    local_target();
+    door_acl();
     reply_only_on_its_request_link();
     if constexpr (tr::net::kBusLinks) {  // a bus build only
         reply_only_from_its_request_peer();
-        reply_from_a_peer_with_no_endpoint();
         reply_only_from_its_request_session();
     }
     link_down_ends_the_record();
@@ -703,5 +894,12 @@ int main() {
     reply_only_in_its_request_connection();
     remove_child_ends_the_record();
     refusals();
-    return tr::testing::summary("fwd_originate");
+    sync_read_interim();
+    // A build with the bus module closed has no bus link to address by its own NAME.
+    if constexpr (tr::net::kBusLinks) {
+        bus_own_name();
+        bus_peer_leaves();
+        bus_peer_leaves_unanswered();
+    }
+    return tr::testing::summary("graph_door");
 }
