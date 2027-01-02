@@ -541,10 +541,12 @@ using pending_reply_fn_t = void (*)(void* ctx, const view::rope_t& reply);
  * nothing per request and keeps nothing once a record leaves.
  *
  * A record is armed when a host-API call hands its request to a door, and disarmed exactly
- * once, by whichever comes first: the reply (the sink runs, then the record is free again), or
- * @ref cancel, which is how the caller's own deadline ends a request. The library holds no
- * timer and reads no clock; how long to wait is the caller's decision. Destroying an armed
- * record cancels it.
+ * once, by whichever comes first: the reply (the sink runs, then the record is free again), the
+ * link the request left by going down (the sink runs with a `TRANSPORT_DOWN` error reply,
+ * RFC-0030 §9.4), or @ref cancel, which is how the caller's own deadline ends a request. A reply
+ * is accepted only on the link, connection and peer its request used (§9.2 rule 2). The library
+ * holds no timer and reads no clock; how long to wait is the caller's decision. Destroying an
+ * armed record cancels it.
  *
  * Not copyable and not movable: the door holds its address while it is armed.
  */
@@ -552,11 +554,15 @@ class pending_t {
    public:
     /**
      * @brief A record whose reply goes to @p fn with @p ctx.
-     * @param fn       Called once with @p ctx and the reply frame. It runs on the thread that
-     *                 delivered the reply: a transport receive thread, or the caller's own
-     *                 thread inside the host-API call when the reply is produced synchronously
-     *                 (a synchronous link). The record is already disarmed when it runs, so it
-     *                 may be armed again from inside @p fn.
+     * @param fn       Called once with @p ctx and the frame that ends the record: the reply,
+     *                 or a `TRANSPORT_DOWN` error reply when its link goes down first. It runs
+     *                 on the thread that ends it: for a reply a transport receive thread, or
+     *                 the caller's own thread inside the host-API call when the reply is
+     *                 produced synchronously (a synchronous link); for a link going down the
+     *                 thread that reports it, which may be the caller's inside `remove_child`
+     *                 or any call that drives a self-healing link. The record is already
+     *                 disarmed when it runs, so it may be armed again from inside @p fn. It must
+     *                 not hold a lock the reporting thread may take.
      * @param ctx      Handed back as @p fn's first argument. It must outlive every dispatch:
      *                 when @ref cancel returns `false` a reply was, or is being, delivered,
      *                 and the caller synchronizes with its own @p fn.
@@ -575,8 +581,8 @@ class pending_t {
     pending_t(const pending_t&) = delete;
     pending_t& operator=(const pending_t&) = delete;
 
-    /** @brief True from the call that handed the request to a door until its reply or
-     *         @ref cancel. */
+    /** @brief True from the call that handed the request to a door until it ends: its reply,
+     *         its link going down, or @ref cancel. */
     [[nodiscard]] bool armed() const noexcept {
         return owner_.load(std::memory_order_acquire) != nullptr;
     }
