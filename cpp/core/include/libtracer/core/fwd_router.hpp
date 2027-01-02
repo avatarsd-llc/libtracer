@@ -2276,11 +2276,11 @@ class fwd_router_t {
         const child_rx_ctx_t* inbound_ctx, peer_handle_t peer);
 
     /**
-     * @brief Record @p egress on the request @ref door is sending on this thread, once.
+     * @brief Record @p egress on the request `door` is sending on this thread, once.
      *        The forward hop calls it before the send, on its arm for a frame with no mount
      *        run; a frame with an @p inbound_name is a hop and records nothing.
      *
-     * Nothing on the rope tier: @ref door enters through the span tier, so its
+     * Nothing on the rope tier: `door` enters through the span tier, so its
      * `Cursor` instantiation compiles to no code and the rope hop is unchanged.
      */
     template <class Cursor>
@@ -2291,7 +2291,7 @@ class fwd_router_t {
                                                         const peer_route_t& egress,
                                                         std::uint64_t to) noexcept;
 
-    /** @brief The handle whose request this thread is sending through @ref door, or null.
+    /** @brief The handle whose request this thread is sending through `door`, or null.
      *         Per thread, so concurrent door requests and one a reply sink makes each see
      *         their own. */
     static constinit inline thread_local graph::pending_t* arming_ = nullptr;
