@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <expected>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 #include "libtracer/core/error.hpp"
@@ -77,7 +78,7 @@ class rope_cursor_t {
     /** @brief A cursor over the whole of rope @p r. */
     explicit rope_cursor_t(const view::rope_t& r) noexcept
         : links_(r.links()), size_(r.total_length()) {
-        anchor_bytes(0);
+        at_.set(links_, 0, 0);
     }
 
     /**
@@ -94,10 +95,8 @@ class rope_cursor_t {
                                           std::size_t intra, std::size_t len) noexcept {
         rope_cursor_t c;
         c.links_ = links;
-        assert(li <= kMaxLinkIndex);
-        c.li_ = static_cast<std::uint32_t>(li);
         c.size_ = len;
-        c.anchor_bytes(intra);
+        c.at_.set(c.links_, li, intra);
         return c;
     }
 
@@ -129,11 +128,11 @@ class rope_cursor_t {
      *       read is one byte where a wrong feed is an unbounded run. Closing them for
      *       release is a separate signature question (they return values, not void).
      */
-    [[nodiscard]] bool poisoned() const noexcept { return poisoned_ != 0; }
+    [[nodiscard]] bool poisoned() const noexcept { return at_.poisoned != 0; }
 
     /** @brief This cursor's origin as a `(link index, intra-link offset)` anchor. */
     [[nodiscard]] std::pair<std::size_t, std::size_t> anchor() const noexcept {
-        return {li_, anchor_offset()};
+        return {std::size_t{at_.li}, at_.offset(links_)};
     }
 
     /**
@@ -160,23 +159,17 @@ class rope_cursor_t {
         // even a short walk to every descent cost the 2-link hop ~3% before this branch
         // existed. Not merely an optimisation of the loop below — it is the case the loop
         // is amortised over.
-        if (off < c.room_) {
-            c.base_ += off;
-            c.room_ -= off;
-            return c;
-        }
+        if (c.at_.advance(links_, off)) return c;
         // Advancing the anchor is the only walk the whole descent pays. `off` may land
         // exactly on the chain's end (an empty region at the tail), which leaves
-        // `li_ == links_.size()` — a legal empty cursor, not a violation.
-        std::size_t li = li_;
-        std::size_t intra = anchor_offset() + off;
+        // `at_.li == links_.size()` — a legal empty cursor, not a violation.
+        std::size_t li = at_.li;
+        std::size_t intra = at_.offset(links_) + off;
         while (li < links_.size() && intra >= links_[li].length) {
             intra -= links_[li].length;
             ++li;
         }
-        assert(li <= kMaxLinkIndex);
-        c.li_ = static_cast<std::uint32_t>(li);
-        c.anchor_bytes(intra);
+        c.at_.set(c.links_, li, intra);
         return c;
     }
 
@@ -192,7 +185,7 @@ class rope_cursor_t {
         assert(off < size());
         // A byte in the anchor's own link (every head byte of a frame whose head sits in its
         // first link) is one load; only a byte past it walks the chain.
-        if (off < room_) return std::to_integer<std::uint8_t>(base_[off]);
+        if (const std::byte* p = at_.near(off, 1)) return std::to_integer<std::uint8_t>(*p);
         const auto [li, intra] = seek(off);
         return std::to_integer<std::uint8_t>(links_[li].bytes()[intra]);
     }
@@ -211,10 +204,9 @@ class rope_cursor_t {
         if (n == 0) return 0;
         std::uint64_t v = 0;
         unsigned shift = 0;
-        if (n <= room_ && off <= room_ - n) {
+        if (const std::byte* p = at_.near(off, n)) {
             for (std::size_t k = 0; k < n; ++k, shift += 8u)
-                v |= static_cast<std::uint64_t>(std::to_integer<std::uint8_t>(base_[off + k]))
-                     << shift;
+                v |= static_cast<std::uint64_t>(std::to_integer<std::uint8_t>(p[k])) << shift;
             return v;
         }
         std::size_t remaining = n;
@@ -259,16 +251,16 @@ class rope_cursor_t {
         // Taken by subtracting FROM size_ so no sum can wrap (`off + n` can).
         const std::size_t avail = size_ - (off < size_ ? off : size_);
         if (n > avail) [[unlikely]] {
-            poisoned_ = 1;
+            at_.poisoned = true;
             n = avail;
         }
-        assert(!poisoned_ && "rope_cursor_t: feed overshoots the cursor's window");
+        assert(!at_.poisoned && "rope_cursor_t: feed overshoots the cursor's window");
         // An empty feed names no byte, so it must not `seek` one: the grammar's CRC
         // feed calls this with n == 0 for an absent payload or trailer, at an offset
         // that is legitimately the end of the window.
         if (n == 0) return;
-        if (n <= room_ && off <= room_ - n) {
-            fn(std::span<const std::byte>(base_ + off, n));
+        if (const std::byte* p = at_.near(off, n)) {
+            fn(std::span<const std::byte>(p, n));
             return;
         }
         std::size_t remaining = n;
@@ -286,34 +278,13 @@ class rope_cursor_t {
     }
 
    private:
-    /** @brief The anchor's offset within its link, derived from `base_` (0 past the
-     *         chain). */
-    [[nodiscard]] std::size_t anchor_offset() const noexcept {
-        return li_ < links_.size() ? static_cast<std::size_t>(base_ - links_[li_].bytes().data())
-                                   : 0;
-    }
-
-    /** @brief Point `base_` and `room_` at the anchor's own link: the bytes the reads
-     *         above serve with no chain walk. */
-    void anchor_bytes(std::size_t offset) noexcept {
-        if (li_ < links_.size()) {
-            const std::span<const std::byte> b = links_[li_].bytes();
-            assert(offset <= b.size() && "rope_cursor_t: anchor past its link's end");
-            base_ = b.data() + offset;
-            room_ = b.size() - offset;
-        } else {
-            base_ = nullptr;
-            room_ = 0;
-        }
-    }
-
     // Window offset -> (link index, intra-link offset), walking FORWARD from this
     // cursor's own anchor. The reads that use it (header/trailer stitching) sit at
     // small offsets, so this is about one step; bulk payload goes through
     // for_each_span, which seeks once then walks forward.
     [[nodiscard]] std::pair<std::size_t, std::size_t> seek(std::size_t off) const noexcept {
-        std::size_t li = li_;
-        std::size_t intra = anchor_offset() + off;
+        std::size_t li = at_.li;
+        std::size_t intra = at_.offset(links_) + off;
         while (li < links_.size() && intra >= links_[li].length) {
             intra -= links_[li].length;
             ++li;
@@ -328,31 +299,97 @@ class rope_cursor_t {
         return {li, intra};
     }
 
-    /** @brief The highest link index the cursor's 31-bit field holds. */
+    /** @brief The highest link index the fast path's 31-bit field holds. */
     static constexpr std::size_t kMaxLinkIndex = (std::size_t{1} << 31) - 1;
 
+    /**
+     * @brief The anchor without the fast path: a link index and the offset into that link.
+     *        Every read walks the chain from it.
+     */
+    struct anchor_offset_t {
+        std::size_t li = 0;     // link holding the cursor's first byte
+        std::size_t intra = 0;  // offset of that byte within link `li`
+        bool poisoned = false;  // the truncation latch, see `at_`
+
+        [[nodiscard]] std::size_t offset(std::span<const view::view_t>) const noexcept {
+            return intra;
+        }
+        void set(std::span<const view::view_t>, std::size_t link, std::size_t within) noexcept {
+            li = link;
+            intra = within;
+        }
+        // `region`'s shortcut: a sub-window that opens inside the anchor's own link.
+        [[nodiscard]] bool advance(std::span<const view::view_t> links, std::size_t off) noexcept {
+            if (li >= links.size() || off >= links[li].length - intra) return false;
+            intra += off;
+            return true;
+        }
+        // No byte is served without the walk.
+        [[nodiscard]] static constexpr const std::byte* near(std::size_t, std::size_t) noexcept {
+            return nullptr;
+        }
+    };
+
+    /**
+     * @brief The anchor with the fast path (`config_t::kRopeAnchorReads`): the cursor's first
+     *        byte and the bytes from it to its link's end, which byte_at, load_le,
+     *        for_each_span and region serve with no walk.
+     *
+     * The link index takes 31 bits and the latch the 32nd: one word, so caching the anchor's
+     * bytes costs the cursor no size on any target. Its offset in the link is not stored
+     * either; `offset` derives it from `base` on the slow paths, the only ones that need it.
+     * 2^31 links would be a link table of tens of gigabytes, so the index never needs the bit.
+     */
+    struct anchor_reads_t {
+        const std::byte* base = nullptr;
+        std::size_t room = 0;
+        std::uint32_t li : 31 = 0;
+        std::uint32_t poisoned : 1 = 0;
+
+        [[nodiscard]] std::size_t offset(std::span<const view::view_t> links) const noexcept {
+            return li < links.size() ? static_cast<std::size_t>(base - links[li].bytes().data())
+                                     : 0;
+        }
+        void set(std::span<const view::view_t> links, std::size_t link,
+                 std::size_t within) noexcept {
+            assert(link <= kMaxLinkIndex);
+            li = static_cast<std::uint32_t>(link);
+            if (li >= links.size()) {
+                base = nullptr;
+                room = 0;
+                return;
+            }
+            const std::span<const std::byte> b = links[li].bytes();
+            assert(within <= b.size() && "rope_cursor_t: anchor past its link's end");
+            base = b.data() + within;
+            room = b.size() - within;
+        }
+        [[nodiscard]] bool advance(std::span<const view::view_t>, std::size_t off) noexcept {
+            if (off >= room) return false;
+            base += off;
+            room -= off;
+            return true;
+        }
+        // The `n` bytes at `off` when they all lie in the anchor's own link, else nullptr.
+        [[nodiscard]] const std::byte* near(std::size_t off, std::size_t n) const noexcept {
+            return n <= room && off <= room - n ? base + off : nullptr;
+        }
+    };
+
     std::span<const view::view_t> links_;
+    // The anchor, and the sticky window-truncation latch (#986) beside it. `mutable` for the
+    // latch: the reads that set it are const and take the cursor by const&, which is exactly
+    // what lets a boundary holding only a `const Cursor&` — parse_header — see its own feed's
+    // violation. Nothing but `for_each_span`'s latch writes `at_` through a const cursor.
+    // Keeps the cursor trivially copyable, as the walk stack's relocation memcpy needs.
+    mutable std::conditional_t<graph::config_t::kRopeAnchorReads, anchor_reads_t, anchor_offset_t>
+        at_;
     std::size_t size_ = 0;  // bytes available from the anchor
-    // The anchor's first byte and the bytes from it to its link's end: what byte_at, load_le,
-    // for_each_span and region serve with no walk.
-    const std::byte* base_ = nullptr;
-    std::size_t room_ = 0;
-    // The link holding the cursor's first byte, in 31 bits, and the latch in the 32nd: one
-    // word, so caching the anchor's bytes above costs the cursor no size on any target (its
-    // offset in that link is not stored either; `anchor_offset` derives it from `base_` on
-    // the slow paths, the only ones that need it). 2^31 links would be a link table of
-    // tens of gigabytes, so the index never needs the bit.
-    std::uint32_t li_ : 31 = 0;
-    // Sticky window-truncation latch (#986). `mutable` because the reads that set it are
-    // const and take the cursor by const&, which is exactly what lets a boundary holding
-    // only a `const Cursor&` — parse_header — see its own feed's violation. Keeps the
-    // cursor trivially copyable, as the walk stack's relocation memcpy needs.
-    mutable std::uint32_t poisoned_ : 1 = 0;
 };
 
 // The walk stack holds eight of these inline (`rope_decode.cpp`), so the cursor's size is stack
 // on every rope decode: caching the anchor's bytes must not grow it. Six words on LP64 and on
-// ILP32, as before the cache.
+// ILP32, with `config_t::kRopeAnchorReads` and without.
 static_assert(sizeof(rope_cursor_t) <= 6 * sizeof(std::size_t),
               "rope_cursor_t grew: the rope walk stack carries eight of them");
 

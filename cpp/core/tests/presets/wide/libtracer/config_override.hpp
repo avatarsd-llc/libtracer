@@ -11,7 +11,8 @@
  * directory on the include path (`-DCMAKE_CXX_FLAGS=-I<this dir>`). One build has one
  * `config_t`, so the two single-setting presets (`acl-full`, `hazard-slot`) cannot be stacked;
  * this fragment is their union, member for member. Each of them still runs alone nightly and on
- * every release tag. It adds `kWsBusyUpgrade` (#3414), which no other preset binds.
+ * every release tag. It adds `kWsBusyUpgrade` (#3414) and `kRopeAnchorReads` (#3748), which no
+ * other preset binds.
  */
 #pragma once
 
@@ -33,6 +34,8 @@ struct ci_wide_config_t : default_config_t {
     static constexpr std::size_t kParkEntries = 16384;
     /** @brief A WebSocket upgrade past `max_sockets` is answered 101, then 1013 (#3414). */
     static constexpr bool kWsBusyUpgrade = true;
+    /** @brief The rope cursor serves reads in its anchor's link with no chain walk (#3748). */
+    static constexpr bool kRopeAnchorReads = true;
 };
 
 using config_t = ci_wide_config_t;

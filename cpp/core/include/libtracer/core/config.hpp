@@ -1388,6 +1388,27 @@ struct default_config_t {
     static constexpr bool kHotPathIram = false;
 
     /**
+     * @brief Whether the rope cursor (`%tr::wire::grammar::rope_cursor_t`) serves a read that
+     *        falls in its anchor's own link with one load, walking the link chain only past it
+     *        (#3748).
+     *
+     * On, the cursor keeps a pointer to its first byte and the bytes left in that link in place
+     * of the offset into it, and `byte_at`, `load_le`, `for_each_span` and `region` test that
+     * room before they walk. Every head byte of a frame whose head sits in its first link is then
+     * a load: soft-count store-lat net-fwd rows measured about 2.4% fewer instructions, full rows
+     * 1.0 to 1.3%. The cursor stays six words either way.
+     *
+     * **Default `false`.** The fast path is a second arm in every read the rope decode and the
+     * forward plane's rope headers instantiate, about 3.4 KiB of flash on an ESP32-C6
+     * `full_node`; off, the cursor is the chain walk alone.
+     *
+     * **Who sets it.** A build that spends flash for fewer instructions per routed rope frame; the
+     * WIDE test preset sets it, so CI runs both arms. Override fragment:
+     * `static constexpr bool kRopeAnchorReads = true;`
+     */
+    static constexpr bool kRopeAnchorReads = false;
+
+    /**
      * @brief Whether a vertex can carry a CREATION HOOK (RFC-0030 §7.2): app logic on a parent
      *        that decides whether a data write to a missing child creates it.
      *
