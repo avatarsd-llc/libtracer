@@ -174,6 +174,7 @@ class rope_cursor_t {
             intra -= links_[li].length;
             ++li;
         }
+        assert(li <= kMaxLinkIndex);
         c.li_ = static_cast<std::uint32_t>(li);
         c.anchor_bytes(intra);
         return c;
@@ -297,6 +298,7 @@ class rope_cursor_t {
     void anchor_bytes(std::size_t offset) noexcept {
         if (li_ < links_.size()) {
             const std::span<const std::byte> b = links_[li_].bytes();
+            assert(offset <= b.size() && "rope_cursor_t: anchor past its link's end");
             base_ = b.data() + offset;
             room_ = b.size() - offset;
         } else {
