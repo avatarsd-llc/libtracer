@@ -2,10 +2,12 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * The Noise link over a WebSocket (reference/23 §13, #2296). The published vectors are replayed
- * byte for byte over a raw socket, against the server and against the dialer; the behaviours of
- * §13.12 run over that raw peer or over a real pair of links on the loopback. The deadlines run on
- * the `now` the test passes, never on a clock.
+ * The Noise link over a WebSocket (reference/23 §13, #2296, #3668). The published vectors are
+ * replayed byte for byte over a raw socket against the dialer. A server derives its own challenge,
+ * so against it the raw peer makes the vectors' first message under the challenge it was sent and
+ * then replays the rest, whose transport bytes do not depend on the challenge. The behaviours of
+ * §13.12 run over that raw peer or over real links on the loopback. The deadlines run on the `now`
+ * the test passes, never on a clock.
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -30,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "libtracer/core/tlv_emit.hpp"
@@ -110,6 +113,7 @@ struct host_t {
     }
     noise::link_list_t& link_list() { return list_; }
     bool ephemeral(key32_t& out) {
+        if (dry) return false;
         ++drawn;
         if (fixed) {
             out = *fixed;
@@ -128,6 +132,7 @@ struct host_t {
     std::atomic<int> drawn{0};             /**< @brief Ephemeral keys drawn. */
     std::atomic<int> asks{0};              /**< @brief `verify` calls. */
     std::atomic<bool> refuse{false};       /**< @brief `verify` refuses. */
+    std::atomic<bool> dry{false};          /**< @brief The random source fails. */
     std::atomic<std::uint64_t> asked_address{0}; /**< @brief What `peer_key` was asked. */
     bytes_t credential{};                        /**< @brief The last credential seen. */
 
@@ -138,6 +143,24 @@ struct host_t {
     noise::psk_t psk_{}, other_{};
     noise::link_list_t list_{};
     std::uint32_t seed_ = 7;
+};
+
+/** @brief Device A's seams through one shared host, with a counter of its own: an initiator whose
+ *         counter has nothing in common with the others' (and no key imported again). */
+struct own_counter_t {
+    const noise::psk_t* psk(std::string_view ref) { return shared.psk(ref); }
+    [[nodiscard]] const noise::node_key_t<B>& node_key() const { return shared.node_key(); }
+    bool peer_key(std::uint64_t address, key32_t& out) { return shared.peer_key(address, out); }
+    std::optional<noise::subject_t> verify(const key32_t& k, std::span<const std::byte> cred) {
+        return shared.verify(k, cred);
+    }
+    noise::link_list_t& link_list() { return shared.link_list(); }
+    bool ephemeral(key32_t& out) { return shared.ephemeral(out); }
+    std::uint64_t next_counter() { return counter++; }
+    [[nodiscard]] const noise::timing_t& timing() const { return shared.timing(); }
+
+    host_t& shared;
+    std::atomic<std::uint64_t> counter;
 };
 
 using client_t = tr::net::noise_ws_link_t<B, host_t, tr::net::ws_client_transport_t>;
@@ -226,8 +249,10 @@ struct raw_t {
     }
     void write(std::string_view s) const { write(std::as_bytes(std::span(s))); }
     /** @brief A masked binary client message. */
-    void message(std::span<const std::byte> p) const {
-        bytes_t b{std::byte{0x82}};
+    void message(std::span<const std::byte> p) const { frame_out(0x82, p); }
+    /** @brief One masked client frame: FIN and opcode @p first , payload @p p . */
+    void frame_out(std::uint8_t first, std::span<const std::byte> p) const {
+        bytes_t b{std::byte{first}};
         if (p.size() < 126) {
             b.push_back(static_cast<std::byte>(0x80 | p.size()));
         } else {
@@ -288,24 +313,35 @@ struct raw_t {
     int fd;
 };
 
-/** @brief Connect to @p port and upgrade, offering @p protocol when it is not empty. */
-std::unique_ptr<raw_t> raw_dial(std::uint16_t port, std::string_view protocol,
-                                std::string* reply = nullptr) {
+/** @brief A TCP connection to @p port that has sent nothing. */
+std::unique_ptr<raw_t> raw_connect(std::uint16_t port) {
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     auto r = std::make_unique<raw_t>(::socket(AF_INET, SOCK_STREAM, 0));
-    if (::connect(r->fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) return nullptr;
+    return ::connect(r->fd, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 ? std::move(r)
+                                                                            : nullptr;
+}
+
+/** @brief Upgrade @p r , offering @p protocol when it is not empty. */
+bool raw_upgrade(const raw_t& r, std::string_view protocol, std::string* reply = nullptr) {
     std::string req =
         "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
         "Sec-WebSocket-Extensions: permessage-deflate\r\n";
     if (!protocol.empty()) req += "Sec-WebSocket-Protocol: " + std::string(protocol) + "\r\n";
-    r->write(req + "\r\n");
-    const std::string head = r->head();
+    r.write(req + "\r\n");
+    const std::string head = r.head();
     if (reply != nullptr) *reply = head;
-    return head.starts_with("HTTP/1.1 101") ? std::move(r) : nullptr;
+    return head.starts_with("HTTP/1.1 101");
+}
+
+/** @brief Connect to @p port and upgrade, offering @p protocol when it is not empty. */
+std::unique_ptr<raw_t> raw_dial(std::uint16_t port, std::string_view protocol,
+                                std::string* reply = nullptr) {
+    auto r = raw_connect(port);
+    return r != nullptr && raw_upgrade(*r, protocol, reply) ? std::move(r) : nullptr;
 }
 
 /** @brief A raw listener for the dialer to call. */
@@ -341,7 +377,35 @@ struct raw_listener_t {
     int fd;
     std::uint16_t port = 0;
 };
-constexpr std::string_view kEcho = "Sec-WebSocket-Protocol: tracer-noise-v1\r\n";
+constexpr std::string_view kEcho = "Sec-WebSocket-Protocol: tracer-noise-v2\r\n";
+
+/** @brief The vectors' IKpsk2 first message from device A to B (its ephemeral, credential and
+ *         counter), made under the connection's @p challenge: its prologue and its MAC. */
+bytes_t first_message(std::span<const std::byte> challenge,
+                      std::uint64_t counter = kVectorCounter) {
+    host_t a(true);
+    const noise::psk_t& psk = *a.psk("psk");
+    noise::handshake_t<B> hs(noise::pattern_t::IKPSK2, noise::role_t::INITIATOR, a.node_key(),
+                             psk.key, key(kXB), challenge);
+    const std::string_view cred = "opaque credential of device A";
+    const std::size_t n = 1 + cred.size();
+    const std::size_t msg = hs.message_bytes(n);
+    bytes_t out(msg + noise::kTrailerBytes);
+    const std::span<std::byte> m(out);
+    const std::span<std::byte> pt = m.subspan(msg - n - noise::kTagLen, n);
+    pt[0] = std::byte{1};
+    std::memcpy(pt.data() + 1, cred.data(), cred.size());
+    const bool ok = hs.write(key(kEphI), pt, m.first(msg)).has_value() &&
+                    noise::seal_first_mac<B>(psk.k_mac, counter, m, challenge);
+    return ok ? out : bytes_t{};
+}
+
+/** @brief A server's challenge frame, unmasked, carrying @p challenge . */
+bytes_t challenge_frame(std::span<const std::byte> challenge) {
+    bytes_t b{std::byte{0x82}, static_cast<std::byte>(challenge.size())};
+    b.insert(b.end(), challenge.begin(), challenge.end());
+    return b;
+}
 
 // ---- the vectors -------------------------------------------------------------------------
 
@@ -378,22 +442,40 @@ struct vector_server_t {
         : link(host, "psk", 0, {.max_frame = max_frame}), inbox(link) {
         host.fixed = key(kEphR);
         check(link.ok() && link.start_receiving(), "the server is up");
-        peer = raw_dial(link.local_port(), "tracer-noise-v1");
+        peer = raw_dial(link.local_port(), "tracer-noise-v2");
         check(peer != nullptr, "the peer upgrades");
+        challenge = peer->data();
+        check(challenge.size() == noise::kChallengeBytes && challenge[0] == noise::kChallengeType,
+              "the server speaks first: its challenge");
+    }
+    /** @brief The vectors' handshake under the challenge: the first message made for it, then
+     *         the transcript's confirmation; the second message and the acknowledgement read. */
+    void handshake() {
+        peer->message(first_message(challenge));
+        check(peer->data().size() == 50, "the second message");
+        peer->write(vector_frames("ws-handshake-transcript")[3].bytes);
+        check(peer->data() == unhex(kAck), "the acknowledgement");
     }
     [[nodiscard]] std::uint64_t malformed() const { return link.drop_stats().malformed_rx; }
     host_t host{false};
     server_t link;
     inbox_t inbox;
     std::unique_ptr<raw_t> peer;
+    bytes_t challenge;
 };
 
 void test_vector_transcripts() {
     std::printf("the published transcripts, byte for byte:\n");
     {
         vector_server_t s;
+        const auto frames = vector_frames("ws-handshake-transcript");
+        check(first_message(frames[0].payload) == frames[1].payload,
+              "the first message made under the vector's challenge is the vector's");
+        s.peer->message(first_message(s.challenge));
+        check(s.peer->data().size() == 50, "a second message");
         bool same = true;
-        for (const vector_frame_t& f : vector_frames("ws-handshake-transcript")) {
+        for (std::size_t i = 3; i < frames.size(); ++i) {
+            const vector_frame_t& f = frames[i];
             if (f.from_client) {
                 s.peer->write(f.bytes);
                 continue;
@@ -407,7 +489,7 @@ void test_vector_transcripts() {
             bytes_t got(f.bytes.size());
             same = s.peer->read(got) && got == f.bytes && same;
         }
-        check(same, "ws-handshake-transcript: the server writes the vector's bytes");
+        check(same, "ws-handshake-transcript: the transport bytes are the vector's");
         check(s.inbox.at(0) == unhex("0100040070696e67"), "and hands on the frame inside");
         check(s.inbox.subject == "device-a", "under the verifier's subject");
         check(s.inbox.links == 1 && s.inbox.offset % 64 == noise::kTransportHeaderBytes,
@@ -416,31 +498,36 @@ void test_vector_transcripts() {
     }
     {
         vector_server_t s;
+        // The first message's three fragments carry the vector's MAC: it goes whole, made for
+        // this connection, and every later message in the vector's fragments.
+        const auto frames = vector_frames("ws-fragmented");
+        s.peer->message(first_message(s.challenge));
+        check(s.peer->data().size() == 50, "ws-fragmented: a second message");
         bytes_t sent;
-        bytes_t want;
-        for (const vector_frame_t& f : vector_frames("ws-fragmented"))
-            if (f.from_client)
-                s.peer->write(f.bytes);
-            else
-                want.insert(want.end(), f.payload.begin(), f.payload.end());
+        int client = 0;
+        for (const vector_frame_t& f : frames)
+            if (f.from_client && ++client > 3) s.peer->write(f.bytes);
         check(eventually([&] { return s.inbox.size() == 1; }), "ws-fragmented: the frame arrives");
         s.link.send(unhex("0100040070616e67"));
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 2; ++i) {
             const bytes_t m = s.peer->data();
             sent.insert(sent.end(), m.begin(), m.end());
         }
-        check(sent == want, "ws-fragmented: the same datagrams both ways");
+        check(sent == unhex(std::string(kAck) +
+                            "0401000000000000006412acf24101eb205afea645d598d428a54bd251dc169e10"),
+              "ws-fragmented: the same transport datagrams back");
         check(s.inbox.at(0) == unhex("0100040070696e67") && s.inbox.links == 1,
               "reassembled into one segment");
     }
     {
         vector_server_t s;
-        const auto frames = vector_frames("ws-ping-between-continuations");
-        for (const vector_frame_t& f : frames)
-            if (f.from_client) s.peer->write(f.bytes);
+        const bytes_t first = first_message(s.challenge);
+        s.peer->frame_out(0x02, std::span(first).first(29));
+        s.peer->frame_out(0x89, {});
+        s.peer->frame_out(0x80, std::span(first).subspan(29));
         const auto pong = s.peer->frame();
         check(pong && pong->first == 0x8A, "ws-ping-between-continuations: the pong");
-        check(s.peer->data() == frames.back().payload, "and the same second message");
+        check(s.peer->data().size() == 50, "and the second message");
     }
 }
 
@@ -449,27 +536,48 @@ void test_vector_refusals() {
     for (const std::string_view name : {"ws-oversize-fragments", "ws-oversize-single"}) {
         std::printf(" %.*s\n", int(name.size()), name.data());
         vector_server_t s(16);
-        bool same = true;
-        for (const vector_frame_t& f : vector_frames(name)) {
-            if (f.from_client)
-                s.peer->write(f.bytes);
-            else
-                same = s.peer->data() == f.payload && same;
-        }
-        check(same && eventually([&] { return s.inbox.size() == 1; }),
+        s.handshake();
+        int client = 0;
+        for (const vector_frame_t& f : vector_frames(name))
+            if (f.from_client && ++client > 2) s.peer->write(f.bytes);  // past the handshake
+        check(eventually([&] { return s.inbox.size() == 1; }),
               "the message after the refused one is delivered: the connection is open");
         check(s.malformed() == 1, "the refused message counts once");
     }
+    // Each variant: the challenge, the over-long message, then a first message, whose vector
+    // bytes carry the vector's challenge, so one made for the connection goes instead.
     const auto preproof = vector_frames("ws-preproof-bound");
-    const bytes_t second = vector_frames("ws-handshake-transcript")[1].payload;
-    for (const auto& [from, to] : {std::pair{0, 2}, std::pair{2, 5}}) {
+    for (const auto& [from, to] : {std::pair{1, 2}, std::pair{4, 6}}) {
         vector_server_t s;
         for (int i = from; i < to; ++i) s.peer->write(preproof[std::size_t(i)].bytes);
-        check(s.peer->data() == second, "ws-preproof-bound: the next first message is answered");
+        s.peer->message(first_message(s.challenge));
+        check(s.peer->data().size() == 50, "ws-preproof-bound: the next first message is answered");
         check(s.malformed() == 1, "the refused message counts once");
     }
+    {
+        // The vector's first message was made under its own challenge, so on a connection of
+        // this server it fails the MAC, after its fragments were put together around a Ping.
+        vector_server_t s;
+        const auto frames = vector_frames("ws-ping-between-continuations");
+        for (const vector_frame_t& f : frames)
+            if (f.from_client) s.peer->write(f.bytes);
+        const auto pong = s.peer->frame();
+        check(pong && pong->first == 0x8A, "ws-ping-between-continuations: the pong");
+        check(eventually([&] { return s.link.count(counter_t::HANDSHAKE_FAILED) == 1; }) &&
+                  s.malformed() == 0 && s.peer->silent(),
+              "and the reassembled first message reaches the MAC");
+    }
+    {
+        vector_server_t s;
+        const auto frames = vector_frames("ws-challenge-replay");
+        const int drawn = s.host.drawn;
+        s.peer->write(frames[1].bytes);
+        check(eventually([&] { return s.link.count(counter_t::HANDSHAKE_FAILED) == 1; }) &&
+                  s.peer->silent() && s.host.drawn == drawn,
+              "ws-challenge-replay: refused at the MAC, no key drawn, nothing sent");
+    }
     vector_server_t s;
-    s.peer->write(vector_frames("ws-text-opcode")[0].bytes);
+    s.peer->write(vector_frames("ws-text-opcode")[1].bytes);
     check(eventually([&] { return s.malformed() == 1; }) && s.peer->silent(),
           "ws-text-opcode: counted, nothing sent, the connection open");
     check(s.link.count(counter_t::HANDSHAKE_FAILED) == 0, "and no handshake failed");
@@ -490,22 +598,25 @@ void test_vector_dialer() {
     check(c.ok() && c.start_receiving(), "the dial starts");
     std::string request;
     const auto peer = l.accept(kEcho, &request);
-    check(request.find("Sec-WebSocket-Protocol: tracer-noise-v1\r\n") != request.npos,
+    check(request.find("Sec-WebSocket-Protocol: tracer-noise-v2\r\n") != request.npos,
           "the request offers the subprotocol");
     const auto frames = vector_frames("ws-handshake-transcript");
-    const auto first = peer->frame();
-    check(first && first->masked && first->payload == frames[0].payload, "the first message");
-    check(!c.link_up(), "the upgrade alone is not a link");
+    check(peer->silent(), "the dialer waits for the challenge");
     const auto server_frame = [&](const bytes_t& b) { peer->write(b); };
-    server_frame(frames[1].bytes);
-    check(peer->data() == frames[2].payload, "the confirmation");
+    server_frame(frames[0].bytes);
+    const auto first = peer->frame();
+    check(first && first->masked && first->payload == frames[1].payload,
+          "the first message, under the challenge");
+    check(!c.link_up(), "the upgrade alone is not a link");
+    server_frame(frames[2].bytes);
+    check(peer->data() == frames[3].payload, "the confirmation");
     check(c.link_up() && ups == 0, "a send is admitted before the acknowledgement");
     c.send(unhex("0100040070696e67"));
     bytes_t want;
     for (const vector_frame_t& f : frames)
         if (f.from_client) want = f.payload;
     check(peer->data() == want, "the frame");
-    for (std::size_t i = 2; i < frames.size(); ++i)
+    for (std::size_t i = 3; i < frames.size(); ++i)
         if (!frames[i].from_client) server_frame(frames[i].bytes);
     check(eventually([&] { return inbox.size() == 1; }) && ups == 1, "up on the acknowledgement");
     check(inbox.at(0) == unhex("0100040070616e67") && inbox.subject == "device-b",
@@ -641,29 +752,36 @@ void test_replay_and_duplicate() {
     std::printf("recorded messages:\n");
     const auto frames = vector_frames("ws-handshake-transcript");
     vector_server_t s;
-    s.peer->write(frames[0].bytes);
-    check(s.peer->data() == frames[1].payload, "a first message is answered");
-    s.peer->write(frames[0].bytes);
+    const bytes_t first = first_message(s.challenge);
+    s.peer->message(first);
+    check(s.peer->data().size() == 50, "a first message is answered");
+    s.peer->message(first);
     check(eventually([&] { return s.link.count(counter_t::RETRANSMITS) == 1; }) && s.peer->silent(),
           "its duplicate is counted and not answered");
-    s.peer->write(frames[2].bytes);
+    s.peer->write(frames[3].bytes);
     check(s.peer->data() == unhex(kAck), "and the handshake goes on");
-    s.peer->write(frames[2].bytes);
+    s.peer->write(frames[3].bytes);
     check(eventually([&] { return s.link.count(counter_t::REPLAYED) == 1; }), "a replayed message");
+    s.peer->message(first_message(s.challenge, kVectorCounter - 1));
+    check(eventually([&] { return s.link.count(counter_t::HANDSHAKE_REPLAYED) == 1; }) &&
+              s.peer->silent(),
+          "a rekey whose counter is not above the connection's last is refused");
 
-    const auto other = raw_dial(s.link.local_port(), "tracer-noise-v1");
-    other->write(frames[2].bytes);
+    const auto other = raw_dial(s.link.local_port(), "tracer-noise-v2");
+    check(other->data().size() == noise::kChallengeBytes, "another connection, its own challenge");
+    other->write(frames[3].bytes);
     check(eventually([&] { return s.link.count(counter_t::STALE) == 1; }),
           "a transport message on another connection is stale");
-    other->write(frames[0].bytes);
-    check(eventually([&] { return s.link.count(counter_t::HANDSHAKE_REPLAYED) == 1; }) &&
-              other->silent(),
-          "the first message on another connection is refused by the mark");
-    check(s.link.clear_mark(), "the mark clears");
-    bytes_t forged = frames[0].payload;
+    const int drawn = s.host.drawn;
+    other->message(first);
+    check(eventually([&] { return s.link.count(counter_t::HANDSHAKE_FAILED) == 1; }) &&
+              other->silent() && s.host.drawn == drawn,
+          "the first message on another connection fails at the MAC, before any key is drawn");
+    check(s.link.count(counter_t::HANDSHAKE_REPLAYED) == 1, "and is no replay of the counter");
+    bytes_t forged = first_message(s.challenge);
     forged[40] ^= std::byte{1};
     other->message(forged);
-    check(eventually([&] { return s.link.count(counter_t::HANDSHAKE_FAILED) == 1; }) &&
+    check(eventually([&] { return s.link.count(counter_t::HANDSHAKE_FAILED) == 2; }) &&
               other->silent(),
           "a failed MAC sends nothing and closes nothing");
     // It closes at first_message.
@@ -673,6 +791,230 @@ void test_replay_and_duplicate() {
     check(f && f->first == 0x88 && f->payload == unhex("03e8"), "until first_message");
 }
 
+/** @brief Three initiators under one PSK, whose counters have nothing in common, share one
+ *         endpoint: all three connect at once, and each rekeys while another whose counter is
+ *         higher is connected, which a counter mark shared by the endpoint refused (#3668). Two
+ *         links at a time rekey, within the 17 key slots of the CI's PSA leg. */
+void test_shared_psk() {
+    std::printf("three initiators under one PSK:\n");
+    pair_t p;
+    using own_client_t = tr::net::noise_ws_link_t<B, own_counter_t, tr::net::ws_client_transport_t>;
+    const std::array<std::uint64_t, 3> counters{1'000'000'000'000, 1, 4294967298};
+    std::array<std::unique_ptr<own_counter_t>, 3> hosts;
+    std::array<std::unique_ptr<own_client_t>, 3> dialers;
+    const auto dial = [&](std::size_t i) {
+        dialers[i] =
+            std::make_unique<own_client_t>(*hosts[i], "psk", "127.0.0.1", p.server.local_port());
+        return dialers[i]->start_receiving() && tr::testing::wait_until_up(*dialers[i]);
+    };
+    const auto rekeyed = [&](std::size_t i) {
+        const std::uint64_t before = hosts[i]->counter;
+        return eventually([&] {
+            dialers[i]->rekey();
+            return hosts[i]->counter > before;
+        });
+    };
+    for (std::size_t i = 0; i < 3; ++i) {
+        hosts[i] = std::make_unique<own_counter_t>(p.a, counters[i]);
+        check(dial(i), "an initiator comes up");
+    }
+    check(eventually([&] { return p.peers() == 3; }), "all three at once");
+    dialers[2].reset();
+    check(rekeyed(0) && rekeyed(1), "the highest counter rekeys, then the lowest");
+    dialers[0].reset();
+    check(dial(2) && rekeyed(2) && rekeyed(1), "the third again, and the lowest after it");
+    const bytes_t one = value_frame("one");
+    dialers[1]->send(one);
+    dialers[2]->send(one);
+    check(eventually([&] { return p.at_b.size() == 2; }), "and their frames arrive");
+    check(p.server.count(counter_t::HANDSHAKE_REPLAYED) == 0 &&
+              p.server.count(counter_t::HANDSHAKE_FAILED) == 0,
+          "the server refused none");
+    for (auto& d : dialers) d.reset();
+}
+
+/** @brief A reseed keeps the open connections and their rekeys; dropping a seed closes the
+ *         connections it made, counted (#3668). */
+void test_reseed() {
+    std::printf("the challenge seeds:\n");
+    pair_t p;
+    const auto up = [&] {
+        auto c = p.dial();
+        check(c->start_receiving() && tr::testing::wait_until_up(*c), "a connection");
+        return c;
+    };
+    auto first = up();
+    downs_t first_edges(*first);
+    p.server.reseed();
+    auto second = up();
+    downs_t second_edges(*second);
+    check(p.server.challenge_counts() == std::pair<std::uint64_t, std::uint64_t>{1, 0},
+          "a reseed at the next connection");
+    const auto rekeyed = [&](client_t& c) {
+        const std::uint64_t before = p.a.counter;
+        return eventually([&] {
+            c.rekey();
+            return p.a.counter > before;
+        });
+    };
+    check(rekeyed(*first), "a rekey on the connection of the previous seed");
+    first->send(value_frame("one"));
+    check(eventually([&] { return p.at_b.size() == 1; }) && first_edges.down == 0,
+          "the connection of the previous seed still rekeys");
+    p.server.reseed();
+    auto third = up();
+    check(eventually([&] { return first_edges.down == 1; }), "dropping its seed closes it");
+    check(p.server.challenge_counts() == std::pair<std::uint64_t, std::uint64_t>{2, 1},
+          "counted apart from any other close");
+    check(rekeyed(*second), "a rekey on the connection of the seed that is now previous");
+    second->send(value_frame("two"));
+    check(eventually([&] { return p.at_b.size() == 2; }) && second_edges.down == 0,
+          "and it goes on");
+    check(p.server.count(counter_t::HANDSHAKE_FAILED) == 0, "no first message failed");
+    first.reset();
+    second.reset();
+    third.reset();
+}
+
+/** @brief Connections whose upgrades complete in the reverse of their accept order take their
+ *         ids in accept order: no reseed, and an established session stays up (#3668). */
+void test_upgrade_order() {
+    std::printf("upgrades out of accept order:\n");
+    pair_t p;
+    auto c = p.dial();
+    downs_t edges(*c);
+    check(c->start_receiving() && tr::testing::wait_until_up(*c), "a session");
+    const auto first = raw_connect(p.server.local_port());
+    const auto second = raw_connect(p.server.local_port());
+    check(first && second && raw_upgrade(*second, "tracer-noise-v2") &&
+              second->data().size() == noise::kChallengeBytes,
+          "the later connection upgrades first and is challenged");
+    check(raw_upgrade(*first, "tracer-noise-v2") && first->data().size() == noise::kChallengeBytes,
+          "then the earlier one");
+    check(p.server.challenge_counts() == std::pair<std::uint64_t, std::uint64_t>{0, 0},
+          "with no reseed");
+    const std::uint64_t before = p.a.counter;
+    check(eventually([&] {
+              c->rekey();
+              return p.a.counter > before;
+          }) &&
+              edges.down == 0,
+          "and the session stays up and rekeys");
+}
+
+/** @brief A storm of connections that prove nothing, accepted, upgraded or not, and dropped in
+ *         a fixed pseudo-random order, never reseeds and never closes a session (#3668). */
+void test_storm() {
+    std::printf("a storm of unproven connections:\n");
+    pair_t p;
+    std::array<std::unique_ptr<client_t>, 2> sessions{p.dial(), p.dial()};
+    std::array<std::unique_ptr<downs_t>, 2> edges;
+    for (std::size_t i = 0; i < sessions.size(); ++i) {
+        edges[i] = std::make_unique<downs_t>(*sessions[i]);
+        check(sessions[i]->start_receiving() && tr::testing::wait_until_up(*sessions[i]),
+              "a session");
+    }
+    struct raw_conn_t {
+        std::unique_ptr<raw_t> raw;
+        bool upgraded = false;
+    };
+    std::vector<raw_conn_t> open;
+    std::uint32_t rng = 3668;
+    const auto next = [&](std::uint32_t n) {
+        rng = rng * 1103515245 + 12345;
+        return (rng >> 16) % n;
+    };
+    int connected = 0;
+    int challenged = 0;
+    for (int step = 0; step < 200; ++step) {
+        // 0 connects, 1 upgrades, 2 drops; at most six are open at once.
+        std::uint32_t op = open.empty() ? 0 : next(3);
+        if (op == 0 && open.size() >= 6) op = 2;
+        if (op == 0) {
+            if (auto r = raw_connect(p.server.local_port())) {
+                open.push_back({std::move(r), false});
+                ++connected;
+            }
+            continue;
+        }
+        const std::size_t at = next(static_cast<std::uint32_t>(open.size()));
+        raw_conn_t& conn = open[at];
+        if (op == 1 && !conn.upgraded && raw_upgrade(*conn.raw, "tracer-noise-v2")) {
+            conn.upgraded = true;
+            challenged += conn.raw->data().size() == noise::kChallengeBytes;
+            continue;
+        }
+        open.erase(open.begin() + std::ptrdiff_t(at));
+    }
+    open.clear();
+    check(connected > 40 && challenged > 10, "many connections, some upgraded");
+    check(p.server.challenge_counts() == std::pair<std::uint64_t, std::uint64_t>{0, 0},
+          "no reseed, and no connection closed for its seed");
+    for (std::size_t i = 0; i < sessions.size(); ++i) {
+        const std::uint64_t before = p.a.counter;
+        check(edges[i]->down == 0 && eventually([&] {
+                  sessions[i]->rekey();
+                  return p.a.counter > before;
+              }),
+              "and each session is still up and rekeys");
+    }
+    for (auto& c : sessions) c.reset();
+}
+
+/** @brief A seed draw that fails: at start the server is not built; at a reseed it challenges
+ *         nobody until a draw succeeds, and closes nothing (#3668). */
+void test_seed_failure() {
+    std::printf("a failed seed draw:\n");
+    {
+        host_t b(false);
+        b.dry = true;
+        check(!server_t(b, "psk", 0).ok(), "at start, the server is not ok");
+    }
+    pair_t p;
+    auto c = p.dial();
+    downs_t edges(*c);
+    check(c->start_receiving() && tr::testing::wait_until_up(*c), "a session");
+    p.b.dry = true;
+    p.server.reseed();
+    for (int i = 0; i < 2; ++i) {
+        const auto r = raw_dial(p.server.local_port(), "tracer-noise-v2");
+        const auto f = r ? r->frame() : std::nullopt;
+        check(r && (!f || f->first == 0x88), "at a reseed, a newcomer is closed unchallenged");
+    }
+    check(p.server.challenge_counts() == std::pair<std::uint64_t, std::uint64_t>{0, 0} &&
+              edges.down == 0,
+          "and nothing else is closed");
+    p.b.dry = false;
+    const auto r = raw_dial(p.server.local_port(), "tracer-noise-v2");
+    check(r && r->data().size() == noise::kChallengeBytes &&
+              p.server.challenge_counts() == std::pair<std::uint64_t, std::uint64_t>{1, 0},
+          "the next draw that succeeds challenges again");
+    check(edges.down == 0, "and the session is still up");
+}
+
+/** @brief The challenge derivation's known answers (`ws-challenge-derivation`). */
+void test_derivation() {
+    std::printf("the challenge derivation:\n");
+    std::ifstream f(tr::testing::vectors_dir() / "noise" / "ws-challenge-derivation" / "ws.json");
+    const std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const auto field = [&](std::string_view k, std::size_t& at) {
+        at = s.find("\"" + std::string(k) + "\": \"", at) + k.size() + 5;
+        return s.substr(at, s.find('"', at) - at);
+    };
+    int rows = 0;
+    bool same = true;
+    for (std::size_t at = s.find("\"rows\""); (at = s.find("\"seed\"", at)) != s.npos; ++rows) {
+        const key32_t seed = key(field("seed", at));
+        const auto slot = std::uint32_t(std::stoul(field("slot_decimal", at)));
+        const auto gen = std::uint32_t(std::stoul(field("gen_decimal", at)));
+        const bytes_t want = unhex(field("challenge", at));
+        noise::challenge_t got{};
+        same = noise::derive_challenge<B>(seed, slot, gen, got) &&
+               bytes_t(got.begin(), got.end()) == want && same;
+    }
+    check(rows == 5 && same, "ws-challenge-derivation: every row");
+}
+
 void test_subprotocol() {
     std::printf("the subprotocol:\n");
     vector_server_t s;
@@ -680,9 +1022,11 @@ void test_subprotocol() {
     check(
         raw_dial(s.link.local_port(), "", &reply) == nullptr && !reply.starts_with("HTTP/1.1 101"),
         "no offer, no upgrade");
-    const auto many = raw_dial(s.link.local_port(), "chat, tracer-noise-v1", &reply);
+    const auto many = raw_dial(s.link.local_port(), "chat, tracer-noise-v2", &reply);
     check(many != nullptr && reply.find(kEcho) != reply.npos, "one of several is selected");
     check(reply.find("xtensions") == reply.npos, "and deflate is declined");
+    check(raw_dial(s.link.local_port(), "tracer-noise-v1", &reply) == nullptr,
+          "the earlier form's subprotocol is refused at the upgrade");
     for (const std::string& extra :
          {std::string(), std::string("Sec-WebSocket-Protocol: chat\r\n"),
           std::string(kEcho) + "Sec-WebSocket-Extensions: permessage-deflate\r\n"}) {
@@ -734,7 +1078,8 @@ void test_deadlines() {
         downs_t edges(c);
         check(c.start_receiving(), "a dial");
         const auto peer = l.accept(kEcho);
-        check(peer->data().size() == 73, "sends its first contact");
+        peer->write(challenge_frame(vector_frames("ws-handshake-transcript")[0].payload));
+        check(peer->data().size() == 73, "sends its first contact after the challenge");
         check(c.sweep(5000, 0) == 6000, "and answers the attempt's deadline");
         check(peer->silent(), "nothing is retransmitted");
         (void)c.sweep(6000, 0);
@@ -744,7 +1089,7 @@ void test_deadlines() {
     }
     {
         vector_server_t s;
-        s.peer->write(vector_frames("ws-handshake-transcript")[0].bytes);
+        s.peer->message(first_message(s.challenge));
         check(!s.peer->data().empty(), "a responder answers");
         (void)s.link.sweep(100, 0);
         (void)s.link.sweep(600, 0);
@@ -806,21 +1151,22 @@ void test_resources() {
         server_t s(b, "psk", 0, config);
         inbox_t inbox(s);
         check(s.ok() && s.start_receiving(), "the server is up");
-        const auto good = raw_dial(s.local_port(), "tracer-noise-v1");
-        const auto bad = raw_dial(s.local_port(), "tracer-noise-v1");
+        const auto good = raw_dial(s.local_port(), "tracer-noise-v2");
+        const auto bad = raw_dial(s.local_port(), "tracer-noise-v2");
+        const bytes_t good_chal = good->data();
+        const bytes_t bad_chal = bad->data();
         const int idle = src.live;
-        bytes_t forged = frames[0].payload;
-        forged[0] = std::byte{0x28};
+        bytes_t forged = first_message(bad_chal);
         forged.back() ^= std::byte{1};
         bad->message(forged);
         check(eventually([&] { return s.count(counter_t::HANDSHAKE_FAILED) == 1; }) &&
                   src.live == idle && b.asks == 0,
               "nothing before the MAC");
-        good->write(frames[0].bytes);
+        good->message(first_message(good_chal));
         check(!good->data().empty() && src.live == idle + 2,
               "a session and a handshake slot after it");
         const int before = src.freed;
-        good->write(frames[2].bytes);
+        good->write(frames[3].bytes);
         check(!good->data().empty() && eventually([&] { return src.freed > before; }),
               "the slot goes back at the confirmation");
         // Served, which draws the session's own state, before the store runs dry.
@@ -831,11 +1177,10 @@ void test_resources() {
               }),
               "and the peer is served");
         src.refuse = true;
-        check(s.clear_mark(), "the mark clears");
-        bad->write(frames[0].bytes);
+        bad->message(first_message(bad_chal));
         const auto f = bad->frame();
         check(f && f->first == 0x88, "exhaustion closes the newcomer");
-        good->write(frames[3].bytes);
+        good->write(frames[4].bytes);
         check(eventually([&] { return inbox.size() == 1; }), "and evicts no one");
         src.refuse = false;
     }
@@ -863,6 +1208,12 @@ int main() {
     test_pair(false);
     test_rekey_under_load();
     test_replay_and_duplicate();
+    test_shared_psk();
+    test_reseed();
+    test_derivation();
+    test_upgrade_order();
+    test_storm();
+    test_seed_failure();
     test_subprotocol();
     test_refusals();
     test_deadlines();

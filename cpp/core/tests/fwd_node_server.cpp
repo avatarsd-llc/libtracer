@@ -29,6 +29,13 @@
  * `PORT=<n>` line to stdout and flushes, then runs until a bounded --timeout-ms
  * deadline (the unconditional CI backstop; the parent kills it sooner). Teardown
  * is RAII stop->join->close.
+ *
+ * `--acl-fixture` (#3687, the libtracer-mcp integration test) adds an ACL on top: every remote
+ * caller is the subject `mcp`, and `/locked` holds a VALUE whose ACL grants `mcp` READ only, so a
+ * remote write there is refused `PERMISSION_DENIED` while every vertex without an ACL stays open.
+ * It also registers `/bench` with one child, `/bench/sink`, so a `:children[]` read has a
+ * registered parent to list.
+ * Without the flag the node is exactly the one described above.
  */
 
 #include <chrono>
@@ -36,13 +43,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <expected>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/tlv.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
@@ -74,9 +84,19 @@ std::vector<std::byte> value_u32(std::uint32_t v) {
     return out;
 }
 
-/** @brief Minimal argv parsing: --port N (default 0 = ephemeral), --timeout-ms N. */
+/** @brief Minimal argv parsing: --port N (default 0 = ephemeral), --timeout-ms N, --acl-fixture. */
 std::uint16_t g_port = 0;
 int g_timeout_ms = 15000;
+bool g_acl_fixture = false;
+
+/** @brief `--acl-fixture`'s subject seam: every remote caller is the subject `mcp`. */
+std::expected<void, tr::wire::err_t> caller_is_mcp(void*, std::string_view, tr::mem::bytes_t& out,
+                                                   std::uint64_t&) {
+    constexpr std::string_view kSubject = "mcp";
+    if (!out.append(reinterpret_cast<const std::byte*>(kSubject.data()), kSubject.size()))
+        return std::unexpected(tr::wire::err_t::FLOW_BACKPRESSURE);
+    return {};
+}
 
 void parse_args(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
@@ -85,6 +105,8 @@ void parse_args(int argc, char** argv) {
             g_port = static_cast<std::uint16_t>(std::atoi(argv[++i]));
         } else if (a == "--timeout-ms" && i + 1 < argc) {
             g_timeout_ms = std::atoi(argv[++i]);
+        } else if (a == "--acl-fixture") {
+            g_acl_fixture = true;
         }
     }
 }
@@ -106,6 +128,23 @@ int main(int argc, char** argv) {
     // it and gets the current value as its first delivery, with no producer thread.
     const auto vertex = graph.register_vertex(*temp_path, tr::graph::role_t::STORED_VALUE);
     (void)graph.write(vertex, make_value(value_u32(kSeededTemp)));
+    if (g_acl_fixture) {
+        graph.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_mcp, nullptr});
+        (void)graph.register_vertex(tr::graph::path_t("/bench"), tr::graph::role_t::STORED_VALUE);
+        (void)graph.register_vertex(tr::graph::path_t("/bench/sink"),
+                                    tr::graph::role_t::STORED_VALUE);
+        const auto locked =
+            graph.register_vertex(tr::graph::path_t("/locked"), tr::graph::role_t::STORED_VALUE);
+        (void)graph.write(locked, make_value(value_u32(kSeededTemp)));
+        const tr::graph::ace_t aces[] = {
+            {.subject = tr::graph::subject_of("mcp"),
+             .access_mask = static_cast<std::uint32_t>(tr::graph::acl_right_t::READ)}};
+        if (!graph.write(tr::graph::path_t("/locked:acl"),
+                         *tr::view::over_bytes(tr::graph::encode_acl(aces)))) {
+            std::fprintf(stderr, "fwd_node_server: installing the /locked ACL failed\n");
+            return 1;
+        }
+    }
 
     // ----- the FWD router + ws server. The server link is the node's only child,
     // named "client"; an inbound FWD resolves /sensor/temp locally and the reply

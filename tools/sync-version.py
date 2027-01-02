@@ -11,7 +11,7 @@ everywhere and no registry ever sees a version collision:
     - cpp/platform/esp-idf/platformio/library.json     (PlatformIO)
     - cpp/platform/esp-idf/libtracer/idf_component.yml (ESP Component Registry)
   TypeScript packages (version + internal @avatarsd-llc/* dep ranges):
-    - typescript/packages/{core,client,transport-ws,transport-webtransport}
+    - typescript/packages/{core,client,mcp,transport-ws,transport-webtransport}
     - typescript/package-lock.json (npm mirrors each workspace manifest
       into a `packages/<dir>` entry, so it drifts in lockstep or not at all)
   Rust crate:
@@ -60,6 +60,7 @@ TS_ROOT = ROOT / "typescript"
 TS_PACKAGES = [
     TS_ROOT / "packages/core/package.json",
     TS_ROOT / "packages/client/package.json",
+    TS_ROOT / "packages/mcp/package.json",
     TS_ROOT / "packages/transport-ws/package.json",
     TS_ROOT / "packages/transport-webtransport/package.json",
 ]

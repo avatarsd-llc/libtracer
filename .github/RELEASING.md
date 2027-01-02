@@ -204,7 +204,7 @@ also ships whatever `[Unreleased]` already holds. If the `[Unreleased]` section 
      still published. If a release page for the tag already exists (written by hand,
      or by an earlier run), its title and text are kept and the CHANGELOG sections are
      added after them, once.
-   - **npm** — the four `@avatarsd-llc/*` packages at `X.Y.Z`. No secret: each package names `release.yml` as its npm Trusted Publisher (OIDC). After a registry-side failure, dispatch `release.yml` with the tag and `only: npm`.
+   - **npm** — the five `@avatarsd-llc/*` packages at `X.Y.Z`: core, client, ws, webtransport and mcp. No secret: each package names `release.yml` as its npm Trusted Publisher (OIDC). After a registry-side failure, dispatch `release.yml` with the tag and `only: npm`.
    - **crates.io** — `libtracer` at `X.Y.Z`. Needs `CARGO_REGISTRY_TOKEN`.
    - **PlatformIO** — `pio package publish`. Needs `PLATFORMIO_AUTH_TOKEN`.
    - **ESP Component Registry** — `compote component upload`. Needs

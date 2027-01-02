@@ -1,8 +1,13 @@
-ok  noise/ws-fragmented: 15 frames
-ok  noise/ws-handshake-transcript: 6 frames
-ok  noise/ws-oversize-fragments: 9 frames
-ok  noise/ws-oversize-single: 6 frames
-ok  noise/ws-ping-between-continuations: 5 frames
-ok  noise/ws-preproof-bound: 5 frames
-ok  noise/ws-text-opcode: 1 frames
-all 47 frames parse as recorded (websockets frame parser)
+ok  noise/ws-challenge-derivation: 0 frames
+ok  noise/ws-challenge-replay: 2 frames
+ok  noise/ws-challenge-replay-ik: 2 frames
+ok  noise/ws-fragmented: 17 frames
+ok  noise/ws-handshake-transcript: 7 frames
+ok  noise/ws-ik-transcript: 3 frames
+ok  noise/ws-oversize-fragments: 10 frames
+ok  noise/ws-oversize-single: 7 frames
+ok  noise/ws-ping-between-continuations: 6 frames
+ok  noise/ws-preproof-bound: 7 frames
+ok  noise/ws-text-opcode: 2 frames
+ok  noise/ws-xxpsk3-claim-transcript: 6 frames
+all 69 frames parse as recorded (websockets frame parser)
