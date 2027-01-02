@@ -164,9 +164,6 @@ class graph_t {
     result_t<value_ref_t> read (vertex_handle_t, std::string_view caller = {}) const;
     result_t<void>        write(vertex_handle_t, rope_t, std::string_view caller = {},
                                 const net::link_kind_t* link = nullptr);  // #1650
-    result_t<value_ref_t> await(vertex_handle_t, std::uint64_t now, std::uint64_t deadline,
-                                std::string_view caller = {});      // the app's clock (#2579)
-    std::uint64_t         expire_awaits(std::uint64_t now) noexcept;  // ends due awaits
     result_t<void>        assign(vertex_handle_t, rope_t, std::string_view caller = {});
     result_t<void>        propagate(vertex_handle_t);
     result_t<std::size_t> history(vertex_handle_t, std::span<value_ref_t> out) const;  // 0 allocs
@@ -202,7 +199,8 @@ class graph_t {
                            std::string_view caller = {});
     result_t<value_ref_t> read (const path_t&) const;               // field tail → :schema, …
     result_t<void>        write(const path_t&, rope_t);             // → :subscribers[], :settings.*
-    result_t<value_ref_t> await(const path_t&, std::uint64_t now, std::uint64_t deadline);
+    result_t<void>        await(const path_object_t&, await_t&, std::string_view caller = {});
+                                                  // one-shot subscription; never waits (#3713)
 
     // subscriptions
     result_t<subscriber_entry_t> subscribe(const path_t& src, const path_t& target,
@@ -313,11 +311,9 @@ for (...) g.write(v, p.field(), setpoint_tlv);           // hot loop — zero st
 
 ## What a read hands back
 
-`read` and `await` return `result_t<value_ref_t>`, not `result_t<rope_t>`
-(`cpp/core/include/libtracer/core/graph.hpp:graph_t::read(vertex_handle_t v, std::string_view`,
-`cpp/core/include/libtracer/core/graph.hpp:graph_t::await(vertex_handle_t v,` by handle,
-`cpp/core/include/libtracer/core/graph.hpp:graph_t::read(const path_t& path)`,
-`cpp/core/include/libtracer/core/graph.hpp:graph_t::await(const path_t& path,` by path;
+`read` returns `result_t<value_ref_t>`, not `result_t<rope_t>`
+(`cpp/core/include/libtracer/core/graph.hpp:graph_t::read(vertex_handle_t v, std::string_view`
+by handle, `cpp/core/include/libtracer/core/graph.hpp:graph_t::read(const path_t& path)` by path;
 `value_ref_t` at `cpp/core/include/libtracer/core/value.hpp:value_ref_t`). A `value_ref_t` is an
 **owning reference** to the value the vertex published: the LKV slot holds one intrusive `value_t*`
 — a refcount, the link count and the link chain in a single block drawn from the vertex's

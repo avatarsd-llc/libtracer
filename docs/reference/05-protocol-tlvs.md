@@ -268,7 +268,7 @@ timer, rate cap or scheduler, and explicit flush is the host-side `graph_t::prop
 | 2–4 | `priority` | `0`–`7`, `0` = default |
 | 5 | `durability_request` | `1` = deliver the producer's latched last value on join |
 | 6–7 | `delivery_class` | `0` = conflate (default), `1` = immediate, `2` = batch, `3` = stream ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1) — **assigned, not yet honoured**; see below |
-| 8 | `one_shot` | `1` = the entry ends with its first delivery ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §10.4) — **assigned, not yet honoured** |
+| 8 | `one_shot` | `1` = the entry ends with its first delivery ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §10.4) — honoured: the producer removes the entry in the step that emits its first delivery, and no second delivery leaves (vector `subscriber/policy-one-shot`) |
 | 9 | `suspended` | `1` = the entry is held in its slot and receives nothing ([RFC-0035](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0035-subscribers-slot-surface-suspend-and-manage.md) §3) — **assigned, not yet honoured** |
 | 10 | `permanent` | `1` = the entry outlives the connection its target routes through, `0` = it is temporary ([RFC-0021](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0021-wire-subscriber-target-frame-of-reference.md) Amendment 3); see §entry lifetime |
 | 11–15 | reserved | MUST be written `0`, MUST be **ignored** on read |
@@ -954,6 +954,7 @@ the peer) — both live in the registry, **never on the wire**.
 | `0x0040` | `tr::flow::backpressure` | warn | transient |
 | `0x0041` | `tr::flow::timeout` | warn | transient |
 | `0x0042` | `tr::flow::address_shift_gap` | error | permanent |
+| `0x0043` | `tr::flow::not_supported` | warn | permanent |
 | `0x0050` | `tr::access::denied` | error | permanent |
 | `0x0060` | `tr::transport::down` | error | transient |
 | `0x0070` | `tr::version::mismatch` | critical | fatal |
@@ -966,6 +967,8 @@ no registry entry, no RFC. `tr::frame::invalid` covers reserved-bit-set /
 `type=0x00` / oversize length; `tr::version::mismatch` is a discovery/link-level
 outcome, not a frame-parse result. The namespace is prefix-filterable
 (`tr::flow::*`). Additions to the registered set are RFC-gated.
+
+`tr::flow::not_supported` (`0x0043`, [RFC-0030](../spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) Amendment 3 rule 6) means the node cannot carry the operation out in the form asked, by construction and whatever its state, such as a synchronous read through a door on a library that never waits. It is never a generic failure: a missing path, a refusal, a shortage or a timeout keeps its own code.
 
 `tr::flow::address_shift_gap` (`0x0042`) is the single ordered-flow discontinuity code: it is raised both for a missing interior slice of a slicing group and for a best-effort ring-overflow shed, so a receiver has one gap-handling path. The "address-shift" in its name is historical.
 

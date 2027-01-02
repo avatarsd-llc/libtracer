@@ -416,19 +416,19 @@ A `write` is not a primitive. It is the composition of the **two irreducible ope
 
 | Operation | Plane | Effect |
 | --- | --- | --- |
-| **assign** | state | Replace the vertex's value (last-writer-wins), append to the history ring if the vertex is a stream, wake any `await` waiter, and mark the vertex for the next covering sweep. Reads no edge; sends nothing. |
+| **assign** | state | Replace the vertex's value (last-writer-wins), append to the history ring if the vertex is a stream, and mark the vertex for the next covering sweep. Reads no edge; sends nothing. |
 | **propagate** | edges | Deliver, along subscription edges, the vertex's **current stored value** and the qualifying descendants of its subtree. Takes no value argument — the last-known-value is the single source of truth. Mutates nothing. |
 
-`write(v, value)` is exactly `assign(v, value)` followed by `propagate(v)`. `read` and `await` live wholly in the state plane; `await` observes assigns at its own vertex and is independent of propagation.
+`write(v, value)` is exactly `assign(v, value)` followed by `propagate(v)`. `read` lives wholly in the state plane. `await` is a one-shot subscription ([RFC-0030](../spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §10.4), so it is on the edge plane: a delivery ends it, with the value delivered, and an `assign` that no sweep has covered ends nothing yet.
 
-**The pair requires retention, and `await` serves the read contract** ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) Amendment 2). Both statements follow from one fact: a **handler** vertex retains nothing — it hands a write to its `on_write` seam and composes a read from `on_read`.
+**The pair requires retention** ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) Amendment 2). It follows from one fact: a **handler** vertex retains nothing — it hands a write to its `on_write` seam and composes a read from `on_read`.
 
-- `await` is the **readiness form of a data read**, so after a wake it serves its value through the **same role dispatch** a `read` of that vertex serves at that instant. A handler vertex therefore answers an `await` with its `on_read`-composed value. A handler with no `on_read` still answers `NOT_FOUND` — that degradation belongs to the read contract, not to `await` — and a **branch** vertex's `await` still hands back its own last-known-value, never the composed subtree fold, because `await` watches writes to its own vertex. This is wire-visible: a `FWD{AWAIT}` at a handler terminus answers a `RESULT` carrying the value.
+- `await` no longer serves the read contract. Amendment 2's await clause is superseded by RFC-0030 §10.4 and Amendment 3 rule 7: an await ends with the value a delivery carries, the written value, and a handler's `on_read` is not asked ([#3713](https://github.com/avatarsd-llc/libtracer/issues/3713)).
 - `assign` and `propagate` **refuse by value at a vertex that retains nothing**, answering `SCHEMA_NOT_FOUND` — the contract-mismatch status, deliberately not `BACKPRESSURE`. `propagate` takes no value argument, so the accumulate-then-flush pair needs the state plane to hold something between the two calls, and a handler holds nothing, so a sweep there would deliver nothing. Use `write`, which dispatches the seam and delivers eagerly. Only the sweep **root** is judged: a sweep rooted at a retaining ancestor walks past non-retaining descendants.
 
-### Await wakes and pending vertices
+### Pending vertices
 
-An assign leaves two records ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) §B), and neither one hashes or compares the value's bytes. First, it wakes any `await` waiter on the vertex: a waiter is armed when its `await` begins, and the next write unlinks it ([ADR-0064 Amendment 1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md#amendment-1-2026-11-08-2655-the-write-sequence-is-deleted)). Second, it marks the vertex **pending**, meaning assigned since a sweep last covered it, by entering it in the graph's pending set.
+An assign leaves one record ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) §B), and it neither hashes nor compares the value's bytes: it marks the vertex **pending**, meaning assigned since a sweep last covered it, by entering it in the graph's pending set. No waiter is kept on the vertex; an `await` is an edge, and the sweep's delivery ends it.
 
 `propagate(root)` sweeps the subtree rooted at `root`, delivers each vertex it selects, and then drains that vertex's pending mark. Two rules keep this consistent:
 
@@ -548,7 +548,7 @@ new wire structure — as one packed 16-bit value under the key `delivery_policy
 | 2–4 | `priority` | `0`–`7`, `0` = default |
 | 5 | `durability_request` | `1` = deliver the producer's latched last value on join |
 | 6–7 | `delivery_class` | `0` = conflate (default), `1` = immediate, `2` = batch, `3` = stream ([RFC-0025](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0025-stream-class-values.md) §4.1) — assigned, not yet honoured |
-| 8 | `one_shot` | `1` = the entry ends with its first delivery — assigned, not yet honoured |
+| 8 | `one_shot` | `1` = the entry ends with its first delivery — honoured: removed in the step that delivers it ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §10.4) |
 | 9 | `suspended` | `1` = the entry is held in its slot and receives nothing — assigned, not yet honoured |
 | 10 | `permanent` | `1` = the entry outlives the connection its target routes through; `0` = temporary ([05 §Entry lifetime](05-protocol-tlvs.md#entry-lifetime)) |
 | 11–15 | reserved | written `0` and **ignored** on read, never rejected ([05 §`0x04` SUBSCRIBER](05-protocol-tlvs.md)) |
@@ -927,4 +927,7 @@ This shedding rule is what keeps the global topology safe for any shape — see 
   1](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0064-lkv-publish-is-waiterless-and-the-slot-becomes-lock-free.md#amendment-1-2026-11-08-2655-the-write-sequence-is-deleted)).
   RFC-0008 §B is corrected by its 2026-09-30 and 2026-11-08 errata, and this section was titled "The
   write sequence and pending vertices".
+- #3713 (await is a one-shot subscription) deleted the waiter list: an `await` is an edge that its
+  first delivery ends, so it ends with the value written, and the section lost "Await wakes" from
+  its title.
 :::

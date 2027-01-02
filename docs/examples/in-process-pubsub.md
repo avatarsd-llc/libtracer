@@ -7,7 +7,7 @@ receive the value a different way:
 1. a **direct in-process callback** — the `subscribe(src, callback)` sugar;
 2. a **spec-faithful target vertex** — `subscribe(src, target)` re-dispatches to a
    handler-backed sink vertex;
-3. a **thread blocking in `await()`** — the single-shot readiness primitive.
+3. an **`await()`** — a one-shot subscription that the next write ends, once.
 
 Delivery to (1) and (2) is a refcount-bump clone of the *same* [rope](../modules/views.md)
 value — no byte copy. The example finishes by reading the last-known-value back and
@@ -18,11 +18,9 @@ surface), then discovering the vertex shape via the `:schema` control read.
 
 - **Handles, not strings, on the hot path** — the path is encoded once via the parse-once
   `path_t("…")` constructor; `register_vertex` returns a `vertex_handle_t` reused for every op.
-- **The write waits for the `await`, not for a clock** — an `await` answers only a change that
-  lands after it began, so the publisher writes once `expire_awaits(0)` reports the deadline of
-  a pending `await`. A `now` of 0 is past no deadline, so the call only asks.
-- **`await` is join-safe** — the publisher `join()`s the waiter *after* the write, so every
-  delivery is complete and visible when the checks run.
+- **`await` is armed before the write, and returns at once** — it answers only a write that
+  lands after it, and it delivers on the writer's thread, so every delivery is complete and
+  visible when the write returns and the checks run. No thread and no clock are involved.
 - **It self-checks** — each delivery path is asserted, so the ctest smoke test guards
   *behavior*, not just a clean exit.
 

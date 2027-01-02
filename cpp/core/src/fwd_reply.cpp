@@ -75,6 +75,8 @@ namespace {
             return wire::err_t::PATH_IN_USE;
         case status_t::TRANSPORT_DOWN:
             return wire::err_t::TRANSPORT_DOWN;
+        case status_t::NOT_SUPPORTED:
+            return wire::err_t::FLOW_NOT_SUPPORTED;
     }
     std::unreachable();
 }
@@ -205,31 +207,6 @@ std::array<std::byte, kErrorTlvBytes> error_tlv(status_t status) noexcept {
         static_cast<std::byte>(code & 0xFFu),
         static_cast<std::byte>(code >> 8),
     };
-}
-
-status_t status_of_error_code(std::uint16_t code) noexcept {
-    switch (static_cast<wire::err_t>(code)) {
-        case wire::err_t::PATH_NOT_FOUND:
-            return status_t::NOT_FOUND;
-        case wire::err_t::ACCESS_DENIED:
-            return status_t::PERMISSION_DENIED;
-        case wire::err_t::SCHEMA_TYPE_MISMATCH:
-            return status_t::TYPE_MISMATCH;
-        case wire::err_t::FLOW_BACKPRESSURE:
-            return status_t::BACKPRESSURE;
-        case wire::err_t::FLOW_TIMEOUT:
-            return status_t::TIMEOUT;
-        case wire::err_t::SCHEMA_NOT_FOUND:
-            return status_t::SCHEMA_NOT_FOUND;
-        case wire::err_t::PATH_IN_USE:
-            return status_t::PATH_IN_USE;
-        case wire::err_t::TRANSPORT_DOWN:
-            return status_t::TRANSPORT_DOWN;
-        default:
-            // Every other registered code (and one this build does not know) names a request
-            // this node cannot act on as sent.
-            return status_t::INVALID_PATH;
-    }
 }
 
 rope_t assemble_error_reply(const reply_route_t& route, status_t status,

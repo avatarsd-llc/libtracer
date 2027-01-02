@@ -132,7 +132,7 @@ void test_await_at_a_handler_serves_the_read_contract() {
  * succeeds at a handler".
  */
 void test_await_at_a_seamless_handler_is_still_not_found() {
-    std::printf("vector 2 — AWAIT at a HANDLER with no on_read stays NOT_FOUND:\n");
+    std::printf("vector 2 — AWAIT at a HANDLER with no on_read ends with the written value:\n");
     graph_t g;
     handlers_t h;
     auto h_on_write2 = [](const tr::graph::value_t&,
@@ -147,11 +147,11 @@ void test_await_at_a_seamless_handler_is_still_not_found() {
     check(!rd && rd.error() == status_t::NOT_FOUND,
           "control — `read` at a seamless handler is NOT_FOUND");
 
+    // An await is a one-shot subscription (#3713): it ends with the value WRITTEN, which a
+    // read of this vertex could never serve.
     const auto got = await_while_writing(g, v, 0x11);
-    check(!got && got.error() == status_t::NOT_FOUND,
-          "AWAIT answers NOT_FOUND too — the read contract's degradation, not await's");
-    check(!got || got.error() != status_t::TIMEOUT,
-          "and it is NOT a timeout: the write did wake the waiter");
+    check(got.has_value() && only_byte(**got) == 0x11,
+          "AWAIT ends with the written value: a delivery, not a read");
 }
 
 /**
@@ -310,8 +310,8 @@ void test_empty_on_read_answers_backpressure() {
     const auto rd = g.read(v);
     check(!rd && rd.error() == status_t::BACKPRESSURE, "`read` answers BACKPRESSURE");
     const auto got = await_while_writing(g, v, 0x11);
-    check(!got && got.error() == status_t::BACKPRESSURE,
-          "AWAIT, after the awaited write lands, answers BACKPRESSURE too");
+    check(got.has_value() && only_byte(**got) == 0x11,
+          "AWAIT ends with the written value: on_read is not asked (#3713)");
 
     // POSITIVE CONTROL: a handler whose on_read answers a value reads it back.
     handlers_t c;
@@ -360,7 +360,8 @@ void test_value_ref_copy_through_on_read() {
     const auto rd = g.read(v);
     check(rd.has_value() && *rd && same_bytes(**rd), "`read` returns the copied bytes exactly");
     const auto got = await_while_writing(g, v, 0x11);
-    check(got.has_value() && *got && same_bytes(**got), "AWAIT returns the copied bytes exactly");
+    check(got.has_value() && *got && only_byte(**got) == 0x11,
+          "AWAIT ends with the written value, not on_read's copy (#3713)");
 
     auto refusing = std::make_shared<refusing_source_t>();
     handlers_t r;

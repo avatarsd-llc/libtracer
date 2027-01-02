@@ -91,7 +91,7 @@ enum class delivery_class_t : std::uint8_t {
  * | 2–4 | priority | 0–7, 0 = default |
  * | 5 | durability_request | 1 = deliver the latched last value on join |
  * | 6–7 | delivery_class | 0 = conflate (default), 1 = immediate, 2 = batch, 3 = stream |
- * | 8 | one_shot | assigned by RFC-0030, not honoured yet |
+ * | 8 | one_shot | 1 = the entry ends with its first delivery (RFC-0030 §10.4) |
  * | 9 | suspended | assigned by RFC-0035, not honoured yet |
  * | 10 | permanent | 1 = the entry outlives the connection in its target path (RFC-0021 Amd. 3) |
  * | 11–15 | reserved | MUST be written 0, MUST be ignored on read |
@@ -101,13 +101,13 @@ enum class delivery_class_t : std::uint8_t {
  * pre-RFC-0025 subscriber wrote into those bits when they were reserved. Old subscribers are
  * conflate-class BY CONSTRUCTION.
  *
- * @ref durability_request (the transient-local latch at `graph_t::admit_subscriber`) and
- * @ref permanent (the entry's lifetime) are consumed today. @ref priority and @ref delivery_class
- * are stored and read back, awaiting the work that honours them — the honest shape RFC-0022 §3.E
- * chose over moving dead per-vertex fields. @ref reliability is **not** awaiting anything:
- * RFC-0025's 2026-08-24 §4.4 selector erratum (#1204) rules the pressure arm to be the RECEIVING
- * vertex's own declaration (`vertex_policy_t::ring_source`), so these two bits are **carried
- * verbatim and read by nothing** — decoded, stored, read back from `:subscribers[]` and
+ * @ref durability_request (the transient-local latch at `graph_t::admit_subscriber`),
+ * @ref one_shot and @ref permanent (the entry's lifetime) are consumed today. @ref priority and
+ * @ref delivery_class are stored and read back, awaiting the work that honours them — the honest
+ * shape RFC-0022 §3.E chose over moving dead per-vertex fields. @ref reliability is **not**
+ * awaiting anything: RFC-0025's 2026-08-24 §4.4 selector erratum (#1204) rules the pressure arm to
+ * be the RECEIVING vertex's own declaration (`vertex_policy_t::ring_source`), so these two bits are
+ * **carried verbatim and read by nothing** — decoded, stored, read back from `:subscribers[]` and
  * re-emitted unchanged, with no behaviour behind them and none promised.
  *
  * **Flags only, never a magnitude.** A deadline or a queue bound added later is a magnitude
@@ -122,6 +122,7 @@ struct delivery_policy_t {
     static constexpr std::uint16_t kDurabilityRequest = 0x0020; /**< @brief Bit 5. */
     static constexpr std::uint16_t kDeliveryClassMask = 0x00C0; /**< @brief Bits 6–7. */
     static constexpr int kDeliveryClassShift = 6;               /**< @brief Bits 6–7 offset. */
+    static constexpr std::uint16_t kOneShot = 0x0100;           /**< @brief Bit 8. */
     static constexpr std::uint16_t kSuspended = 0x0200;         /**< @brief Bit 9. */
     static constexpr std::uint16_t kPermanent = 0x0400;         /**< @brief Bit 10. */
 
@@ -140,6 +141,9 @@ struct delivery_policy_t {
     /** @brief True iff the entry stays when the connection its target routes through closes,
      *         and delivers again once it is back (RFC-0021 Amendment 3). */
     [[nodiscard]] constexpr bool permanent() const noexcept { return (bits & kPermanent) != 0; }
+    /** @brief True iff the entry ends with its first delivery, and no second one leaves
+     *         (RFC-0030 §10.4). */
+    [[nodiscard]] constexpr bool one_shot() const noexcept { return (bits & kOneShot) != 0; }
     /** @brief Whether an append of @p o over an entry with this policy changes nothing: every
      *         bit but `suspended` (RFC-0021 Amendment 3 rule 7). */
     [[nodiscard]] constexpr bool same_subscription(delivery_policy_t o) const noexcept {
@@ -969,7 +973,19 @@ struct pub_edge_t {
      * allocation and two `std::string` copies.
      */
     remote_ptr_t remote;
-    std::atomic<bool> active{true}; /**< @brief Monotone true -> false liveness bit. */
+    /** @brief The entry delivers from the copy loop: @ref active holds exactly this. */
+    static constexpr std::uint8_t kLive = 1;
+    /**
+     * @brief The entry ends with its first delivery (`delivery_policy` bit 8, RFC-0030 §10.4):
+     *        set once at publish, never cleared. The copy loop never delivers such an entry; it
+     *        counts it, and `%graph_t::fan_out` takes it under the stripe lock, once.
+     */
+    static constexpr std::uint8_t kOneShot = 2;
+    /**
+     * @brief The liveness byte: @ref kLive while the entry delivers (clear when it is suspended
+     *        or cleared), and @ref kOneShot for a one-shot entry, whatever its liveness.
+     */
+    std::atomic<std::uint8_t> active{kLive};
     /**
      * @brief The slot was cleared (an unsubscribe or an eviction) and this is its DEAD entry,
      *        waiting for the next republish to drop it (#2737: the slot table's occupied flag).

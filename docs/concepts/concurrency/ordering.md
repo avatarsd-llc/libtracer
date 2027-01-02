@@ -4,12 +4,12 @@
 
 What one vertex promises is narrow and exact. A reader sees the whole previous value or the whole
 new one, never a mix. A value it holds stays valid however often the vertex is written after. Every
-assign wakes the vertex's `await` waiters, and the deliveries one thread issues reach each
-subscriber in the order that thread assigned them; two threads writing one vertex may overtake each
-other. Across vertices nothing is promised: two threads writing two vertices may be seen in either
-order, and a registration racing an operation on the same address may go either way. A caller that
-needs an order across vertices builds it, by writing one vertex, or by putting a sequence number of
-its own in the value.
+assign reaches the vertex's subscribers, an `await` among them, and the deliveries one thread
+issues reach each subscriber in the order that thread assigned them; two threads writing one
+vertex may overtake each other. Across vertices nothing is promised: two threads writing two
+vertices may be seen in either order, and a registration racing an operation on the same address
+may go either way. A caller that needs an order across vertices builds it, by writing one vertex,
+or by putting a sequence number of its own in the value.
 
 ## The picture
 
@@ -39,10 +39,10 @@ vertex's value, not the one the reader holds; the refcount, adjusted with at lea
 release ordering, frees it when the last holder lets go. Holding a value is itself a write to
 its refcount, so many threads holding one hot value contend on its cache line.
 
-**An assign wakes `await`.** Each assign wakes the vertex's waiters, including an assign that
-stores nothing, such as a handler vertex's. An armed `await` is edge-triggered: it sees the
-next write ordered after it arms, and the write unlinks it from the waiter list. A vertex keeps
-no counter of its writes.
+**An assign ends an `await`.** An `await` is a one-shot subscription (RFC-0030 §10.4): the
+first write delivered to it after it is installed ends it, and the clear that removes its entry
+is the claim, so of two racing writes exactly one delivers. A vertex keeps no waiter list, no
+condition variable and no counter of its writes.
 
 **Per subscriber, per delivering thread.** Delivery runs on the writer's thread after its store,
 with no lock spanning the two, so one thread's assigns reach each subscriber in that thread's
@@ -105,7 +105,7 @@ value is a write.
 **Normative source:** [v1 §1](../../spec/v1.md#1-scope). The protocol defines what one operation
 does; what concurrent ones may observe is not normative.
 
-**Exercised by:** `await_wake_test`, `writer_order_race_test`, `seq_latch_test`,
+**Exercised by:** `await_wake_test`, `await_test`, `writer_order_race_test`, `seq_latch_test`,
 `stream_admit_one_lock_test`, `lkv_slot_test`, `lkv_slot_inversion_test`.
 
 [Reference 15 §2.1](../../reference/15-concurrency-and-scaling.md#21-obligations) derives the

@@ -941,7 +941,7 @@ target_link_libraries(retention_test PRIVATE libtracer)
 libtracer_test_warnings(retention_test)
 add_test(NAME retention COMMAND retention_test)
 
-# #1621/#2655: await waking on every role, and both rmw_counter_t bindings counting exactly.
+# #1621/#2655/#3713: await ending on every write, and both rmw_counter_t bindings counting exactly.
 add_executable(await_wake_test await_wake_test.cpp)
 target_link_libraries(await_wake_test PRIVATE libtracer)
 libtracer_test_warnings(await_wake_test)
@@ -1733,17 +1733,6 @@ if(UNIX)
     set_tests_properties(inline_sync PROPERTIES LABELS core)
 endif()
 
-# #2596 — on a single-executor build an await answers at once: graph_t::await and the
-# synchronous AWAIT arm of op_resolver_t (no await-defer sink) answer TIMEOUT on an unchanged
-# vertex instead of waiting. Skipped (77) under any other sync policy.
-if(LIBTRACER_NET_PLANE)
-    add_executable(inline_await_test inline_await_test.cpp)
-    target_link_libraries(inline_await_test PRIVATE libtracer_core)
-    libtracer_test_warnings(inline_await_test)
-    add_test(NAME inline_await COMMAND inline_await_test)
-    set_tests_properties(inline_await PROPERTIES LABELS core SKIP_RETURN_CODE 77)
-endif()
-
 if(LIBTRACER_TRANSPORT_TCP AND LIBTRACER_TRANSPORT_WS)
     # #2145 / #2310 — a dialer send takes no mutex: none to an idle peer, and none when the
     # record waits (the lane lock is a bit of the peer's own role byte). Counted by interposing pthread_mutex_lock; skips (77) under
@@ -2075,6 +2064,13 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(fwd_originate_self_heal_test PRIVATE libtracer)
     libtracer_test_warnings(fwd_originate_self_heal_test)
     add_test(NAME fwd_originate_self_heal COMMAND fwd_originate_self_heal_test)
+
+    # #3713 — await is a one-shot subscription, locally and below a door; a synchronous read
+    # through a door waits only on the std block's waiter.
+    add_executable(await_test await_test.cpp)
+    target_link_libraries(await_test PRIVATE libtracer)
+    libtracer_test_warnings(await_test)
+    add_test(NAME await COMMAND await_test)
 endif()
 
 # The SUBSCRIPTION-RETAINED seam (#1610): a remote SUBSCRIBE's two life-of-the-subscription

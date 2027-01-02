@@ -356,6 +356,13 @@ exceptions — that a timer-driven producer wants.
 
 ## Amendment 2 (2026-08-22): §A/§C — a vertex that RETAINS NOTHING
 
+> **Note (2027-01-02, [#3713](https://github.com/avatarsd-llc/libtracer/issues/3713)).** The
+> clause of this amendment that has `await` serve the read contract is superseded by
+> [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md) Amendment 3 rule 7, under
+> §10.4, which makes `await`
+> a one-shot subscription: it ends with the value its one delivery carries, and a handler's
+> `on_read` is not asked. The rest of the amendment stands. The text below is kept as the record.
+
 Records the maintainer ruling made in the 2026-08-22 LKV-retention review and tracked in
 [#1506](https://github.com/avatarsd-llc/libtracer/issues/1506) (decision table on
 [#1504](https://github.com/avatarsd-llc/libtracer/issues/1504); the retention benchmark that

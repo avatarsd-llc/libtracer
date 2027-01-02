@@ -548,6 +548,105 @@ void test_open_by_default() {
     }
 }
 
+/**
+ * @brief An await by a caller is judged exactly as that caller's own `:subscribers[]` append is
+ *        (#3713): READ on the vertex with its inheritance, and the same subtree scope.
+ */
+void test_await_is_gated_as_a_subscription() {
+    std::printf("an await by a caller is judged as its subscription is (#3713):\n");
+    graph_t g;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
+    (void)g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
+    const vertex_handle_t c = g.register_vertex(path_t("/p/c"), role_t::STORED_VALUE);
+    const vertex_handle_t sink = g.register_vertex(path_t("/sink"), role_t::STORED_VALUE);
+    check(g.write(path_t("/p:acl"),
+                  make_value(make_acl({{.subject = "peer-r", .mask = bit(acl_right_t::READ)}})))
+              .has_value(),
+          "peer-r may READ /p");
+    check(
+        g.write(path_t("/p/c:acl"),
+                make_value(make_acl({{.subject = "someone-else", .mask = bit(acl_right_t::READ)}})))
+            .has_value(),
+        "... and not /p/c");
+    check(g.write(path_t("/sink:acl"),
+                  make_value(make_acl({{.subject = "peer-r", .mask = bit(acl_right_t::WRITE)}})))
+              .has_value(),
+          "peer-r may WRITE its own /sink");
+
+    // The caller's subscription on /p, into /sink, and its await on /p.
+    std::vector<std::byte> sub;
+    tr::wire::emit_tlv(sub, type_t::SUBSCRIBER, opt_t{.pl = true}, b_path({"sink"}));
+    const auto append = path_t::parse("/p:subscribers[]");
+    check(g.write(*g.find(path_t("/p").key()), append->field(), make_value(sub), "peer-r")
+              .has_value(),
+          "peer-r's subscription on /p is admitted");
+    struct ended_t {
+        int calls = 0;
+    } ended;
+    const auto on_end = [](void* ctx, const tr::graph::pending_outcome_t&) {
+        ++static_cast<ended_t*>(ctx)->calls;
+    };
+    const auto p = g.make_path("/p");
+    tr::graph::await_t a{on_end, &ended};
+    check(g.await(*p, a, "peer-r").has_value(), "peer-r's await on /p is admitted too");
+    tr::graph::await_t denied_await{on_end, &ended};
+    const auto cp = g.make_path("/p/c");
+    // reference/05 §`0x0A` Inheritance: the effective ACL is a vertex's own ACEs plus its
+    // ancestors' INHERIT ones. /p's grant carries no INHERIT, so peer-r has no READ on /p/c,
+    // and a `:subscribers[]` append there is refused for READ on the producer.
+    const auto refused = g.await(*cp, denied_await, "peer-r");
+    check(!refused && refused.error() == status_t::PERMISSION_DENIED,
+          "an await on /p/c is refused PERMISSION_DENIED (no READ there, §0x0A)");
+    const auto child_append = path_t::parse("/p/c:subscribers[]");
+    check(denied(g.write(c, child_append->field(), make_value(sub), "peer-r")),
+          "... exactly as peer-r's subscription there is");
+
+    // Delivery into a subtree follows the subscription's admission (reference/05 §`0x0A` "Where a
+    // subscription is authorized", RFC-0005 bubbling), and the await is that subscription, so both
+    // observe a write below /p alike.
+    check(write_u8(g, c, 9).has_value(), "the owner writes /p/c");
+    check(g.read(sink).has_value(), "the subscription on /p received the write below it");
+    check(ended.calls == 1 && !a.armed(), "and the await on /p ended with it, once");
+}
+
+/**
+ * @brief A caller whose READ is revoked while its await waits gets no write: the expiry pass
+ *        ends the await PERMISSION_DENIED, as it clears the caller's subscription (#3713).
+ */
+void test_await_ends_when_its_read_is_revoked() {
+    std::printf("a revoked caller's await ends PERMISSION_DENIED, and no write reaches it:\n");
+    graph_t g;
+    g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
+    const vertex_handle_t v = g.register_vertex(path_t("/q"), role_t::STORED_VALUE);
+    check(g.write(path_t("/q:acl"),
+                  make_value(make_acl({{.subject = "peer-r", .mask = bit(acl_right_t::READ)}})))
+              .has_value(),
+          "peer-r may READ /q");
+    struct ended_t {
+        int calls = 0;
+        std::optional<status_t> error;
+    } ended;
+    const auto on_end = [](void* ctx, const tr::graph::pending_outcome_t& out) {
+        auto& e = *static_cast<ended_t*>(ctx);
+        ++e.calls;
+        e.error = out.error;
+    };
+    const auto p = g.make_path("/q");
+    tr::graph::await_t a{on_end, &ended};
+    check(g.await(*p, a, "peer-r").has_value(), "peer-r awaits /q");
+    check(
+        g.write(path_t("/q:acl"),
+                make_value(make_acl({{.subject = "someone-else", .mask = bit(acl_right_t::READ)}})))
+            .has_value(),
+        "the owner withdraws peer-r's READ");
+    const auto expired = g.expire_subscriptions();
+    check(expired.has_value() && *expired == 1, "the expiry pass clears the await's edge");
+    check(ended.calls == 1 && ended.error == status_t::PERMISSION_DENIED && !a.armed(),
+          "and the await ended once, PERMISSION_DENIED");
+    check(write_u8(g, v, 5).has_value(), "the owner writes /q");
+    check(ended.calls == 1, "the write reaches nobody");
+}
+
 void test_gated_ops() {
     std::printf("every gated op, allow + deny (resolver installed):\n");
     graph_t g;
@@ -1974,6 +2073,8 @@ int main() {
     test_subset_rejections();
     test_open_by_default();
     test_gated_ops();
+    test_await_is_gated_as_a_subscription();
+    test_await_ends_when_its_read_is_revoked();
     test_flat_knob_surface_is_withdrawn();
     test_denied_caller_disclosure_parity();
     test_acl_and_schema_are_addressed_whole();

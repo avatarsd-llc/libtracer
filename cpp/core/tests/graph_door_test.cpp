@@ -14,7 +14,7 @@
  *   - a write below the door is applied at B and no local vertex appears below the door at A;
  *     the synchronous write asks for no reply (an empty `src`), so B sends nothing back;
  *   - a read below the door goes to B, whose reply write matches the caller's pending handle
- *     by its token; the synchronous form sends nothing and answers `NOT_FOUND`;
+ *     by its token; the synchronous form sends nothing and answers `NOT_SUPPORTED`;
  *   - B sees `src` = the one token segment: the origin is not a hop;
  *   - a matched reply teaches the path object its chain, element 0 the door's PAIR;
  *   - the matching rule (§9.2, §9.3): unmatched, duplicate, late (cancel, link down),
@@ -1309,15 +1309,13 @@ void door_acl() {
     check(stored_u32(n.gb, n.temp) == 6u, "  ... and B applied it");
 }
 
-/**
- * @brief The INTERIM a synchronous read through a door answers until #1946's second slice gives
- *        it a waiter: NOT_FOUND, and nothing sent.
- */
-void sync_read_interim() {
-    std::printf("INTERIM until the waiter slice: a synchronous read through a door is NOT_FOUND\n");
+/** @brief A synchronous read through a door waits for nothing: NOT_SUPPORTED, and nothing sent
+ *         (a waiter of the application's waits on the asynchronous form, #3713). */
+void sync_read_not_supported() {
+    std::printf("a synchronous read through a door is NOT_SUPPORTED\n");
     pair_t n;
     const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
-    check(n.ga.read(p).error() == status_t::NOT_FOUND, "  NOT_FOUND, though B holds the value");
+    check(n.ga.read(p).error() == status_t::NOT_SUPPORTED, "  NOT_SUPPORTED, though B holds it");
     check(n.a_to_b.q_.empty(), "  nothing sent");
 }
 
@@ -1507,7 +1505,7 @@ int main() {
     local_target();
     door_acl();
     refusals();
-    sync_read_interim();
+    sync_read_not_supported();
     // A build with the bus module closed has no bus link to address by its own NAME.
     if constexpr (tr::net::kBusLinks) {
         bus_own_name();

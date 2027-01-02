@@ -198,6 +198,7 @@ M.ERROR_CODES = {
   [0x0022] = "tr::path::in_use", [0x0030] = "tr::schema::type_mismatch",
   [0x0031] = "tr::schema::not_found", [0x0040] = "tr::flow::backpressure",
   [0x0041] = "tr::flow::timeout", [0x0042] = "tr::flow::address_shift_gap",
+  [0x0043] = "tr::flow::not_supported",
   [0x0050] = "tr::access::denied", [0x0060] = "tr::transport::down",
   [0x0070] = "tr::version::mismatch",
 }

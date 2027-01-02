@@ -15,10 +15,10 @@ bytes are what travel on the wire when two nodes are connected.
 ```{mermaid}
 flowchart LR
     accTitle: One vertex and its three kinds of subscriber
-    accDescr: A publisher writes a view to the vertex /sensor/temp. The vertex delivers to a callback subscriber, wakes a thread waiting in await, and for a remote subscriber sends FWD through a transport to a peer node.
+    accDescr: A publisher writes a view to the vertex /sensor/temp. The vertex delivers to a callback subscriber, ends a one-shot await, and for a remote subscriber sends FWD through a transport to a peer node.
     P["publisher<br/>write(v, view_t)"] --> V(("vertex<br/>/sensor/temp"))
     V --> C["callback subscriber"]
-    V --> A["thread in await()"]
+    V --> A["await (one-shot)"]
     V -. remote subscriber .-> W["FWD → transport → peer node"]
 ```
 
@@ -152,9 +152,9 @@ one audited place that turns a byte span into an owned `view_t`. A hand-rolled
 `heap_alloc` + `memcpy` + `view_t::over` triplet is the pattern it replaces, and it
 loses the allocation-failure signal that `std::optional` carries.
 
-**`read` returns a reference, not a copy.** `graph_t::read` and `graph_t::await` return
+**`read` returns a reference, not a copy.** `graph_t::read` returns
 `result_t<value_ref_t>`
-(`cpp/core/include/libtracer/core/graph.hpp:graph_t::read(vertex_handle_t v, std::string_view caller`, `cpp/core/include/libtracer/core/graph.hpp:graph_t::await(vertex_handle_t v, std::uint64_t now`), so `(*got)` is a
+(`cpp/core/include/libtracer/core/graph.hpp:graph_t::read(vertex_handle_t v, std::string_view caller`), so `(*got)` is a
 `value_ref_t` and `(*got)->…` reaches the referenced `value_t`. The rule: *a read of a
 published value returns a reference to it; a read that composes a new value returns a
 reference to a fresh block* — so `read_children_folded`, its siblings and a handler's
@@ -185,14 +185,13 @@ auto on_temp = [](const tr::graph::value_t& v) { /* … use v.only().bytes() …
 // (2) a spec-faithful target vertex (a write re-dispatches the value to /log/temp)
 (void)g.subscribe(path_t("/sensor/temp"), path_t("/log/temp"));
 
-// (3) a thread blocking on the next write (the single-shot primitive). The deadline is on
-//     the application's clock, which libtracer never reads: the wait ends on the write, or
-//     when the app passes a `now` at or past `deadline` to g.expire_awaits(now).
-const std::uint64_t now = app_now_ms();  // the application's own monotonic clock
-const std::uint64_t deadline = now + 2000;
-auto r = g.await(temp, now, deadline);
+// (3) an await: a one-shot subscription the next write ends, once. It returns at once;
+//     libtracer never waits. A thread that wants to block uses the std block's waiter,
+//     tr::platform::await_sync(g, *temp_path, waiter, deadline), on its own clock.
+tr::graph::await_t next{on_end, &state};  // on_end(void*, const pending_outcome_t&)
+(void)g.await(*g.make_path("/sensor/temp"), next);
 
-(void)g.write(temp, *value);           // → (1) and (2) fire; (3) wakes
+(void)g.write(temp, *value);           // → (1), (2) and (3) fire; (3) is gone after
 ```
 
 The callback form is sugar over the primitive

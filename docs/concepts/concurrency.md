@@ -4,8 +4,8 @@
 
 The wire protocol says nothing about threads, and a node may run on one. When a node does run on
 several, five obligations fall out of the operation semantics: a write is atomic with respect to
-reads of that vertex, a value handed to a reader stays valid while it is held, every assign wakes
-the vertex's `await` waiters and reaches each subscriber in its thread's order, registration may
+reads of that vertex, a value handed to a reader stays valid while it is held, every assign
+reaches each subscriber of the vertex, an `await` included, in its thread's order, registration may
 happen at any time, and refcounts use at least acquire and release ordering. Everything else is left
 to the implementation. This one starts no threads of its own: delivery runs on the writer's thread,
 a socket link runs its own receive thread, and the context a subscription holds is freed only after
@@ -99,7 +99,7 @@ operation. The reclamation bracket adds about a tenth to a WIDE forward or publi
 **Normative source:** [v1 §1](../spec/v1.md#1-scope). The protocol defines frames and operations
 only; how a node runs threads is not normative.
 
-**Exercised by:** `await_wake_test`, `writer_order_race_test`, `reclaim_test`,
+**Exercised by:** `await_wake_test`, `await_test`, `writer_order_race_test`, `reclaim_test`,
 `net_lock_order_test`, `delivery_mode_race_test`.
 
 [Reference 15 §2](../reference/15-concurrency-and-scaling.md#2-what-the-protocol-requires)

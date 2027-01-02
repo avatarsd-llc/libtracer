@@ -265,22 +265,21 @@ void test_none_vertex_relays() {
               g.write(v, make_value({0x04})).has_value() && g.read(v).has_value(),
           "back to LAST, the next write is readable again");
 
-    // A NONE TARGET: a delivery into it lands (it wakes the target's awaiter) and keeps nothing.
+    // A NONE TARGET: a delivery into it lands and keeps nothing.
     const path_t src("/relay/src");
     const path_t dst("/relay/dst");
     const vertex_handle_t s = g.register_vertex(src, role_t::STORED_VALUE);
     const vertex_handle_t d = g.register_vertex(dst, role_t::STORED_VALUE);
     check(g.set_policy(d, {.retention = retention_t::NONE}).has_value(), "a NONE target");
     check(g.subscribe(src, dst).has_value(), "wired src -> dst");
-    // A one-shot waiter (ADR-0084) fires on the writer's thread, so the check needs no thread.
-    int fired = 0;
-    tr::graph::await_waiter_t w{
-        .fire = [](void* ctx, tr::graph::await_waiter_t&) noexcept { ++*static_cast<int*>(ctx); },
-        .ctx = &fired};
-    vx(d)->arm_waiter(w, vx(d)->retire_gen());
+    // The delivery terminates at the target and keeps nothing there, so what shows it landed
+    // is that no drop was counted for it.
+    const auto before = g.delivery_drops();
     check(g.write(s, make_value({0x05})).has_value(), "the source write lands");
-    check(fired == 1, "the delivery reached the NONE target (its awaiter woke)");
-    if (fired == 0) (void)tr::graph::vertex_t::disarm_waiter(w);
+    const auto after = g.delivery_drops();
+    check(after.no_target == before.no_target && after.denied == before.denied &&
+              after.out_of_memory == before.out_of_memory,
+          "the delivery reached the NONE target (no drop was counted)");
     check(!g.read(d).has_value(), "... which retains nothing — read is NOT_FOUND");
     check(g.read(s).has_value(), "the source (LAST) still holds its own");
 

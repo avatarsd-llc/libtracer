@@ -391,18 +391,17 @@ The block sources a node wires compose in one of three ways. **Folded**: one sou
 Retention is chosen per vertex the same way the pressure arm is chosen per flow, and it is a
 sizing decision: a retaining vertex pays a `make_shared` plus a publish plus the heap value on
 **every write**. The per-vertex retention switch **is the role system** — a vertex whose flows
-need none of the five planes below should be a `HANDLER`-role vertex (callbacks, nothing stored).
+need none of the four planes below should be a `HANDLER`-role vertex (callbacks, nothing stored).
 The model already sanctions this: the role is invisible and the schema is the contract, so
 "read returns the last write" is role 1's contract only
 ([11-vertex-roles-and-aggregation.md](11-vertex-roles-and-aggregation.md) §The contract between
 role and schema).
 
-**Exactly five planes consume the last-known-value:**
+**Exactly four planes consume the last-known-value:**
 
 | Plane | Needs the LKV because |
 | --- | --- |
 | Local + remote `READ` | a leaf read serves the stored pointer (`cpp/core/src/graph.cpp:graph_t::read(vertex_handle_t vh, std::string_view caller,`; the `FWD{READ}` terminus is the same call) — null ⇒ `NOT_FOUND`, unless the vertex composes an answer from its `on_read` seam (`cpp/core/src/graph.cpp:graph_t::read_handler_gated`) |
-| `await`'s return value | the wake rides the stripe's waiter list and condvar (retention-free), but the value handed back is served through the **same role dispatch** `read` runs (`cpp/core/src/graph.cpp:graph_t::await(vertex_handle_t vh, std::uint64_t now`) |
 | `assign` / `propagate` sweep | **the hard dependency** — RFC-0008 §C: `propagate` takes no value argument, "the last-known-value is the single source of truth" (`cpp/core/src/graph.cpp:graph_t::deliver_current`) |
 | Composed subtree reads | RFC-0016 serves **landed** LKVs only, one atomic load per node (`cpp/core/src/graph.cpp:n.lkv = w.v->read_stored();`); a non-retaining child contributes nothing |
 | Late-joiner replay | the durability latch snapshots the LKV at edge-add (RFC-0022 §3.A bit 5, `cpp/core/include/libtracer/core/vertex.hpp:vertex_t::add_edge`) |

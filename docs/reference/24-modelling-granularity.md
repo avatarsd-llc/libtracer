@@ -86,13 +86,11 @@ await surface:
 > names a `:` field is refused, whatever the selector
 > ([02 §owner-declared application fields](02-graph-model.md#owner-declared-application-fields-settingsapp),
 > "This is enforced"). The C++ host path overloads do not yet follow it. `graph_t::subscribe`
-> and `graph_t::await` resolve only the vertex part of a `path_t`
-> (`cpp/core/src/graph.cpp:graph_t::subscribe(const path_t& src, subscriber_fn_t fn`,
-> `cpp/core/src/graph.cpp:graph_t::await(const path_t& path`). Given a path such as `/x:schema`,
-> they
-> act on the whole vertex `/x` and do not refuse. This is tracked in
-> [#2113](https://github.com/avatarsd-llc/libtracer/issues/2113). Once it is fixed, they will
-> answer `tr::schema::not_found`. Never pass a field tail to these calls.
+> resolves only the vertex part of a `path_t`
+> (`cpp/core/src/graph.cpp:graph_t::subscribe(const path_t& src, subscriber_fn_t fn`).
+> Given a path such as `/x:schema`, it acts on the whole vertex `/x` and does not refuse. This is tracked in
+> [#2113](https://github.com/avatarsd-llc/libtracer/issues/2113). Once it is fixed, it will
+> answer `tr::schema::not_found`. Never pass a field tail to it.
 
 ### Field values can change
 

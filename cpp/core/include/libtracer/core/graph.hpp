@@ -593,7 +593,7 @@ class pending_t {
      *                 made through this record.
      */
     pending_t(pending_reply_fn_t fn, void* ctx, const path_t* reply_to = nullptr) noexcept
-        : fn_(fn), ctx_(ctx), reply_to_(reply_to) {}
+        : fn_(fn), ctx_(ctx), back_(reply_to != nullptr ? reply_to->key() : back_t{}) {}
     /** @brief Cancels the record if it is still armed. It must not be in flight (see
      *         @ref cancel_t::IN_FLIGHT) nor in its sink: the caller waits until @ref armed is
      *         `false` first, and a record destroyed while either holds it terminates the
@@ -629,12 +629,20 @@ class pending_t {
 
    private:
     friend class tr::net::fwd_router_t;
+    friend class await_t;
+    using back_t = std::span<const std::byte>;
+    /** @brief A record whose reply path is @p back and then its token: an await's append,
+     *         whose @p back is its value record's token. */
+    pending_t(pending_reply_fn_t fn, void* ctx, back_t back) noexcept
+        : fn_(fn), ctx_(ctx), back_(back) {}
     /** @brief The door this record is armed on, or null. Stored by the arming call, cleared by
      *         the end that won. */
     std::atomic<tr::net::fwd_router_t*> owner_{nullptr};
-    pending_reply_fn_t fn_;  /**< @brief End sink. */
-    void* ctx_;              /**< @brief End sink context. */
-    const path_t* reply_to_; /**< @brief The caller's delivery target, or null. */
+    pending_reply_fn_t fn_; /**< @brief End sink. */
+    void* ctx_;             /**< @brief End sink context. */
+    /** @brief What goes before the token in the reply path: the caller's delivery target's key,
+     *         or, for an await's append, the value record's token record (RFC-0030 §10.4). */
+    back_t back_;
     /** @brief A share of the path object the request was made through (`path_object_t::share`),
      *         taught the chain a reply carries; held until the request ends. */
     const void* path_ = nullptr;
@@ -648,9 +656,80 @@ class pending_t {
     std::uint8_t shape_ = 0;
     /** @brief The token as one packed record: a length byte, then `~o` and 20 hex digits. */
     std::array<std::byte, 23> token_{};
+    /** @brief How its door ends it, stored by the arming call with @ref owner_: the door's
+     *         cancel, reached through this pointer so that core calls into no router. */
+    cancel_t (*canceller_)(tr::net::fwd_router_t*, pending_t&) noexcept = nullptr;
     /** @brief How many of its sinks are running: a sink may arm it again, and that request may
      *         end inside it, so ends nest. @ref armed reads true until the outermost returns. */
     std::atomic<std::uint16_t> delivering_{0};
+};
+
+/**
+ * @brief The caller-owned record of ONE await (RFC-0030 §10.4): a one-shot subscription whose
+ *        first delivery ends it with the value, armed by @ref graph_t::await.
+ *
+ * Its sink runs once, with the same @ref pending_outcome_t a @ref pending_t hands over: the
+ * value, or how it ended without one (`TRANSPORT_DOWN` on link down, the producer's refusal of
+ * the append). @ref cancel ends it with no sink. The library holds no timer and reads no clock:
+ * the application's deadline is a cancel at the time it measured.
+ *
+ * Through a door it holds two @ref pending_t: the value record, which the producer's one
+ * delivery ends, and the append's, whose answer is the producer entry's identity. A cancel
+ * clears that entry on the producer with an ordinary `:subscribers[N]` write when the identity
+ * has arrived; otherwise the entry goes when it fires once (a late reply, dropped), or with the
+ * link. Locally it holds the one-shot subscription instead.
+ *
+ * Not copyable and not movable. It must not be destroyed while @ref armed reads true.
+ */
+class await_t {
+   public:
+    /** @brief A record whose end goes to @p fn with @p ctx, on the thread that ended it: a
+     *         writer's for a local vertex, a transport receive thread through a door. */
+    await_t(pending_reply_fn_t fn, void* ctx) noexcept
+        : fn_(fn),
+          ctx_(ctx),
+          value_(&await_t::on_value, this),
+          entry_(&await_t::on_entry, this, value_.token_) {}
+    /** @brief Cancels an armed await; as for @ref pending_t, it must not be in flight. */
+    ~await_t();
+    await_t(const await_t&) = delete;
+    await_t& operator=(const await_t&) = delete;
+
+    /** @brief True from @ref graph_t::await until it has ended and any sink has returned: the
+     *         point it turns false is the point the record may be destroyed or armed again. */
+    [[nodiscard]] bool armed() const noexcept {
+        return local_.load(std::memory_order_acquire) || value_.armed() || entry_.armed();
+    }
+
+    /**
+     * @brief End it: the application's deadline passed, or it no longer wants the value.
+     *
+     * Never blocks. The answers are @ref pending_t::cancel's: `CANCELLED` (the sink will not
+     * run), `NOT_ARMED` (it had ended, or its end is being delivered) or `IN_FLIGHT` (a reply is
+     * reading it; poll @ref armed). A cancelled await through a door also clears the producer's
+     * entry when its identity is known, with a write that asks for no reply. Call it once
+     * @ref graph_t::await has returned: a local await is cancelled through the subscription the
+     * call recorded.
+     */
+    pending_t::cancel_t cancel() noexcept;
+
+   private:
+    friend class graph_t;
+    static void on_value(void* ctx, const pending_outcome_t& out);
+    static void on_entry(void* ctx, const pending_outcome_t& out);
+    static void on_local(void* ctx, const value_t& value);
+
+    pending_reply_fn_t fn_;    /**< @brief End sink. */
+    void* ctx_;                /**< @brief End sink context. */
+    pending_t value_;          /**< @brief Through a door: ended by the one delivery. */
+    pending_t entry_;          /**< @brief Through a door: ended by the append's answer. */
+    graph_t* graph_ = nullptr; /**< @brief The graph that armed it. */
+    const path_object_t* path_ = nullptr; /**< @brief What it awaits (the clear's target). */
+    subscription_t sub_{};                /**< @brief Locally: the one-shot edge. */
+    /** @brief The producer entry's slot (high half) and generation, once the append's answer
+     *         named it; 0 before (no entry has generation 0). */
+    std::atomic<std::uint64_t> identity_{0};
+    std::atomic<bool> local_{false}; /**< @brief Armed on a local vertex, sink not yet returned. */
 };
 
 /**
@@ -666,6 +745,13 @@ struct door_request_t {
     pending_t* pending = nullptr;
     /** @brief The path object the request was made through: a matched reply teaches it. */
     const path_object_t* path = nullptr;
+    /** @brief With @p pending, a second record whose token goes before @p pending's in `src`
+     *         (an await's, RFC-0030 §10.4): the producer stores the reply path up to it as the
+     *         one-shot entry's target, so the first delivery ends it, and the append's answer
+     *         ends @p pending. Both are reserved and armed together, or neither. */
+    pending_t* inner = nullptr;
+    /** @brief Only ask whether the path crosses a door: nothing is built, armed or sent. */
+    bool probe = false;
 };
 
 /**
@@ -689,8 +775,8 @@ struct door_request_t {
  *         link names no current peer (its own NAME, RFC-0020): that request is refused before
  *         anything is armed or sent.
  *
- * @note Interim until the waiter seam of #1946's second slice: a synchronous read through a
- *       door returns `NOT_FOUND`, because it has no waiter.
+ * With @p req.probe the door only answers whether the path crosses a door, the same `false`
+ * or `true` (or the refusal of a first hop that names no peer), and sends nothing.
  */
 using door_fn_t = result_t<bool> (*)(void* ctx, const door_request_t& req);
 
@@ -2656,58 +2742,6 @@ class graph_t {
      *         non-conforming). `SCHEMA_NOT_FOUND` on a non-STREAM role. */
     [[nodiscard]] result_t<std::uint64_t> stream_gaps(vertex_handle_t v) const;
     /**
-     * @brief Block until the vertex's value changes or the application's clock passes
-     *        @p deadline; return the value.
-     *
-     * libtracer reads no clock and runs no timer for this (#2579): @p now and @p deadline are
-     * the application's, in whatever monotonic unit it picks. A @p deadline at or before
-     * @p now answers `TIMEOUT` at once (the gate still answers first). Otherwise the wait
-     * ends on the next change, or when the application calls @ref expire_awaits with a `now`
-     * that reaches @p deadline; an application that never calls it gets the change only.
-     * @ref kNoDeadline asks for exactly that.
-     *
-     * On a single-executor build (`%tr::kSingleExecutor`, #2596) nothing else can write the
-     * vertex or call @ref expire_awaits while this call runs, so it does not wait: a change that
-     * has not landed when the gate has answered answers `TIMEOUT` at once, as an expired deadline
-     * does. The application awaits again after its own next write or turn of its loop.
-     *
-     * The READINESS FORM OF A DATA READ (RFC-0008 §A: `await` observes `assign`s at its own
-     * vertex, in the state plane, independent of propagation) — so after a wake the value is
-     * served through the SAME ROLE DISPATCH @ref read runs, and the two doors answer alike at
-     * the same instant. A `HANDLER` vertex therefore answers from its `on_read` seam
-     * (RFC-0008 Amendment 2, correcting a wake that used to answer `NOT_FOUND` *after* the
-     * awaited write landed); a handler exposing no `on_read` still answers `NOT_FOUND`, which
-     * is the read contract's own degradation, not await's.
-     *
-     * The BRANCH fork @ref read takes is deliberately not mirrored: await watches writes to
-     * this vertex itself, so a branch vertex hands back its own last-known-value, not
-     * the composed subtree fold. The READ gate is checked BEFORE the wait, so a denied caller
-     * cannot camp on the condition variable.
-     *
-     * An await is answered against the registration of @p v it began under (RFC-0009 §B.6.2).
-     * A retire does not wake it; the first write after a new registration at the address does,
-     * and it then answers `NOT_FOUND`, as a read of the retired address would have. The caller
-     * may await again. An await begun on a vertex that is not registered (a handle kept across
-     * a retire) answers `NOT_FOUND` at once.
-     *
-     * @return The value, or a `status_t` (`TIMEOUT`, `PERMISSION_DENIED`, `NOT_FOUND`).
-     */
-    [[nodiscard]] result_t<value_ref_t> await(vertex_handle_t v, std::uint64_t now,
-                                              std::uint64_t deadline, std::string_view caller = {});
-    /**
-     * @brief The clock door of @ref await (#2579): end every blocking await on this graph
-     *        whose deadline @p now has reached, so each answers `TIMEOUT`.
-     *
-     * @p now is the application's, in the unit its @ref await deadlines use. The return value
-     * tells it when to call next, so it sleeps until then with no idle wakeup; an await
-     * that starts later can be due earlier, so an application that wants that bounded calls
-     * after starting one too. Passing @ref kNoDeadline ends every blocking await, deadline or
-     * not: the call to make before tearing the graph down. The armed form
-     * (@ref arm_await) carries no deadline and is never ended here.
-     * @return The earliest deadline still pending, or 0 when no blocking await has one.
-     */
-    std::uint64_t expire_awaits(std::uint64_t now) noexcept;
-    /**
      * @brief Clear every subscription edge whose admitting subject no longer has READ on the
      *        vertex the edge is on.
      *
@@ -2744,43 +2778,6 @@ class graph_t {
      *         judged or cleared, and a later call may succeed.
      */
     [[nodiscard]] result_t<std::size_t> expire_subscriptions();
-    /**
-     * @brief The non-blocking form of @ref await (ADR-0084): gate @p caller for READ, then arm
-     *        the one-shot waiter @p w on @p v and return at once.
-     *
-     * @p w fires on the next change of @p v, on the writer's thread, after the publish has
-     * landed; the callee then serves the value with @ref await_value. The graph allocates
-     * nothing: @p w is the caller's, and must stay alive until it fires or @ref disarm_await
-     * returns true for it. There is no deadline here — a timeout is the caller's to run, by
-     * calling @ref disarm_await. @p w records the registration of @p v it was armed under, read
-     * before the gate ran; @ref await_value answers against it.
-     * @return `NOT_FOUND` when @p v is not registered (a handle kept across a retire),
-     *         `PERMISSION_DENIED` when the READ gate refuses, `TYPE_MISMATCH` when @p w has
-     *         no `fire` (the blocking form's shape, #2579); nothing is armed in any of them.
-     */
-    [[nodiscard]] result_t<void> arm_await(vertex_handle_t v, await_waiter_t& w,
-                                           std::string_view caller = {});
-    /**
-     * @brief Take back an armed waiter that has not fired (a timeout or a teardown).
-     * @retval true  It had not fired, and it never will: it is the caller's again.
-     * @retval false It already fired (or is firing) on a writer's thread.
-     */
-    [[nodiscard]] static bool disarm_await(await_waiter_t& w) noexcept;
-    /**
-     * @brief Serve a woken await's value: the role dispatch @ref await runs after its wake,
-     *        shared so the blocking and the armed forms answer alike.
-     *
-     * The READ gate is the caller's to have checked (@ref arm_await checks it). It was checked
-     * against the registration @p w was armed under, so the value is served only while that
-     * registration holds (RFC-0009 §B.6.2): after a retire of @p v, with or without a new
-     * registration at its address, the answer is `NOT_FOUND`.
-     * @param v The awaited vertex.
-     * @param w The waiter that woke, as @ref arm_await armed it on @p v.
-     * @return The value, or `NOT_FOUND` (never assigned / a handler with no `on_read` / the
-     *         registration @p w was armed under is gone).
-     */
-    [[nodiscard]] result_t<value_ref_t> await_value(vertex_handle_t v,
-                                                    const await_waiter_t& w) const;
     /**
      * @brief Field-read by handle (the read dual of the field-write overload).
      *
@@ -3465,11 +3462,6 @@ class graph_t {
      * for, as the path-object form does (RFC-0030 §6.1).
      */
     [[nodiscard]] result_t<void> write(const path_t& path, view::rope_t value);
-    /** @brief Await by path — resolve the key once, then @ref await(vertex_handle_t,
-     * std::uint64_t, std::uint64_t, std::string_view). A path with a `:field` tail answers
-     * `SCHEMA_NOT_FOUND`: nothing wakes a wait on a field (docs/reference/02 §#585). */
-    [[nodiscard]] result_t<value_ref_t> await(const path_t& path, std::uint64_t now,
-                                              std::uint64_t deadline);
 
     /** @brief Resolve a canonical PATH-payload @p key to its vertex handle (`nullopt` if
      *         unknown). */
@@ -3515,12 +3507,13 @@ class graph_t {
      * @brief The handle read, through a path object; `NOT_FOUND` when it resolves to nothing
      *        here.
      *
-     * A read whose target is below a connection vertex needs the remote's answer, which this
-     * form cannot wait for: it sends nothing and answers `NOT_FOUND`, as before. The
-     * asynchronous form, which takes a @ref pending_t, reaches the remote.
-     *
-     * @note Interim: a synchronous read through a door returns `NOT_FOUND` until #1946's
-     *       second slice gives it a waiter.
+     * A read whose target is below a connection vertex needs the remote's answer, and this
+     * form never waits (libtracer blocks nowhere, RFC-0030 §10.3): it sends nothing and
+     * answers `NOT_SUPPORTED`. The asynchronous form, which takes a @ref pending_t, reaches the
+     * remote, and a platform waiter (`tr::platform::posix_waiter_t` on a POSIX host) waits on it
+     * with the application's deadline.
+     * @return The value; `NOT_SUPPORTED` below a door; `NOT_FOUND` when neither a local vertex
+     *         nor a door is on the path.
      */
     [[nodiscard]] result_t<value_ref_t> read(const path_object_t& p,
                                              std::string_view caller = {}) const;
@@ -3585,6 +3578,37 @@ class graph_t {
     /** @brief The callback subscribe, with the source named by a path object. */
     [[nodiscard]] result_t<subscription_t> subscribe(const path_object_t& src, subscriber_fn_t fn,
                                                      void* ctx, delivery_policy_t policy = {});
+    /**
+     * @brief Await the next change of the vertex @p p names: a one-shot subscription whose first
+     *        delivery ends @p a with the value (RFC-0030 §10.4). Never waits.
+     *
+     * A local vertex gets a one-shot callback edge, judged for READ under @p caller as any
+     * subscribe is. A target below a connection vertex (a door) gets a `:subscribers[]` append
+     * with `delivery_policy` bit 8 (`one_shot`) and no `PATH`: its `src` ends in two tokens,
+     * the value record's then the append's own, so the producer's entry targets the value
+     * record and its first delivery is matched there, and the append's answer tells @p a the
+     * entry's identity, which @ref await_t::cancel clears it by.
+     *
+     * It is a subscription, so it sees what one does: a write to a descendant of the vertex ends
+     * it too (vertical bubbling, RFC-0005), and it ends with the value WRITTEN, not with what a
+     * read would serve (a HANDLER's `on_read` is not asked).
+     *
+     * Nothing here reads a clock: a deadline is the application's, and it ends the await by
+     * @ref await_t::cancel (a platform waiter such as `tr::platform::await_sync` does that at
+     * the deadline it is given). A local await also ends at once, with `NOT_FOUND`, when the
+     * vertex is retired. **A remote await ends only by its one delivery, a cancel, the link its
+     * request left by going down, the producer refusing the append, or the router's teardown**
+     * (the sink does not run for the last): a retire at the producer ends nothing here, so an
+     * application that never cancels waits until the link goes down.
+     * @param p      The vertex to await; it must outlive @p a while @p a is armed.
+     * @param a      An unarmed record.
+     * @return Success once @p a is armed. `BACKPRESSURE` when @p a is armed already, the
+     *         pending index is full or a frame was refused; `NOT_FOUND` when neither a local
+     *         vertex nor a door is on the path; any refusal of @ref door_fn_t or of the local
+     *         subscribe. Nothing is armed on an error.
+     */
+    [[nodiscard]] result_t<void> await(const path_object_t& p, await_t& a,
+                                       std::string_view caller = {});
     /** @brief The handle retire, through a path object. The object keeps its canonical bytes,
      *         and a later door finds whatever is registered at them then. */
     [[nodiscard]] result_t<void> retire(const path_object_t& p);
@@ -4050,6 +4074,19 @@ class graph_t {
     // snapshot_edges) into the per-cause counters. Called on the fan-out path, so it
     // early-outs on the clean case in one test.
     void count_snapshot_drops(const vertex_t::snapshot_drops_t& drops) noexcept;
+    // Deliver @p value to each live one-shot edge on @p v, each once, ending it (RFC-0030
+    // §10.4): what `fan_out` does when its copy loop counted any. Out of line and cold.
+    [[gnu::noinline, gnu::cold]] void fire_one_shots(vertex_t* v, const value_t& value,
+                                                     std::uint32_t lo, std::uint32_t n);
+    // The generations a write's one-shot claim reaches: the 2^31 minted before it.
+    static constexpr std::uint32_t kOneShotWindow = 0x8000'0000u;
+    // End a live one-shot callback edge a retire detached: hand it `ERROR{tr::path::not_found}`
+    // (RFC-0030 §9.4). Cold.
+    [[gnu::cold]] static void end_one_shot_on_retire(const pub_edge_t& e);
+    // Hand a callback edge that ended without a write `ERROR{ why }`, which no write delivers
+    // (an ERROR is never a value): a retire's `tr::path::not_found`, an expiry's
+    // `tr::access::denied`. Cold.
+    [[gnu::cold]] static void end_callback_edge(subscriber_fn_t fn, void* ctx, wire::err_t why);
     // Fold one store's shed tally (vertex_t::store_drops_t, reported by store_value) into the
     // per-cause counters, at the width a shed STREAM ring append actually sheds: ONE PER
     // SUBSCRIBER of `v`, never one per event, matching the eager handler-clone leg. Call ONLY
