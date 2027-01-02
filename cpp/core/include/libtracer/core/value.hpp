@@ -397,29 +397,31 @@ class value_t {
      *         Inline into the local write: it is that write's store decision. */
     [[gnu::always_inline]] [[nodiscard]] static value_t* make_stored(
         view::rope_t&& links, share_hint_t hint, mem::block_source_t& source) noexcept {
-        // The local write's common shape, decided on the loads `make` takes anyway: one owned
-        // HOST link, not lent, not an inline value's bytes, not a loaned receive block, that
-        // leaves at most `fit_slack()` of its segment unread. It passes the class test by that
-        // compare alone, so it is shared, and settled, on every hint but `COPY`.
-        // A lent HOST link on the same loads is copied straight into one inline block, whatever
-        // the hint, as @ref rule and the span arm would copy it.
+        // The local write's common shape, decided on the loads `make` takes anyway, by the
+        // segment's backend tag: a HEAP or POOL segment is owned and never an inline value's
+        // bytes (that backend is untagged), so a HOST one not loaned out that leaves at
+        // most `fit_slack()` of itself unread passes the class test by that compare alone. It
+        // is shared, and settled, on every hint but `COPY`. A BORROWED (lent, HOST) link on
+        // the same loads is copied straight into one inline block, whatever the hint, as
+        // @ref rule and the span arm would copy it. Any other link takes @ref rule.
+        // On success the rope keeps the moved-from link, which its destructor drops.
         if (links.link_count() == 1) {
             view::view_t& l = links.links()[0];
             const view::segment_t* const o = l.owner.get();
-            if (o != nullptr && l.lent() && o->space == mem::mem_space_t::HOST) {
+            const mem::backend_tag tag = o != nullptr ? o->btag : mem::backend_tag::UNKNOWN;
+            if (tag == mem::backend_tag::BORROWED) {
                 instrument::tick_copy();
                 value_t* const v = make_inline(l.length, source);
                 if (v != nullptr && l.length != 0)
                     std::memcpy(v->inline_bytes().data(), l.bytes().data(), l.length);
                 return v;
             }
-            if (o != nullptr && hint != share_hint_t::COPY && !l.lent() &&
-                o->space == mem::mem_space_t::HOST && o->backend != &inline_value_backend() &&
+            if ((tag == mem::backend_tag::HEAP || tag == mem::backend_tag::POOL) &&
+                hint != share_hint_t::COPY && o->space == mem::mem_space_t::HOST &&
                 o->rx_loan == 0 && o->bytes.size() - l.length <= fit_slack()) {
                 value_t* const v = place(1, source, kSettled);
                 if (v == nullptr) return nullptr;
                 new (v->slots()) view::view_t(std::move(l));
-                links = view::rope_t{};
                 instrument::tick_pin();
                 return v;
             }
@@ -792,7 +794,8 @@ class value_t {
     /** @brief Destroy the links. The block itself is the caller's (see @ref release). */
     ~value_t() {
         view::view_t* s = slots();
-        for (std::size_t i = 0; i < count(); ++i) s[i].~view_t();
+        const std::size_t n = count();  // read once: the link destructors may write memory
+        for (std::size_t i = 0; i < n; ++i) s[i].~view_t();
     }
 
     /** @brief Draw and place a header for @p n links; the link slots are uninitialised. */
