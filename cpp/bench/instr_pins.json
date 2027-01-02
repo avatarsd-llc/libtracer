@@ -40,6 +40,14 @@
   "inproc-borrow/16384/1/1": {
    "ratio": 13.9,
    "reason": "#3563: a borrowed view is lent, so a retaining vertex copies its 16 KiB once into one block of its own (the honest cost the row now measures; inproc-reused is the owned twin). Soft count 1,298 -> 18,013.5 (x13.88)."
+  },
+  "store-lat-narrow-graph-write/32/1/1": {
+   "ratio": 1.049,
+   "reason": "#3563: a borrowed view is lent, so the retaining store copies it once into one block of its own; main stored it by reference. Soft count 838 -> 879 (+4.89 %)."
+  },
+  "store-lat-wide-graph-write/32/1/1": {
+   "ratio": 1.035,
+   "reason": "#3563: a borrowed view is lent, so the retaining store copies it once into one block of its own; main stored it by reference. Soft count 1,180 -> 1,221 (+3.47 %)."
   }
  }
 }

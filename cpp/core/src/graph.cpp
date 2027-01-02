@@ -2600,15 +2600,17 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const
     if (value.settled() && !value.keep_tests() && !v->has_admission() &&
         v->share_hint() != share_hint_t::COPY) [[likely]]
         return publish_value(v, role, gen, value_ref_t::share(&value), drops);
+    // Past here the rule runs in full: a settled block an admission filter will read still
+    // answers share, as its mark promised.
     const share_hint_t hint = v->share_hint();
-    const bool as_is = value.shares_as_is(hint);
     value_ref_t own;
-    if (!as_is &&
-        (value.source() == nullptr || value.keep_tests() || value_t::copies(value.links(), hint))) {
+    if (value.source() == nullptr || value.keep_tests() || value_t::copies(value.links(), hint)) {
         own = value_ref_t::adopt(value_t::make_stored(value.links(), hint, *values_));
         if (!own) return std::unexpected(status_t::BACKPRESSURE);
+    } else {
+        own = value_ref_t::share(&value);  // ADOPT: the reference the publish below hands over
     }
-    const value_t& held = own ? *own : value;
+    const value_t& held = *own;
     // The admission filter still runs, on the held block itself — no clone of its links —
     // and only a normalisation mints a block of the vertex's own. A filter that admits
     // unchanged costs the adoption nothing more. Same seam, same `caller`, same placement above
@@ -2625,7 +2627,7 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const
     // ADOPT (RFC-0028 D2): one more reference on the block that is already the value. Zero
     // allocations, zero copies — the target's slot and the source's hold the same block, which
     // is released through the source it was drawn from when the last of them lets go.
-    return publish_value(v, role, gen, own ? std::move(own) : value_ref_t::share(&value), drops);
+    return publish_value(v, role, gen, std::move(own), drops);
 }
 
 admission_t graph_t::admit(vertex_t* v, const value_t& value, std::string_view caller,
