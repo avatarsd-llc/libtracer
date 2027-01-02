@@ -47,6 +47,7 @@ export class LibtracerMcpServer {
   private readonly version: string;
   /** @brief Aborts every call in progress when the server stops. */
   private readonly stopping = new AbortController();
+  private readonly closers: (() => Promise<void> | void)[] = [];
 
   /**
    * @brief A server with the built-in tools and no connections.
@@ -162,9 +163,18 @@ export class LibtracerMcpServer {
     }
   }
 
-  /** @brief Stop every call in progress and close every connection. */
+  /**
+   * @brief Run @p fn when the server closes, before its connections close. A module that holds
+   * state beyond one connection (launched processes, say) releases it here.
+   */
+  onClose(fn: () => Promise<void> | void): void {
+    this.closers.push(fn);
+  }
+
+  /** @brief Stop every call in progress, run the {@link LibtracerMcpServer.onClose} hooks, and close every connection. */
   async close(): Promise<void> {
     this.stopping.abort();
+    for (const fn of this.closers.splice(0)) await fn();
     await this.connections.closeAll('server stopped');
   }
 }
