@@ -1,12 +1,12 @@
 {
   "name": "fwd-routed-two-mount",
   "category": "fwd",
-  "hex": "0F403C00010001000006002600036E65740675706C696E6B0162036E65740675706C696E6B01630673656E736F720474656D7006000900087265706C792D6570",
-  "total_bytes": 64,
+  "hex": "0F405300010001000006002600036E65740675706C696E6B0162036E65740675706C696E6B01630673656E736F720474656D7006002000087265706C792D6570167E6F3030303030303031303030303030303030303031",
+  "total_bytes": 87,
   "decoded": {
     "type": "0x0F FWD",
     "structured": true,
-    "meaning": "FWD{ op=READ, dst=/net/uplink/b/net/uplink/c/sensor/temp, src=/reply-ep } — a dst crossing TWO mounts: hop 1 strips net/uplink/b, hop 2 strips net/uplink/c, the terminus resolves /sensor/temp",
+    "meaning": "FWD{ op=READ, dst=/net/uplink/b/net/uplink/c/sensor/temp, src=/reply-ep/~o00000001000000000001 } — a dst crossing TWO mounts: hop 1 strips net/uplink/b, hop 2 strips net/uplink/c, the terminus resolves /sensor/temp",
     "note": "RFC-0004 §B/§C canonical bytes; structured TLV, opt.PL=1, no trailers (at-rest form)"
   }
 }

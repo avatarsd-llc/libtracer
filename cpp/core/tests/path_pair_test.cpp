@@ -407,12 +407,13 @@ void learning_vectors() {
     const path_pair_t vec_conn{.index = 7, .generation = 1};
 
     // fwd/fwd-reply-result: the terminus seeds a success reply's reverse child with its target
-    // PAIR. The requester's seed is its token alone (RFC-0030 §8.2).
+    // PAIR. The requester's seed is its reply path, `/reply-ep` and its token (RFC-0030 §8.2).
     const std::string token = tr::testing::reply_token(1, 0, 1);
     {
         node_t n;
-        n.in(b_fwd_raw_op(kRead, b_path({"sensor", "temp"}),
-                          b_path({"net", "downlink", "a", "net", "downlink", "cli", token})));
+        n.in(b_fwd_raw_op(
+            kRead, b_path({"sensor", "temp"}),
+            b_path({"net", "downlink", "a", "net", "downlink", "cli", "reply-ep", token})));
         check(n.cli.sent.size() == 1, "the READ is answered on the inbound link");
         bytes_t f = n.cli.sent.empty() ? bytes_t{} : n.cli.sent.back();
         repair(f, n.pair_of("/sensor/temp"), vec_target);

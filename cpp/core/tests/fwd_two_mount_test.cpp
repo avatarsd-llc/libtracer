@@ -27,14 +27,14 @@
  *
  * Asserted:
  *   - hop 1 at A consumes `strip_k = 3` (8 dst segments in, 5 out) and forwards
- *     `dst=/net/uplink/c/sensor/temp`, `src=/net/downlink/cli/reply-ep` — byte-exact;
+ *     `dst=/net/uplink/c/sensor/temp`, `src=/net/downlink/cli/reply-ep/<token>` — byte-exact;
  *   - hop 2 at B consumes `strip_k = 3` (5 in, 2 out) and forwards `dst=/sensor/temp`,
- *     `src=/net/downlink/a/net/downlink/cli/reply-ep` — byte-exact, so `src` grew by the FULL
- *     mount run at both hops, never a bare NAME (the ADR-0061 erratum);
+ *     `src=/net/downlink/a/net/downlink/cli/reply-ep/<token>` — byte-exact, so `src` grew by the
+ * FULL mount run at both hops, never a bare NAME (the ADR-0061 erratum);
  *   - the terminus at C serves the stored VALUE in a reply write that routes home over both
- *     mounts, arriving at the client with `dst` fully consumed to `/reply-ep`, an empty `src`,
- *     and a reverse child of three PAIRs: A's and B's for the link it came back on, then C's
- *     for the target (RFC-0030 §8.4).
+ *     mounts, arriving at the client with `dst` fully consumed to `/reply-ep/<token>`, an empty
+ * `src`, and a reverse child of three PAIRs: A's and B's for the link it came back on, then C's for
+ * the target (RFC-0030 §8.4).
  */
 
 #include <algorithm>
@@ -63,6 +63,9 @@
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
 namespace {
+
+/** @brief The client's reply token, the last record of its `src` (RFC-0030 §8.2). */
+constexpr std::string_view kToken = "~o00000001000000000001";
 
 using namespace std::chrono_literals;
 using tr::graph::fwd_op_t;
@@ -258,19 +261,20 @@ int main() {
     // ===== the origin frame — byte-identical to fwd/fwd-routed-two-mount's input.bin =====
     const std::vector<std::byte> origin = b_fwd(
         fwd_op_t::READ, b_path({"net", "uplink", "b", "net", "uplink", "c", "sensor", "temp"}),
-        b_path({"reply-ep"}));
+        b_path({"reply-ep", kToken}));
     // The vector's input.bin, pinned here so a divergence between b_fwd's construction and the
     // published bytes fails this test rather than only the Rust encode pin.
     static constexpr std::string_view kVectorHex =
-        "0f403c00010001000006002600036e65740675706c696e6b0162036e65740675706c696e6b0163067365"
-        "6e736f720474656d7006000900087265706c792d6570";
+        "0f405300010001000006002600036e65740675706c696e6b0162036e65740675706c696e6b0163067365"
+        "6e736f720474656d7006002000087265706c792d6570167e6f3030303030303031303030303030303030"
+        "303031";
     std::vector<std::byte> expected_bytes;
     for (size_t i = 0; i + 1 < kVectorHex.size(); i += 2) {
         expected_bytes.push_back(
             static_cast<std::byte>(std::stoi(std::string(kVectorHex.substr(i, 2)), nullptr, 16)));
     }
     check(origin == expected_bytes,
-          "the origin frame is byte-identical to fwd/fwd-routed-two-mount's input.bin (64 B)");
+          "the origin frame is byte-identical to fwd/fwd-routed-two-mount's input.bin (87 B)");
     ch_cli.a().send(origin);
 
     // ===== hop 1, at A: strip_k = 3 =====================================================
@@ -279,7 +283,7 @@ int main() {
     check(at_b.dst_segs == 5, "A consumed exactly 3 of the 8 dst segments (strip_k = 3)");
     check(at_b.dst == b_path({"net", "uplink", "c", "sensor", "temp"}),
           "B saw dst=/net/uplink/c/sensor/temp — byte-exact");
-    check(at_b.src == b_path({"net", "downlink", "cli", "reply-ep"}),
+    check(at_b.src == b_path({"net", "downlink", "cli", "reply-ep", kToken}),
           "B saw src grown by A's FULL mount run net/downlink/cli — byte-exact");
 
     // ===== hop 2, at B: strip_k = 3 =====================================================
@@ -288,8 +292,9 @@ int main() {
     check(at_c.dst_segs == 2, "B consumed exactly 3 of the 5 remaining dst segments (strip_k = 3)");
     check(at_c.dst == b_path({"sensor", "temp"}),
           "C saw dst=/sensor/temp — the residual, byte-exact");
-    check(at_c.src == b_path({"net", "downlink", "a", "net", "downlink", "cli", "reply-ep"}),
-          "C saw src grown by BOTH hops' mount runs, in reverse-route order — byte-exact");
+    check(
+        at_c.src == b_path({"net", "downlink", "a", "net", "downlink", "cli", "reply-ep", kToken}),
+        "C saw src grown by BOTH hops' mount runs, in reverse-route order — byte-exact");
 
     // ===== the terminus, at C, and the reply home over both mounts ======================
     std::printf("Terminus at C, reply source-routed home over both mounts:\n");
@@ -299,10 +304,11 @@ int main() {
         const tr::testing::reply_t r = tr::testing::read_reply(*reply);
         check(r.ok, "it is a reply write: WRITE, empty src, one payload, the reverse child last");
         check(r.result(), "with a result (the terminus resolved /sensor/temp, no error)");
-        const auto ep_bytes = b_path({"reply-ep"});  // the decoded tree borrows these
+        const auto ep_bytes = b_path({"reply-ep", kToken});  // the decoded tree borrows these
         const auto ep = tr::wire::decode(ep_bytes);
-        check(ep && std::ranges::equal(r.dst, ep->payload),
-              "reply dst fully consumed to /reply-ep — both mounts stripped on the way back");
+        check(
+            ep && std::ranges::equal(r.dst, ep->payload),
+            "reply dst fully consumed to /reply-ep/<token> — both mounts stripped on the way back");
         check(r.payload_type == type_t::VALUE && r.payload_body.size() == 4 &&
                   tr::detail::load_le<std::uint32_t>(r.payload_body) == kStored,
               "reply payload == C's exact stored VALUE u32=0xC0FFEE01 (byte-exact end to end)");

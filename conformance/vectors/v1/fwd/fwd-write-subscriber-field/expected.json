@@ -1,12 +1,12 @@
 {
   "name": "fwd-write-subscriber-field",
   "category": "fwd",
-  "hex": "0F404B00010001000106000C000673656E736F720474656D701040140002000B007375627363726962657273010001000106000900087265706C792D657004400D0006000900087265706C792D6570",
-  "total_bytes": 79,
+  "hex": "0F406200010001000106000C000673656E736F720474656D701040140002000B007375627363726962657273010001000106002000087265706C792D6570167E6F303030303030303130303030303030303030303104400D0006000900087265706C792D6570",
+  "total_bytes": 102,
   "decoded": {
     "type": "0x0F FWD",
     "structured": true,
-    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/reply-ep, SUBSCRIBER{ target=/reply-ep } } — subscribe is a field-write; the target is a place on the producer (RFC-0021 Amendment 2)",
+    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/reply-ep/~o00000001000000000001, SUBSCRIBER{ target=/reply-ep } } — subscribe is a field-write; the target is a place on the producer (RFC-0021 Amendment 2)",
     "note": "RFC-0004 §B/§C canonical bytes; structured TLV, opt.PL=1, no trailers (at-rest form)"
   }
 }

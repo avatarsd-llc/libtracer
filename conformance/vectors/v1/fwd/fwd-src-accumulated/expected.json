@@ -1,12 +1,12 @@
 {
   "name": "fwd-src-accumulated",
   "category": "fwd",
-  "hex": "0F404F00010001000006001900036E65740675706C696E6B01640673656E736F720474656D7006002900036E657408646F776E6C696E6B0161036E657408646F776E6C696E6B03636C69087265706C792D6570",
-  "total_bytes": 83,
+  "hex": "0F406600010001000006001900036E65740675706C696E6B01640673656E736F720474656D7006004000036E657408646F776E6C696E6B0161036E657408646F776E6C696E6B03636C69087265706C792D6570167E6F3030303030303031303030303030303030303031",
+  "total_bytes": 106,
   "decoded": {
     "type": "0x0F FWD",
     "structured": true,
-    "meaning": "FWD{ op=READ, dst=/net/uplink/d/sensor/temp, src=/net/downlink/a/net/downlink/cli/reply-ep } — the same op mid-route after TWO strip-K hops: src has grown by two FULL net/<module>/<name> mount runs, dst still carries one mount plus the residual /sensor/temp",
+    "meaning": "FWD{ op=READ, dst=/net/uplink/d/sensor/temp, src=/net/downlink/a/net/downlink/cli/reply-ep/~o00000001000000000001 } — the same op mid-route after TWO strip-K hops: src has grown by two FULL net/<module>/<name> mount runs, dst still carries one mount plus the residual /sensor/temp",
     "note": "RFC-0004 §B/§C canonical bytes; structured TLV, opt.PL=1, no trailers (at-rest form). Bytes CHANGED 2026-08-02 by maintainer ruling — the previous bytes were pre-S2a and did not compose under mount routing (protocol DRAFT)."
   }
 }

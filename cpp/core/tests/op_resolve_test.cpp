@@ -1830,7 +1830,7 @@ void test_tf1_reserved_root() {
     (void)g.write(v, make_value(b_value({0x2A})));
 
     const auto tf1 = vector_bytes("stream/tf1-reserved");
-    check(tf1.size() == 42, "the stream/tf1-reserved vector loaded (42 bytes)");
+    check(tf1.size() == 65, "the stream/tf1-reserved vector loaded (65 bytes)");
 
     // Rule 1: decode records the flag AND the signed delta, and succeeds.
     const auto dec = tr::wire::decode(tf1);
@@ -1845,7 +1845,7 @@ void test_tf1_reserved_root() {
     // The vector is fwd/fwd-read plus the flag: a one-variable experiment, asserted rather
     // than asserted-in-prose. Everything below is therefore about TF=1 and nothing else.
     const auto plain = vector_bytes("fwd/fwd-read");
-    check(plain.size() == 38 && tf1.size() == plain.size() + 4,
+    check(plain.size() == 61 && tf1.size() == plain.size() + 4,
           "the vector is fwd/fwd-read + a 4-byte relative trailer");
     check(std::equal(plain.begin() + 4, plain.end(), tf1.begin() + 4),
           "... with a byte-identical body — the whole diff is the opt byte and the trailer");

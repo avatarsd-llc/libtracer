@@ -1,12 +1,12 @@
 {
   "name": "fwd-read",
   "category": "fwd",
-  "hex": "0F402200010001000006000C000673656E736F720474656D7006000900087265706C792D6570",
-  "total_bytes": 38,
+  "hex": "0F403900010001000006000C000673656E736F720474656D7006002000087265706C792D6570167E6F3030303030303031303030303030303030303031",
+  "total_bytes": 61,
   "decoded": {
     "type": "0x0F FWD",
     "structured": true,
-    "meaning": "FWD{ op=READ, dst=/sensor/temp, src=/reply-ep } — seeded src",
+    "meaning": "FWD{ op=READ, dst=/sensor/temp, src=/reply-ep/~o00000001000000000001 } — seeded src",
     "note": "RFC-0004 §B/§C canonical bytes; structured TLV, opt.PL=1, no trailers (at-rest form)"
   }
 }

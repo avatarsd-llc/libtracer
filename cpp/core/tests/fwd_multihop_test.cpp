@@ -370,7 +370,7 @@ int main() {
     // preserve the trailer in whichever width TF names.
     std::printf("RFC-0025 Q10: a TF=1 root crosses the forwarding hops VERBATIM:\n");
     const auto tf1_vec = vector_bytes("stream/tf1-reserved");
-    check(tf1_vec.size() == 42, "the stream/tf1-reserved vector loaded (42 bytes)");
+    check(tf1_vec.size() == 65, "the stream/tf1-reserved vector loaded (65 bytes)");
     {
         std::vector<std::byte> rel = b_fwd(fwd_op_t::READ, dst_sensor, reply_ep);
         opt_t o = opt_t::decode(std::to_integer<std::uint8_t>(rel[1]));

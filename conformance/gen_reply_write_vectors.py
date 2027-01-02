@@ -145,7 +145,8 @@ ROUTE_NOTES_TWO = {
     3: "A's mount run for its link to the client, segment 1",
     4: "segment 2 (module)",
     5: "segment 3 (connection name)",
-    6: token_note(),
+    6: "the requester's reply endpoint",
+    7: token_note(),
 }
 
 
@@ -174,7 +175,7 @@ def reply(dst: list, dst_notes: list[str], payload: Node, chain: list, chain_not
     return fwd([op(1), path("`dst`", dst, dst_notes), EMPTY_SRC(), rev(chain, chain_notes), payload])
 
 
-TWO_MOUNT_DST = ROUTE_B_A + ROUTE_A_CLI + [TOKEN]
+TWO_MOUNT_DST = ROUTE_B_A + ROUTE_A_CLI + ["reply-ep", TOKEN]
 TWO_MOUNT_NOTES = segs_notes(TWO_MOUNT_DST, ROUTE_NOTES_TWO)
 
 REPLY_SHAPE = (
@@ -185,9 +186,9 @@ REPLY_SHAPE = (
 # fwd/fwd-reply-result --------------------------------------------------------------------
 n = reply(TWO_MOUNT_DST, TWO_MOUNT_NOTES, U32_1234(), [("pair", 3, 1)], ["PAIR 3:1 — the served vertex `/sensor/temp` at C (the responder's seed)"])
 case("fwd", "fwd-reply-result", n,
-     f"FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/{TOKEN}, src=<empty>, 0x15{{<pair 3:1>}}, VALUE u32=1234 }} — the success reply write exactly as the terminus C puts it on its link toward B: dst = the request's src as stamped on arrival at C, with C's own door run consumed by its walk; src empty; the 0x15 child seeded with the PAIR of the served vertex (RFC-0030 §8.3, §8.4, §8.7).",
+     f"FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}, src=<empty>, 0x15{{<pair 3:1>}}, VALUE u32=1234 }} — the success reply write exactly as the terminus C puts it on its link toward B: dst = the request's src as stamped on arrival at C, with C's own door run consumed by its walk; src empty; the 0x15 child seeded with the PAIR of the served vertex (RFC-0030 §8.3, §8.4, §8.7).",
      "Re-authored 2026-12 (#1946, RFC-0030 §15.2): was FWD{op=REPLY, ..., src=<pair 3:1>, kind=RESULT, VALUE}. The route is unchanged; the originator's reply endpoint segment is now its token, the PAIR moved from src to the 0x15 child, and the kind child is gone.",
-     f"""FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/{TOKEN}, src=<empty>, 0x15{{<pair 3:1>}}, VALUE u32=1234 }} — the **successful reply exactly as the terminus emits it**: a reply write ({RFC30} §8.3), not a fourth opcode.
+     f"""FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}, src=<empty>, 0x15{{<pair 3:1>}}, VALUE u32=1234 }} — the **successful reply exactly as the terminus emits it**: a reply write ({RFC30} §8.3), not a fourth opcode.
 
 ## The point this frame depicts
 
@@ -201,15 +202,15 @@ client ◀── A ◀──(net/downlink/cli)── B ◀──(net/downlink/a)
                                                              └── this vector: the frame C emits
 ```
 
-The requester seeded `src` with its reply path, here its token alone (`{TOKEN}`, §8.2). A and B each
+The requester seeded `src` with its reply path, its reply endpoint `/reply-ep` followed by its token (`/reply-ep/{TOKEN}`, §8.2), the `src` `fwd/fwd-routed-two-mount` carries. A and B each
 prepended their arrival door's NAME run (§8.4 rule 1), and C, a receiver like any other, prepended its
 own (`net/downlink/b`, `fwd/terminus-stamps-arrival-door`). C answers with one reply write:
 
 | | request, as stamped at C | reply, as C emits it |
 | --- | --- | --- |
 | `op` | `READ` | `WRITE` |
-| `dst` | `/sensor/temp` | `/net/downlink/a/net/downlink/cli/{TOKEN}` |
-| `src` | `/net/downlink/b/net/downlink/a/net/downlink/cli/{TOKEN}` | empty |
+| `dst` | `/sensor/temp` | `/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}` |
+| `src` | `/net/downlink/b/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}` | empty |
 | payload | — | the value TLV (§8.6) |
 | `0x15` | — | `<pair 3:1>`, the served vertex (§8.7) |
 
@@ -222,9 +223,9 @@ vector carried before, apart from the token (§8.4). There is no `kind` child: t
 
 | Hop | Node | Registry match | `dst` after | `0x15` after |
 | --- | --- | --- | --- | --- |
-| — | C emits | its own door run (consumed) | `/net/downlink/a/net/downlink/cli/{TOKEN}` | `<pair 3:1>` |
-| 1 | B | `net/downlink/a` | `/net/downlink/cli/{TOKEN}` | `<B's element for its door to C><pair 3:1>` |
-| 2 | A | `net/downlink/cli` | `/{TOKEN}` | `<A's element for its door to B><B's …><pair 3:1>` |
+| — | C emits | its own door run (consumed) | `/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}` | `<pair 3:1>` |
+| 1 | B | `net/downlink/a` | `/net/downlink/cli/reply-ep/{TOKEN}` | `<B's element for its door to C><pair 3:1>` |
+| 2 | A | `net/downlink/cli` | `/reply-ep/{TOKEN}` | `<A's element for its door to B><B's …><pair 3:1>` |
 | — | client | `{TOKEN}` is a reply token at its reply endpoint | (a reply write, matched by token, §9.2) | the client prepends its own door element and learns the chain |
 
 Every hop stamps opcode-agnostically: the reply's `src` is empty and stays empty (§8.5), and its
@@ -250,9 +251,9 @@ is pinned byte-exactly against the production router.
 n = reply(TWO_MOUNT_DST, TWO_MOUNT_NOTES, error(0x0020), ["sensor", "temp"],
           ["the request's residual `dst`, NAME 1 (an error never issues a PAIR)", "NAME 2"])
 case("fwd", "fwd-reply-error", n,
-     f"FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/{TOKEN}, src=<empty>, 0x15{{sensor, temp}}, ERROR{{ VALUE u16=0x0020 tr::path::not_found }} }} — the failing reply write on the identical route fwd-reply-result carries: a top-level ERROR payload, not wrapped in STATUS, and the 0x15 child seeded with the request's residual dst NAMEs (RFC-0030 §8.6, §8.7).",
+     f"FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}, src=<empty>, 0x15{{sensor, temp}}, ERROR{{ VALUE u16=0x0020 tr::path::not_found }} }} — the failing reply write on the identical route fwd-reply-result carries: a top-level ERROR payload, not wrapped in STATUS, and the 0x15 child seeded with the request's residual dst NAMEs (RFC-0030 §8.6, §8.7).",
      "Re-authored 2026-12 (#1946, RFC-0030 §15.2): was FWD{op=REPLY, ..., src=/sensor/temp, kind=ERROR, STATUS{ERROR}}. The refused spelling moved from src to the 0x15 child; the ERROR is top level.",
-     f"""FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/{TOKEN}, src=<empty>, 0x15{{sensor, temp}}, ERROR{{ VALUE u16=0x0020 }} }} — the **failing reply write exactly as the terminus emits it**, on the route its success twin carries.
+     f"""FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}, src=<empty>, 0x15{{sensor, temp}}, ERROR{{ VALUE u16=0x0020 }} }} — the **failing reply write exactly as the terminus emits it**, on the route its success twin carries.
 
 ## The point this frame depicts
 
@@ -293,9 +294,9 @@ behavioural table); the Rust and TypeScript bindings gate the reply codec and th
 n = reply(TWO_MOUNT_DST, TWO_MOUNT_NOTES, error(0x0020, [description_tlv("no such vertex")]), ["sensor", "temp"],
           ["the request's residual `dst`, NAME 1", "NAME 2"])
 case("fwd", "fwd-reply-error-with-description", n,
-     f"FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/{TOKEN}, src=<empty>, 0x15{{sensor, temp}}, ERROR{{ VALUE u16=0x0020, DESCRIPTION 'no such vertex' }} }} — fwd-reply-error with optional detail after the identity: the reader's code is the ERROR's FIRST child, and the DESCRIPTION after it changes nothing.",
+     f"FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}, src=<empty>, 0x15{{sensor, temp}}, ERROR{{ VALUE u16=0x0020, DESCRIPTION 'no such vertex' }} }} — fwd-reply-error with optional detail after the identity: the reader's code is the ERROR's FIRST child, and the DESCRIPTION after it changes nothing.",
      "Replaces fwd-reply-error-after-description (#1946): the reply's error is a top-level ERROR now, not a STATUS child, so the old rule (the first ERROR child of the STATUS at any position) has no frame left to apply to. The rule that remains is RFC-0002 §C's: the identity is the ERROR's first child, and later children are detail.",
-     f"""FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/{TOKEN}, src=<empty>, 0x15{{sensor, temp}}, ERROR{{ VALUE u16=0x0020, DESCRIPTION 'no such vertex' }} }}: the `fwd/fwd-reply-error` frame with a `DESCRIPTION` after the identity.
+     f"""FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}, src=<empty>, 0x15{{sensor, temp}}, ERROR{{ VALUE u16=0x0020, DESCRIPTION 'no such vertex' }} }}: the `fwd/fwd-reply-error` frame with a `DESCRIPTION` after the identity.
 
 ## The rule this pins
 
@@ -329,9 +330,9 @@ Per {HARNESS}, the codec only; the reader rule is bound in the Rust and TypeScri
 status_err = structured(0x09, "STATUS", [error(0x0020)], "the old wrapped spelling")
 n = reply(TWO_MOUNT_DST, TWO_MOUNT_NOTES, status_err, ["sensor", "temp"], ["the request's residual `dst`, NAME 1", "NAME 2"])
 case("fwd", "reply-error-wrapped-not-an-error", n,
-     f"FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/{TOKEN}, src=<empty>, 0x15{{sensor, temp}}, STATUS{{ ERROR{{ VALUE u16=0x0020 }} }} }} — fwd-reply-error with its ERROR wrapped in a STATUS, the pre-RFC-0030 spelling: not an error. To a recorded WRITE it is not a well-formed result (dropped, counted reply_unmatched); to a recorded READ it is the value read.",
+     f"FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}, src=<empty>, 0x15{{sensor, temp}}, STATUS{{ ERROR{{ VALUE u16=0x0020 }} }} }} — fwd-reply-error with its ERROR wrapped in a STATUS, the pre-RFC-0030 spelling: not an error. To a recorded WRITE it is not a well-formed result (dropped, counted reply_unmatched); to a recorded READ it is the value read.",
      "Replaces reply-error-bare-ignored (#1946). That vector pinned that a BARE ERROR was not a reply error; RFC-0030 §8.6 made the bare ERROR the one error spelling, so the rule inverted and this is its other half.",
-     f"""FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/{TOKEN}, src=<empty>, 0x15{{sensor, temp}}, STATUS{{ ERROR{{ VALUE u16=0x0020 }} }} }}: the `fwd/fwd-reply-error` frame with its `ERROR` inside a `STATUS`.
+     f"""FWD{{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}, src=<empty>, 0x15{{sensor, temp}}, STATUS{{ ERROR{{ VALUE u16=0x0020 }} }} }}: the `fwd/fwd-reply-error` frame with its `ERROR` inside a `STATUS`.
 
 ## The rule this pins
 
@@ -411,14 +412,14 @@ the C++ suite (HARNESS.md's behavioural table).
 """)
 
 # fwd/reply-0x15-forward-chain ------------------------------------------------------------
-n = reply([TOKEN], [token_note()], U32_1234(), [("pair", 5, 1), ("pair", 7, 1), ("pair", 3, 1)],
+n = reply(["reply-ep", TOKEN], ["the requester's reply endpoint", token_note()], U32_1234(), [("pair", 5, 1), ("pair", 7, 1), ("pair", 3, 1)],
           ["PAIR 5:1 — A's connection vertex for its link to B (prepended by A)",
            "PAIR 7:1 — B's connection vertex for its link to C (prepended by B)",
            "PAIR 3:1 — the served vertex at C (C's seed)"])
 case("fwd", "reply-0x15-forward-chain", n,
-     f"FWD{{ op=WRITE, dst=/{TOKEN}, src=<empty>, 0x15{{<pair 5:1><pair 7:1><pair 3:1>}}, VALUE u32=1234 }} — fwd-reply-result as it reaches the client over the two-mount route: dst consumed to the token, src still empty, and the 0x15 child holding one element per receiving node plus the responder's seed, head-first (RFC-0030 §8.7).",
+     f"FWD{{ op=WRITE, dst=/reply-ep/{TOKEN}, src=<empty>, 0x15{{<pair 5:1><pair 7:1><pair 3:1>}}, VALUE u32=1234 }} — fwd-reply-result as it reaches the client over the two-mount route: dst consumed to the reply path, src still empty, and the 0x15 child holding one element per receiving node plus the responder's seed, head-first (RFC-0030 §8.7).",
      "The client then prepends its own element for the door the reply arrived through and, once the reply matches (§9.2), installs the whole chain in the path object's chain cache.",
-     f"""FWD{{ op=WRITE, dst=/{TOKEN}, src=<empty>, 0x15{{<pair 5:1><pair 7:1><pair 3:1>}}, VALUE u32=1234 }} — the **forward chain a reply write carries home**.
+     f"""FWD{{ op=WRITE, dst=/reply-ep/{TOKEN}, src=<empty>, 0x15{{<pair 5:1><pair 7:1><pair 3:1>}}, VALUE u32=1234 }} — the **forward chain a reply write carries home**.
 
 ## The point this frame depicts
 
@@ -433,9 +434,9 @@ client ◀──(A: 5:1)── A ◀──(B: 7:1)── B ◀──────
 
 | Node | Receives over | Prepends to `0x15` ({RFC30} §8.4 rule 2) | `dst` it forwards |
 | --- | --- | --- | --- |
-| C | — (responder) | seeds `<pair 3:1>`, the vertex it served (§8.7) | `/net/downlink/a/net/downlink/cli/{TOKEN}` |
-| B | its link to C | `<pair 7:1>` | `/net/downlink/cli/{TOKEN}` |
-| A | its link to B | `<pair 5:1>` | `/{TOKEN}` |
+| C | — (responder) | seeds `<pair 3:1>`, the vertex it served (§8.7) | `/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}` |
+| B | its link to C | `<pair 7:1>` | `/net/downlink/cli/reply-ep/{TOKEN}` |
+| A | its link to B | `<pair 5:1>` | `/reply-ep/{TOKEN}` |
 | client | its link to A | its own element for that door | (reply endpoint) |
 
 ## The rule this pins
@@ -631,14 +632,14 @@ bound in the C++ suite (HARNESS.md's behavioural table).
 """)
 
 # fwd/terminus-stamps-arrival-door --------------------------------------------------------
-dst = ROUTE_C_B + ROUTE_B_A + ROUTE_A_CLI + [TOKEN]
+dst = ROUTE_C_B + ROUTE_B_A + ROUTE_A_CLI + ["reply-ep", TOKEN]
 notes = ["C's own door run (its mount for its link to B), segment 1", "segment 2 (module)", "segment 3 (connection name)"] + \
-    [ROUTE_NOTES_TWO[i] for i in range(7)]
+    [ROUTE_NOTES_TWO[i] for i in range(8)]
 n = reply(dst, notes, U32_1234(), [("pair", 3, 1)], ["PAIR 3:1 — the served vertex (C's seed)"])
 case("fwd", "terminus-stamps-arrival-door", n,
-     f"FWD{{ op=WRITE, dst=/net/downlink/b/net/downlink/a/net/downlink/cli/{TOKEN}, src=<empty>, 0x15{{<pair 3:1>}}, VALUE u32=1234 }} — the reply write as the terminus C addresses it from its own root: dst = the request's src after C stamped its own arrival door (net/downlink/b) like any receiver. C's walk consumes that run and egresses there, and the frame on the wire is fwd-reply-result byte for byte (RFC-0030 §8.3, §8.4).",
+     f"FWD{{ op=WRITE, dst=/net/downlink/b/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}, src=<empty>, 0x15{{<pair 3:1>}}, VALUE u32=1234 }} — the reply write as the terminus C addresses it from its own root: dst = the request's src after C stamped its own arrival door (net/downlink/b) like any receiver. C's walk consumes that run and egresses there, and the frame on the wire is fwd-reply-result byte for byte (RFC-0030 §8.3, §8.4).",
      "Not a frame on any link: the address the terminus's walk starts from. Strip the first three records and the frame is fwd/fwd-reply-result.",
-     f"""FWD{{ op=WRITE, dst=/net/downlink/b/net/downlink/a/net/downlink/cli/{TOKEN}, src=<empty>, 0x15{{<pair 3:1>}}, VALUE u32=1234 }}: the reply write **as the terminus addresses it**, before its own walk consumes its door run.
+     f"""FWD{{ op=WRITE, dst=/net/downlink/b/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}, src=<empty>, 0x15{{<pair 3:1>}}, VALUE u32=1234 }}: the reply write **as the terminus addresses it**, before its own walk consumes its door run.
 
 ## The rule this pins
 
@@ -652,10 +653,10 @@ is retired.
 
 | | bytes |
 | --- | --- |
-| request `src` as it arrived at C | `/net/downlink/a/net/downlink/cli/{TOKEN}` |
-| request `src` after C stamps its door | `/net/downlink/b/net/downlink/a/net/downlink/cli/{TOKEN}` |
-| reply `dst`, as C addresses it (this vector) | `/net/downlink/b/net/downlink/a/net/downlink/cli/{TOKEN}` |
-| reply `dst` on C's link to B, after the walk consumed `net/downlink/b` | `/net/downlink/a/net/downlink/cli/{TOKEN}` = `fwd/fwd-reply-result` |
+| request `src` as it arrived at C | `/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}` |
+| request `src` after C stamps its door | `/net/downlink/b/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}` |
+| reply `dst`, as C addresses it (this vector) | `/net/downlink/b/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}` |
+| reply `dst` on C's link to B, after the walk consumed `net/downlink/b` | `/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}` = `fwd/fwd-reply-result` |
 
 On the wire the reply's bytes do not grow: the terminus's door run never leaves the terminus (§8.4).
 The equality is the behavioural claim: "stamp the arrival door, then walk `dst` from the root" and
