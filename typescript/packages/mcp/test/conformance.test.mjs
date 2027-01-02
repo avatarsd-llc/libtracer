@@ -72,7 +72,7 @@ test('the reference MCP client: initialize, tools/list, tools/call, errors', asy
     await client.ping();
 
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 11);
+    assert.equal(tools.length, 17, 'the eleven and the six stream tools (#3691)');
     assert.ok(tools.every((t) => t.inputSchema.type === 'object'));
 
     const opened = await client.callTool({ name: 'connect', arguments: { name: 'n', url: node.url } });
@@ -109,7 +109,7 @@ test('the reference MCP client: a cancelled call rejects, and the server carries
     setTimeout(() => ac.abort('test cancels'), 100);
     await assert.rejects(pending);
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 11, 'the server answers after a cancellation');
+    assert.equal(tools.length, 17, 'the server answers after a cancellation');
   } finally {
     await client.close();
     await silent.close();

@@ -286,11 +286,23 @@ jobs:
         env:
           LIBTRACER_FWD_NODE_SERVER: ${{ github.workspace }}/cpp/core/build/tests/fwd_node_server
         run: npm test
-      # The MCP server drives every tool against two of the same nodes (#3687).
+      # GStreamer for the stream-bridge tests (#3691): gst-launch-1.0, the base, good, bad and ugly
+      # plugins and libav (so the property audit reaches every default element), and the Python
+      # bindings the pipeline check parses with. Registry round-trip: the install-step floor.
+      - name: Install GStreamer for the stream-bridge tests
+        timeout-minutes: 8
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav python3-gi gir1.2-gstreamer-1.0
+      # The MCP server drives every tool against two of the same nodes (#3687), and the stream
+      # bridges against one, with GStreamer pipelines launched and checked (#3691).
       - name: Run the libtracer-mcp tools against two C++ FWD nodes over real sockets
         working-directory: typescript/packages/mcp
         env:
           LIBTRACER_FWD_NODE_SERVER: ${{ github.workspace }}/cpp/core/build/tests/fwd_node_server
+          LIBTRACER_TEST_GST: "1"
         run: npm test
       - name: Save the compiler cache (hosted)
         if: always() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && env.CCACHE_DIR != ''
@@ -438,6 +450,65 @@ jobs:
         # are shared by every runner. Absent on the hosted route (no `/ccache`).
         if: always() && env.CCACHE_DIR != ''
         run: ccache --show-log-stats -v || true
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
+        # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
+        # runner's own _temp/_* dirs back to the host runner user (#1538). Runs as root in a
+        # container job; a host job first takes root-owned leftovers back through a throwaway
+        # container (no sudo), so root-owned files go too.
+        # The workspace dir itself stays for the post steps. Gated, first step included,
+        # by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
+  # The sandbox leg (#3691): bubblewrap needs user namespaces, which a container job does not
+  # get, so this runs on the hosted runner itself, with no C++ build. It shows a launched
+  # process under bwrap cannot read outside its working folder, and re-runs the GStreamer
+  # pipeline checks with the checker and the pipelines under the sandbox.
+  bridge-sandbox:
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || (github.event.action != 'labeled' && startsWith(github.head_ref, 'batch/')) || (github.event.action == 'labeled' && github.event.label.name == 'module-ci'))
+    runs-on: ubuntu-24.04
+    # A short job: an apt install, `npm ci`, a tsc build and two test files.
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash -e {0}
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout: a full runner disk fails here, named, instead of as an
+        # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: typescript/package-lock.json
+      - name: Install bubblewrap and GStreamer; allow unprivileged user namespaces
+        timeout-minutes: 8
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; bwrap needs one.
+        # Base and good plugins only: the full property audit runs in fwd-interop.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends bubblewrap gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good python3-gi gir1.2-gstreamer-1.0
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --ro-bind / / --unshare-all true
+      - name: Install + build the TypeScript workspace
+        working-directory: typescript
+        timeout-minutes: 8
+        run: |
+          npm ci
+          npm run build
+      - name: Run the sandbox and GStreamer pipeline tests under bwrap
+        working-directory: typescript/packages/mcp
+        env:
+          LIBTRACER_TEST_SANDBOX: "1"
+          LIBTRACER_TEST_GST: "1"
+        run: node --test test/sandbox.test.mjs test/gst.test.mjs
       - name: Clean this job's workspace off the host runner
         # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
         # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
