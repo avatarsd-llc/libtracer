@@ -148,8 +148,11 @@ class revocable_link_t {
      *        (RFC-0038 §6.10 steps 1 to 4) under the link's own lock, and fire its link-down
      *        notifier with that lock released. A link that holds another key, or none, changes
      *        nothing.
+     * @return How many handshake steps in flight it ended, whatever their key: a step runs its
+     *         crypto with the link's lock released, so a revoke ends it rather than read the key
+     *         it is proving (#3600). 0 or 1 for a Noise link over a datagram carrier.
      */
-    using revoke_fn_t = void (*)(revocable_link_t& self, const static_key_t& key);
+    using revoke_fn_t = std::size_t (*)(revocable_link_t& self, const static_key_t& key);
 
     revocable_link_t(const revocable_link_t&) = delete;
     revocable_link_t& operator=(const revocable_link_t&) = delete;
@@ -193,7 +196,9 @@ class link_list_t {
      * slot are discarded and their keys wiped; a DIAL link goes `dormant` and is held refused
      * (it starts no attempt until `release_refused()`); a LISTEN link keeps listening; the
      * link-down notifier fires, so the peer's subscriptions are evicted. Nothing is sent to the
-     * peer. A key no link holds changes nothing and costs one walk.
+     * peer. A key no link holds changes nothing and costs one walk. A handshake step running on
+     * a link when the walk reaches it ends too, whatever its key, publishes nothing, and is
+     * counted in @ref steps_cancelled (#3600).
      *
      * The next handshake is refused by `verify`, not here: this keeps no deny list. Call it only
      * after the policy refuses @p key, never from inside `verify` and never while holding the
@@ -203,7 +208,17 @@ class link_list_t {
      */
     void revoke(const static_key_t& key) {
         const std::lock_guard lock(mu_);
-        for (revocable_link_t* l = head_; l != nullptr; l = l->next_) l->revoke_(*l, key);
+        for (revocable_link_t* l = head_; l != nullptr; l = l->next_)
+            cancelled_ += l->revoke_(*l, key);
+    }
+
+    /** @brief How many handshake steps in flight a `revoke` on this list has ended, whatever
+     *         their key, since the list was built: one count for the module, not per link
+     *         (#3600). A rising count is revokes racing handshakes; each one costs its peer a
+     *         new attempt. */
+    [[nodiscard]] std::size_t steps_cancelled() const {
+        const std::lock_guard lock(mu_);
+        return cancelled_;
     }
 
     /** @brief How many links are on the list: one walk. */
@@ -219,6 +234,7 @@ class link_list_t {
 
     mutable tr::mutex_t mu_;           /**< @brief Guards the chain and serialises walks. */
     revocable_link_t* head_ = nullptr; /**< @brief The first link; null when none. */
+    std::size_t cancelled_ = 0;        /**< @brief See @ref steps_cancelled; under `mu_`. */
 };
 
 inline void revocable_link_t::join(link_list_t& list, revoke_fn_t fn) noexcept {
