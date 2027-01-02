@@ -12,6 +12,7 @@ prologue (reference/23 §13.8), by `gen_identity_vectors.handshake`, which deriv
 RFC 6455 framing; `--check` fails if the file differs. Every frame is also parsed by the
 third-party `websockets` library ([`independent_check_websockets.py`](../independent_check_websockets.py),
 result in `independent_check_websockets.txt`). The case has no `identity.json` and no `input.bin`,
-so neither the codec harnesses nor the Noise vector replay walk it, and no test replays it
-yet: the client family (IK, and a browser's claim) is not built on the WebSocket carrier
-([#2297](https://github.com/avatarsd-llc/libtracer/issues/2297)).
+so neither the codec harnesses nor the C++ Noise vector replay walk it. The TypeScript client
+of the WebSocket carrier replays it
+([`noise-vectors.test.mjs`](../../../../../typescript/packages/transport-ws/test/noise-vectors.test.mjs),
+[#2297](https://github.com/avatarsd-llc/libtracer/issues/2297)).

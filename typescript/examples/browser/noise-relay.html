@@ -1,0 +1,104 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-FileCopyrightText: Copyright 2027 avatarsd LLC -->
+<!--
+  One concept: a browser tab dials a relay node over a Noise link (reference/23 §13) and reads a
+  path through it. The first visit makes a claim, XXpsk3 under a PSK you paste; the tab keeps its
+  own static key and the board's, and every later visit uses IK with no PSK.
+
+  Run: from `typescript/`, after `npm run build`, serve the directory with any static file server
+  (for example `python3 -m http.server 8080`), then open
+  http://localhost:8080/examples/browser/noise-relay.html. The relay URL is a Tracer node that
+  serves the binding on a WebSocket; the relay terminates the session and forwards the request
+  (reference/23 §12.10: protection is per hop).
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>libtracer: a Noise link through a relay</title>
+    <script type="importmap">
+      {
+        "imports": {
+          "@avatarsd-llc/libtracer": "../../packages/core/dist/index.js",
+          "@avatarsd-llc/libtracer-client": "../../packages/client/dist/index.js",
+          "@avatarsd-llc/libtracer-ws/noise": "../../packages/transport-ws/dist/noise/index.js",
+          "@noble/ciphers/": "../../node_modules/@noble/ciphers/",
+          "@noble/curves/": "../../node_modules/@noble/curves/",
+          "@noble/hashes/": "../../node_modules/@noble/hashes/"
+        }
+      }
+    </script>
+    <style>
+      body { font: 15px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+      label { display: block; margin-top: 0.75rem; }
+      input { width: 100%; font-family: ui-monospace, monospace; }
+      pre { background: #f4f4f4; padding: 0.75rem; white-space: pre-wrap; }
+    </style>
+  </head>
+  <body>
+    <h1>A Noise link through a relay</h1>
+    <label>Relay URL <input id="url" value="ws://localhost:9001/tracer-noise" /></label>
+    <label>Claim PSK, 64 hex digits (first visit only) <input id="psk" autocomplete="off" /></label>
+    <label>Board key from its label, the first 16 hex digits (first visit only) <input id="label" autocomplete="off" /></label>
+    <label>Path to read <input id="path" value="/sensor/temp" /></label>
+    <p>
+      <button id="go">Connect and read</button>
+      <button id="forget">Forget the board</button>
+    </p>
+    <pre id="log"></pre>
+    <script type="module">
+      import { NoiseWsClient, generateStaticKey } from '@avatarsd-llc/libtracer-ws/noise';
+      import { LibtracerClient } from '@avatarsd-llc/libtracer-client';
+
+      const $ = (id) => document.getElementById(id);
+      const log = (line) => ($('log').textContent += line + '\n');
+      const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+      const fromHex = (s) => Uint8Array.from(s.match(/../g) ?? [], (h) => parseInt(h, 16));
+
+      // The tab's static key, generated once. The page is inside the trust boundary
+      // (reference/23 §13.10): whoever runs script on this origin holds this key.
+      let tabKey = localStorage.getItem('tracer.tab-key');
+      if (!tabKey) {
+        tabKey = toHex(generateStaticKey().privateKey);
+        localStorage.setItem('tracer.tab-key', tabKey);
+      }
+
+      $('forget').onclick = () => {
+        localStorage.removeItem('tracer.board-key');
+        log('forgot the board key: the next connection makes a claim');
+      };
+
+      $('go').onclick = async () => {
+        const stored = localStorage.getItem('tracer.board-key');
+        const psk = $('psk').value.trim();
+        const label = $('label').value.trim().toLowerCase();
+        if (!stored && (psk.length !== 64 || label.length !== 16)) {
+          return log('first visit: paste the 32-byte claim PSK and the board key from its label');
+        }
+        const link = new NoiseWsClient($('url').value, {
+          staticPrivateKey: fromHex(tabKey),
+          ...(stored ? { remoteStatic: fromHex(stored) } : { psk: fromHex(psk) }),
+          // The verifier is synchronous, so it answers from what the page already holds: on a
+          // claim, the key printed on the board's label, typed in before connecting; on IK the
+          // key is the stored one, so the handshake itself proves it.
+          verify: (boardKey) => (stored || toHex(boardKey).startsWith(label) ? 'board' : null),
+          deadlines: { attempt: 5000 },
+        });
+        const clock = setInterval(() => link.poll(performance.now()), 250);
+        try {
+          log(stored ? 'IK with the stored board key' : 'claim (XXpsk3)');
+          await link.connect(performance.now());
+          if (!stored) localStorage.setItem('tracer.board-key', toHex(link.remoteStatic));
+          const client = new LibtracerClient(link);
+          const value = await client.read($('path').value);
+          log(`${$('path').value} = ${toHex(value.payload)}`);
+        } catch (e) {
+          log(`failed: ${e.message}`);
+        } finally {
+          clearInterval(clock);
+          link.close();
+        }
+      };
+    </script>
+  </body>
+</html>
