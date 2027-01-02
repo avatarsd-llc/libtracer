@@ -140,14 +140,17 @@ export class FwdError extends Error {
    *   RFC-0002 (0 when absent)
    * @param path the string-form `tr::…` identity when the reply carried an
    *   `ERROR{ NAME utf8-path }` instead of a registered code
+   * @param local what ended the request on this side, when no reply carried the error (the
+   *   transport closing); it replaces "reply" in the message
    */
-  constructor(code: number, path?: string | null) {
+  constructor(code: number, path?: string | null, local?: string) {
     // A string-form identity that names a registered error resolves back to its
     // code, so both wire forms surface identically (never UNKNOWN).
     const resolved = code === 0 && path ? fwdErrorCodeForPath(path) : code;
     const trPath = path ?? fwdErrorPath(resolved);
     const name = resolved === 0 && trPath ? trPath : fwdErrorName(resolved);
-    super(`FWD reply ERROR ${name} (0x${resolved.toString(16).padStart(4, '0')})`);
+    const hex = `0x${resolved.toString(16).padStart(4, '0')}`;
+    super(local === undefined ? `FWD reply ERROR ${name} (${hex})` : `FWD ERROR ${name} (${hex}): ${local}`);
     this.name = 'FwdError';
     this.code = resolved;
     this.codeName = name;
@@ -220,7 +223,8 @@ function fitsShape(payload: Tlv, shape: Shape): boolean {
  * 1. the token names a request still pending here, and the `dst` is a tail of the reply path
  *    that request seeded;
  * 2. it arrived on this client's transport, the one link and peer the request left by, while
- *    the connection the request left on is up: a close ends every pending request;
+ *    the connection the request left on is up: a close ends every pending request with a
+ *    `TRANSPORT_DOWN` {@link FwdError};
  * 3. its outcome has the request's shape: a top-level `ERROR`, or for a read any one TLV, for a
  *    write the empty `STATUS`, for a `:subscribers` write that or the 8-byte entry identity;
  * 4. its `src` is empty and it carries no `FIELD`.
@@ -257,7 +261,7 @@ export class LibtracerClient {
   private readonly chains = new Map<string, Uint8Array>();
   private unmatched = 0;
   private errorHandler: ((err: Error) => void) | null = null;
-  private closed: Error | null = null;
+  private closed: FwdError | null = null;
 
   /**
    * @brief Bind to the injected transport and start receiving frames.
@@ -280,9 +284,13 @@ export class LibtracerClient {
     return this.unmatched;
   }
 
-  /** @brief End every pending request when the transport closes; fail fast afterwards. */
+  /**
+   * @brief End every pending request when the transport closes, with `TRANSPORT_DOWN` (RFC-0030
+   * §9.4, link down); fail fast the same way afterwards.
+   */
   private handleClose(cause?: Error): void {
-    this.closed = new Error('transport closed' + (cause ? `: ${cause.message}` : ''));
+    const why = 'transport closed' + (cause ? `: ${cause.message}` : '');
+    this.closed = new FwdError(FWD_ERROR.TRANSPORT_DOWN, null, why);
     for (const p of [...this.pending.values()]) p.reject(this.closed);
   }
 
@@ -559,9 +567,9 @@ export class LibtracerClient {
    * clears nothing, and `unsubscribe()` rejects with that {@link FwdError} (RFC-0030 §9.7).
    * Every other refusal (PERMISSION_DENIED, say) also detaches `handler` and rejects: the entry
    * may still be live then, but the producer has answered, and detaching is the only way left
-   * to stop the handler firing. With no reply (an aborted signal or a closed transport) it
-   * rejects and `handler` stays attached: the clear may not have reached the producer, so the
-   * caller can retry it.
+   * to stop the handler firing. With no reply (an aborted signal, or the `TRANSPORT_DOWN` of a
+   * closed transport) it rejects and `handler` stays attached: the clear may not have reached
+   * the producer, so the caller can retry it.
    *
    * @param producerPath the producer vertex path (string or segments)
    * @param handler      invoked with each inbound VALUE delivery

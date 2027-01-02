@@ -59,8 +59,8 @@ the request's shape (a value for a read, the empty `STATUS` for a write, an entr
 else is dropped and counted in `client.replyUnmatched`. Any number of requests may be
 outstanding, in any order, to any mix of vertices (RFC-0030 §9).
 
-**The client holds no timer.** A request ends when its reply arrives, when the transport closes,
-or when the caller's `AbortSignal` aborts; every operation takes `{ signal }`. For a deadline pass
+**The client holds no timer.** A request ends when its reply arrives, when the transport closes
+(a `FwdError` whose `codeName` is `"TRANSPORT_DOWN"`), or when the caller's `AbortSignal` aborts; every operation takes `{ signal }`. For a deadline pass
 `AbortSignal.timeout(ms)`. A request without one waits for its reply or for the transport to close.
 
 **There is no remote await.** RFC-0030 §10 retired the `AWAIT` and `REPLY` opcodes; an await

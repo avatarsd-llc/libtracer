@@ -179,9 +179,10 @@ export interface TopologyGap {
   readonly name: string | null;
   /**
    * @brief The registered wire ERROR code ({@link FWD_ERROR}) when the peer answered
-   * with one, else `null` — a `null` means no reply at all (a local timeout, a closed
-   * transport). A `null` code is always transport-class; a non-`null` one can be too
-   * (`TRANSPORT_DOWN`) — {@link TopologyGraph.pruned} names the deciding predicate.
+   * with one, else `null` — a `null` means no reply at all (an aborted signal). A `null`
+   * code is always transport-class; a non-`null` one can be too (`TRANSPORT_DOWN`, which a
+   * node answers for a link below it and the client raises when its own transport closes) —
+   * {@link TopologyGraph.pruned} names the deciding predicate.
    */
   readonly code: number | null;
   /** @brief The symbolic name of {@link TopologyGap.code}, or `null`. */
@@ -354,8 +355,9 @@ export async function walkTopology(
     err instanceof FwdError && err.code === FWD_ERROR.NOT_FOUND;
 
   /**
-   * Transport-class: the node did not answer at all (a local request timeout, a closed
-   * transport — neither is a `FwdError`) or the network below us said the link is down.
+   * Transport-class: the node did not answer at all (an aborted signal, not a `FwdError`), or
+   * a link is down: the network below us said so, or the client's own transport closed (both
+   * `TRANSPORT_DOWN`).
    * Any other `FwdError` came FROM the node, so the node is alive and worth continuing.
    */
   const isTransportClass = (err: unknown): boolean =>

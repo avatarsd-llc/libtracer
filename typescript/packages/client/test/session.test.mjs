@@ -70,7 +70,7 @@ const valueReply = (request, byte) => replyTo(request, encodeValue(Uint8Array.of
 
 /* ------------------------------------------------ close rejects pending --- */
 
-test('transport close mid-request rejects every pending promise with "transport closed"', async () => {
+test('transport close mid-request rejects every pending promise with TRANSPORT_DOWN', async () => {
   const t = new FakeTransport();
   const client = new LibtracerClient(t);
 
@@ -79,11 +79,13 @@ test('transport close mid-request rejects every pending promise with "transport 
   assert.equal(t.sent.length, 2);
 
   t.close(new Error('ECONNRESET'));
-  await assert.rejects(p1, /transport closed: ECONNRESET/);
-  await assert.rejects(p2, /transport closed: ECONNRESET/);
+  const down = (err) =>
+    err instanceof FwdError && err.code === FWD_ERROR.TRANSPORT_DOWN && /transport closed: ECONNRESET/.test(err.message);
+  await assert.rejects(p1, down);
+  await assert.rejects(p2, down);
 
   // After a close, new requests fail fast instead of hanging.
-  await assert.rejects(client.read('/sensor/c'), /transport closed/);
+  await assert.rejects(client.read('/sensor/c'), (err) => err instanceof FwdError && err.codeName === 'TRANSPORT_DOWN');
 });
 
 test('after a close, a reply to a request the connection carried matches nothing (#3700)', async () => {
