@@ -209,6 +209,14 @@ struct gate_link_t : tr::net::transport_t {
 /** @brief A reply sink that keeps nothing: these writes are judged by their effect. */
 void ignore_reply(void*, const tr::graph::pending_outcome_t&) {}
 
+/** @brief Cancel @p slot and wait until it has ended: a reply or a link down may be ending it on
+ *         a link's thread right now, and the record may be destroyed only once `armed()` is
+ *         false (`pending_t`'s documented protocol). */
+void settle(tr::graph::pending_t& slot) {
+    (void)slot.cancel();
+    while (slot.armed()) std::this_thread::yield();
+}
+
 /** @brief A heap store that counts the bytes it has out, for a link's connection state. */
 struct counting_source_t final : tr::mem::block_source_t {
     std::atomic<std::size_t> out{0};
@@ -323,7 +331,7 @@ void test_removed_by_its_own_write(bool on_module) {
               "A sends B the removal of the link it arrives on");
         check_or_exit(eventually([&] { return !b.has("net/udp-server/srv"); }),
                       "the link's teardown, run on its own callback, completes");
-        (void)slot.cancel();
+        settle(slot);
         check(eventually([&] {
                   b.g.collect();  // until no frame still holds the removed link
                   return all_gone(b_threads) && spawned_since(before) == 0;
@@ -368,8 +376,8 @@ void test_removed_while_its_callback_waits_for_the_control_plane() {
                   "the teardown of x completes while x's callback waited for the control plane");
     check_or_exit(eventually([&] { return b.has("net/gate-client/late"); }),
                   "and x's own write still ran to completion");
-    (void)remove.cancel();
-    (void)create.cancel();
+    settle(remove);
+    settle(create);
     b.g.collect();
 }
 
@@ -404,8 +412,8 @@ void test_two_links_removing_each_other() {
     check_or_exit(
         eventually([&] { return !b.has("net/udp-server/x") && !b.has("net/udp-server/y"); }),
         "both teardowns complete");
-    (void)rx.cancel();
-    (void)ry.cancel();
+    settle(rx);
+    settle(ry);
     check_or_exit(eventually([&] {
                       b.g.collect();
                       return all_gone(b_threads) && spawned_since(before) == 0;
@@ -457,7 +465,7 @@ struct removed_by_its_own_write_t {
                       "the link's teardown, run on its own callback, completes");
     }
     ~removed_by_its_own_write_t() {
-        (void)slot.cancel();
+        settle(slot);
         if (half_open >= 0) ::close(half_open);
     }
     /** @brief Call B's collect() until the removed link is freed (a frame may still hold it
@@ -613,7 +621,7 @@ void test_listener_removed_by_another_link_while_peers_arrive() {
     char byte = 0;
     check(::recv(peer, &byte, 1, 0) == 0,
           "the session the accept attached after the teardown is shut down at once");
-    (void)slot.cancel();
+    settle(slot);
     check(eventually([&] {
               b.g.collect();
               return sockets_on(psrv, SOCK_STREAM) == 0;
