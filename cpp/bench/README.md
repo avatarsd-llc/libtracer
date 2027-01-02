@@ -1763,15 +1763,19 @@ offsets), the `sdkconfig` it was built with, `libtracer-commit.txt` and `image.j
 runs on every push to `main` that touches the image's sources, and on an image-build dispatch
 of the example. Flash an artifact with `python3 tools/hil/hil_flash.py flash --image <dir>
 --port <port>`, or with esptool and `flasher_args.json`. The `placement=` field of every
-`TRB1` line says which variant ran. Both images respect two limits of those boards, which carry other data, and the
-job fails, naming the limit and the figure, when either is broken (`tools/check_bench_image.py`,
-#3720). The app ends below `0x1e0000`: `0x10000` plus the size of `delivery_bench.bin`. And no
-image touches NVS: the example's own table (`partitions.csv`) declares the app alone at
-`0x10000`, with no `nvs` or `phy_init` partition and nothing in `0x9000`–`0xefff` or from
-`0x1e0000` up, and the app ELF links no `nvs_*` symbol. The example is a minimal IDF build
-(`MINIMAL_BUILD`), so `nvs_flash` is not a build component and mbedTLS keeps no PSA key
-storage in NVS. `image.json` records `app_end`,
-`nvs: none` and the declared partitions, so a flash request can quote them.
+`TRB1` line says which variant ran.
+
+Those images are flashed onto boards that carry other data, so each respects two limits, and
+the job fails, naming the limit and the figure, when either is broken
+(`tools/check_bench_image.py`, #3720; an image-build dispatch of the example runs the same
+check). The app ends below `0x1e0000`: `0x10000` plus the size of `delivery_bench.bin`. And no
+image touches NVS. The example's own table (`partitions.csv`, table at `0x8000`) declares the
+app alone, at `0x10000` with size `0x1d0000` (`0x10000`–`0x1dffff`), with no `nvs` or
+`phy_init` partition and nothing in `0x9000`–`0xefff` or from `0x1e0000` up; no file the
+flasher writes touches those ranges either; and the app ELF links no `nvs_*` symbol. The
+example is a minimal IDF build (`MINIMAL_BUILD`), so `nvs_flash` is not a build component, and
+with `CONFIG_MBEDTLS_FS_IO` off mbedTLS links no PSA key storage. `image.json` records
+`app_end`, `nvs: none` and the declared partitions, so a flash request can quote them.
 
 **The text buffer.** 80 KiB (81,920 B), in `main/app_main.cpp` and `host/bench_arms.cpp`. It is
 an upper bound, computed rather than guessed: every `out.put` format with each number at its

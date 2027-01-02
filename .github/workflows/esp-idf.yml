@@ -1589,6 +1589,12 @@ jobs:
                     done
                 done >"$out/debug/disasm.txt"
               fi
+              # A delivery_bench image is flashed onto boards that carry other data: the same
+              # limits as delivery-bench-images (#3720), on this entry's own build.
+              if [ "$ex" = cpp/platform/esp-idf/examples/delivery_bench ]; then
+                python3 "$GITHUB_WORKSPACE/tools/check_bench_image.py" --image "$out" \
+                  --elf build/delivery_bench.elf --sdkconfig sdkconfig
+              fi
               (cd "$out" && find . -type f | sed 's|^\./||' | sort | xargs sha256sum >"$RUNNER_TEMP/SHA256SUMS") && mv "$RUNNER_TEMP/SHA256SUMS" "$out/"
               {
                 echo "source_sha=$sha"
