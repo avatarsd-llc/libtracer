@@ -2075,6 +2075,14 @@ if(LIBTRACER_NET_PLANE)
     target_link_libraries(fwd_originate_self_heal_test PRIVATE libtracer)
     libtracer_test_warnings(fwd_originate_self_heal_test)
     add_test(NAME fwd_originate_self_heal COMMAND fwd_originate_self_heal_test)
+
+    # #3714 — the real-time door path: a write below a door on a learned chain, an acknowledged
+    # write's send and its reply's match take no allocation and no lock. Locks are counted by
+    # interposing pthread_mutex_lock; that half skips under a sanitizer.
+    add_executable(door_rt_alloc_test door_rt_alloc_test.cpp)
+    target_link_libraries(door_rt_alloc_test PRIVATE libtracer ${CMAKE_DL_LIBS})
+    libtracer_test_warnings(door_rt_alloc_test)
+    add_test(NAME door_rt_alloc COMMAND door_rt_alloc_test)
 endif()
 
 # The SUBSCRIPTION-RETAINED seam (#1610): a remote SUBSCRIBE's two life-of-the-subscription
