@@ -83,6 +83,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <cstddef>
@@ -205,9 +206,7 @@ class rx_loan_source_t final : public mem::block_source_t {
 class value_t {
    public:
     /** @brief Alignment every block is drawn and released at — the links' own. */
-    static constexpr std::size_t kAlign = alignof(view::view_t) > alignof(void*)
-                                              ? alignof(view::view_t)
-                                              : alignof(void*);
+    static constexpr std::size_t kAlign = std::max(alignof(view::view_t), alignof(void*));
 
     value_t(const value_t&) = delete;
     value_t& operator=(const value_t&) = delete;
@@ -394,6 +393,7 @@ class value_t {
     /** @brief @ref make_stored over a rope the caller hands over: shared links MOVE in (no
      *         refcount traffic, @ref make, which adopts a whole inline value, as the span arm
      *         does, and may place an ingress loan); a copied chain leaves @p links as it was.
+     *         On success @p links may keep moved-from (ownerless) links: drop it, do not read it.
      *         Inline into the local write: it is that write's store decision. */
     [[gnu::always_inline]] [[nodiscard]] static value_t* make_stored(
         view::rope_t&& links, share_hint_t hint, mem::block_source_t& source) noexcept {
@@ -411,10 +411,7 @@ class value_t {
             const mem::backend_tag tag = o != nullptr ? o->btag : mem::backend_tag::UNKNOWN;
             if (tag == mem::backend_tag::BORROWED) {
                 instrument::tick_copy();
-                value_t* const v = make_inline(l.length, source);
-                if (v != nullptr && l.length != 0)
-                    std::memcpy(v->inline_bytes().data(), l.bytes().data(), l.length);
-                return v;
+                return make_copy(l.bytes(), source);
             }
             if ((tag == mem::backend_tag::HEAP || tag == mem::backend_tag::POOL) &&
                 hint != share_hint_t::COPY && o->space == mem::mem_space_t::HOST &&
@@ -429,12 +426,12 @@ class value_t {
         const unsigned r = rule(std::as_const(links).links(), hint);
         if ((r & kRuleCopies) != 0) return make_stored(std::as_const(links).links(), hint, source);
         value_t* const v = make(std::move(links), source);
-        if constexpr (kInstrumentCounters) {
-            if (v != nullptr && !v->is_inline()) instrument::tick_pin();  // not an adoption
+        // Fresh unless `make` adopted a live inline value, which is born settled: so the pin is
+        // counted, and the header written, only on a block no other thread can see yet.
+        if (v != nullptr && !v->settled()) {
+            instrument::tick_pin();
+            if ((r & kRuleSettled) != 0) v->n_ |= kSettled;
         }
-        // Fresh unless `make` adopted a live inline value, which is born settled: so the
-        // header is written only while no other thread can see the block.
-        if (v != nullptr && (r & kRuleSettled) != 0 && !v->settled()) v->n_ |= kSettled;
         return v;
     }
 
@@ -498,18 +495,12 @@ class value_t {
      *        passed the class test with every link owned and in HOST memory, or an inline value.
      *
      * The mark is a fact about the links, which a block never changes once published, so a
-     * retaining target under `DEFAULT` or `SHARE` takes the block as it is (@ref
-     * shares_as_is) instead of running the test again. Only a fresh block is marked: a block
-     * minted any other way (@ref make, @ref make_delivered, a `value_storage_t`, a copy of
+     * retaining target under `DEFAULT` or `SHARE` takes the block as it is
+     * (`graph_t::store_value`) instead of running the test again. Only a fresh block is marked: a
+     * block minted any other way (@ref make, @ref make_delivered, a `value_storage_t`, a copy of
      * another block's links) is not, whatever it links to.
      */
     [[nodiscard]] bool settled() const noexcept { return (n_ & kSettled) != 0; }
-
-    /** @brief Whether a retaining store under @p hint takes this block with no test: it is
-     *         @ref settled, not a delivery block (@ref keep_tests), and @p hint is not `COPY`. */
-    [[nodiscard]] bool shares_as_is(share_hint_t hint) const noexcept {
-        return ((n_ & (kSettled | kKeepTests)) == kSettled) & (hint != share_hint_t::COPY);
-    }
 
     /** @brief Whether any of @p links is lent (`view_t::lent`): what @ref make_stored copies. */
     [[nodiscard]] static bool lends(std::span<const view::view_t> links) noexcept {
