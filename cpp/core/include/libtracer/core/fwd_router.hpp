@@ -513,7 +513,11 @@ class fwd_router_t {
      *      locked mutex: it is reported through the build's fault sink
      *      (`init_fault_kind_t::ROUTER_NOT_RELEASED`) and aborts, in every build, without
      *      waiting. Destroying a router from inside a callback the graph or the router runs
-     *      is the same error.
+     *      is the same error. Nor is a router destroyed from a transport callback that runs
+     *      while the router holds its control lock: the `set_receiver` and
+     *      `set_link_state_notifier` calls `add_child` and `remove_child` make. Those run in
+     *      no bracket, so the check cannot see them, and the destructor's @ref disarm would
+     *      wait on that lock.
      */
     ~fwd_router_t();
 

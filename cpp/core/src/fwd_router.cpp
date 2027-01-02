@@ -3074,11 +3074,11 @@ bool fwd_router_t::released() noexcept {
         // (#3564), one walk, drawing nothing. A delivery that loaded a send before its disarm is
         // still running this router's code (its registry, its counters, its graph reference),
         // so the router is released only once every bracket open after the walk has closed too.
+        // An armed send is live, so it answers "mine" itself, in constant time: only this
+        // router's receive contexts carry `deliver_thunk`, and each names its router.
         graph_.disarm_link_sends([this](const graph::link_send_t* send) {
-            for (const child_rx_ctx_t* c = rx_head_.load(std::memory_order_acquire); c != nullptr;
-                 c = c->next.load(std::memory_order_acquire))
-                if (send == c) return true;
-            return false;
+            return send->fn == &fwd_router_t::deliver_thunk &&
+                   static_cast<const child_rx_ctx_t*>(send)->self == this;
         });
         teardown_epoch_ = graph::detail_qsbr::advance();
         teardown_.store(teardown_t::EDGES_OFF, std::memory_order_relaxed);

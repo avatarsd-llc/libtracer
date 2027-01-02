@@ -490,7 +490,9 @@ Inside the process a link is addressed by its connection vertex's handle (the ro
   callback the graph or the router runs is the same error, because that callback's own bracket
   keeps the router from being released. With no delivery in flight on another thread, the
   destructor's own `disarm()` and `released()` already answer true, so a single-threaded owner
-  needs neither call.
+  needs neither call. A wire subscribe admitted after `disarm()` is answered, and gets an edge
+  that delivers nothing. `tr::platform::released_router_t` is a router whose destructor releases
+  it first, for a host or a test whose transports may still be delivering.
 - **A NAME owns one receiver context, for the router's life (#884).** `remove_child` tombstones
   the child's `child_rx_ctx_t` where it stands — it stays on the lock-free published chain,
   because a receive thread may be walking it, but it answers no lookup — and `add_child` of that
