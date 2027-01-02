@@ -253,6 +253,16 @@ is:
   delivers to it, so the handle's `reply_to` supplies one. Requests that share a route pair
   oldest first. A synchronous write through a door asks for no reply: its `src` is empty, and
   success means it was sent.
+- **Accepted only on the link, connection and peer its request used.** The handle also keeps
+  the link the request left by, the connection of it where the link has one
+  (`transport_t::link_epoch`), and on a bus link the peer or session it was sent to (RFC-0030
+  §9.2 rule 2). A reply whose route names the handle but that arrives any other way pairs with
+  nothing and reaches no sink; `router_stats_t::reply_arrival_dropped` counts it. A request
+  resolved in process is answered in process and pairs on its route alone.
+- **Link down ends the request.** When the link the request left by goes down, or is removed,
+  the handle ends (RFC-0030 §9.4): its sink gets a `TRANSPORT_DOWN` error reply, and
+  `origin_link_downs()` counts it. A reply that arrives later, over a new connection or a new
+  link at the same address, finds no handle.
 
 A first hop below a bus link that names the bus's own NAME, or a lasting name that no session
 holds now, is refused with `INVALID_PATH`: nothing is sent and the pending handle is not armed. A

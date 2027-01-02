@@ -1051,6 +1051,7 @@ bool fwd_router_t::remove_child(std::string_view name) {
     // races `add_child(name)` against this call can see the departing eviction reach the
     // re-added child's edges. `transport_vertex_t` serializes both under its `ops_m_`.
     graph::link_pair_t gone;  // the departing slot's pair, off its receive ctx (#1941)
+    std::uint32_t p2p_door = graph::link_pair_t::kNoConn;  // a point-to-point child's door slot
     child_rx_ctx_t* ctx = nullptr;
     {
         const std::lock_guard ctl(ctl_m_);  // pairs with add_child (ADR-0063 §3)
@@ -1067,12 +1068,21 @@ bool fwd_router_t::remove_child(std::string_view name) {
         if (ctx != nullptr) {
             ctx->retired.store(true, std::memory_order_release);
             gone.conn = ctx->entry->conn_slot;
+            if (!ctx->entry->egress().multi_peer) p2p_door = gone.conn;
             // The interned link token goes with the tenancy too (#1417): `link_down` below
             // releases the index slot it names, so a copy left here would outlive its stamp.
             ctx->link_token.store(0, std::memory_order_relaxed);
             if (ctx->peer_tokens_own != nullptr) ctx->peer_tokens_own->clear();
         }
     }
+    // The tenancy changed, so the connection vertex's generation moves (RFC-0029 §8.2 rule
+    // 1): a PAIR minted for it before this call is refused NOT_FOUND, and the origin falls
+    // back to the canonical route, even when a same-named `add_child` keeps the vertex. After
+    // the tombstone, which `hop_mint` tests again once it has the generation, so a mint that
+    // straddles this call issues the old generation or nothing. A bus mount's door is no
+    // egress and mints nothing (§10); its sessions' anchors are retired below.
+    if (const std::optional<graph::vertex_handle_t> door = graph_.registered_vertex_at(p2p_door))
+        graph_.restamp(*door);
     // A bus mount's sessions leave with it. Each one still holding a slot's tenancy word gets
     // its own departure, the one its link would have announced: its edges, deferred AWAITs,
     // index entry and anchor go, as at a session's hangup. The mount-level eviction below
@@ -1098,8 +1108,9 @@ bool fwd_router_t::remove_child(std::string_view name) {
 // --- origination (#1645): the reply half — the door's request half is fwd_originate.cpp --
 
 template <class Cursor>
-sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(const Cursor& cur,
-                                                                             const fwd_pre_t& pre) {
+sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(
+    const Cursor& cur, const fwd_pre_t& pre, std::string_view inbound_name,
+    const child_rx_ctx_t* inbound_ctx, peer_handle_t peer) {
     // No armed record ⇒ the shipped path exactly: one relaxed load, no lock. The return route
     // left on a REPLY is its `dst` body, which the routing peek already opened.
     if (origins_.load(std::memory_order_acquire) != nullptr) {
@@ -1114,13 +1125,32 @@ sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(con
                         return false;
                 return true;
             };
+            // The way it arrived (RFC-0030 §9.2 rule 2): the endpoint its link resolves to, on
+            // a bus its sending peer's, as the request's egress named it; null in process, as
+            // a record whose request was resolved here holds. An arrival from a link that
+            // resolves to no endpoint (a bus peer the bus names but no longer reaches) is not
+            // in process, so it matches no record.
+            const bool in_process = inbound_ctx == nullptr && inbound_name.empty();
+            transport_t* const via = inbound_ctx != nullptr
+                                         ? child_registry_t::resolve_peer(*inbound_ctx->entry, peer)
+                                         : registry_.by_name(inbound_name);
+            // The connection it arrived in, on a link whose connections follow one another.
+            const peer_handle_t epoch = via != nullptr ? via->link_epoch() : peer_handle_t{};
             const std::lock_guard lock(origin_m_);
-            // Newest-first list, so the LAST match is the oldest outstanding request.
+            // Newest-first list, so the LAST match is the oldest outstanding request. A handle
+            // whose route matches but whose egress the reply did not arrive by refuses it.
             graph::pending_t* match_prev = nullptr;
             graph::pending_t* match = nullptr;
+            bool refused = false;
             for (graph::pending_t *prev = nullptr, *o = origins_.load(std::memory_order_relaxed);
                  o != nullptr; prev = o, o = o->next_) {
-                if (same_route(o->route_)) {
+                if (!same_route(o->route_)) continue;
+                // The session or connection the request was sent to, where the send named one:
+                // a connection is an epoch (`link_epoch_t::kIndex`), a session a peer.
+                const peer_handle_t to = o->to_;
+                refused = o->via_ != via || (via == nullptr) != in_process ||
+                          (to.valid() && to != (to.index == link_epoch_t::kIndex ? epoch : peer));
+                if (!refused) {
                     match_prev = prev;
                     match = o;
                 }
@@ -1134,6 +1164,10 @@ sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(con
                 match->next_ = nullptr;
                 match->owner_.store(nullptr, std::memory_order_release);
                 return s;
+            }
+            if (refused) {
+                count_drop(reply_arrival_dropped_);
+                return {nullptr, nullptr};
             }
         }
     }
@@ -1177,6 +1211,9 @@ std::size_t fwd_router_t::link_gone(std::string_view link_name, graph::link_pair
                                     bool removed) {
     const frame_scope_t scope;
     const std::size_t evicted = graph_.evict_link_edges(link_name, link, std::nullopt, removed);
+    // A request this node sent over the link ends here, answered `TRANSPORT_DOWN` (RFC-0030
+    // §9.4): a later connection's reply, or a new link at the same address, finds no record.
+    (void)end_origins(link);
     // A deferred AWAIT's reply has nowhere to go once its link is down: release its waiter
     // (ADR-0084). The receiver holds no deadline, so this is how an unanswered one ends.
     const std::lock_guard lock(awaits_.m);
@@ -1438,16 +1475,18 @@ std::optional<wire::path_ref_element_t> fwd_router_t::hop_mint(
     // read from the frame's own arrival, never from a per-flow table (there is none).
     const child_rx_ctx_t* const ctx =
         inbound_ctx != nullptr ? inbound_ctx : ctx_by_name(inbound_name);
+    // A bus mount's door is no egress (§10), so it mints nothing and the hop contributes its
+    // NAME run instead (§6.2).
+    if (ctx == nullptr || ctx->entry->egress().multi_peer) return std::nullopt;
+    const std::optional<graph::vertex_slot_t> slot = graph_.vertex_slot_at(ctx->entry->conn_slot);
     // The tombstone is tested HERE as well as inside the walk, because a frame can still
     // arrive through the ctx a removed child left behind — the transport holds its address
     // and may not have been torn down yet. Minting for it would answer the origin with a
-    // route through a link this node no longer has (#884). A bus mount's door is no egress
-    // (§10), so it mints nothing and the hop contributes its NAME run instead (§6.2).
-    if (ctx == nullptr || ctx->retired.load(std::memory_order_acquire) ||
-        ctx->entry->egress().multi_peer)
-        return std::nullopt;
-    const std::optional<graph::vertex_slot_t> slot = graph_.vertex_slot_at(ctx->entry->conn_slot);
-    if (!slot) return std::nullopt;
+    // route through a link this node no longer has (#884). It is tested AFTER the generation
+    // was read: `remove_child` tombstones the ctx before it restamps the vertex (RFC-0029
+    // §8.2), so a mint that read the new generation sees the tombstone too, and never issues
+    // the next tenancy's number for this one's frame.
+    if (!slot || ctx->retired.load(std::memory_order_acquire)) return std::nullopt;
     return wire::path_ref_element_t{.index = slot->index, .generation = slot->generation};
 }
 
@@ -1485,19 +1524,25 @@ std::optional<wire::path_ref_element_t> fwd_router_t::reverse_hop_ref(
     return wire::path_ref_element_t{.index = slot->index, .generation = slot->generation};
 }
 
-transport_t* fwd_router_t::bound_egress(std::uint32_t slot, std::string_view caller,
+transport_t* fwd_router_t::bound_egress(wire::path_pair_t element, std::string_view caller,
                                         const child_rx_ctx_t* caller_ctx, peer_handle_t caller_peer,
                                         std::optional<graph::acl_right_t> right) const {
-    // §5.1's bounds and generation are the caller's dereference, made once per element. What is
-    // left is the door the vertex is and its ONE gate. The authorization comes last and is
-    // never skipped — a generation match authorizes nothing (§6.2).
-    const child_registry_t::child_t* const door = registry_.by_conn_slot(slot);
+    // What is left after the caller's dereference is the door the vertex is and its ONE gate.
+    // The authorization comes before the load and is never skipped — a generation match
+    // authorizes nothing (§6.2).
+    const child_registry_t::child_t* const door = registry_.by_conn_slot(element.index);
     if (door == nullptr || !door_allows(door, caller, caller_ctx, caller_peer, right))
         return nullptr;
+    ::tr::detail::fire_fault_hook<::tr::detail::pair_egress_load_hook_t>();  // #3683
     // The link and its shape from ONE word (#882). A bus mount's door is never an egress:
     // its `send()` broadcasts (§10, ADR-0073 §3).
     const child_registry_t::egress_t eg = door->egress();
-    return eg.multi_peer ? nullptr : eg.link;  // null ⇒ tombstoned ⇒ drop
+    // The word FIRST, the generation after, as `anchor_tenant` reads (#2234): a re-add
+    // publishes its link only after the vertex revived one generation up, so a link loaded
+    // here that is not the element's tenancy's fails this check.
+    return eg.multi_peer || !graph_.deref_vertex_slot(element.index, element.generation)
+               ? nullptr
+               : eg.link;  // null ⇒ tombstoned ⇒ drop
 }
 
 std::optional<graph::acl_right_t> fwd_router_t::fwd_op_right(std::uint8_t op_byte) noexcept {
@@ -1603,8 +1648,7 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(
         // `NOT_FOUND` (§10). A tail below a vertex that is no door names nothing below itself,
         // `INVALID_PATH` (§6 step 3) — asked only once the hop has refused, so a forwarded
         // hop scans the registry once.
-        egress.link =
-            bound_egress(pair.index, inbound_name, inbound_ctx, peer, fwd_op_right(op_byte));
+        egress.link = bound_egress(pair, inbound_name, inbound_ctx, peer, fwd_op_right(op_byte));
         if (egress.link == nullptr && registry_.by_conn_slot(pair.index) == nullptr) {
             reject(graph::status_t::INVALID_PATH, pre);
             return head_dst_t::HANDLED;
@@ -1904,6 +1948,7 @@ bool fwd_router_t::sample_stats(std::string_view seam_class, std::string_view se
         out->add("delivery_iov_dropped", s.delivery_iov_dropped);
         out->add("malformed_rx", s.malformed_rx);
         out->add("retired_rx", s.retired_rx);
+        out->add("reply_arrival_dropped", s.reply_arrival_dropped);
         return true;
     }
     if (seam_class != "link") return false;
@@ -2204,7 +2249,8 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
                     // A REPLY that reaches its originator here is handed to the sink
                     // rope-native (ADR-0055): NO flatten — the sink materializes on demand.
                     // Absent sink ⇒ dropped (as the flatten path would, into a no-op decode).
-                    if (const auto sink = reply_target(cur, pre); sink.fn != nullptr)
+                    if (const auto sink = reply_target(cur, pre, inbound_name, inbound_ctx, peer);
+                        sink.fn != nullptr)
                         sink.fn(sink.ctx, frame);
                 }))
             refuse_unrouted(std::byte{cur.byte_at(0)}, inbound_name, inbound_ctx);
@@ -2272,7 +2318,8 @@ void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const 
             // view-delivered frame ropes zero-copy off its owning view; a borrowed span is
             // copied once into an owned segment (the copy the old decode-then-consumer-
             // encode round-trip already paid).
-            if (const auto sink = reply_target(cur, pre); sink.fn != nullptr) {
+            if (const auto sink = reply_target(cur, pre, inbound_name, inbound_ctx, peer);
+                sink.fn != nullptr) {
                 if (frame_view != nullptr) {
                     sink.fn(sink.ctx, view::rope_t(*frame_view));
                 } else if (view_t owned = view::over_bytes(frame, *flat_).value_or(view_t{});
@@ -2297,6 +2344,14 @@ void fwd_router_t::refuse_unrouted(std::byte type, std::string_view inbound_name
     count_drop(retired_rx_);
     if (transport_t* const in = reply_link(inbound_name, inbound_ctx))
         emit_retired_type_answer(*in);
+}
+
+template <class Cursor>
+inline void fwd_router_t::note_origin_egress(std::string_view inbound_name,
+                                             const peer_route_t& egress,
+                                             std::uint64_t to) noexcept {
+    if constexpr (std::is_same_v<Cursor, wire::grammar::span_cursor_t>)
+        arm_origin_egress(inbound_name, egress, to);
 }
 
 template <class Cursor>
@@ -2350,9 +2405,13 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
     // A session is spelled by its name in effect, so the route outlives its connection when that
     // is a lasting one (RFC-0031 Amendment 1).
     name_scratch_t scratch;
-    const std::string_view peer_seg = from_peer || mount.empty()
-                                          ? name_in_effect(inbound_ctx, peer, inbound_name, scratch)
-                                          : std::string_view{};
+    std::string_view peer_seg{};
+    if (from_peer || mount.empty()) {
+        peer_seg = name_in_effect(inbound_ctx, peer, inbound_name, scratch);
+        // With no inbound link this node originated the frame, and its record keeps this
+        // egress as the one its reply is accepted by (#3698).
+        note_origin_egress<Cursor>(inbound_name, child, to);
+    }
     // This hop's PAIR on a relayed REPLY (RFC-0029 §6.2): this node's own reference to the
     // connection vertex for the link the reply came back over. Handed to the rebuild as a
     // CLOSURE, not a value, and the laziness is the measurement: deciding here means asking
@@ -2615,7 +2674,9 @@ void fwd_router_t::resolve_terminus(std::string_view inbound_name, std::span<con
         const wire::grammar::rope_cursor_t rc{*reply};
         fwd_pre_t rpre;
         (void)peek_fwd_dst_any(rc, rpre);
-        if (const auto sink = reply_target(rc, rpre); sink.fn != nullptr) sink.fn(sink.ctx, *reply);
+        if (const auto sink = reply_target(rc, rpre, {}, nullptr, peer_handle_t{});
+            sink.fn != nullptr)
+            sink.fn(sink.ctx, *reply);
     }
 }
 
@@ -2846,9 +2907,9 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     const std::optional<wire::path_pair_t> e0 = rev.size() > 4u + wire::kPathPairRecordBytes
                                                     ? wire::path_pair_at(rev.subspan(4), 0)
                                                     : std::nullopt;
-    if (e0 && graph_.deref_vertex_slot(e0->index, e0->generation)) {
+    if (e0) {
         if (transport_t* const bound =
-                bound_egress(e0->index, sub.caller, nullptr, {}, graph::acl_right_t::READ)) {
+                bound_egress(*e0, sub.caller, nullptr, {}, graph::acl_right_t::READ)) {
             out = bound;
             if (bound != link) to = 0;  // another link's token is not this one's
             dst = rev.subspan(4u + wire::kPathPairRecordBytes);

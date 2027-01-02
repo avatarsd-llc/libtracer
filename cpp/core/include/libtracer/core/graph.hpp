@@ -67,7 +67,8 @@ class tlv_node_t;  // fwd-decl: the child factory takes a `const tlv_node_t*` co
 
 namespace tr::net {
 class fwd_router_t;  // fwd-decl: the door that arms a `graph::pending_t` (no net pull-in).
-}
+class transport_t;   // fwd-decl: the link a `graph::pending_t`'s request left by.
+}  // namespace tr::net
 
 namespace tr::detail {
 
@@ -599,6 +600,20 @@ class pending_t {
     std::span<const std::byte> route_{};
     /** @brief Storage for a minted one-segment return route. */
     std::array<std::byte, 16> token_{};
+    /** @brief The link the request left by, null for one resolved in process: the only link
+     *         its reply is accepted on (RFC-0030 §9.2 rule 2). Written under the door's lock. */
+    tr::net::transport_t* via_ = nullptr;
+    /** @brief The session or connection the request was sent to: the `to` the forward hop
+     *         passed the link (`transport_t::send_on`), one read. Not valid when it named
+     *         neither, as on a link with no epoch on the sending thread. */
+    tr::net::peer_handle_t to_{};
+    /** @brief The door's sequence number at arming: a link-down pass ends only records armed
+     *         before it began. Compared as a signed distance, so it orders correctly while
+     *         fewer than 2^31 records are armed during one pass. */
+    std::uint32_t seq_ = 0;
+    /** @brief The connection-vertex slot of the mount the request's `dst` names, the key a
+     *         link-down event carries; `link_pair_t::kNoConn` for none. */
+    std::uint32_t door_ = link_pair_t::kNoConn;
 };
 
 /**
