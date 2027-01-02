@@ -454,10 +454,9 @@ bool fwd_router_t::arm(graph::pending_t* const to_arm, const graph::door_request
     // pending, it ends at once, as the departure would have ended it (RFC-0030 §9.4). A
     // departure after this point finds it pending; the claim makes sure only one end runs.
     const child_registry_t::child_t* const now = registry_.by_conn_slot(rec.conn_);
-    // Bitwise, so the one answer costs no branches of its own.
-    const bool departed = (rec.conn_ != graph::link_pair_t::kNoConn) &
-                          ((now == nullptr) | ((rec.to_.index == link_epoch_t::kIndex) &
-                                               (link_epoch_of(now).bits() != rec.to_.bits())));
+    const bool departed = rec.conn_ != graph::link_pair_t::kNoConn &&
+                          (now == nullptr || (rec.to_.index == link_epoch_t::kIndex &&
+                                              link_epoch_of(now).bits() != rec.to_.bits()));
     if (!departed) return true;
     std::uint32_t w = word_of(rec.gen_, kPending);
     if (sl.word.compare_exchange_strong(w, word_of(rec.gen_, kClaimed),

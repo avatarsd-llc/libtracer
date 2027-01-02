@@ -1273,16 +1273,15 @@ template <class Cursor, class ReverseMintFn = no_mint_t>
     r.grow_src = src_h->body_len != 0;
     // Only a frame that can carry a reverse child is looked into: a subscribe (it has a
     // selector) or one with more than its payload after `src`, as a reply write has. A delivery
-    // or a plain write is neither: one header read, and it is read no further. Bitwise, so the
-    // tests cost no branches of their own.
-    // (The byte at an empty `dst`'s offset is the `src` header's, in the frame and masked.)
-    const bool no_reply =
-        r.grow_src |
-        ((pre.dst_end > pre.dst_body_off) &
-         (static_cast<std::uint8_t>(cur.byte_at(pre.dst_body_off)) == wire::kPackedEscapeLen));
+    // or a plain write is neither: one header read at most, and it is read no further. A frame
+    // that asks for an answer, or whose `dst` is element-headed (a delivery down a bound chain),
+    // cannot be a reply write and is not read at all.
+    const bool no_reply = r.grow_src || (pre.dst_end > pre.dst_body_off &&
+                                         static_cast<std::uint8_t>(cur.byte_at(pre.dst_body_off)) ==
+                                             wire::kPackedEscapeLen);
     const bool may_reverse =
-        (op == graph::fwd_op_t::WRITE) & (r.tail_len > 0) &
-        ((r.sel_total > 0) | more_than_one_child(cur, pos, pre.body_end, no_reply));
+        op == graph::fwd_op_t::WRITE && r.tail_len > 0 &&
+        (r.sel_total > 0 || more_than_one_child(cur, pos, pre.body_end, no_reply));
     if (may_reverse) {
         const bool subscribe = r.sel_total > 0 && is_subscribe_request(cur, pos, pre.body_end);
         rebuild_request_reverse(cur, pos, pre.body_end, r.src_body_off, r.src_body_len,

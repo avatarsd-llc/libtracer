@@ -70,6 +70,13 @@
       "file": "cpp/core/src/fwd_router.cpp",
       "note": "17: the rope receiver's one-link host test (#2342) keeps the rope tier's frame off the single-piece receive stack (owning 7,664 / one-piece 6,400 B on esp32c6); no branch is deletable, since installing both receivers would move has_rope()-keyed links to the owning tier. Lizard counts the receiver lambdas inside add_child, which is where the test sits. Pinned by maintainer decision (2026-12-26, #2342). 18: the session-down receiver routes a departing connection's epoch to link_gone for that connection only; calling link_gone for every handle would walk the departure index on each flat-server session (#1071). Pinned by maintainer decision (2026-12-27, #3496)."
     },
+    "tr::net::fwd_router_t::arm": {
+      "ccn": [
+        18
+      ],
+      "file": "cpp/core/src/fwd_originate.cpp",
+      "note": "18: a request armed across a reconnect ends (link, epoch re-check after arm): once the record is published the door re-reads its connection and, if it departed, claims and ends it as TRANSPORT_DOWN with nothing sent (#1946)."
+    },
     "tr::net::fwd_router_t::route_fwd_forward": {
       "ccn": [
         17
@@ -79,9 +86,10 @@
     },
     "tr::net::rebuild_fwd_forward": {
       "ccn": [
-        16
+        21
       ],
-      "file": "cpp/core/include/libtracer/core/fwd_frame_view.hpp"
+      "file": "cpp/core/include/libtracer/core/fwd_frame_view.hpp",
+      "note": "21: the forward hop reads a frame for a reverse child only when it can carry one: a subscribe, or a write with more than its payload after `src` whose `src` is empty and whose `dst` is not element-headed (a reply write, #1946)."
     },
     "tr::net::transport_vertex_t::make_connection_locked": {
       "ccn": [
