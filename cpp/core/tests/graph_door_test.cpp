@@ -68,11 +68,11 @@ struct path_object_test_door_t {
 
 namespace tr::net {
 /** @brief The test's door into the router: seed every slot's generation, so a wrap is reached
- *         without ending 2^29 requests. */
+ *         without ending 2^28 requests. */
 struct fwd_router_test_door_t {
     static void seed_generations(fwd_router_t& r, std::uint32_t gen) {
         for (std::uint32_t i = 0; i < fwd_router_t::kPendingSlots; ++i)
-            r.pending_at(i)->word.store(gen << 3, std::memory_order_relaxed);
+            r.pending_at(i)->word.store(gen << 4, std::memory_order_relaxed);
     }
 };
 }  // namespace tr::net
@@ -1185,13 +1185,13 @@ void forged_generation() {
     n.to_b();
     const std::string token = last_token(n);
     check(token.size() == tr::wire::kReplyTokenChars, "  the request carries a token");
-    // The same slot and the generation plus 2^29: the same low bits a slot word keeps.
+    // The same slot and the generation plus 2^28: the same low bits a slot word keeps.
     const std::uint32_t gen =
         token.size() == tr::wire::kReplyTokenChars
             ? static_cast<std::uint32_t>(std::stoul(token.substr(14, 8), nullptr, 16))
             : 0u;
     char alias[9];
-    (void)std::snprintf(alias, sizeof alias, "%08x", gen + 0x2000'0000u);
+    (void)std::snprintf(alias, sizeof alias, "%08x", gen + 0x1000'0000u);
     const std::string forged = token.substr(0, 14) + alias;
     const std::vector<std::byte> value = b_value_u32(7);
     for (int i = 0; i < 8; ++i) n.a.on_frame("net/mem/b", forged_reply(forged, value));
@@ -1215,13 +1215,13 @@ void forged_generation() {
 void wrapped_generation() {
     std::printf("a generation wraps: the reused slot matches its new request, not a stale reply\n");
     pair_t n;
-    tr::net::fwd_router_test_door_t::seed_generations(n.a, 0x1FFF'FFFFu);
+    tr::net::fwd_router_test_door_t::seed_generations(n.a, 0x0FFF'FFFFu);
     const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
     got_t old_got;
     pending_t old_rec{&on_got, &old_got};
     check(n.ga.read(p, old_rec).has_value(), "  read sent at the last generation");
     n.to_b();
-    check(last_token(n).ends_with("1fffffff"), "  its token spells generation 0x1fffffff");
+    check(last_token(n).ends_with("0fffffff"), "  its token spells generation 0x0fffffff");
     const std::vector<std::byte> stale = n.take_reply();
     check(old_rec.cancel() == pending_t::cancel_t::CANCELLED, "  cancelled before its reply");
     got_t got;

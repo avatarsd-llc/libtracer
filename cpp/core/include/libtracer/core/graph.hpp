@@ -605,7 +605,7 @@ class pending_t {
     /** @brief True from the call that handed the request to a door until it ends. */
     [[nodiscard]] bool armed() const noexcept {
         return owner_.load(std::memory_order_acquire) != nullptr ||
-               delivering_.load(std::memory_order_acquire);
+               delivering_.load(std::memory_order_acquire) != 0;
     }
 
     /** @brief What @ref cancel found. */
@@ -641,11 +641,6 @@ class pending_t {
     /** @brief The pending-index slot and generation the record is filed under. */
     std::uint32_t slot_ = 0;
     std::uint32_t gen_ = 0; /**< @brief Its generation, the token's. */
-    /** @brief The connection vertex slot of the link the request left by (RFC-0030 §9.1). */
-    std::uint32_t conn_ = 0;
-    /** @brief The session (a server's) or the connection (`transport_t::link_epoch`) the send
-     *         named, the value the send itself used; not valid when it named neither. */
-    net::peer_handle_t to_{};
     /** @brief On a link with several peers and no sessions (CAN): the peer segment the request
      *         named, a window into the path object's key; else empty. */
     std::span<const std::byte> peer_{};
@@ -653,8 +648,9 @@ class pending_t {
     std::uint8_t shape_ = 0;
     /** @brief The token as one packed record: a length byte, then `~o` and 20 hex digits. */
     std::array<std::byte, 23> token_{};
-    /** @brief Its sink is running: @ref armed reads true until the sink has returned. */
-    std::atomic<bool> delivering_{false};
+    /** @brief How many of its sinks are running: a sink may arm it again, and that request may
+     *         end inside it, so ends nest. @ref armed reads true until the outermost returns. */
+    std::atomic<std::uint16_t> delivering_{0};
 };
 
 /**

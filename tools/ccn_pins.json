@@ -72,10 +72,10 @@
     },
     "tr::net::fwd_router_t::arm": {
       "ccn": [
-        18
+        16
       ],
       "file": "cpp/core/src/fwd_originate.cpp",
-      "note": "18: a request armed across a reconnect ends (link, epoch re-check after arm): once the record is published the door re-reads its connection and, if it departed, claims and ends it as TRANSPORT_DOWN with nothing sent (#1946)."
+      "note": "16: a request armed across a departure ends: the door reads the departure count before its hop and arm re-reads it, behind a full fence, once the record is published; the slot keeps the request's egress for the scans that end it without claiming it (#1946)."
     },
     "tr::net::fwd_router_t::route_fwd_forward": {
       "ccn": [
@@ -83,6 +83,13 @@
       ],
       "file": "cpp/core/src/fwd_router.cpp",
       "note": "17: this node's own door send uses the session or connection the door read once and kept in its pending record, so the record and the send never disagree (RFC-0030 §9.2, #1946). The one test is whether the frame is this node's own; a hop still reads the link."
+    },
+    "tr::net::fwd_router_t::take_reply": {
+      "ccn": [
+        20
+      ],
+      "file": "cpp/core/src/fwd_originate.cpp",
+      "note": "20: the whole token is compared, and the arrival judged off the slot's kept egress, before any claim, so a reply that names another request or came back another way holds nothing from the request's own reply or its end (#1946)."
     },
     "tr::net::rebuild_fwd_forward": {
       "ccn": [

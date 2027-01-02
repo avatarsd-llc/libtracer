@@ -113,8 +113,8 @@ std::size_t put_field_body(std::byte* out, const graph::field_path_t& field) noe
     return n;
 }
 
-/** @brief A pending-index slot's states, the low two bits of its word; above them the bit a
- *         cancel sets on a claimed slot (@ref kStop), then the generation. */
+/** @brief A pending-index slot's states, the low two bits of its word; above them the bits an
+ *         end sets on a claimed slot (@ref kStop, @ref kDown), then the generation. */
 constexpr std::uint32_t kFree = 0;      // no request
 constexpr std::uint32_t kReserved = 1;  // a door is arming it
 constexpr std::uint32_t kPending = 2;   // armed: a reply may match it
@@ -122,8 +122,11 @@ constexpr std::uint32_t kClaimed = 3;   // a reply, cancel or link down is endin
 /** @brief Set by a cancel that found the slot claimed: the claimer ends it rather than put it back.
  */
 constexpr std::uint32_t kStop = 4;
+/** @brief Set by a departure that found the slot claimed: a claimer that would put it back ends
+ *         it with `TRANSPORT_DOWN` instead. */
+constexpr std::uint32_t kDown = 8;
 /** @brief Where the generation starts in a slot's word. */
-constexpr std::uint32_t kGenShift = 3;
+constexpr std::uint32_t kGenShift = 4;
 
 /**
  * @brief The largest generation a word holds; the next one after it is 0 again.
@@ -137,7 +140,7 @@ constexpr std::uint32_t kGenShift = 3;
  * (RFC-0030 §9.2). Drop any of the three and a wrap becomes unsafe: do not bring retirement back
  * in its place.
  */
-constexpr std::uint32_t kGenMax = 0x1FFF'FFFFu;
+constexpr std::uint32_t kGenMax = 0x0FFF'FFFFu;
 
 [[nodiscard]] constexpr std::uint32_t word_of(std::uint32_t gen, std::uint32_t state) noexcept {
     return gen << kGenShift | state;
@@ -318,6 +321,8 @@ graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
     // never left armed. Past that, a split names a mount exactly when its link is set or it is
     // unroutable, never both: a mount named exactly is its connection vertex, which the local
     // walk found already, so an unroutable split here is a bus peer the forward hop resolves.
+    // The departures seen before the hop is read; `arm` asks again once the record is published.
+    const std::uint32_t seen = departures_.load(std::memory_order_acquire);
     const graph::wire_target_split_t split = split_subscriber_target(req.key);
     if (split.refused) {
         count_drop(door_refused_);
@@ -375,7 +380,7 @@ graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
     ::tr::detail::fire_fault_hook<::tr::detail::door_arm_hook_t>();
     // A record whose link or connection departed before it was armed has ended, with nothing
     // sent.
-    if (!arm(rec, req, split, *slot)) return true;
+    if (!arm(rec, req, split, *slot, seen)) return true;
     t_origin_to_ = split.pair.peer.bits();
 
     // The ONE ingress every frame takes, with no inbound link: an empty name is the node's own
@@ -413,7 +418,8 @@ void fwd_router_t::unreserve(const graph::pending_t* rec, std::uint32_t slot) no
 }
 
 bool fwd_router_t::arm(graph::pending_t* const to_arm, const graph::door_request_t& req,
-                       const graph::wire_target_split_t& split, std::uint32_t slot) noexcept {
+                       const graph::wire_target_split_t& split, std::uint32_t slot,
+                       std::uint32_t seen) noexcept {
     if (to_arm == nullptr) return true;  // a request that asks for no reply arms nothing
     graph::pending_t& rec = *to_arm;
     // The record's egress is the link the request leaves by, and on a link with several peers
@@ -430,42 +436,38 @@ bool fwd_router_t::arm(graph::pending_t* const to_arm, const graph::door_request
     const child_registry_t::child_t* const mount =
         routed ? nullptr : registry_.longest_prefix(key_at);
     const bool multi = mount != nullptr && mount->egress().multi_peer;
-    rec.conn_ = routed             ? split.pair.conn
-                : mount != nullptr ? mount->conn_slot
-                                   : graph::link_pair_t::kNoConn;
+    const std::uint32_t conn = routed             ? split.pair.conn
+                               : mount != nullptr ? mount->conn_slot
+                                                  : graph::link_pair_t::kNoConn;
     // The session or the connection the send names, the one value the send itself uses: a reply
     // from another, or carried by a later connection, is not this request's (RFC-0030 §9.2). A
     // link that knows its connection only on its delivering thread names none here, and its
     // requests end on the departure alone.
-    rec.to_ = split.pair.peer;
     const std::optional<wire::key_view_t::record_t> peer =
-        multi && !rec.to_.valid() ? walk.at(mount->seg_count) : std::nullopt;
+        multi && !split.pair.peer.valid() ? walk.at(mount->seg_count) : std::nullopt;
     rec.peer_ = peer ? peer->payload : std::span<const std::byte>{};
     rec.path_ = req.path != nullptr ? req.path->share() : nullptr;
     rec.shape_ = req.op == fwd_op_t::READ                                         ? kShapeRead
                  : !req.field.empty() && req.field.steps[0].name == "subscribers" ? kShapeEntry
                                                                                   : kShapeWrite;
     pending_slot_t& sl = *pending_at(slot);
+    sl.conn.store(conn, std::memory_order_relaxed);
+    sl.to_index.store(peer ? kByName : split.pair.peer.index, std::memory_order_relaxed);
+    sl.to_gen.store(peer ? 0u : split.pair.peer.generation, std::memory_order_relaxed);
     rec.owner_.store(this, std::memory_order_release);
     sl.rec.store(&rec, std::memory_order_relaxed);
     sl.word.store(word_of(rec.gen_, kPending), std::memory_order_release);
-    // A departure of the link, or of the connection recorded above, between that read and this
-    // arming found no record to end, and none would later: checked again now the record is
-    // pending, it ends at once, as the departure would have ended it (RFC-0030 §9.4). A
-    // departure after this point finds it pending; the claim makes sure only one end runs.
-    const child_registry_t::child_t* const now = registry_.by_conn_slot(rec.conn_);
-    const bool departed = rec.conn_ != graph::link_pair_t::kNoConn &&
-                          (now == nullptr || (rec.to_.index == link_epoch_t::kIndex &&
-                                              link_epoch_of(now).bits() != rec.to_.bits()));
-    if (!departed) return true;
-    std::uint32_t w = word_of(rec.gen_, kPending);
-    if (sl.word.compare_exchange_strong(w, word_of(rec.gen_, kClaimed),
-                                        std::memory_order_acq_rel)) {
-        count_drop(origin_link_down_);
-        const view::rope_t none;
-        finish(sl, rec,
-               graph::pending_outcome_t{.error = graph::status_t::TRANSPORT_DOWN, .payload = none});
-    }
+    // The hop was read before the record was published, so a departure in between scanned the
+    // index without it and cannot end it (RFC-0030 §9.4). Each side fences between its own
+    // write and its read of the other's: a departure bumps `departures_` and then scans, this
+    // publishes and then reads the count, so either the scan found the record or the count
+    // moved. A moved count ends the request here, whichever link left: one that raced an
+    // unrelated departure gets `TRANSPORT_DOWN` and is sent again by its caller. This covers
+    // what a re-read of the link could not: a link with no epoch whose down leaves it
+    // registered, and a session that leaves a listener.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (departures_.load(std::memory_order_relaxed) == seen) return true;
+    end_down(sl, rec.gen_);
     return false;
 }
 
@@ -512,7 +514,7 @@ std::optional<std::uint32_t> fwd_router_t::reserve_slot() noexcept {
         for (std::size_t i = 0; i < kPendingSlots; ++i) {
             std::uint32_t w = slots[i].word.load(std::memory_order_relaxed);
             if ((w & 3u) != kFree) continue;
-            if (slots[i].word.compare_exchange_strong(w, (w & ~7u) | kReserved,
+            if (slots[i].word.compare_exchange_strong(w, word_of(w >> kGenShift, kReserved),
                                                       std::memory_order_acq_rel))
                 return static_cast<std::uint32_t>(chunk * kPendingSlots + i);
         }
@@ -542,13 +544,15 @@ bool fwd_router_t::release(pending_slot_t& slot, graph::pending_t& rec) noexcept
 void fwd_router_t::finish(pending_slot_t& slot, graph::pending_t& rec,
                           const graph::pending_outcome_t& out) noexcept {
     // Delivering until the sink, if any, has returned, so `armed` stays true until then: that is
-    // the point a caller that cancelled may let the record go. A record a cancel marked runs no
-    // sink. Nothing here touches the record after the flag is cleared.
+    // the point a caller that cancelled may let the record go. A count, not a flag: the sink may
+    // arm the record again and that request end inside it, and the inner end must not clear what
+    // the outer still needs. A record a cancel marked runs no sink. Nothing here touches the
+    // record after the count is taken down.
     const graph::pending_reply_fn_t fn = rec.fn_;
     void* const ctx = rec.ctx_;
-    rec.delivering_.store(true, std::memory_order_relaxed);
+    rec.delivering_.fetch_add(1, std::memory_order_relaxed);
     if (!release(slot, rec)) fn(ctx, out);
-    rec.delivering_.store(false, std::memory_order_release);
+    rec.delivering_.fetch_sub(1, std::memory_order_release);
 }
 
 void fwd_router_t::unclaim(pending_slot_t& slot, graph::pending_t& rec) noexcept {
@@ -557,8 +561,30 @@ void fwd_router_t::unclaim(pending_slot_t& slot, graph::pending_t& rec) noexcept
     if (slot.word.compare_exchange_strong(w, word_of(rec.gen_, kPending),
                                           std::memory_order_acq_rel))
         return;
-    // A cancel asked while this claimer read it: the request ends here, and its sink does not run.
-    (void)release(slot, rec);
+    // An end that met this claim marked it: the request ends here, in that end's place. A
+    // cancel's runs no sink (`release` reads the stop bit); a departure's is `TRANSPORT_DOWN`.
+    if ((w & kStop) == 0) count_drop(origin_link_down_);
+    const view::rope_t none;
+    finish(slot, rec,
+           graph::pending_outcome_t{.error = graph::status_t::TRANSPORT_DOWN, .payload = none});
+}
+
+void fwd_router_t::end_down(pending_slot_t& slot, std::uint32_t g) noexcept {
+    // Pending: claimed here, to end it. Claimed: marked, and whoever holds it ends it, the one
+    // end that may not be lost while a reply reads it. Anything else has ended already.
+    for (std::uint32_t w = slot.word.load(std::memory_order_acquire);;) {
+        const bool pending = w == word_of(g, kPending);
+        if (!pending && (w & ~(kStop | kDown)) != word_of(g, kClaimed)) return;
+        if (!slot.word.compare_exchange_weak(w, pending ? word_of(g, kClaimed) : w | kDown,
+                                             std::memory_order_acq_rel))
+            continue;
+        if (!pending) return;
+        count_drop(origin_link_down_);
+        const view::rope_t none;
+        finish(slot, *slot.rec.load(std::memory_order_acquire),
+               graph::pending_outcome_t{.error = graph::status_t::TRANSPORT_DOWN, .payload = none});
+        return;
+    }
 }
 
 graph::pending_t::cancel_t fwd_router_t::cancel(graph::pending_t& rec) noexcept {
@@ -579,9 +605,9 @@ graph::pending_t::cancel_t fwd_router_t::cancel(graph::pending_t& rec) noexcept 
             (void)release(*slot, rec);
             return cancel_t::CANCELLED;
         }
-        if (w != word_of(g, kClaimed))
-            return w == (word_of(g, kClaimed) | kStop) ? cancel_t::IN_FLIGHT : cancel_t::NOT_ARMED;
-        if (slot->word.compare_exchange_weak(w, w | kStop, std::memory_order_acq_rel))
+        if ((w & ~(kStop | kDown)) != word_of(g, kClaimed)) return cancel_t::NOT_ARMED;
+        if ((w & kStop) != 0 ||
+            slot->word.compare_exchange_weak(w, w | kStop, std::memory_order_acq_rel))
             return cancel_t::IN_FLIGHT;
     }
 }
@@ -601,17 +627,28 @@ void fwd_router_t::take_reply(std::span<const std::byte> frame, const view::view
                                                pay.size()))
             : view::rope_t(view::over_bytes(pay, *flat_).value_or(view_t{}));
     if (handed.total_length() != pay.size()) return count_drop(flatten_dropped_);  // (#3587)
-    pending_slot_t* const slot = pending_at(r->slot);
-    const std::uint32_t w = slot != nullptr ? slot->word.load(std::memory_order_acquire) : 0u;
-    if ((w & 3u) != kPending || !claim(*slot, w >> kGenShift)) return count_drop(reply_unmatched_);
+    // The whole token, epoch and generation with the slot, before anything is touched: only a
+    // reply naming the request its slot holds now goes on. One that names a slot alone, or an
+    // earlier request in it, changes nothing.
+    const std::optional<token_t> t = parse_token(r->route, epoch_);
+    pending_slot_t* const slot = t ? pending_at(t->slot) : nullptr;
+    if (slot == nullptr || slot->word.load(std::memory_order_acquire) != word_of(t->gen, kPending))
+        return count_drop(reply_unmatched_);
+    // Then its arrival, off the egress the slot keeps, still unclaimed: the link, and the session
+    // or connection (the arrival link's now, the one this reply came in on), its request used. A
+    // reply that came back another way holds nothing from the request's own reply or its end
+    // (§9.2 rule 2). One produced here to a request that never left is judged on its token.
+    const peer_handle_t to = slot->to();
+    const peer_handle_t came =
+        to.index == link_epoch_t::kIndex ? link_epoch_of(registry_.by_conn_slot(in.conn)) : in.peer;
+    if (!local &&
+        (in.conn != slot->conn.load(std::memory_order_relaxed) || (to.valid() && to != came)))
+        return count_drop(reply_arrival_dropped_);
+    // Claimed at the token's own generation: the record is this reply's to read (§9.2
+    // conditions 1 and 3).
+    if (!claim(*slot, t->gen)) return count_drop(reply_unmatched_);
     graph::pending_t& rec = *slot->rec.load(std::memory_order_acquire);
-    // Claimed: the record is this reply's to read (§9.2 conditions 1-3), against the connection
-    // the arrival link has now, the one this reply came in on.
-    // The link's connection is asked only of a record sent to one.
-    const peer_handle_t epoch = rec.to_.index == link_epoch_t::kIndex
-                                    ? link_epoch_of(registry_.by_conn_slot(in.conn))
-                                    : peer_handle_t{};
-    if (std::atomic<std::size_t>* const dropped = mismatch(rec, *r, in, peer, local, epoch)) {
+    if (std::atomic<std::size_t>* const dropped = mismatch(rec, *r, peer, local)) {
         unclaim(*slot, rec);
         return count_drop(*dropped);
     }
@@ -637,9 +674,8 @@ void fwd_router_t::take_reply(std::span<const std::byte> frame, const view::view
 }
 
 std::atomic<std::size_t>* fwd_router_t::mismatch(const graph::pending_t& rec,
-                                                 const reply_write_t& r, graph::link_pair_t in,
-                                                 std::string_view peer, bool local,
-                                                 peer_handle_t epoch) noexcept {
+                                                 const reply_write_t& r, std::string_view peer,
+                                                 bool local) noexcept {
     // Its reply path is the reply's `dst` whole: the delivery target, then the record's own token,
     // every byte of it (see `kGenMax` for why a wrapped generation is safe only so).
     const std::span<const std::byte> prefix =
@@ -648,20 +684,14 @@ std::atomic<std::size_t>* fwd_router_t::mismatch(const graph::pending_t& rec,
         r.route.size() == prefix.size() + kTokenRecord &&
         std::ranges::equal(r.route.first(prefix.size()), prefix) &&
         std::memcmp(r.route.data() + prefix.size(), rec.token_.data(), kTokenRecord) == 0;
-    // It arrived on the link, and from the peer, its request used; a reply produced here to a
-    // request that never left matches on the token alone.
-    const bool same_egress =
-        local ||
-        (in.conn == rec.conn_ &&
-         (!rec.to_.valid() ||
-          rec.to_.bits() == (rec.to_.index == link_epoch_t::kIndex ? epoch : in.peer).bits()) &&
-         (rec.peer_.empty() || detail::as_string_view(rec.peer_) == peer));
     // Its payload is the recorded op's shape, or an ERROR. A reply that names the request but
-    // came back another way is the arrival drop of RFC-0030 §9.2 rule 2; anything else matches
-    // nothing.
+    // came from another peer of a link with several is the arrival drop of RFC-0030 §9.2 rule
+    // 2; anything else matches nothing.
     if (!same_route || !(r.error || result_shape(r.type, r.body, rec.shape_)))
         return &reply_unmatched_;
-    return same_egress ? nullptr : &reply_arrival_dropped_;
+    return local || rec.peer_.empty() || detail::as_string_view(rec.peer_) == peer
+               ? nullptr
+               : &reply_arrival_dropped_;
 }
 
 void fwd_router_t::refuse_own(std::span<const std::byte> frame, const fwd_pre_t& pre,
@@ -683,9 +713,14 @@ void fwd_router_t::refuse_own(std::span<const std::byte> frame, const fwd_pre_t&
 }
 
 void fwd_router_t::end_pending_on(graph::link_pair_t link) noexcept {
-    // Every slot is visited once; a slot pending on another link is put back untouched. The
-    // sink runs after its slot is free, with nothing held.
-    const view::rope_t none;
+    // Counted before the scan, with a full fence, so a request armed while this runs either is
+    // seen by the scan or sees the count move (`arm`).
+    departures_.fetch_add(1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    // Every slot is visited once, and judged on the egress it keeps, with no claim: a request on
+    // another link is never held, so no reply to it, and no other end, finds it taken. A slot
+    // that moved on between the read and the end is not ended (`end_down` compares the
+    // generation read).
     for (std::uint32_t i = 0; i < kPendingSlots * kPendingChunks; ++i) {
         pending_slot_t* const slot = pending_at(i);
         if (slot == nullptr) {
@@ -693,21 +728,14 @@ void fwd_router_t::end_pending_on(graph::link_pair_t link) noexcept {
             continue;
         }
         const std::uint32_t w = slot->word.load(std::memory_order_acquire);
-        if ((w & 3u) != kPending || !claim(*slot, w >> kGenShift)) continue;
-        graph::pending_t& rec = *slot->rec.load(std::memory_order_acquire);
         // A departure of one session ends the requests sent to that session, or over that link
         // when they named no peer; one of a connection (an epoch) ends those that connection
         // carried. One addressed to a peer by name (CAN) ends with the whole link.
-        const std::uint64_t to = rec.to_.bits();
-        const bool mine = rec.conn_ == link.conn && (!link.peer.valid() || to == link.peer.bits() ||
-                                                     (to == 0 && rec.peer_.empty()));
-        if (!mine) {
-            unclaim(*slot, rec);
-            continue;
-        }
-        count_drop(origin_link_down_);
-        finish(*slot, rec,
-               graph::pending_outcome_t{.error = graph::status_t::TRANSPORT_DOWN, .payload = none});
+        const std::uint64_t to = slot->to().bits();
+        const bool mine = (w & 3u) >= kPending &&
+                          slot->conn.load(std::memory_order_relaxed) == link.conn &&
+                          (!link.peer.valid() || to == link.peer.bits() || to == 0);
+        if (mine) end_down(*slot, w >> kGenShift);
     }
 }
 

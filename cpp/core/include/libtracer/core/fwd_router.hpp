@@ -1105,16 +1105,15 @@ class fwd_router_t {
     [[nodiscard]] static std::optional<reply_write_t> read_reply_write(
         std::span<const std::byte> frame, const fwd_pre_t* seen,
         mem::block_source_t& spill) noexcept;
-    /** @brief Null iff @p r answers @p rec: its reply path whole, arriving on the link, the
-     *         connection (@p epoch, the link's now) and the peer its request used (or produced
-     *         here, @p local), with a payload of the recorded op's shape (§9.2 conditions 1-3).
-     *         Otherwise the counter the drop goes to: `reply_arrival_dropped` for a reply that
-     *         names @p rec but came back another way, `reply_unmatched` for the rest. @p rec
-     *         must be claimed. */
+    /** @brief Null iff @p r answers @p rec: its reply path whole, from the peer its request
+     *         named on a link with several (or produced here, @p local), with a payload of the
+     *         recorded op's shape (§9.2 conditions 1-3; the link and the connection are judged
+     *         before the claim, off the slot). Otherwise the counter the drop goes to:
+     *         `reply_arrival_dropped` for a reply from another peer, `reply_unmatched` for the
+     *         rest. @p rec must be claimed. */
     [[nodiscard]] std::atomic<std::size_t>* mismatch(const graph::pending_t& rec,
-                                                     const reply_write_t& r, graph::link_pair_t in,
-                                                     std::string_view peer, bool local,
-                                                     peer_handle_t epoch) noexcept;
+                                                     const reply_write_t& r, std::string_view peer,
+                                                     bool local) noexcept;
     /** @brief The connection @p door's link carries now (`transport_t::link_epoch`); not valid
      *         for no door, or a link whose connections have no epoch. */
     [[nodiscard]] static peer_handle_t link_epoch_of(
@@ -1129,11 +1128,12 @@ class fwd_router_t {
     /** @brief Give back the slot `reserve_for` reserved for @p rec; nothing for no record. */
     void unreserve(const graph::pending_t* rec, std::uint32_t slot) noexcept;
     /** @brief File @p rec, when there is one, under its reserved @p slot: record the request's
-     *         egress, shape and path object, then publish it pending. @return False when the
-     *         link, or the connection recorded, departed before the record was pending: it has
-     *         then ended with `TRANSPORT_DOWN`, and nothing may be sent for it. */
+     *         egress, shape and path object, then publish it pending. @return false when a
+     *         departure ran since the door read @p seen (`departures_`) before its hop: the
+     *         request has then ended with `TRANSPORT_DOWN`, and nothing may be sent for it. */
     [[nodiscard]] bool arm(graph::pending_t* rec, const graph::door_request_t& req,
-                           const graph::wire_target_split_t& split, std::uint32_t slot) noexcept;
+                           const graph::wire_target_split_t& split, std::uint32_t slot,
+                           std::uint32_t seen) noexcept;
 
     /**
      * @brief End, with `TRANSPORT_DOWN`, every pending request whose request left by @p link
@@ -2249,6 +2249,9 @@ class fwd_router_t {
     std::atomic<std::size_t> reply_arrival_dropped_{0};
     /** @brief @ref origin_link_downs's counter: cold state, beside the drops (#3698). */
     std::atomic<std::size_t> origin_link_down_{0};
+    /** @brief Departures that ended requests (`end_pending_on` calls), counted so a request the
+     *         door armed while one ran ends too (`arm`). Wraps. */
+    std::atomic<std::uint32_t> departures_{0};
     /** @brief The READ run's census (#2774), advanced by @ref close_read_run; no byte when the
      *         budget is off. */
     [[no_unique_address]] read_census_t<kReadBudgetOn> read_run_;
@@ -2267,22 +2270,44 @@ class fwd_router_t {
      * @name The pending index (RFC-0030 §9.1, §10.2)
      *
      * Cold, so behind the drop counters for the reason they sit behind the hot state. The
-     * records are the CALLER's storage (`graph::pending_t`); a slot holds one word and one
-     * pointer. The word is the slot's generation above a stop bit and two state bits: free,
-     * reserved (being armed), pending, claimed (a reply or a link down is reading it). Every
-     * transition is one compare-and-swap, so no lock is taken to arm, match, cancel or end a
-     * request, and a request ends exactly once: whichever end moves its word off pending owns
-     * the outcome. Nothing waits: a cancel that meets a claim sets the stop bit and the claimer
-     * ends the request, with no sink. The generation advances every time a request ends and
-     * wraps; the slot is never retired (the compare in `fwd_originate.cpp` says why that is
-     * safe).
+     * records are the CALLER's storage (`graph::pending_t`); a slot holds one word, one
+     * pointer and the egress its request left by. The word is the slot's generation above two
+     * mark bits and two state bits: free, reserved (being armed), pending, claimed (an end, or a
+     * reply reading it). Every transition is one compare-and-swap, so no lock is taken to arm,
+     * match, cancel or end a request, and a request ends exactly once: whichever end moves its
+     * word off pending owns the outcome. Only a reply that names the request whole, from the
+     * link and connection it left by, claims it to read it; every other end claims only to end.
+     * A claim that is put back never hides the record from an end that ran during it: an end
+     * that meets a claim marks it (a cancel the stop bit, a departure the down bit), and the
+     * claimer ends the request in its place. Nothing waits. The generation advances every time a
+     * request ends and wraps; the slot is never retired (the compare in `fwd_originate.cpp` says
+     * why that is safe).
      * @{
      */
-    /** @brief One pending-index slot: 8 B on rv32. */
+    /** @brief One pending-index slot: 20 B on rv32. */
     struct pending_slot_t {
-        std::atomic<std::uint32_t> word{0};          /**< @brief Generation << 3 | stop | state. */
+        /** @brief Generation << 4 | down | stop | state. */
+        std::atomic<std::uint32_t> word{0};
         std::atomic<graph::pending_t*> rec{nullptr}; /**< @brief The record, while armed. */
+        /** @brief The connection vertex slot of the link the request left by (RFC-0030 §9.1).
+         *         Written while the slot is reserved, so a reader that then claims the slot at
+         *         the generation it read knows these were that request's. */
+        std::atomic<std::uint32_t> conn{0};
+        /** @brief The session (a server's) or the connection (`transport_t::link_epoch`) the
+         *         send named, the value the send itself used; none when it named neither, and
+         *         @ref kByName when it named a peer by its segment (CAN). */
+        std::atomic<std::uint32_t> to_index{0};
+        std::atomic<std::uint32_t> to_gen{0}; /**< @brief Its generation. */
+        /** @brief The handle the two words spell. */
+        [[nodiscard]] peer_handle_t to() const noexcept {
+            return peer_handle_t{
+                wire::pair_t{.index = to_index.load(std::memory_order_relaxed),
+                             .generation = to_gen.load(std::memory_order_relaxed)}};
+        }
     };
+    /** @brief A `to` that names no session and no connection but a peer segment: not valid, and
+     *         unlike none, not ended by a departure of one session. */
+    static constexpr std::uint32_t kByName = 0xFFFF'FFFFu;
     static constexpr std::size_t kPendingSlots = graph::config_t::kPendingSlots;
     static constexpr std::size_t kPendingChunks = graph::config_t::kPendingChunks;
     static_assert(kPendingSlots >= 1 && kPendingChunks >= 1 &&
@@ -2314,9 +2339,14 @@ class fwd_router_t {
      *         marked it; the record reads armed until the sink has returned. */
     static void finish(pending_slot_t& slot, graph::pending_t& rec,
                        const graph::pending_outcome_t& out) noexcept;
-    /** @brief Put a claimed slot that matched nothing back to pending, or end it with no sink
-     *         when a cancel marked it meanwhile. */
-    static void unclaim(pending_slot_t& slot, graph::pending_t& rec) noexcept;
+    /** @brief Put a claimed slot that matched nothing back to pending; or, when an end marked
+     *         it meanwhile, end it in that end's place: with no sink for a cancel, else with
+     *         `TRANSPORT_DOWN`, counted. */
+    void unclaim(pending_slot_t& slot, graph::pending_t& rec) noexcept;
+    /** @brief End the request filed in @p slot at generation @p g with `TRANSPORT_DOWN`,
+     *         counted: now when it is pending, or, when it is claimed, by marking it for its
+     *         claimer. Nothing when it has ended. */
+    void end_down(pending_slot_t& slot, std::uint32_t g) noexcept;
     /** @brief The session or connection this thread's door send names (`to`), read once by the
      *         door and used by the send itself; none outside a door send. */
     static thread_local std::optional<std::uint64_t> t_origin_to_;
