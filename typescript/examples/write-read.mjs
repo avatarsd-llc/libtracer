@@ -4,7 +4,7 @@
 /**
  * @file
  * @brief One concept: write a remote vertex, then read it back. Each call is one FWD
- * frame out and one FWD{REPLY} back, matched by the path it answers for.
+ * request out and one reply write back, matched by the request's own reply token.
  *
  * Run: `node examples/write-read.mjs` (from `typescript/`, after `npm run build`).
  */

@@ -191,7 +191,7 @@ export interface RenderedError {
 
 /** @brief Render @p err faithfully: a node's ERROR reply keeps its code, name and path. */
 export function renderError(err: unknown, serverRefusal: boolean): RenderedError {
-  if (err instanceof FwdError) return { source: 'node', message: err.message, code: err.code, codeName: err.codeName, path: err.path };
+  if (err instanceof FwdError) return { source: err.local ? 'client' : 'node', message: err.message, code: err.code, codeName: err.codeName, path: err.path };
   const message = err instanceof Error ? err.message : String(err);
   return { source: serverRefusal ? 'server' : 'client', message };
 }

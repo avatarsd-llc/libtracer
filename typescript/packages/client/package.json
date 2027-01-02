@@ -1,7 +1,7 @@
 {
   "name": "@avatarsd-llc/libtracer-client",
   "version": "0.25.1",
-  "description": "EXPERIMENTAL libtracer client SDK (#56, ADR-0034/0035) — a path-addressed client over the cross-validated codec (@avatarsd-llc/libtracer) and an injected transport seam (e.g. @avatarsd-llc/libtracer-ws). Speaks the RFC-0004 remote operations over FWD: read / write / await / readField / subscribe, each a FWD frame whose source-routed FWD{REPLY} is decoded back. Pre-1.0 and experimental.",
+  "description": "EXPERIMENTAL libtracer client SDK (#56, ADR-0034/0035) — a path-addressed client over the cross-validated codec (@avatarsd-llc/libtracer) and an injected transport seam (e.g. @avatarsd-llc/libtracer-ws). Speaks the RFC-0004 remote operations over FWD: read / write / readField / writeField / subscribe, each a FWD request answered by a reply write matched by its token (RFC-0030). Pre-1.0 and experimental.",
   "author": "avatarsd LLC",
   "license": "Apache-2.0",
   "repository": {
@@ -16,7 +16,7 @@
   "keywords": ["protocol", "iot", "graph", "tlv", "client", "sdk", "websocket"],
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "sideEffects": false,
   "main": "dist/index.js",

@@ -108,7 +108,7 @@ runs, with its expected output on the page, and each adds one thing to the one b
 | [A VALUE frame and its CRC trailer](ts-value-crc.md) | TypeScript binding | the core package alone; the same bytes as the Rust example |
 | [Write a remote vertex, then read it](ts-write-read.md) | TypeScript binding | `LibtracerClient` over an injected transport; last writer wins |
 | [Subscribe to a remote producer](ts-subscribe.md) | TypeScript binding | `subscribe(path, handler)`; deliveries in write order; `unsubscribe()` clears the producer's entry |
-| [A remote failure is a typed error](ts-remote-error.md) | TypeScript binding | `FWD{REPLY, kind=ERROR}` surfaces as `FwdError` with the wire code |
+| [A remote failure is a typed error](ts-remote-error.md) | TypeScript binding | a reply write carrying a top-level `ERROR` surfaces as `FwdError` with the wire code |
 | [Dial a WebSocket link](ts-ws-dial.md) | TypeScript binding, `ws` | `TransportWs` dials a loopback listener; one frame per BINARY message |
 | [The component, and nothing else](esp-idf-minimal.md) | ESP-IDF component | `REQUIRES libtracer`, a `graph_t` with no argument, every byte from the static arena |
 | [Sizing the arena](esp-idf-arena-sizing.md) | ESP-IDF component | `CONFIG_LIBTRACER_ARENA_BYTES`; a refusal by value at run time, a sizing message at init |

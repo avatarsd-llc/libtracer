@@ -299,7 +299,7 @@ test(
   async () => {
     const node = await startNode();
     const link = await dialWs(node.url, { ...DEFAULT_CAPS, maxInboundFrameBytes: 4 << 20 });
-    const client = new LibtracerClient(link, { requestTimeoutMs: 5000 });
+    const client = new LibtracerClient(link);
     const N = 50;
     try {
       const sub = spawn(process.execPath, [PIPE, 'sub', node.url, '/sensor/temp', '--count', String(N)], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -320,7 +320,7 @@ test(
       let err = '';
       sub.stderr.on('data', (c) => (err += c));
       await until(() => err.includes('subscribed'), 8000, 'the subscription');
-      for (let i = 0; i < N; i++) await client.write('/sensor/temp', encodeValue(Buffer.alloc(1024, i)));
+      for (let i = 0; i < N; i++) await client.write('/sensor/temp', encodeValue(Buffer.alloc(1024, i)), { signal: AbortSignal.timeout(5000) });
       const [[subCode], [gstCode]] = await Promise.all(exits);
       assert.deepEqual([subCode, gstCode, count], [0, 0, N], err);
       assert.match(err, new RegExp(`"messages":${N},"bytes":${N * 1024},"drops":0`));
@@ -344,7 +344,7 @@ test(
         // that row only.
         assert.equal((await call('connect', { name: 'a', url: node.url })).isError, false);
         const link = await dialWs(node.url, { ...DEFAULT_CAPS, maxInboundFrameBytes: 4 << 20 });
-        const client = new LibtracerClient(link, { requestTimeoutMs: 3000 });
+        const client = new LibtracerClient(link);
         const out = await call('bridge_open', { connection: 'a', path: '/sensor/temp', direction: 'out', endpoint: `unix:t${size}.sock` });
         assert.equal(out.isError, false, JSON.stringify(out.body));
         const r = await reader(out.body.bound.path);
@@ -352,7 +352,7 @@ test(
         let failure = '';
         const t0 = process.hrtime.bigint();
         for (let i = 0; i < n && failure === ''; i++) {
-          await client.write('/sensor/temp', encodeValue(Buffer.alloc(size, i), { longLength: size > 0xff00 })).then(
+          await client.write('/sensor/temp', encodeValue(Buffer.alloc(size, i), { longLength: size > 0xff00 }), { signal: AbortSignal.timeout(3000) }).then(
             () => acked++,
             (err) => (failure = err.codeName ?? err.message),
           );

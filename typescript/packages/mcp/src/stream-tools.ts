@@ -74,7 +74,7 @@ export class StreamHub {
 
   /** @brief A new bridge on @p conn, released when the connection closes. */
   open(conn: Connection, path: string, direction: 'out' | 'in', framing: Framing, frameBytes: number | undefined, endpoint: string): Bridge {
-    const bridge = new Bridge({ id: `b${this.nextId++}`, client: conn.client, path, direction, framing, frameBytes, queue: this.caps.bridgeQueue, queueBytes: this.caps.bridgeQueueBytes, maxFrameBytes: this.caps.maxFrameBytes, endpoint });
+    const bridge = new Bridge({ id: `b${this.nextId++}`, client: conn.client, deadline: conn.deadline, path, direction, framing, frameBytes, queue: this.caps.bridgeQueue, queueBytes: this.caps.bridgeQueueBytes, maxFrameBytes: this.caps.maxFrameBytes, endpoint });
     this.bridges.set(bridge.opts.id, { bridge, conn });
     if (!this.watched.has(conn)) {
       this.watched.add(conn);

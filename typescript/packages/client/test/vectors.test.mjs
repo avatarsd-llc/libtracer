@@ -45,10 +45,15 @@ import {
   firstChild,
   replyErrorCode,
   replyErrorPath,
+  encodeReplyWrite,
+  isReplyWrite,
+  replyTokenOf,
+  isReplyToken,
+  learnedChain,
   FWD_OP,
-  FWD_KIND,
   FWD_ERROR,
 } from '../dist/index.js';
+import { ACK, errorOutcome, entryOutcome } from './reply-helpers.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** @brief test/ -> client -> packages -> typescript -> bindings -> repo root. */
@@ -359,7 +364,7 @@ test('pathSegments round-trips a packed PATH and refuses the RFC-0018 escape', (
 const hex = (b) => Buffer.from(b).toString('hex');
 
 test('encodeFwd matches the fwd-read vector byte-for-byte', () => {
-  const built = encodeFwd({ op: FWD_OP.READ, dst: ['sensor', 'temp'], src: ['reply-ep'] });
+  const built = encodeFwd({ op: FWD_OP.READ, dst: ['sensor', 'temp'], src: ['reply-ep', TOKEN] });
   const expected = vector('fwd/fwd-read');
   assert.ok(sameBytes(built, expected), `${hex(built)} != ${hex(expected)}`);
 });
@@ -368,20 +373,62 @@ test('encodeFwd matches the fwd-write-value vector byte-for-byte', () => {
   const built = encodeFwd({
     op: FWD_OP.WRITE,
     dst: ['sensor', 'temp'],
-    src: ['reply-ep'],
+    src: ['reply-ep', TOKEN],
     payload: encodeValue(new Uint8Array([0xd2, 0x04, 0x00, 0x00])), // VALUE u32 LE 1234
   });
   assert.ok(sameBytes(built, vector('fwd/fwd-write-value')), hex(built));
 });
 
-test('encodeFwd matches the fwd-await-timeout vector byte-for-byte (1 s)', () => {
-  const built = encodeFwd({
-    op: FWD_OP.AWAIT,
-    dst: ['sensor', 'temp'],
-    src: ['reply-ep'],
-    awaitTimeoutNs: 1_000_000_000n,
-  });
-  assert.ok(sameBytes(built, vector('fwd/fwd-await-timeout')), hex(built));
+/** @brief The reply token every re-authored #1946 vector carries: epoch 1, slot 0, generation 1. */
+const TOKEN = '~o00000001000000000001';
+
+/** @brief The bytes a vector's manifest gives as its `answer`. */
+function answerOf(rel) {
+  const m = JSON.parse(readFileSync(join(VECTORS, ...rel.split('/'), 'expected.json'), 'utf8'));
+  return Uint8Array.from(Buffer.from(m.answer.hex, 'hex'));
+}
+
+/** @brief A PAIR record: `00 16 08 <u32 index LE> <u32 generation LE>`. */
+function pair(index, generation) {
+  const b = new Uint8Array(11);
+  b.set([0x00, 0x16, 0x08]);
+  const v = new DataView(b.buffer);
+  v.setUint32(3, index, true);
+  v.setUint32(7, generation, true);
+  return b;
+}
+
+/** @brief Packed NAME records. */
+const names = (...segs) => Uint8Array.from(segs.flatMap((x) => [x.length, ...new TextEncoder().encode(x)]));
+const cat = (...parts) => Uint8Array.from(parts.flatMap((x) => [...x]));
+
+test('AWAIT and REPLY are retired: encodeFwd builds READ and WRITE only (RFC-0030 §10.1)', () => {
+  assert.deepEqual(Object.keys(FWD_OP), ['READ', 'WRITE']);
+  for (const op of [2, 3]) {
+    assert.throws(() => encodeFwd({ op, dst: ['sensor', 'temp'], src: [TOKEN] }), RangeError);
+  }
+  assert.throws(() => encodeFwd({ op: FWD_OP.READ, dst: ['x'], src: [TOKEN], payload: ACK }), RangeError);
+});
+
+test('fwd/op-await-retired: the old opcode decodes; its answer is a TYPE_MISMATCH reply write', () => {
+  const req = decodeFwd(vector('fwd/op-await-retired'));
+  assert.equal(req.op, 2);
+  assert.deepEqual(pathSegments(req.src), [TOKEN]);
+  assert.equal(req.payload, null, 'nothing past src is read on a retired opcode');
+  const answer = answerOf('fwd/op-await-retired');
+  assert.ok(sameBytes(encodeReplyWrite([TOKEN], errorOutcome(FWD_ERROR.TYPE_MISMATCH), names('sensor', 'temp')), answer));
+  assert.equal(replyErrorCode(decodeFwd(answer)), FWD_ERROR.TYPE_MISMATCH);
+});
+
+test('fwd/op-reply-retired: a client handed the old REPLY frame resolves nothing with it', async () => {
+  let receiver = null;
+  const sent = [];
+  const c = new LibtracerClient({ send: (f) => sent.push(f), onFrame: (r) => (receiver = r) }, { replyEndpoint: ['reply-ep'] });
+  const p = c.read('/sensor/temp');
+  receiver(vector('fwd/op-reply-retired'));
+  const marker = Symbol('pending');
+  assert.equal(await Promise.race([p.then(() => 'resolved', () => 'rejected'), Promise.resolve(marker)]), marker);
+  assert.equal(c.replyUnmatched, 0, 'not even a reply write: it is dropped before matching');
 });
 
 test('encodeFwd matches the fwd-write-subscriber-field vector byte-for-byte (subscribe)', () => {
@@ -389,7 +436,7 @@ test('encodeFwd matches the fwd-write-subscriber-field vector byte-for-byte (sub
     op: FWD_OP.WRITE,
     dst: ['sensor', 'temp'],
     field: ':subscribers[]',
-    src: ['reply-ep'],
+    src: ['reply-ep', TOKEN],
     payload: encodeSubscriber(['reply-ep']),
   });
   assert.ok(sameBytes(built, vector('fwd/fwd-write-subscriber-field')), hex(built));
@@ -462,11 +509,14 @@ test('decodeField applies the RFC-0030 §9.7 generation and index rules', () => 
   assert.throws(() => encodeField([{ name: 'subscribers', mode: 'ELEMENT', generation: 1 }]), RangeError);
 });
 
-test('subscriber/append-returns-identity: the RESULT payload is the entry identity', () => {
-  const reply = decodeFwd(vector('subscriber/append-returns-identity'));
-  assert.equal(reply.op, FWD_OP.REPLY);
-  assert.equal(reply.kind, FWD_KIND.RESULT);
+test('subscriber/append-returns-identity: the reply write carries the entry identity', () => {
+  const bin = vector('subscriber/append-returns-identity');
+  const reply = decodeFwd(bin);
+  assert.equal(reply.op, FWD_OP.WRITE);
+  assert.ok(isReplyWrite(reply));
+  assert.equal(reply.src.payload.length, 0, 'a reply write asks for no reply');
   assert.deepEqual(decodeSubscriberEntry(reply.payload), { slot: 0, generation: 1 });
+  assert.ok(sameBytes(encodeReplyWrite([TOKEN], entryOutcome(0, 1), pair(2, 0)), bin), 'encodeReplyWrite emits it');
   assert.throws(() => decodeSubscriberEntry(decode(encodeValue(new Uint8Array(4)))), RangeError);
   assert.throws(() => decodeSubscriberEntry(null), RangeError);
 });
@@ -477,125 +527,139 @@ test('subscriber/append-idempotent: an append the client builds byte for byte', 
     op: FWD_OP.WRITE,
     dst: ['sensor', 'temp'],
     field: ':subscribers[]',
-    src: ['x'],
+    src: [TOKEN],
     payload: encodeSubscriber(['x']),
   });
   assert.ok(sameBytes(built, bin), 'encodeFwd emits the vector');
   assert.deepEqual(decodeField(decodeFwd(bin).field), [{ name: 'subscribers', mode: 'ELEMENT' }]);
 });
 
-/** @brief The NAME segments of a decoded PATH TLV, as strings. */
-function pathSegs(path) {
-  // RFC-0018: a PATH body is packed `[u8 len][utf8]` records, not NAME children.
-  return pathSegments(path);
-}
-
-/**
- * @brief Both reply vectors depict the terminus's own emission (#419 ruling (c)): the
- * request's `src` becomes the reply's `dst`, the accumulated return route built out of whole
- * `net/<module>/<name>` mount runs. The error's `src` is the terminus residual; the result's
- * is the target's PAIR (RFC-0029 §6.2).
- */
-const REPLY_DST = ['net', 'downlink', 'a', 'net', 'downlink', 'cli', 'reply-ep'];
-const REPLY_SRC = ['sensor', 'temp'];
-
-test('decodeFwd parses the fwd-reply-result vector into op=REPLY, kind=RESULT, VALUE payload', () => {
-  const parsed = decodeFwd(vector('fwd/fwd-reply-result'));
-  assert.equal(parsed.op, FWD_OP.REPLY);
-  assert.equal(parsed.kind, FWD_KIND.RESULT);
-  assert.deepEqual(pathSegs(parsed.dst), REPLY_DST);
-  // A success reply's src is the target's PAIR (RFC-0029 §6.2): one 0x16 escape record.
-  assert.ok(sameBytes(parsed.src.payload,
-    new Uint8Array([0x00, 0x16, 0x08, 3, 0, 0, 0, 1, 0, 0, 0])));
-  assert.equal(parsed.payload.type, TYPE.VALUE);
-  assert.ok(sameBytes(parsed.payload.payload, new Uint8Array([0xd2, 0x04, 0x00, 0x00])));
-});
-
-test('decodeFwd parses the fwd-reply-error vector and replyErrorCode reads NOT_FOUND', () => {
-  const parsed = decodeFwd(vector('fwd/fwd-reply-error'));
-  assert.equal(parsed.op, FWD_OP.REPLY);
-  assert.equal(parsed.kind, FWD_KIND.ERROR);
-  assert.deepEqual(pathSegs(parsed.dst), REPLY_DST);
-  assert.deepEqual(pathSegs(parsed.src), REPLY_SRC);
-  assert.equal(replyErrorCode(parsed), FWD_ERROR.NOT_FOUND);
-});
-
-/**
- * @brief The cross-core acceptance rule (#878): a reply's ERROR is the FIRST ERROR child of
- * the STATUS, at whatever position — reference/05 §`0x09` pins no order over a STATUS's
- * children, and RFC-0002 §C pins position only INSIDE the ERROR. Same frame as
- * `fwd/fwd-reply-error` with the STATUS's optional DESCRIPTION written first.
- *
- * The Rust binding pins these same bytes in `tests/conformance_vectors.rs`
- * (`fwd_reply_error_after_description`); before this, only Rust read the frame correctly and
- * this core answered code 0 — the same answer it gives for a STATUS carrying no ERROR at all.
- */
-test('replyErrorCode reads the ERROR at any STATUS child position (fwd-reply-error-after-description)', () => {
-  const bin = vector('fwd/fwd-reply-error-after-description');
-  const parsed = decodeFwd(bin);
-  assert.equal(parsed.op, FWD_OP.REPLY);
-  assert.equal(parsed.kind, FWD_KIND.ERROR);
-  assert.deepEqual(pathSegs(parsed.dst), REPLY_DST);
-  assert.deepEqual(pathSegs(parsed.src), REPLY_SRC);
-
-  // The vector is only a gate while its ERROR is genuinely NOT the first child: assert the
-  // shape before asserting the read, so a future re-blessing that reorders it cannot leave
-  // this test silently passing on the easy case.
-  assert.equal(parsed.payload.type, TYPE.STATUS);
-  assert.equal(parsed.payload.children.length, 2);
-  assert.equal(
-    parsed.payload.children[0].type,
-    TYPE.DESCRIPTION,
-    'the ERROR must not be child 0 or this vector gates nothing',
-  );
-  assert.equal(parsed.payload.children[1].type, TYPE.ERROR);
-
-  assert.equal(replyErrorCode(parsed), FWD_ERROR.NOT_FOUND);
-  assert.equal(replyErrorPath(parsed), null, 'registered identity, not the string form');
-
-  // firstChild is the shared accessor both cores answer "the X child" with; index-0 is not it.
-  assert.equal(firstChild(parsed.payload, TYPE.ERROR), parsed.payload.children[1]);
-  assert.equal(firstChild(parsed.payload, TYPE.PATH), null);
-
-  // And the offending shape is buildable from this package's own surface, so it is a wire a
-  // conformant peer can really send: encodeFwd embeds the STATUS bytes verbatim.
-  const status = encode({
-    type: TYPE.STATUS,
-    opt: { ...parsed.payload.opt },
-    payload: new Uint8Array(0),
-    children: parsed.payload.children,
-    trailer: null,
-  });
+test('subscriber/append-composed-target-drops-token: the subscribe the client sends, and its ack', () => {
+  const bin = vector('subscriber/append-composed-target-drops-token');
   const built = encodeFwd({
-    op: FWD_OP.REPLY,
-    dst: REPLY_DST,
-    src: REPLY_SRC,
-    kind: FWD_KIND.ERROR,
-    payload: status,
+    op: FWD_OP.WRITE,
+    dst: ['sensor', 'temp'],
+    field: ':subscribers[]',
+    src: ['display', 'temp', TOKEN], // the target, then the token (RFC-0021 Amendment 4)
+    payload: encodeSubscriber(null),
   });
   assert.ok(sameBytes(built, bin), hex(built));
+  const ack = answerOf('subscriber/append-composed-target-drops-token');
+  assert.ok(sameBytes(encodeReplyWrite(['display', 'temp', TOKEN], entryOutcome(0, 1), pair(2, 0)), ack));
+  assert.equal(replyTokenOf(decodeFwd(ack).dst), TOKEN);
 });
 
-/**
- * @brief One error-reply spelling (RFC-0004 erratum 2026-10-08, #1983): a `kind=ERROR` reply
- * whose payload is a bare ERROR, with no STATUS wrapper, is not surfaced as an error. Same
- * frame as `fwd/fwd-reply-error` minus the STATUS header.
- *
- * The Rust binding (`reply_error_bare_ignored`) pins the same bytes.
- */
-test('a bare ERROR reply payload is not surfaced as an error (reply-error-bare-ignored)', () => {
-  const bin = vector('fwd/reply-error-bare-ignored');
-  const parsed = decodeFwd(bin);
-  assert.equal(parsed.op, FWD_OP.REPLY);
-  assert.equal(parsed.kind, FWD_KIND.ERROR);
-  assert.deepEqual(pathSegs(parsed.dst), REPLY_DST);
-  assert.deepEqual(pathSegs(parsed.src), REPLY_SRC);
-  // Assert the shape first, so a re-blessing that wraps it cannot leave this test passing on
-  // the canonical case.
-  assert.equal(parsed.payload.type, TYPE.ERROR, 'the payload is a bare ERROR');
+test('subscriber/duplicate-refreshes-way-back: its answer is the same identity reply write', () => {
+  const ack = answerOf('subscriber/duplicate-refreshes-way-back');
+  assert.ok(sameBytes(encodeReplyWrite(['display', 'temp', TOKEN], entryOutcome(0, 1), pair(2, 0)), ack));
+  const req = decodeFwd(vector('subscriber/duplicate-refreshes-way-back'));
+  assert.equal(req.payload.type, TYPE.SUBSCRIBER, 'the payload stands before the trailing 0x15');
+  assert.equal(req.reverse.type, TYPE.PATH_REF_REVERSE);
+});
 
-  assert.equal(replyErrorCode(parsed), 0, 'a bare ERROR payload reads no code');
+/** @brief The reply path every reply vector routes home: two mount runs, then the seed `/reply-ep/~o…`. */
+const REPLY_DST = ['net', 'downlink', 'a', 'net', 'downlink', 'cli', 'reply-ep', TOKEN];
+
+test('fwd/fwd-reply-result: a reply write, src empty, the PAIR in 0x15, the value last', () => {
+  const bin = vector('fwd/fwd-reply-result');
+  const parsed = decodeFwd(bin);
+  assert.equal(parsed.op, FWD_OP.WRITE);
+  assert.deepEqual(pathSegments(parsed.dst), REPLY_DST);
+  assert.equal(replyTokenOf(parsed.dst), TOKEN);
+  assert.equal(parsed.src.payload.length, 0);
+  assert.ok(sameBytes(parsed.reverse.payload, pair(3, 1)));
+  assert.equal(parsed.payload.type, TYPE.VALUE);
+  assert.ok(sameBytes(parsed.payload.payload, new Uint8Array([0xd2, 0x04, 0x00, 0x00])));
+  const value = encodeValue(new Uint8Array([0xd2, 0x04, 0x00, 0x00]));
+  assert.ok(sameBytes(encodeReplyWrite(REPLY_DST, value, pair(3, 1)), bin), 'encodeReplyWrite emits it');
+  assert.equal(replyErrorCode(parsed), 0, 'a value is no error');
+});
+
+test('fwd/terminus-stamps-arrival-door: the terminus addresses its reply from its own root', () => {
+  const parsed = decodeFwd(vector('fwd/terminus-stamps-arrival-door'));
+  assert.deepEqual(pathSegments(parsed.dst), ['net', 'downlink', 'b', ...REPLY_DST]);
+  assert.ok(isReplyWrite(parsed));
+});
+
+test('fwd/fwd-reply-error: a top-level ERROR outcome, and replyErrorCode reads NOT_FOUND', () => {
+  const bin = vector('fwd/fwd-reply-error');
+  const parsed = decodeFwd(bin);
+  assert.equal(parsed.op, FWD_OP.WRITE);
+  assert.deepEqual(pathSegments(parsed.dst), REPLY_DST);
+  assert.equal(parsed.payload.type, TYPE.ERROR, 'not wrapped in a STATUS');
+  assert.ok(sameBytes(parsed.reverse.payload, names('sensor', 'temp')), 'the residual dst seeds 0x15');
+  assert.equal(replyErrorCode(parsed), FWD_ERROR.NOT_FOUND);
   assert.equal(replyErrorPath(parsed), null);
+  assert.ok(sameBytes(encodeReplyWrite(REPLY_DST, errorOutcome(FWD_ERROR.NOT_FOUND), names('sensor', 'temp')), bin));
+  assert.equal(learnedChain(parsed.reverse, 1024), null, 'NAMEs alone teach no chain');
+});
+
+test('fwd/fwd-reply-error-with-description: the identity is the ERROR\'s first child', () => {
+  const parsed = decodeFwd(vector('fwd/fwd-reply-error-with-description'));
+  assert.equal(parsed.payload.type, TYPE.ERROR);
+  assert.equal(parsed.payload.children[0].type, TYPE.VALUE);
+  assert.equal(parsed.payload.children[1].type, TYPE.DESCRIPTION, 'the detail follows the identity');
+  assert.equal(replyErrorCode(parsed), FWD_ERROR.NOT_FOUND);
+  assert.equal(firstChild(parsed.payload, TYPE.DESCRIPTION), parsed.payload.children[1]);
+});
+
+test('fwd/reply-error-wrapped-not-an-error: an ERROR inside a STATUS reads no code', () => {
+  const parsed = decodeFwd(vector('fwd/reply-error-wrapped-not-an-error'));
+  assert.equal(parsed.payload.type, TYPE.STATUS, 'the old wrapped spelling');
+  assert.equal(replyErrorCode(parsed), 0);
+  assert.equal(replyErrorPath(parsed), null);
+});
+
+test('fwd/pair-stale-generation-not-found: the refused PAIR is echoed as the 0x15 seed', () => {
+  const bin = vector('fwd/pair-stale-generation-not-found');
+  const parsed = decodeFwd(bin);
+  assert.equal(replyErrorCode(parsed), FWD_ERROR.NOT_FOUND);
+  assert.ok(sameBytes(encodeReplyWrite([TOKEN], errorOutcome(FWD_ERROR.NOT_FOUND), pair(3, 1)), bin));
+});
+
+test('fwd/reply-0x15-forward-chain: the chain a matched reply teaches, head first', () => {
+  const chain = cat(pair(5, 1), pair(7, 1), pair(3, 1));
+  const parsed = decodeFwd(vector('fwd/reply-0x15-forward-chain'));
+  assert.deepEqual(pathSegments(parsed.dst), ['reply-ep', TOKEN], 'dst consumed to the reply path');
+  assert.equal(parsed.src.payload.length, 0, 'src still empty after two hops');
+  assert.deepEqual(learnedChain(parsed.reverse, 1024), chain);
+  assert.equal(learnedChain(parsed.reverse, chain.length), null, 'not kept when no shorter than the path');
+  const pairHop = decodeFwd(vector('fwd/reply-0x15-forward-chain-pair'));
+  assert.deepEqual(learnedChain(pairHop.reverse, 1024), cat(pair(7, 1), pair(3, 1)));
+  const nameHop = decodeFwd(vector('fwd/reply-0x15-forward-chain-name'));
+  assert.deepEqual(learnedChain(nameHop.reverse, 1024), cat(names('net', 'uplink', 'b'), pair(3, 1)), 'a NAME run hop');
+});
+
+test('fwd/write-error-value-refused: the bytes are buildable; an ERROR is never a value', () => {
+  const built = encodeFwd({ op: FWD_OP.WRITE, dst: ['sensor', 'temp'], src: [TOKEN], payload: errorOutcome(FWD_ERROR.NOT_FOUND) });
+  assert.ok(sameBytes(built, vector('fwd/write-error-value-refused')), hex(built));
+  const answer = answerOf('fwd/write-error-value-refused');
+  assert.equal(replyErrorCode(decodeFwd(answer)), FWD_ERROR.TYPE_MISMATCH);
+});
+
+test('fwd/empty-src-preserved-across-hop: an unacknowledged write carries the empty src', () => {
+  const built = encodeFwd({
+    op: FWD_OP.WRITE,
+    dst: ['net', 'uplink', 'c', 'sensor', 'temp'],
+    src: [],
+    payload: encodeValue(new Uint8Array([0xd2, 0x04, 0x00, 0x00])),
+  });
+  assert.ok(sameBytes(built, vector('fwd/empty-src-preserved-across-hop')), hex(built));
+});
+
+test('path/segment-reserved-reply-token: the codec carries it, the segment predicate refuses it', () => {
+  const bin = vector('path/segment-reserved-reply-token');
+  assert.deepEqual(pathSegments(decode(bin)), ['display', TOKEN]);
+  assert.ok(sameBytes(encode(decode(bin)), bin));
+  assert.throws(() => encodePath(['display', TOKEN]), /reserved reply-token prefix/);
+  assert.doesNotThrow(() => encodePath(['display']), 'the control segment is valid');
+  assert.doesNotThrow(() => encodePath(['~x', 'a~o']), '~ alone is not reserved');
+  assert.ok(isReplyToken(TOKEN));
+  assert.ok(!isReplyToken('~o'), 'a token has bytes after its prefix');
+  assert.ok(!isReplyToken('~o1/2'), 'and no reserved character');
+  // Only a src's last segment may be a token.
+  assert.throws(() => encodeFwd({ op: FWD_OP.READ, dst: ['x'], src: [TOKEN, 'client'] }), RangeError);
+  assert.throws(() => encodeFwd({ op: FWD_OP.READ, dst: [TOKEN], src: [] }), RangeError);
 });
 
 /* ----------------------------------------------- RFC-0024 §4 PATH_REF (0x14) --- */

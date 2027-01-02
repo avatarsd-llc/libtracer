@@ -19,8 +19,8 @@
  *      a ──dial──▶ bus ◀──dial── b                  (two peers on ONE peer_named listener)
  *
  * NAMING RULE: every node names every link after the node at the FAR end. That is what
- * makes replies retrace: each forwarder prepends its own MOUNT PATH for the ARRIVAL link
- * to `src`, and the terminus answers over the arrival link (RFC-0004 §B).
+ * makes replies retrace: each receiving node prepends its own MOUNT PATH for the ARRIVAL link
+ * to `src`, and the terminus's reply write walks that `src` home (RFC-0030 §8.3, §8.4).
  *
  * ADDRESSING: a connection's routing key IS its vertex path — `/net/<module>/<name>`, so a
  * two-hop route is `/net/ws-client/b/net/ws-client/c/node/name` (RFC-0014 §1, ADR-0061).
@@ -66,6 +66,12 @@ const PUSHED_SAMPLE = 0xcafebabe;
 const utf8 = new TextDecoder();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * @brief A request's deadline, on the test's clock: the client has none of its own. A multi-hop
+ * request crosses two forwarders, so 20 s leaves room for a cold container start.
+ */
+const DEADLINE = () => AbortSignal.timeout(20000);
+
 /** @brief Little-endian u32 bytes. */
 function le32(v) {
   const b = new Uint8Array(4);
@@ -89,12 +95,7 @@ async function connectCtrl(name, budgetMs = 60000) {
     const transport = new TransportWs(`ws://${host}:${port}`, { WebSocket });
     try {
       await transport.connect();
-      // A multi-hop request crosses two forwarders and (for a subscribe) waits on a
-      // producer, so the 10 s default deadline is tight under a cold container start.
-      const client = new LibtracerClient(transport, {
-        replyEndpoint: ['driver'],
-        requestTimeoutMs: 20000,
-      });
+      const client = new LibtracerClient(transport, { replyEndpoint: ['driver'] });
       // The transport, not the client, owns the socket — hold it so teardown can close it
       // (an open ws keeps the node event loop alive and the test file never exits).
       return { client, transport };
@@ -138,7 +139,7 @@ async function dial(client, from, linkName, toNode, budgetMs = 30000) {
   let lastErr;
   while (Date.now() < deadline) {
     try {
-      await client.write(['net', WS_CLIENT_MODULE, 'conn'], spec);
+      await client.write(['net', WS_CLIENT_MODULE, 'conn'], spec, { signal: DEADLINE() });
       return await bringUp(client, linkName, deadline);
     } catch (err) {
       lastErr = err;
@@ -164,17 +165,15 @@ const LINK_UP = 0x03;
  * loss (§4.1's keep-up MAY, which the reference engine takes).
  *
  * The kick names {@link KICK_PROBE}, a path no assertion reads. A dropped kick is never
- * answered, and the client keeps its timed-out entry so that a late reply cannot reach a live
- * caller. The client matches a reply to the oldest entry whose `dst` ends with the reply's
- * `src`. A kick to `/node/name` would therefore leave an entry that takes the reply of the
- * next `/node/name` read, local or remote, and that read would time out.
+ * answered; its 200 ms deadline is the test's own. Should an answer come late after all, it
+ * names the kick's own token, which ended with the deadline, so it reaches no later read.
  */
 async function bringUp(client, linkName, deadline) {
   const conn = ['net', WS_CLIENT_MODULE, linkName];
   while (Date.now() < deadline) {
-    const state = await client.read(conn);
+    const state = await client.read(conn, { signal: DEADLINE() });
     if (state.payload?.[state.payload.length - 1] === LINK_UP) return;
-    await client.await_([...conn, KICK_PROBE], 200_000_000n).catch(() => {});
+    await client.read([...conn, KICK_PROBE], { signal: AbortSignal.timeout(200) }).catch(() => {});
   }
   throw new Error(`link "${linkName}" did not come up`);
 }
@@ -202,7 +201,7 @@ const via = (...names) => names.flatMap((n) => ['net', 'ws-client', n]);
 
 /** @brief Read `/…/node/name` through `route` and return the terminus node's seeded name. */
 async function nameVia(client, route) {
-  const tlv = await client.read([...route, 'node', 'name']);
+  const tlv = await client.read([...route, 'node', 'name'], { signal: DEADLINE() });
   return utf8.decode(tlv.payload);
 }
 
@@ -279,7 +278,7 @@ test('mesh testbed: form a cyclic multi-node mesh in band, then route across it'
 
   await t.test('TWO hops: /b/c/node/name reaches c through b', async () => {
     // The repo's first two-forwarder assertion. a strips "b" -> forwards to b; b strips
-    // "c" -> forwards to c; c resolves /node/name locally and the REPLY retraces
+    // "c" -> forwards to c; c resolves /node/name locally and its reply write retraces
     // c -> b -> a -> driver by the accumulated src.
     assert.equal(await nameVia(cli.a, via('b', 'c')), 'c');
   });
@@ -332,7 +331,7 @@ test('mesh testbed: form a cyclic multi-node mesh in band, then route across it'
         seen.push(new Uint8Array(value));
         resolveFirst();
       },
-      { deliveryPolicy: DELIVERY_DURABILITY_REQUEST },
+      { deliveryPolicy: DELIVERY_DURABILITY_REQUEST, signal: DEADLINE() },
     );
     // The subscribe REQUESTS durability (RFC-0022 §3.A bit 5), so the producer LATCHES the
     // current value: one delivery with no producer thread. The producer's return route is
@@ -384,10 +383,14 @@ test('mesh testbed: form a cyclic multi-node mesh in band, then route across it'
       });
     const has = (seen, want) => seen.some((v) => v.every((x, i) => x === le32(want)[i]));
 
-    const { unsubscribe: unsubC } = await cli.a.subscribe([...via('b', 'c'), 'sensor', 'temp'], (value) =>
-      fromC.push(new Uint8Array(value)),
+    const { unsubscribe: unsubC } = await cli.a.subscribe(
+      [...via('b', 'c'), 'sensor', 'temp'],
+      (value) => fromC.push(new Uint8Array(value)),
+      { signal: DEADLINE() },
     );
-    await cli.a.subscribe([...via('b'), 'sensor', 'temp'], (value) => fromB.push(new Uint8Array(value)));
+    await cli.a.subscribe([...via('b'), 'sensor', 'temp'], (value) => fromB.push(new Uint8Array(value)), {
+      signal: DEADLINE(),
+    });
 
     // Every handler a delivery reaches runs in the same dispatch, so by the time one
     // handler has a value, a cross-delivered copy would already sit in the other.

@@ -5,43 +5,37 @@
  * @brief FWD (0x0F) / FIELD (0x10) builders + decoder for the libtracer client
  * SDK (#56, RFC-0004, ADR-0034/0035).
  *
- * RFC-0004 §3 pins the remote-operation envelope the conservative ADR-0034
- * slice deferred: a self-describing FWD frame carries a
- * `read`/`write`/`await`/`subscribe` to a path-as-route, and a FWD{REPLY}
- * routes the result back. These builders produce the EXACT bytes the shared
- * conformance vectors pin (`conformance/vectors/v1/fwd/`, `.../field/`)
- * via the cross-validated core codec — nothing here invents wire structure.
+ * RFC-0004 §3 pins the remote-operation envelope: a self-describing FWD frame carries a
+ * `read` or a `write` to a path-as-route. The answer is no opcode of its own: it is a reply
+ * write, an ordinary `WRITE` to the request's `src`, the requester's reply path (RFC-0030 §8).
+ * These builders produce the EXACT bytes the shared conformance vectors pin
+ * (`conformance/vectors/v1/fwd/`, `.../field/`) via the cross-validated core codec — nothing
+ * here invents wire structure.
  *
- * Child order (RFC-0004 §B): op, dst (PATH), FIELD? selector, src (PATH), then
- *   - REPLY:  kind (VALUE u8), payload?
- *   - WRITE:  payload?
- *   - AWAIT:  await_timeout? (VALUE u64 ns), a hint the terminus MAY ignore; the deadline is
- *     the requester's own (RFC-0004 Amendment 3)
- *   - READ :  nothing
+ * Child order (RFC-0004 §B, RFC-0030 §8.3): op, dst (PATH), FIELD? selector, src (PATH), then
+ *   - WRITE: payload?, and on a reply write or a forwarded subscribe one `PATH_REF_REVERSE`
+ *     (`0x15`), told by its type before or after the payload
+ *   - READ : nothing
  */
 
 import { TYPE, encode, decode } from '@avatarsd-llc/libtracer';
 import type { Opt, Tlv } from '@avatarsd-llc/libtracer';
-import { opt, pathTlv, chainTlv, nameTlv, firstChild } from './tlv.js';
+import { opt, pathTlv, chainTlv, nameTlv, isReplyToken, replyPathTlv } from './tlv.js';
 
-/** @brief FWD `op` discriminant (RFC-0004 §B — the first child, a VALUE u8). */
+/**
+ * @brief FWD `op` discriminant (RFC-0004 §B — the first child, a VALUE u8).
+ *
+ * `2` (the old `AWAIT`) and `3` (the old `REPLY`) are retired (RFC-0030 §10.1): a reply is a
+ * `WRITE`, and an await is a one-shot subscription.
+ */
 export const FWD_OP = Object.freeze({
   READ: 0,
   WRITE: 1,
-  AWAIT: 2,
-  REPLY: 3,
-} as const);
-
-/** @brief FWD{REPLY} `kind` discriminant (RFC-0004 §D — a VALUE u8 after `src`). */
-export const FWD_KIND = Object.freeze({
-  RESULT: 0,
-  ERROR: 1,
 } as const);
 
 /**
- * @brief Registered wire ERROR codes for a `kind=ERROR` reply's
- * `STATUS{ ERROR{ VALUE u16 } }` payload (RFC-0002 §D registry — the u16 LE
- * identity of each built-in `tr::…` error path).
+ * @brief Registered wire ERROR codes a reply write's top-level `ERROR{ VALUE u16 }` payload
+ * carries (RFC-0002 §D registry — the u16 LE identity of each built-in `tr::…` error path).
  *
  * Mirrors the C++ reference `error.hpp` registry / `op_resolve.cpp`
  * `error_code()` map.
@@ -59,6 +53,7 @@ export const FWD_ERROR = Object.freeze({
   BACKPRESSURE: 0x0040 /**< @brief tr::flow::backpressure */,
   TIMEOUT: 0x0041 /**< @brief tr::flow::timeout */,
   ADDRESS_SHIFT_GAP: 0x0042 /**< @brief tr::flow::address_shift_gap */,
+  NOT_SUPPORTED: 0x0043 /**< @brief tr::flow::not_supported: the operation cannot be carried out in the form asked, by construction (RFC-0030 Amendment 3 rule 6) */,
   PERMISSION_DENIED: 0x0050 /**< @brief tr::access::denied */,
   TRANSPORT_DOWN: 0x0060 /**< @brief tr::transport::down */,
   VERSION_MISMATCH: 0x0070 /**< @brief tr::version::mismatch */,
@@ -84,6 +79,7 @@ export const FWD_ERROR_PATH: Readonly<Record<number, string>> = Object.freeze({
   [FWD_ERROR.BACKPRESSURE]: 'tr::flow::backpressure',
   [FWD_ERROR.TIMEOUT]: 'tr::flow::timeout',
   [FWD_ERROR.ADDRESS_SHIFT_GAP]: 'tr::flow::address_shift_gap',
+  [FWD_ERROR.NOT_SUPPORTED]: 'tr::flow::not_supported',
   [FWD_ERROR.PERMISSION_DENIED]: 'tr::access::denied',
   [FWD_ERROR.TRANSPORT_DOWN]: 'tr::transport::down',
   [FWD_ERROR.VERSION_MISMATCH]: 'tr::version::mismatch',
@@ -117,7 +113,7 @@ export function fwdErrorCodeForPath(path: string): number {
 
 /* ----------------------------------------------------------- value nodes --- */
 
-/** @brief A 1-byte VALUE TLV node (the op / kind discriminants). */
+/** @brief A 1-byte VALUE TLV node (the op discriminant, a FIELD `index_mode`). */
 function valueU8(v: number): Tlv {
   return { type: TYPE.VALUE, opt: opt(), payload: Uint8Array.of(v & 0xff), children: [], trailer: null };
 }
@@ -126,13 +122,6 @@ function valueU8(v: number): Tlv {
 function valueU32(v: number): Tlv {
   const p = new Uint8Array(4);
   new DataView(p.buffer).setUint32(0, v >>> 0, true);
-  return { type: TYPE.VALUE, opt: opt(), payload: p, children: [], trailer: null };
-}
-
-/** @brief A little-endian u64 VALUE TLV node (the AWAIT `await_timeout` ns). */
-function valueU64(v: bigint): Tlv {
-  const p = new Uint8Array(8);
-  new DataView(p.buffer).setBigUint64(0, v, true);
   return { type: TYPE.VALUE, opt: opt(), payload: p, children: [], trailer: null };
 }
 
@@ -354,30 +343,30 @@ export interface FwdRequest {
   readonly op: number;
   /**
    * @brief Forward route: the destination path segments, or the packed body of a chain a reply
-   * taught (RFC-0029 §6.2, `learnedChain` in `./tlv.ts`), spelled verbatim as the PATH `dst`.
+   * taught (RFC-0030 §8.7, `learnedChain` in `./tlv.ts`), spelled verbatim as the PATH `dst`.
    *
    * A body is NOT validated: it may hold any record, escapes included. Pass only a body
    * `learnedChain` returned, or one you built to the PATH grammar yourself.
    */
   readonly dst: string[] | Uint8Array;
-  /** @brief Accumulated return route: the originator's reply endpoint segments (the PATH `src`). */
+  /**
+   * @brief The PATH `src`: the requester's reply path, its reply endpoint's segments followed by
+   * one reply token (a segment beginning `~o`, RFC-0030 §9.1), when it wants a reply; the empty
+   * array, the empty `PATH`, when it wants none (RFC-0030 §8.5).
+   *
+   * Only the last segment may be a token; every other one is checked as an ordinary segment.
+   * A non-empty `src` with no token is no requester's seed (RFC-0030 §8.2 admits none): it is
+   * the accumulated route a forwarding hop carries, which the builder spells for vectors and
+   * stand-ins of such a hop.
+   */
   readonly src: string[];
   /** @brief Optional `:field` selector (string or levels). */
   readonly field?: string | FieldLevel[];
   /**
-   * @brief Optional payload — a complete TLV's encoded bytes (a VALUE to WRITE,
-   * a SUBSCRIBER to subscribe, the RESULT/STATUS of a REPLY). Embedded verbatim.
+   * @brief Optional payload — a complete TLV's encoded bytes (a VALUE to WRITE, a SUBSCRIBER to
+   * subscribe). Embedded verbatim. A READ carries none.
    */
   readonly payload?: Uint8Array;
-  /** @brief REPLY only — the reply {@link FWD_KIND}. */
-  readonly kind?: number;
-  /**
-   * @brief AWAIT only — the `await_timeout` in ns, a hint the terminus MAY ignore.
-   *
-   * The deadline is the requester's own (RFC-0004 Amendment 3): the caller ends its wait on
-   * its own clock, and a core responder never answers `TIMEOUT`. Absent, no hint is sent.
-   */
-  readonly awaitTimeoutNs?: bigint;
 }
 
 /** @brief Build the FWD child node for an embedded payload (decode the caller's TLV bytes). */
@@ -385,72 +374,88 @@ function payloadNode(payload: Uint8Array): Tlv {
   return decode(payload);
 }
 
+/** @brief A FWD TLV node over its children. */
+function fwdTlv(children: Tlv[]): Uint8Array {
+  return encode({ type: TYPE.FWD, opt: opt({ pl: true }), payload: new Uint8Array(0), children, trailer: null });
+}
+
 /**
- * @brief Build a FWD TLV (`type=0x0F`, PL=1) — the remote-operation envelope
- * (RFC-0004 §B).
+ * @brief Build a FWD TLV (`type=0x0F`, PL=1) — a request (RFC-0004 §B, RFC-0030 §8.2).
  *
  * The children are assembled in the normative order for the request's `op`.
- * Vector-pinned: `fwd-read`, `fwd-write-value`, `fwd-await-timeout`,
- * `fwd-write-subscriber-field`, `fwd-reply-result`, `fwd-reply-error`.
+ * Vector-pinned: `fwd-read`, `fwd-write-value`, `fwd-write-subscriber-field`,
+ * `subscriber/append-idempotent`, `subscriber/append-composed-target-drops-token`.
  *
- * @param req the operation, routes, and optional selector/payload/kind/timeout
+ * @param req the operation, routes, and optional selector/payload
  * @returns the encoded FWD TLV bytes (one complete frame)
+ * @throws {RangeError} for an op other than READ or WRITE, a READ with a payload, or a
+ *   segment the addressing rules refuse
  */
 export function encodeFwd(req: FwdRequest): Uint8Array {
+  if (req.op !== FWD_OP.READ && req.op !== FWD_OP.WRITE) {
+    throw new RangeError(`FWD op ${req.op} is not READ or WRITE (AWAIT and REPLY are retired)`);
+  }
+  if (req.op === FWD_OP.READ && req.payload !== undefined) throw new RangeError('a READ carries no payload');
   const children: Tlv[] = [valueU8(req.op), req.dst instanceof Uint8Array ? chainTlv(req.dst) : pathTlv(req.dst)];
   if (req.field !== undefined) {
     children.push(fieldTlv(typeof req.field === 'string' ? parseField(req.field) : req.field));
   }
-  children.push(pathTlv(req.src));
+  children.push(replyPathTlv(req.src));
+  if (req.payload !== undefined) children.push(payloadNode(req.payload));
+  return fwdTlv(children);
+}
 
-  if (req.op === FWD_OP.REPLY) {
-    children.push(valueU8(req.kind ?? FWD_KIND.RESULT));
-    if (req.payload !== undefined) children.push(payloadNode(req.payload));
-  } else if (req.op === FWD_OP.WRITE) {
-    if (req.payload !== undefined) children.push(payloadNode(req.payload));
-  } else if (req.op === FWD_OP.AWAIT) {
-    if (req.awaitTimeoutNs !== undefined) children.push(valueU64(req.awaitTimeoutNs));
+/**
+ * @brief Build a reply write (RFC-0030 §8.3): `FWD{ WRITE, dst, src=<empty>, 0x15?, payload }`,
+ * the frame a terminus answers a request with.
+ *
+ * The client never sends one; a stand-in responder or a test does. The `0x15` child goes before
+ * the payload, where the reference terminus puts it.
+ *
+ * Vector-pinned: `fwd-reply-result`, `fwd-reply-error`, `reply-0x15-forward-chain`,
+ * `subscriber/append-returns-identity`.
+ *
+ * @param dst     the request's `src` as it arrived, the reply token last
+ * @param payload the outcome: the value read, the empty `STATUS`, an entry identity, or a
+ *                top-level `ERROR` (RFC-0030 §8.6)
+ * @param reverse the packed body of the `0x15` chain back to the responder, seeded with its
+ *                element for the vertex it applied the request to (§8.7); omitted, no child
+ * @returns the encoded FWD TLV bytes
+ */
+export function encodeReplyWrite(dst: string[], payload: Uint8Array, reverse?: Uint8Array): Uint8Array {
+  const children: Tlv[] = [valueU8(FWD_OP.WRITE), replyPathTlv(dst), replyPathTlv([])];
+  if (reverse !== undefined) {
+    children.push({ type: TYPE.PATH_REF_REVERSE, opt: opt(), payload: reverse, children: [], trailer: null });
   }
-
-  const fwd: Tlv = {
-    type: TYPE.FWD,
-    opt: opt({ pl: true }),
-    payload: new Uint8Array(0),
-    children,
-    trailer: null,
-  };
-  return encode(fwd);
+  children.push(payloadNode(payload));
+  return fwdTlv(children);
 }
 
 /* --------------------------------------------------------------- decoding --- */
 
 /** @brief A decoded FWD frame, its children parsed positionally (RFC-0004 §B order). */
 export interface ParsedFwd {
-  /** @brief The operation (a {@link FWD_OP} value). */
+  /** @brief The opcode (`op & 0x3F`), a {@link FWD_OP} value or a retired or unknown one. */
   readonly op: number;
   /** @brief The `dst` route child — a `PATH` (a `0x14 PATH_REF` is refused, RFC-0029 S1). */
   readonly dst: Tlv;
   /** @brief The optional FIELD selector child (or `null`). */
   readonly field: Tlv | null;
-  /**
-   * @brief The `src` route child — a `PATH`. On a REPLY it is the learned chain: the target's
-   * PAIR plus one element per relaying hop (RFC-0029 §6.2), PAIRs being escape records.
-   */
+  /** @brief The `src` route child — a `PATH`; the empty one on a reply write and a delivery. */
   readonly src: Tlv;
-  /** @brief The reply {@link FWD_KIND} (REPLY frames only, else `null`). */
-  readonly kind: number | null;
-  /** @brief The payload TLV child (WRITE payload / REPLY result / RESULT VALUE), or `null`. */
-  readonly payload: Tlv | null;
-  /** @brief The AWAIT `await_timeout` ns (else `null`). */
-  readonly awaitTimeoutNs: bigint | null;
   /**
-   * @brief The reverse-direction list a FORWARDED subscribe carries — a `PATH_REF_REVERSE`
-   * (`0x15`) whose body is a `PATH` body of PAIR and NAME records, one per hop, grown by
-   * every forwarder with no flag (RFC-0029 §7.1); else `null`.
+   * @brief The one payload TLV child (a WRITE's value, a reply write's outcome), or `null`.
+   * Only a WRITE carries one.
+   */
+  readonly payload: Tlv | null;
+  /**
+   * @brief The `PATH_REF_REVERSE` (`0x15`) child, or `null`: a `PATH` body of PAIR and NAME
+   * records, one per receiving node. On a reply write it is the forward chain back to the
+   * responder (RFC-0030 §8.7); on a forwarded subscribe, the way back to the subscriber
+   * (RFC-0029 §7.1).
    *
-   * Identified by its TYPE, never by its position: a WRITE's payload is whatever stands in
-   * the payload slot as long as it is not this code. The origin never emits the child, so
-   * this is `null` on every frame a client builds.
+   * Identified by its TYPE, never by its position: it may stand before or after the payload.
+   * A client never emits it on a request.
    */
   readonly reverse: Tlv | null;
 }
@@ -465,7 +470,16 @@ export const FWD_OPCODE_MASK = 0x3f;
 
 const u8 = (t: Tlv): number => (t.payload.length > 0 ? t.payload[0] : 0);
 
-/** @brief Parse an already-decoded FWD {@link Tlv} positionally (RFC-0004 §B). */
+/**
+ * @brief Parse an already-decoded FWD {@link Tlv} positionally (RFC-0004 §B).
+ *
+ * Past `src`, a WRITE holds at most one payload and at most one `0x15` child, in either order.
+ * A READ holds nothing past `src`. Any other opcode is parsed through `src`, and what follows is
+ * not read.
+ *
+ * @throws {RangeError} when a required child is missing, or a WRITE or READ carries more
+ *   than that
+ */
 export function parseFwdTlv(fwd: Tlv): ParsedFwd {
   if (fwd.type !== TYPE.FWD) throw new RangeError(`not a FWD TLV (type 0x${fwd.type.toString(16)})`);
   const ch = fwd.children;
@@ -482,24 +496,19 @@ export function parseFwdTlv(fwd: Tlv): ParsedFwd {
   if (ch[i]?.type !== TYPE.PATH) throw new RangeError('FWD: missing src PATH child');
   const src = ch[i++];
 
-  let kind: number | null = null;
   let payload: Tlv | null = null;
-  let awaitTimeoutNs: bigint | null = null;
-  if (op === FWD_OP.REPLY) {
-    if (ch[i]?.type === TYPE.VALUE) kind = u8(ch[i++]);
-    if (i < ch.length) payload = ch[i++];
-  } else if (op === FWD_OP.WRITE) {
-    // The reverse list is told from the payload by its TYPE: only 0x15 is the list.
-    if (i < ch.length && ch[i].type !== TYPE.PATH_REF_REVERSE) payload = ch[i++];
-  } else if (op === FWD_OP.AWAIT) {
-    if (ch[i]?.type === TYPE.VALUE && ch[i].payload.length >= 8) {
-      awaitTimeoutNs = new DataView(ch[i].payload.buffer, ch[i].payload.byteOffset, 8).getBigUint64(0, true);
-      i++;
+  let reverse: Tlv | null = null;
+  if (op === FWD_OP.WRITE || op === FWD_OP.READ) {
+    for (const c of ch.slice(i)) {
+      const isReverse = c.type === TYPE.PATH_REF_REVERSE;
+      if (isReverse ? reverse !== null : payload !== null || op === FWD_OP.READ) {
+        throw new RangeError(`FWD: an extra ${isReverse ? 'PATH_REF_REVERSE' : 'payload'} child`);
+      }
+      if (isReverse) reverse = c;
+      else payload = c;
     }
   }
-  // Every forwarded subscribe carries it, with no flag (RFC-0029 §7.1).
-  const reverse = ch[i]?.type === TYPE.PATH_REF_REVERSE ? ch[i] : null;
-  return { op, dst, field, src, kind, payload, awaitTimeoutNs, reverse };
+  return { op, dst, field, src, payload, reverse };
 }
 
 /**
@@ -514,54 +523,78 @@ export function decodeFwd(bytes: Uint8Array): ParsedFwd {
 }
 
 /**
- * @brief The ERROR TLV of a `kind=ERROR` reply's STATUS payload, or `null`.
+ * @brief Is `fwd` a reply write (RFC-0030 §8.3) — a `WRITE` whose `dst` ends in a reply token
+ * (reference/03 §Reserved segment prefix)?
  *
- * The **first ERROR child of the STATUS, at whatever position** — never
- * `children[0]`. reference/05 §`0x09` gives a STATUS "one or more ERROR TLVs
- * and optional DESCRIPTION text" and pins no order over them; RFC-0002 §C pins
- * position only one level down, INSIDE the ERROR ("its first child is the
- * identity"). Demanding position 0 here therefore refuses a documented STATUS
- * shape and answers code 0 — indistinguishable from a STATUS carrying no ERROR
- * at all, so a peer's typed failure reads as no failure information.
- *
- * Vector-pinned by `fwd/fwd-reply-error-after-description` (the DESCRIPTION
- * written first), which the Rust binding pins against the same bytes so the
- * two cores cannot drift apart on it again (#878).
- *
- * A bare ERROR payload, with no STATUS wrapper, answers `null`: `STATUS{ ERROR }`
- * is the one error-reply spelling (RFC-0004 erratum 2026-10-08, vector
- * `fwd/reply-error-bare-ignored`).
+ * The test reads the `dst`'s last record only, so a `dst` that a node spelled with a PAIR before
+ * the token still reads as one. Whether the reply MATCHES a pending request is the requester's
+ * rule (§9.2), not this codec's; {@link LibtracerClient} refuses every such PAIR-spelled reply,
+ * because a reply path is spelled in NAMEs (RFC-0030 §8.2) and it compares the `dst` with the
+ * NAMEs its request seeded.
  */
-function replyErrorTlv(reply: ParsedFwd): Tlv | null {
-  const status = reply.payload;
-  if (status && status.type === TYPE.STATUS) return firstChild(status, TYPE.ERROR);
-  return null;
+export function isReplyWrite(fwd: ParsedFwd): boolean {
+  return fwd.op === FWD_OP.WRITE && replyTokenOf(fwd.dst) !== null;
 }
 
 /**
- * @brief The registered wire ERROR code of a `kind=ERROR` reply's
- * `STATUS{ ERROR{ VALUE u16 } }` payload per RFC-0002 (or 0 when absent, or
- * when the ERROR carries the string-form NAME identity — see
- * {@link replyErrorPath}).
+ * @brief The reply token a `dst` PATH ends in, or `null` when its last record is not one.
+ *
+ * Records are walked by their lengths, escapes included, so a chain-spelled head does not hide
+ * the token.
+ */
+export function replyTokenOf(dst: Tlv): string | null {
+  if (dst.type !== TYPE.PATH) return null;
+  const body = dst.payload;
+  let at = 0;
+  let last = -1;
+  while (at < body.length) {
+    last = at;
+    at += body[at] === 0 ? 3 + (body[at + 2] ?? 0) : 1 + body[at];
+  }
+  if (last < 0 || at !== body.length || body[last] === 0) return null;
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(body.subarray(last + 1, at));
+  } catch {
+    return null;
+  }
+  return isReplyToken(text) ? text : null;
+}
+
+/**
+ * @brief The `ERROR` TLV a reply write carries as its outcome (RFC-0030 §8.6), or `null`.
+ *
+ * The one error spelling is a **top-level** `ERROR` payload. An `ERROR` inside a `STATUS` is
+ * not one: to a recorded `READ` it is the value read, and to a `WRITE` it is no result at all
+ * (vector `fwd/reply-error-wrapped-not-an-error`).
+ */
+function replyErrorTlv(reply: ParsedFwd): Tlv | null {
+  return reply.payload?.type === TYPE.ERROR ? reply.payload : null;
+}
+
+/**
+ * @brief The registered wire ERROR code of a reply write's top-level `ERROR{ VALUE u16, … }`
+ * payload per RFC-0002 (or 0 when the payload is no `ERROR`, or one whose identity is the
+ * string-form NAME — see {@link replyErrorPath}).
+ *
+ * The identity is the ERROR's FIRST child (RFC-0002 §C); a `DESCRIPTION` after it is detail
+ * (vector `fwd/fwd-reply-error-with-description`).
  */
 export function replyErrorCode(reply: ParsedFwd): number {
-  const err = replyErrorTlv(reply);
-  const id = err?.children[0];
-  if (id?.type === TYPE.VALUE && id.payload.length >= 2) {
+  const id = replyErrorTlv(reply)?.children[0];
+  if (id?.type === TYPE.VALUE && id.payload.length === 2) {
     return id.payload[0] | (id.payload[1] << 8); // u16 LE registered code
   }
   return 0;
 }
 
 /**
- * @brief The string-form `tr::…` identity of a `kind=ERROR` reply's
- * `STATUS{ ERROR{ NAME utf8-path } }` payload per RFC-0002 (or `null` when the
- * reply carries no ERROR, or a registered-code identity — see
- * {@link replyErrorCode}).
+ * @brief The string-form `tr::…` identity of a reply write's top-level `ERROR{ NAME utf8-path }`
+ * payload per RFC-0002 (or `null` when the payload is no `ERROR`, or one with a registered-code
+ * identity — see {@link replyErrorCode}).
  */
 export function replyErrorPath(reply: ParsedFwd): string | null {
-  const err = replyErrorTlv(reply);
-  const id = err?.children[0];
+  const id = replyErrorTlv(reply)?.children[0];
   if (id?.type === TYPE.NAME) return new TextDecoder().decode(id.payload);
   return null;
 }

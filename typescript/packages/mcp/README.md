@@ -115,7 +115,7 @@ at least 1 and under 2^31, and every count cap at least 1.
 | `LIBTRACER_MCP_MAX_IN_FLIGHT_BYTES` | 65536 | `probe` / `burst` bytes written and not yet answered, summed over runs in progress |
 | `LIBTRACER_MCP_MAX_CONCURRENT_RUNS` | 4 | `probe` / `burst` runs in progress at once |
 | `LIBTRACER_MCP_WARMUP_SAMPLES` | 5 | first samples reported apart as warm-up |
-| `LIBTRACER_MCP_REQUEST_TIMEOUT_MS` | 10000 | the client's per-request deadline |
+| `LIBTRACER_MCP_REQUEST_TIMEOUT_MS` | 10000 | the per-request deadline: each client call is sent with an `AbortSignal.timeout` of this length |
 | `LIBTRACER_MCP_MAX_BRIDGES_PER_CONNECTION` | 4 | stream bridges per connection |
 | `LIBTRACER_MCP_MAX_BRIDGES` | 8 | stream bridges in the whole server |
 | `LIBTRACER_MCP_BRIDGE_QUEUE` | 64 | values a bridge holds (queued out, unanswered in) |

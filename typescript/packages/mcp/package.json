@@ -16,7 +16,7 @@
   "keywords": ["libtracer", "mcp", "model-context-protocol", "agent", "robotics", "pubsub", "gstreamer", "benchmark"],
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

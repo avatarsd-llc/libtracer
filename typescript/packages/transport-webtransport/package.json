@@ -16,7 +16,7 @@
   "keywords": ["protocol", "iot", "graph", "tlv", "webtransport", "http3", "quic", "transport"],
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "sideEffects": false,
   "main": "dist/index.js",

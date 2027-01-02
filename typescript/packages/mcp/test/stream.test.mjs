@@ -149,7 +149,7 @@ const TLV = { type: 1, opt: {}, payload: new Uint8Array(0), children: [], traile
 
 test('an out-bridge with a stalled reader holds a fixed count, drops the oldest and counts each drop', async () => {
   const client = fakeClient();
-  const b = new Bridge({ id: 'b', client, path: '/p', direction: 'out', framing: 'length', queue: 4, maxFrameBytes: 1024, endpoint: 'test' });
+  const b = new Bridge({ id: 'b', client, deadline: () => ({}), path: '/p', direction: 'out', framing: 'length', queue: 4, maxFrameBytes: 1024, endpoint: 'test' });
   await b.subscribe();
   const chunks = [];
   // Accepts one write and never drains: every later value waits in the bridge.
@@ -166,7 +166,7 @@ test('an in-bridge counts BACKPRESSURE and never retries it; another refusal is 
     if (++n <= 3) throw new FwdError(FWD_ERROR.BACKPRESSURE);
     throw new FwdError(FWD_ERROR.NOT_FOUND);
   });
-  const b = new Bridge({ id: 'b', client, path: '/p', direction: 'in', framing: 'length', queue: 8, maxFrameBytes: 1024, endpoint: 'test' });
+  const b = new Bridge({ id: 'b', client, deadline: () => ({}), path: '/p', direction: 'in', framing: 'length', queue: 8, maxFrameBytes: 1024, endpoint: 'test' });
   const src = new PassThrough();
   b.attachStream(src);
   for (let i = 0; i < 4; i++) src.write(frame(Buffer.from([i])));
@@ -180,7 +180,7 @@ test('an in-bridge counts BACKPRESSURE and never retries it; another refusal is 
 test('an in-bridge pauses a stream source at its in-flight bound and resumes as writes are answered', async () => {
   const answers = [];
   const client = fakeClient(() => new Promise((resolve) => answers.push(resolve)));
-  const b = new Bridge({ id: 'b', client, path: '/p', direction: 'in', framing: 'length', queue: 2, maxFrameBytes: 1024, endpoint: 'test' });
+  const b = new Bridge({ id: 'b', client, deadline: () => ({}), path: '/p', direction: 'in', framing: 'length', queue: 2, maxFrameBytes: 1024, endpoint: 'test' });
   const src = new PassThrough();
   b.attachStream(src);
   for (let i = 0; i < 5; i++) src.write(frame(Buffer.from([i])));
@@ -195,7 +195,7 @@ test('an in-bridge pauses a stream source at its in-flight bound and resumes as 
 });
 
 test('an in-bridge refuses a frame over the frame cap by name and closes', async () => {
-  const b = new Bridge({ id: 'b', client: fakeClient(), path: '/p', direction: 'in', framing: 'length', queue: 2, maxFrameBytes: 16, endpoint: 'test' });
+  const b = new Bridge({ id: 'b', client: fakeClient(), deadline: () => ({}), path: '/p', direction: 'in', framing: 'length', queue: 2, maxFrameBytes: 16, endpoint: 'test' });
   const src = new PassThrough();
   b.attachStream(src);
   const h = Buffer.alloc(4);
@@ -356,7 +356,7 @@ test('a queued value is charged the buffer it keeps alive, and a byte cap must b
 
 test('a bridge holds a byte bound too: an out-bridge drops the oldest past it, an in-bridge pauses at it', async () => {
   const client = fakeClient();
-  const out = new Bridge({ id: 'b', client, path: '/p', direction: 'out', framing: 'raw', queue: 100, queueBytes: 2, maxFrameBytes: 1024, endpoint: 'test' });
+  const out = new Bridge({ id: 'b', client, deadline: () => ({}), path: '/p', direction: 'out', framing: 'raw', queue: 100, queueBytes: 2, maxFrameBytes: 1024, endpoint: 'test' });
   await out.subscribe();
   out.attachStream(new Writable({ highWaterMark: 1, write: () => undefined }));
   for (let i = 0; i < 10; i++) client.handler(Uint8Array.of(i), TLV);
@@ -365,7 +365,7 @@ test('a bridge holds a byte bound too: an out-bridge drops the oldest past it, a
   await out.close('test over');
   const inc = fakeClient(() => new Promise(() => undefined));
   // Each 1-byte frame is charged its payload (1, a view into the shared pool) and its encoded VALUE (5).
-  const inb = new Bridge({ id: 'b', client: inc, path: '/p', direction: 'in', framing: 'length', queue: 100, queueBytes: 12, maxFrameBytes: 1024, endpoint: 'test' });
+  const inb = new Bridge({ id: 'b', client: inc, deadline: () => ({}), path: '/p', direction: 'in', framing: 'length', queue: 100, queueBytes: 12, maxFrameBytes: 1024, endpoint: 'test' });
   const src = new PassThrough();
   inb.attachStream(src);
   for (let i = 0; i < 5; i++) src.write(frame(Buffer.from([i])));
@@ -686,7 +686,7 @@ test('an in-bridge value over 64 KiB takes the long length form', async () => {
   const client = fakeClient(async (_p, v) => {
     written = v;
   });
-  const b = new Bridge({ id: 'b', client, path: '/p', direction: 'in', framing: 'length', queue: 2, maxFrameBytes: 1 << 20, endpoint: 'test' });
+  const b = new Bridge({ id: 'b', client, deadline: () => ({}), path: '/p', direction: 'in', framing: 'length', queue: 2, maxFrameBytes: 1 << 20, endpoint: 'test' });
   const src = new PassThrough();
   b.attachStream(src);
   src.write(frame(Buffer.alloc(70000, 7)));

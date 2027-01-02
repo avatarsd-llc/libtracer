@@ -7,15 +7,26 @@
  *
  * The TypeScript packages are a codec and a client: there is no TS node to answer
  * a request. So that each example can stay on its one concept and still run with no
- * C++ build, this answers the three operations they use, in memory: READ (or
- * `NOT_FOUND`), WRITE (store, then deliver to subscribers), a `:subscribers[]` append that
- * names no target, answered with the new entry's slot and generation, and a clear of one entry by that identity
- * (every other field write is `NOT_FOUND`). Against a real node the same client code runs
- * unchanged.
+ * C++ build, this answers the operations they use, in memory: READ (or `NOT_FOUND`),
+ * WRITE (store, then deliver to subscribers), a `:subscribers[]` append that names no target,
+ * answered with the new entry's slot and generation, and a clear of one entry by that identity
+ * (every other field write is `NOT_FOUND`). Each answer is a reply write to the request's `src`
+ * (RFC-0030 §8.3); a request whose `src` is empty gets none. Against a real node the same
+ * client code runs unchanged.
  */
 
 import { encode, TYPE } from '@avatarsd-llc/libtracer';
-import { decodeFwd, decodeField, encodeFwd, FieldError, pathSegments, FWD_OP, FWD_KIND, FWD_ERROR } from '@avatarsd-llc/libtracer-client';
+import {
+  decodeFwd,
+  decodeField,
+  encodeFwd,
+  encodeReplyWrite,
+  isReplyToken,
+  FieldError,
+  pathSegments,
+  FWD_OP,
+  FWD_ERROR,
+} from '@avatarsd-llc/libtracer-client';
 
 /** @brief A TLV node literal: structured when it has children. */
 const node = (type, payload, children = []) => ({
@@ -26,9 +37,11 @@ const node = (type, payload, children = []) => ({
   trailer: null,
 });
 
-/** @brief `STATUS{ ERROR{ VALUE u16 code } }` — the payload of a `kind=ERROR` reply. */
-const errorStatus = (code) =>
-  encode(node(TYPE.STATUS, null, [node(TYPE.ERROR, null, [node(TYPE.VALUE, Uint8Array.of(code & 0xff, code >> 8))])]));
+/** @brief A top-level `ERROR{ VALUE u16 code }`, the one error outcome (RFC-0030 §8.6). */
+const errorOf = (code) => encode(node(TYPE.ERROR, null, [node(TYPE.VALUE, Uint8Array.of(code & 0xff, code >> 8))]));
+
+/** @brief The empty `STATUS`, a write's acknowledgement. */
+const ACK = Uint8Array.of(TYPE.STATUS, 0, 0, 0);
 
 /** @brief The 8-byte VALUE an append answers: the entry's u32 slot, then its u32 generation (RFC-0030 §9.7). */
 const entryValue = (slot, generation) => {
@@ -49,56 +62,58 @@ export function standInNode() {
     const req = decodeFwd(bytes);
     const dst = pathSegments(req.dst);
     const key = '/' + dst.join('/');
-    const reply = (kind, payload) =>
-      send(encodeFwd({ op: FWD_OP.REPLY, dst: pathSegments(req.src), src: dst, kind, payload }));
+    const src = pathSegments(req.src);
+    // The answer goes to the request's src, the requester's reply path; an empty one wants none.
+    const reply = (outcome) => src.length > 0 && send(encodeReplyWrite(src, outcome));
+    const fail = (code) => reply(errorOf(code));
 
     if (req.op === FWD_OP.READ) {
       const value = store.get(key);
-      return value ? reply(FWD_KIND.RESULT, value) : reply(FWD_KIND.ERROR, errorStatus(FWD_ERROR.NOT_FOUND));
+      return value ? reply(value) : fail(FWD_ERROR.NOT_FOUND);
     }
     if (req.op === FWD_OP.WRITE && req.field) {
       // Two field writes are served: `:subscribers[]` appends a SUBSCRIBER into the first free
-      // slot (it names no target, so the request's `src` over this link is the target; this
-      // node has no vertex or link a spelled target could name), and `:subscribers[N]` carrying a generation clears that one entry (the payload
-      // is the empty STATUS). Anything else names nothing here.
+      // slot (it names no target, so the request's `src` over this link, without its reply
+      // token, is the target, RFC-0021 Amendment 4; this node has no vertex or link a spelled
+      // target could name), and `:subscribers[N]` carrying a generation clears that one entry
+      // (the payload is the empty STATUS). Anything else names nothing here.
       let levels;
       try {
         levels = decodeField(req.field);
       } catch (e) {
-        if (e instanceof FieldError) return reply(FWD_KIND.ERROR, errorStatus(e.code));
+        if (e instanceof FieldError) return fail(e.code);
         throw e;
       }
       const [level, ...rest] = levels;
       if (rest.length > 0 || level.name !== 'subscribers') {
-        return reply(FWD_KIND.ERROR, errorStatus(FWD_ERROR.NOT_FOUND));
+        return fail(FWD_ERROR.NOT_FOUND);
       }
       const subs = subscribers.get(key) ?? [];
       const append = level.mode === 'ELEMENT' && level.index === undefined;
       if (append && req.payload?.type === TYPE.SUBSCRIBER) {
-        if (req.payload.children.some((c) => c.type === TYPE.PATH)) {
-          return reply(FWD_KIND.ERROR, errorStatus(FWD_ERROR.NOT_FOUND));
-        }
-        const target = pathSegments(req.src);
+        if (req.payload.children.some((c) => c.type === TYPE.PATH)) return fail(FWD_ERROR.NOT_FOUND);
+        const target = isReplyToken(src.at(-1) ?? '') ? src.slice(0, -1) : src;
         const free = subs.indexOf(null);
         const slot = free === -1 ? subs.length : free;
         subs[slot] = { target, send, generation: ++generations };
         subscribers.set(key, subs);
-        return reply(FWD_KIND.RESULT, entryValue(slot, generations));
+        return reply(entryValue(slot, generations));
       }
       const entry = subs[level.index];
       const clear = req.payload?.type === TYPE.STATUS && req.payload.children.length === 0;
       if (clear && entry && entry.generation === level.generation) {
         subs[level.index] = null;
-        return reply(FWD_KIND.RESULT);
+        return reply(ACK);
       }
-      return reply(FWD_KIND.ERROR, errorStatus(FWD_ERROR.NOT_FOUND));
+      return fail(FWD_ERROR.NOT_FOUND);
     }
     if (req.op === FWD_OP.WRITE) {
       const value = encode(req.payload);
       store.set(key, value);
-      reply(FWD_KIND.RESULT);
+      reply(ACK);
+      // A delivery is an unacknowledged write: its src is empty (RFC-0030 §8.5).
       for (const sub of (subscribers.get(key) ?? []).filter(Boolean))
-        sub.send(encodeFwd({ op: FWD_OP.WRITE, dst: sub.target, src: dst, payload: value }));
+        sub.send(encodeFwd({ op: FWD_OP.WRITE, dst: sub.target, src: [], payload: value }));
     }
   }
 

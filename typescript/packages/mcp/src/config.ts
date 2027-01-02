@@ -85,7 +85,10 @@ export interface Caps {
 export interface ServerConfig {
   /** @brief Allow the tools that write: `write`, `subscribe`, `unsubscribe`, `probe`, `burst`. */
   readonly allowWrite: boolean;
-  /** @brief Per-request deadline the client applies, in ms. */
+  /**
+   * @brief Per-request deadline in ms, on this server's clock: each client call is sent with an
+   * `AbortSignal.timeout` of this length (the client holds no timer of its own).
+   */
   readonly requestTimeoutMs: number;
   /** @brief The bounds. */
   readonly caps: Caps;

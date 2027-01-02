@@ -24,7 +24,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decode, TYPE } from '@avatarsd-llc/libtracer';
-import { LibtracerClient, encodeConnSpec, encodeFwd, FWD_OP, FWD_KIND } from '../dist/index.js';
+import { LibtracerClient, encodeConnSpec, FWD_OP } from '../dist/index.js';
+import { ACK, replyTo } from './reply-helpers.mjs';
 
 const hex = (u8) => Buffer.from(u8).toString('hex');
 
@@ -129,14 +130,7 @@ test('a write to the creator endpoint carries the SPEC payload and no FIELD', as
   assert.equal(fwd.children[3].type, TYPE.SPEC, 'the payload is the SPEC verbatim');
   assert.equal(hex(fwd.children[3].payload ?? new Uint8Array(0)).length >= 0, true);
 
-  // A RESULT reply resolves the write.
-  t.inject(
-    encodeFwd({
-      op: FWD_OP.REPLY,
-      dst: ['reply-ep'],
-      src: ['net', 'ws-client', 'conn'],
-      kind: FWD_KIND.RESULT,
-    }),
-  );
+  // The acknowledgement, a reply write carrying the empty STATUS, resolves the write.
+  t.inject(replyTo(t.sent[0], ACK));
   await pending;
 });
