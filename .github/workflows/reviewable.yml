@@ -58,11 +58,14 @@
 # `build-test`, and is the longest of them, so when it completes most of the rest
 # has too. Its `requested` run clears a stale label, its `completed` run evaluates.
 # What is still in flight then is waited for inside that one run: it polls the head's
-# check runs every POLL_SECONDS, at most WAIT_POLLS times (about an hour, which covers
-# `docs`' 75-minute ceiling less the time core-ci already took), and exits unlabelled,
-# saying so, if something is still going after that. The wait costs one hosted job,
-# usually a few minutes (`docs` finished up to ~6 min after core-ci in that window),
-# where the old fan-out paid a runner allocation per finishing workflow.
+# workflow runs and check runs every POLL_SECONDS, at most WAIT_POLLS times, and exits
+# unlabelled, saying so, if something is still going after that. The budget is docs.yml's
+# ceilings on its `changes` -> `docs-build` -> `build` chain (10 + 75 + 10 = 95 min): on a
+# docs-only pull request core-ci finishes in about a minute and docs is then all of the
+# wait. 64 polls of 90 s = 96 min; the job's timeout-minutes sits above that.
+# tools/tests/test_reviewable.py reads docs.yml and fails if either falls short. The wait
+# costs one hosted job, usually a few minutes (`docs` finished up to ~6 min after core-ci
+# in that window), where the old fan-out paid a runner allocation per finishing workflow.
 #
 # WHY THE CLEARING ARM IS `workflow_run: requested`, NOT `pull_request_target`.
 # GitHub blocks `pull_request_target` by default in public repositories from
@@ -147,8 +150,9 @@ jobs:
       group: reviewable-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
-    # WAIT_POLLS x POLL_SECONDS (60 min) plus the API calls around them.
-    timeout-minutes: 75
+    # WAIT_POLLS x POLL_SECONDS (96 min) plus the API calls around them; pinned by
+    # tools/tests/test_reviewable.py against docs.yml's job ceilings (header).
+    timeout-minutes: 110
     steps:
       - name: Clear a stale label, or label when CI has finished and nothing is red
         env:
@@ -161,7 +165,7 @@ jobs:
           WR_SHA: ${{ github.event.workflow_run.head_sha }}
           PR_NUM: ${{ github.event.pull_request.number }}
           PR_SHA: ${{ github.event.pull_request.head.sha }}
-          WAIT_POLLS: "40"
+          WAIT_POLLS: "64"
           POLL_SECONDS: "90"
         run: |
           set -euo pipefail
@@ -268,43 +272,55 @@ jobs:
           # `main`, so a failed clear does NOT show on the PR. One that did land
           # and failed, excluded only by `$GITHUB_RUN_ID`, would make every later
           # evaluation of that head compute RED=1 and refuse to label a green PR.
-          OURS=$(gh api --paginate \
-                   "repos/$REPO/actions/workflows/reviewable.yml/runs?head_sha=$SHA&per_page=100" \
-                   --jq '.workflow_runs[].id')
-          # $GITHUB_RUN_ID is always set, so the pattern is never empty — an
-          # empty pattern would match every URL and exclude all of CI.
-          PAT=$(printf '%s\n%s\n' "$OURS" "$GITHUB_RUN_ID" \
-                  | sed '/^$/d' | sort -u \
-                  | sed 's#^#/actions/runs/#; s#$#/#' | paste -sd'|' -)
-          echo "Excluding this workflow's own runs on $SHA: $PAT"
-
+          # They are picked out of the head's workflow runs by this file's path, on
+          # every poll, so one that is still QUEUED is excluded too.
+          #
           # ONE trigger per head: `core-ci` completing (header, ONE RUN PER PUSH). Other
           # workflows can still be going when it does, so this run waits for them: it polls
-          # every POLL_SECONDS, at most WAIT_POLLS times, two API calls a poll (the check
-          # runs, and the head, so that a push makes a waiting run exit instead of labelling
-          # a replaced head). A check run is pending here before the superseded ones are
-          # dropped below; that can only make it wait longer, never label early.
+          # every POLL_SECONDS, at most WAIT_POLLS times (header: the budget is docs.yml's
+          # job ceilings), and re-reads the head each time, so that a push makes a waiting
+          # run exit instead of labelling a replaced head.
+          #
+          # It waits on WORKFLOW RUNS as well as check runs. A job behind `needs:` (the
+          # required `build`, behind `docs-build`) has no check run until the job it needs
+          # has finished, so "no check run in flight" alone can be true while a required
+          # check has not been created yet. A workflow run that has not completed still
+          # has jobs to come. Both are judged by `status` only; which of them counts
+          # toward the verdict is decided below, after the superseded ones are dropped
+          # (#3599), so waiting here can only make it wait longer, never label early.
           poll=0
           while :; do
             poll=$((poll + 1))
-            # --paginate because a head's check runs can exceed one page, and a missed
-            # page would read as "still pending" and stall the review in silence.
-            # `jq -s` slurps the concatenated per-page objects into one array.
+            # --paginate because a head's runs can exceed one page, and a missed page
+            # would read as "nothing in flight". `jq -s` slurps the per-page objects.
+            WFRUNS=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
+                       | jq -s --arg self "$GITHUB_RUN_ID" '[.[].workflow_runs[]
+                           | . + {ours: ((.id | tostring) == $self
+                                         or ((.path // "") | startswith(".github/workflows/reviewable.yml")))}]')
+            OURS=$(printf '%s' "$WFRUNS" | jq -r '.[] | select(.ours) | .id')
+            # $GITHUB_RUN_ID is always set, so the pattern is never empty — an
+            # empty pattern would match every URL and exclude all of CI.
+            PAT=$(printf '%s\n%s\n' "$OURS" "$GITHUB_RUN_ID" \
+                    | sed '/^$/d' | sort -u \
+                    | sed 's#^#/actions/runs/#; s#$#/#' | paste -sd'|' -)
             gh api --paginate "repos/$REPO/commits/$SHA/check-runs" > "$RUNFILE"
             ALL=$(jq -s --arg pat "$PAT" \
                     '[.[].check_runs[] | select((.details_url // "") | test($pat) | not)]' \
                     "$RUNFILE")
             PENDING=$(printf '%s' "$ALL" | jq '[.[] | select(.status != "completed")] | length')
-            if [ "$PENDING" -eq 0 ]; then
+            INFLIGHT=$(printf '%s' "$WFRUNS" | jq '[.[] | select((.ours | not) and .status != "completed")] | length')
+            if [ "$PENDING" -eq 0 ] && [ "$INFLIGHT" -eq 0 ]; then
               break
             fi
             if [ "$poll" -ge "$WAIT_POLLS" ]; then
-              echo "$PENDING check run(s) still in flight after $poll poll(s) — not labelling." \
-                   "Push again, or add the label by hand once CI is done."
-              printf '%s' "$ALL" | jq -r '.[] | select(.status != "completed") | "  \(.name) \(.status)"'
+              echo "$PENDING check run(s) and $INFLIGHT workflow run(s) still in flight after $poll poll(s)" \
+                   "— not labelling. Push again, or add the label by hand once CI is done."
+              printf '%s' "$ALL" | jq -r '.[] | select(.status != "completed") | "  check \(.name) \(.status)"'
+              printf '%s' "$WFRUNS" | jq -r '.[] | select((.ours | not) and .status != "completed") | "  run \(.name) \(.status)"'
               exit 0
             fi
-            echo "$PENDING check run(s) still in flight — poll $poll of $WAIT_POLLS, next in ${POLL_SECONDS}s."
+            echo "$PENDING check run(s) and $INFLIGHT workflow run(s) still in flight" \
+                 "— poll $poll of $WAIT_POLLS, next in ${POLL_SECONDS}s."
             sleep "$POLL_SECONDS"
             NOW=$(gh pr view "$PR" --repo "$REPO" --json headRefOid -q .headRefOid)
             if [ "$NOW" != "$SHA" ]; then
@@ -312,6 +328,7 @@ jobs:
               exit 0
             fi
           done
+          echo "Excluding this workflow's own runs on $SHA: $PAT"
 
           # A workflow can start twice on one head (`docs` runs on `edited` too),
           # and its concurrency group then cancels the first run. The cancelled
@@ -331,8 +348,8 @@ jobs:
           # that skips every job. So a skip replaces only a CANCELLED check run (the
           # run that replaces a cancelled `docs` skips `deploy`), and nothing from a
           # run that skipped every job replaces anything.
-          RUNS=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
-                   | jq -s '[.[].workflow_runs[]
+          RUNS=$(printf '%s' "$WFRUNS" \
+                   | jq '[.[]
                              | {key: (.id | tostring),
                                 value: {of: [.workflow_id, .event, .head_repository.id, .head_branch],
                                         ran: (.conclusion != "skipped")}}] | from_entries')
@@ -358,6 +375,23 @@ jobs:
           echo "Check runs on $SHA ($TOTAL, excluding this run and $((SEEN - TOTAL)) superseded):"
           printf '%s' "$ALL" | jq -r '.[] | "  \(.name) \(.status) \(.conclusion // "-")"'
 
+          # A run that never started (`startup_failure`: a broken workflow file, a
+          # refused action) has no job and so no check run: nothing above sees it. It is
+          # red unless a later run of the same workflow, event and branch that ran
+          # replaced it, the superseded-run rule above, applied to runs.
+          BROKEN=$(printf '%s' "$WFRUNS" | jq '. as $all | [.[]
+                  | select((.ours | not) and .conclusion == "startup_failure")
+                  | . as $old
+                  | select(any($all[]; .id > $old.id and .workflow_id == $old.workflow_id
+                               and .event == $old.event and .head_branch == $old.head_branch
+                               and .head_repository.id == $old.head_repository.id
+                               and .conclusion != "skipped" and .conclusion != "startup_failure") | not)]')
+          if [ "$(printf '%s' "$BROKEN" | jq 'length')" -ne 0 ]; then
+            echo "A workflow run on $SHA never started — not labelling. A human fixes CI first:"
+            printf '%s' "$BROKEN" | jq -r '.[] | "  \(.name) \(.conclusion)"'
+            exit 0
+          fi
+
           # SUCCESS, SKIPPED and NEUTRAL are all "not red".
           RED=$(printf '%s' "$ALL" | jq '[.[]
                   | select(.conclusion != "success"
@@ -368,6 +402,12 @@ jobs:
             exit 0
           fi
 
+          # The evaluation took API calls since the last head read: read it once more.
+          NOW=$(gh pr view "$PR" --repo "$REPO" --json headRefOid -q .headRefOid)
+          if [ "$NOW" != "$SHA" ]; then
+            echo "#$PR moved to ${NOW:0:8}; this run is about ${SHA:0:8}. Not labelling."
+            exit 0
+          fi
           echo "All check runs concluded, none red. Labelling #$PR."
           gh pr edit "$PR" --repo "$REPO" --add-label "$LABEL"
 
