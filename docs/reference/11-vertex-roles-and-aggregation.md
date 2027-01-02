@@ -337,7 +337,7 @@ A peer reads `/canvas:image`. The node:
 1. Receives the `FWD{READ}` request via the `tcp0` link.
 2. Resolves the path against the local graph; finds the sink-with-model vertex.
 3. Calls the vertex's `:image` accessor, which serializes the model into a 4 MiB TLV.
-4. Sends an `FWD{REPLY}` back over the link the request arrived on, routed by the request's accumulated `src` (per [04-communication-flows.md](04-communication-flows.md) §read).
+4. When `src` is not empty, sends one reply write (`FWD{WRITE}` to the request's accumulated `src`, with an empty `src` and the outcome as its payload) back over the link the request arrived on (per [04-communication-flows.md](04-communication-flows.md) §read).
 
 The reader does not know the bytes were synthesized on the fly from a model rather than copied out of a stored buffer. They look identical. *That* is the facade principle in action.
 

@@ -127,7 +127,7 @@ void test_read_draws(bool ropes, int expected) {
         const auto v = g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
         (void)g.write(v, tr::view::rope_t(tr::testing::make_value(value_tlv(n))));
         rec_link_t in(ropes);
-        fwd_router_t router(g, {.rx = &rx});
+        fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.rx = &rx});
         (void)router.attach_link("in", in);
         const auto req = b_fwd(fwd_op_t::READ, b_path({"sensor", "temp"}), b_path({"origin"}));
 
@@ -161,7 +161,7 @@ void test_forward_draws() {
         graph_t g{tr::mem::heap_source()};
         rec_link_t in(/*ropes=*/true);
         rec_link_t out;
-        fwd_router_t router(g, {.rx = &rx});
+        fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.rx = &rx});
         (void)router.attach_link("in", in);
         (void)router.attach_link("out", out);
         const auto frame =
@@ -211,7 +211,7 @@ void test_ack_draws(bool ropes, int expected) {
     graph_t g{tr::mem::heap_source()};
     (void)g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
     rec_link_t in(ropes);
-    fwd_router_t router(g, {.rx = &rx});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.rx = &rx});
     (void)router.attach_link("in", in);
     const auto req =
         b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"origin"}), {}, value_tlv(64));
@@ -249,7 +249,7 @@ void test_wide_reply_draws(bool ropes, int request_draws) {
     }
     (void)g.write(v, std::move(value));
     rec_link_t in(ropes);
-    fwd_router_t router(g, {.rx = &rx});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.rx = &rx});
     (void)router.attach_link("in", in);
     const auto req = b_fwd(fwd_op_t::READ, b_path({"sensor", "blob"}), b_path({"origin"}));
 

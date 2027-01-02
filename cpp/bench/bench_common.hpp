@@ -465,7 +465,9 @@ inline constexpr std::uint64_t kSoftMinOps = 256;
         while (std::fgets(line, sizeof line, f) != nullptr)
             if (std::sscanf(line, "totals: %llu", &n) == 1) c.ok = true;
         std::fclose(f);
-        std::remove(path);
+        // `BENCH_SOFT_COUNT_KEEP` keeps each dump, so a split can print it by function.
+        static const bool keep = std::getenv("BENCH_SOFT_COUNT_KEEP") != nullptr;
+        if (!keep) std::remove(path);
         total += n;
     }
     c.instr = total;

@@ -161,7 +161,7 @@ bool heard(const tr::net::transport_vertex_t& net, std::string_view name) {
 void teardown_with_frames_queued(wait_module_t& io) {
     link_count_t counted;
     tr::graph::graph_t g;
-    auto router = std::make_unique<tr::net::fwd_router_t>(g);
+    auto router = std::make_unique<tr::net::fwd_router_t>(g, tr::net::boot_epoch_t{1});
     auto net = can_plane(g, *router, &io);
     net->register_transport_type("cancount", counted_factory(io, counted));
     check(net->register_module("cc", "cancount", tr::net::conn_role_t::DIAL).has_value(),
@@ -225,7 +225,7 @@ void no_module_is_refused() {
         auto link = tr::mem::make_poly<tr::net::socketcan_link_t>(tr::mem::net_source(), "vcan0");
         check(!link->ok(), "a SocketCAN link given no wait module is refused (ok() false)");
         tr::graph::graph_t g;
-        tr::net::fwd_router_t router(g);
+        tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
         auto net = can_plane(g, router, nullptr);
         const tr::graph::result_t<void> made = create_bus(g);
         check(!made.has_value() && made.error() == tr::graph::status_t::TRANSPORT_DOWN,

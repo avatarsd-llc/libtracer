@@ -1,28 +1,30 @@
 /**
  * @file
- * @brief #2042 — the RESULT of a forwarded write reaches the originator behind node 0's link.
+ * @brief #2042 — the reply to a forwarded write reaches the originator behind node 0's link.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * Nodes 0..H in a line, every link a connection vertex made by `transport_vertex_t` (the
  * `dn`/`up` modules), and an `app` link on node 0 that the originator injects through. Node H
- * holds `/sink`. The originator sends `FWD{WRITE, dst, src = <empty PATH>, VALUE}`.
+ * holds `/sink`.
  *
- * RFC-0004 Amendment 2 §"Scope boundary" keeps §B's accumulation on every hop, including an
- * empty `src`: an empty seed is "name me by the link I arrive on". So node 0 grows `src` by
- * `net/app/o`, the terminus answers, and the RESULT walks home. At node 0 the reply's `dst` is
- * then exactly that one mount run — and before this fix the mount descent read "a `dst` naming
- * the mount exactly" as an address of the connection vertex itself, so node 0 took the REPLY
- * as its own and dropped it: no frame to the originator and no counter moved.
+ * The originator sends `FWD{WRITE, dst, src = /reply-ep, VALUE}`. Every hop grows the
+ * non-empty `src` by its NAME run, so node H answers with a reply write (RFC-0030 §8.3) whose
+ * `dst` is that grown route; it walks home hop by hop like any write, and at node 0 it
+ * egresses over the `app` link with `dst = /reply-ep`. Its `PATH_REF_REVERSE` child starts as
+ * node H's PAIR for `/sink` and every relay prepends its PAIR for the link the reply arrived on
+ * (§8.4 rule 2), so the child the originator reads is exactly the PAIR chain that addresses the
+ * sink from node 0. Asserted for H = 1 and 3, for both spellings of the request (a PAIR chain
+ * and the canonical NAME runs).
  *
- * A REPLY's `dst` is a return route, never the address of a local vertex, so a REPLY that
- * names a point-to-point mount exactly egresses over that link with an empty `dst` (the
- * reference/05 rule for a hop that consumes the final element). Asserted for H = 1 and 3, for
- * both spellings of the request (a PAIR chain and the canonical NAME runs), plus the control
- * that a REQUEST naming a mount exactly still terminates at the connection vertex.
+ * An EMPTY `src` is the no-reply marker: no hop grows it (§8.5), the write is still applied,
+ * and nothing is answered on any link. (#2042's case, an empty seed grown into a reply route
+ * that names node 0's mount exactly, can no longer arise.) The control: a REQUEST naming a
+ * mount exactly still terminates at the connection vertex.
  */
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -46,7 +48,6 @@ namespace {
 using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::net::fwd_router_t;
 using tr::net::transport_t;
@@ -79,7 +80,7 @@ struct wire_link_t : transport_t {
 /** @brief One node: a graph, its router, and the connection vertices over them. */
 struct node_t {
     graph_t g;
-    fwd_router_t r{g};
+    fwd_router_t r{g, tr::net::boot_epoch_t{1}};
     transport_vertex_t net{g, r};
 };
 
@@ -154,33 +155,45 @@ struct chain_t {
     }
 };
 
-/** @brief The frame is `FWD{REPLY, dst = <empty PATH>, …, kind = RESULT}`. */
-[[nodiscard]] bool is_result_home(std::span<const std::byte> f) {
-    const auto dec = tr::wire::decode(f);
-    if (!dec || dec->type != type_t::FWD || dec->children.size() < 4) return false;
-    const auto& c = dec->children;
-    const auto u8 = [](const tr::wire::tlv_t& t) {
-        return t.payload.size() == 1 ? static_cast<std::uint8_t>(t.payload[0]) : 0xFFu;
-    };
-    return (u8(c[0]) & 0x3Fu) == static_cast<std::uint8_t>(fwd_op_t::REPLY) &&
-           c[1].type == type_t::PATH && c[1].payload.empty() && c[1].children.empty() &&
-           u8(c[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT);
-}
-
-void forwarded_write_result_reaches_origin(std::size_t hops, bool pair) {
-    std::printf("H=%zu, %s-spelled dst, empty src:\n", hops, pair ? "PAIR" : "NAME");
+void forwarded_write_reply_reaches_origin(std::size_t hops, bool pair) {
+    std::printf("H=%zu, %s-spelled dst, src /reply-ep:\n", hops, pair ? "PAIR" : "NAME");
     chain_t ch(hops);
     const std::vector<std::byte> body(64, std::byte{0xAB});
     std::vector<std::byte> value;
     tr::wire::emit_tlv(value, type_t::VALUE, opt_t{}, body);
     const auto frame = tr::testing::b_fwd(fwd_op_t::WRITE, pair ? ch.pair_dst() : ch.name_dst(),
-                                          path_tlv({}), {}, value);
+                                          path_tlv({"reply-ep"}), {}, value);
     ch.origin.inject(frame);
     check(ch.delivered == 1, "  the sink receives the write once");
     for (std::size_t i = 1; i <= hops; ++i)
-        check(ch.up[i].frames == 1, "  one RESULT frame on every up link");
-    check(ch.origin.frames == 1, "  the originator's link receives the RESULT (was 0, #2042)");
-    check(is_result_home(ch.origin.last), "  ... as FWD{REPLY, dst = <empty PATH>, RESULT}");
+        check(ch.up[i].frames == 1, "  one reply frame on every up link");
+    check(ch.origin.frames == 1, "  the originator's link receives the reply");
+    const auto rep = tr::testing::read_reply(ch.origin.last);
+    // A `PATH` TLV this short has a 4-byte header: its body is what the reply's `dst` carries.
+    const std::vector<std::byte> ep = path_tlv({"reply-ep"});
+    check(rep.ok && std::ranges::equal(rep.dst, std::span(ep).subspan(4)),
+          "  ... a reply write addressed to /reply-ep");
+    check(rep.result() && rep.payload_type == type_t::STATUS && rep.payload_body.empty(),
+          "  ... acknowledging the write with the empty STATUS");
+    const std::vector<std::byte> chain = ch.pair_dst();
+    check(std::ranges::equal(rep.reverse, std::span(chain).subspan(4)),
+          "  ... its reverse child: every hop's PAIR for the arrival link, then the sink's");
+}
+
+void unacknowledged_write_answers_nothing(std::size_t hops) {
+    std::printf("H=%zu, empty src: applied, never answered:\n", hops);
+    chain_t ch(hops);
+    std::vector<std::byte> value;
+    tr::wire::emit_tlv(value, type_t::VALUE, opt_t{}, std::vector<std::byte>(4, std::byte{1}));
+    ch.origin.inject(tr::testing::b_fwd(fwd_op_t::WRITE, ch.name_dst(), path_tlv({}), {}, value));
+    check(ch.delivered == 1, "  the sink receives the write once");
+    for (std::size_t i = 1; i <= hops; ++i)
+        check(ch.up[i].frames == 0, "  no frame on any up link");
+    check(ch.origin.frames == 0, "  and nothing reaches the originator");
+    const auto seen = tr::wire::decode(ch.down[hops - 1].last);
+    check(seen && seen->children.size() > 2 && seen->children[2].type == type_t::PATH &&
+              seen->children[2].payload.empty(),
+          "  the src arrived at the terminus still EMPTY");
 }
 
 void request_naming_a_mount_exactly_still_terminates() {
@@ -195,9 +208,11 @@ void request_naming_a_mount_exactly_still_terminates() {
 }  // namespace
 
 int main() {
-    std::printf("#2042 — a forwarded write's RESULT reaches the originator\n\n");
-    for (const std::size_t h : {std::size_t{1}, std::size_t{3}})
-        for (const bool pair : {true, false}) forwarded_write_result_reaches_origin(h, pair);
+    std::printf("A forwarded write's reply reaches the originator\n\n");
+    for (const std::size_t h : {std::size_t{1}, std::size_t{3}}) {
+        for (const bool pair : {true, false}) forwarded_write_reply_reaches_origin(h, pair);
+        unacknowledged_write_answers_nothing(h);
+    }
     request_naming_a_mount_exactly_still_terminates();
     return tr::testing::summary("fwd_reply_home");
 }

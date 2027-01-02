@@ -61,12 +61,12 @@ struct await_waiter_t;
 using await_fire_fn_t = void (*)(void* ctx, await_waiter_t& waiter) noexcept;
 
 /**
- * @brief A one-shot, receiver-side change waiter (ADR-0084): the non-blocking form of
+ * @brief A one-shot change waiter (ADR-0084): the non-blocking form of
  *        `vertex_t::wait_for_change`.
  *
  * Intrusive and caller-owned: the graph links it into the stripe of the vertex it watches and
- * allocates nothing. A remote AWAIT's waiter is drawn by the router from its long-lived link
- * plane (#2902), so no library-internal buffer holds it. While armed it is counted in the
+ * allocates nothing. The caller that arms it provides its storage, so no library-internal
+ * buffer holds it. While armed it is counted in the
  * stripe's @ref vertex_stripe_t::waiters, so a publish on a stripe with no waiter of either kind
  * keeps the lock-free path (#555).
  *

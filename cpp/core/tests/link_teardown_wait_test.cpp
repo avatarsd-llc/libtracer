@@ -207,7 +207,7 @@ struct gate_link_t : tr::net::transport_t {
 };
 
 /** @brief A reply sink that keeps nothing: these writes are judged by their effect. */
-void ignore_reply(void*, const tr::view::rope_t&) {}
+void ignore_reply(void*, const tr::graph::pending_outcome_t&) {}
 
 /** @brief A heap store that counts the bytes it has out, for a link's connection state. */
 struct counting_source_t final : tr::mem::block_source_t {
@@ -227,7 +227,7 @@ struct counting_source_t final : tr::mem::block_source_t {
 /** @brief Node B, under test: UDP listeners, and the `gate` kind behind a held latch. */
 struct node_b_t {
     tr::graph::graph_t g;
-    tr::net::fwd_router_t router{g};
+    tr::net::fwd_router_t router{g, tr::net::boot_epoch_t{1}};
     tr::net::transport_vertex_t net;
     explicit node_b_t(tr::net::wait_module_t* wait, const tr::net::link_memory_t* memory = nullptr)
         : net(g, router, "/net", &tr::mem::net_backend(), &tr::mem::net_source(), memory, wait) {
@@ -261,7 +261,7 @@ struct node_b_t {
 /** @brief Node A: one UDP dialer per B listener, the path A's writes reach B by. */
 struct node_a_t {
     tr::graph::graph_t g;
-    tr::net::fwd_router_t router{g};
+    tr::net::fwd_router_t router{g, tr::net::boot_epoch_t{1}};
     tr::net::transport_vertex_t net{g, router};
     node_a_t() {
         (void)net.register_module(std::string(tr::net::kUdpClientSuggestedModule), "udp",

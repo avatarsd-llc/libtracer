@@ -158,54 +158,50 @@ class fake_link_t : public transport_t {
 
 // --- reply decoding ----------------------------------------------------------------------------
 
-/** @brief What one REPLY said: RESULT or an error code, and the RESULT's payload. */
+/** @brief What one reply write said: a result or an error code, and the result's payload. */
 struct answer_t {
     bool replied = false;
     bool ok = false;
     std::uint16_t error = 0;
     std::optional<pair_t> identity;  ///< an 8-byte VALUE payload
-    type_t payload_type{};           ///< the RESULT payload's type, if any
+    type_t payload_type{};           ///< the result payload's type, if any
     std::size_t deliveries = 0;      ///< FWD{WRITE} frames seen beside the reply
 };
 
-/** @brief Decode the frames @p link sent: its one REPLY and any deliveries. */
+/**
+ * @brief Decode the frames @p link sent: its one reply write (RFC-0030 §8.3) and any deliveries
+ *        (every other `FWD{WRITE}`).
+ */
 answer_t answer_of(fake_link_t& link) {
     answer_t a;
     for (const bytes_t& f : link.drain()) {
-        const auto d = tr::wire::decode(f);
-        if (!d || d->type != type_t::FWD || d->children.empty()) continue;
-        const auto op = std::to_integer<std::uint8_t>(d->children[0].payload[0]);
-        if (op == static_cast<std::uint8_t>(fwd_op_t::WRITE)) {
-            ++a.deliveries;
+        const tr::testing::reply_t r = tr::testing::read_reply(f);
+        if (r.ok) {
+            a.replied = true;
+            a.ok = r.result();
+            a.payload_type = r.payload_type;
+            if (a.ok && r.payload_type == type_t::VALUE &&
+                r.payload_body.size() == tr::wire::kPairBytes)
+                a.identity = tr::wire::pair_load_le(r.payload_body);
+            a.error = r.error.value_or(0);
             continue;
         }
-        if (op != static_cast<std::uint8_t>(fwd_op_t::REPLY) || d->children.size() < 4) continue;
-        a.replied = true;
-        a.ok = std::to_integer<std::uint8_t>(d->children[3].payload[0]) ==
-               static_cast<std::uint8_t>(tr::graph::reply_kind_t::RESULT);
-        if (d->children.size() < 5) continue;
-        const tr::wire::tlv_t& p = d->children[4];
-        a.payload_type = p.type;
-        if (a.ok && p.type == type_t::VALUE && p.payload.size() == tr::wire::kPairBytes)
-            a.identity = tr::wire::pair_load_le(p.payload);
-        if (!a.ok && p.type == type_t::STATUS && !p.children.empty() &&
-            !p.children[0].children.empty())
-            a.error = tr::detail::load_le<std::uint16_t>(p.children[0].children[0].payload);
+        const auto d = tr::wire::decode(f);
+        if (d && d->type == type_t::FWD && !d->children.empty() &&
+            d->children[0].payload.size() == 1 &&
+            std::to_integer<std::uint8_t>(d->children[0].payload[0]) ==
+                static_cast<std::uint8_t>(fwd_op_t::WRITE))
+            ++a.deliveries;
     }
     return a;
 }
 
 constexpr std::uint16_t code(err_t e) { return static_cast<std::uint16_t>(e); }
 
-/** @brief The REPLY among the frames @p link sent, as sent; empty when there was none. */
+/** @brief The reply write among the frames @p link sent, as sent; empty when there was none. */
 bytes_t reply_frame(fake_link_t& link) {
-    for (bytes_t& f : link.drain()) {
-        const auto d = tr::wire::decode(f);
-        if (d && d->type == type_t::FWD && !d->children.empty() &&
-            std::to_integer<std::uint8_t>(d->children[0].payload[0]) ==
-                static_cast<std::uint8_t>(fwd_op_t::REPLY))
-            return std::move(f);
-    }
+    for (bytes_t& f : link.drain())
+        if (tr::testing::read_reply(f).ok) return std::move(f);
     return {};
 }
 
@@ -219,7 +215,7 @@ void print_hex(const char* what, const bytes_t& b) {
 /** @brief A node with one producer `/sensor/temp` and two links, `a` and `b`. */
 struct node_t {
     graph_t graph;
-    fwd_router_t router{graph};
+    fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     fake_link_t a;
     fake_link_t b;
     tr::graph::vertex_handle_t temp =
@@ -507,7 +503,7 @@ void test_malformed_generation_is_refused() {
 
 /**
  * @brief The three RFC-0030 §9.7 vectors are the reference's own bytes: the append request,
- *        the REPLY it draws, and the `[N]` selector that carries the generation it answered.
+ *        the reply write it draws, and the `[N]` selector that carries the generation it answered.
  */
 void test_conformance_vectors() {
     std::printf("the RFC-0030 §9.7 vectors, against the reference implementation\n");
@@ -515,15 +511,17 @@ void test_conformance_vectors() {
     // Its target is a vertex of the producer: the PATH is read in the producer's frame.
     const auto x = n.graph.register_vertex(*path_t::parse("/x"), role_t::STORED_VALUE);
     const bytes_t request = tr::testing::vector_bytes("subscriber/append-idempotent");
-    const bytes_t built = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"x"}),
-                                f_append(), b_subscriber(b_path({"x"})));
-    check(request == built, "  append-idempotent: an append of SUBSCRIBER{/x} from /x");
+    // The request asks for its acknowledgement at a reply token (epoch 1, slot 0, generation 1).
+    const bytes_t built =
+        b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"~o00000001000000000001"}),
+              f_append(), b_subscriber(b_path({"x"})));
+    check(request == built, "  append-idempotent: an append of SUBSCRIBER{/x} from a reply token");
     if (request != built) print_hex("built", built);
 
     n.a.inject(request);
     const bytes_t reply = reply_frame(n.a);
     const bytes_t want = tr::testing::vector_bytes("subscriber/append-returns-identity");
-    check(reply == want, "  append-returns-identity: the terminus's REPLY to it");
+    check(reply == want, "  append-returns-identity: the terminus's reply write to it");
     if (reply != want) print_hex("reply", reply);
     n.a.inject(request);
     check(reply_frame(n.a) == reply, "  the same append again answers the same bytes");
@@ -531,12 +529,12 @@ void test_conformance_vectors() {
     check(n.publish(1).first == 0 && n.graph.read(x).has_value(),
           "  a write lands in /x, and nothing goes over the link");
 
-    const auto d = tr::wire::decode(reply);
-    const bool has_id = d && d->children.size() >= 5 && d->children[4].type == type_t::VALUE &&
-                        d->children[4].payload.size() == tr::wire::kPairBytes;
-    check(has_id, "  the REPLY's payload is one 8-byte VALUE");
+    const tr::testing::reply_t d = tr::testing::read_reply(reply);
+    const bool has_id = d.result() && d.payload_type == type_t::VALUE &&
+                        d.payload_body.size() == tr::wire::kPairBytes;
+    check(has_id, "  the reply's payload is one 8-byte VALUE");
     if (!has_id) return;
-    const pair_t id = tr::wire::pair_load_le(d->children[4].payload);
+    const pair_t id = tr::wire::pair_load_le(d.payload_body);
     const bytes_t field = tr::testing::vector_bytes("field/element-generation");
     const bytes_t entry = f_entry(id.index, id.generation);
     check(field == entry, "  element-generation: :subscribers[slot] carrying that generation");

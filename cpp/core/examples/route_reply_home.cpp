@@ -6,27 +6,30 @@
 /**
  * @file
  * @brief ONE CONCEPT — nothing remembers the request: the `src` a frame accumulated on the way
- *        out IS the route its `FWD{REPLY}` comes home along.
+ *        out IS the route its reply, a `FWD{WRITE}`, comes home along.
  *
- * Every hop that stripped a `dst` mount run prepended its own name for the inbound link to `src`
- * (route_dst_is_source_route). By the time the request reaches the terminus, `src` spells the
- * whole way back — in the frame, in the hands of the node that has to answer. So the terminus
- * builds `FWD{REPLY}` with `dst = the request's src` and sends it back over the bidirectional
- * link the request arrived on; each hop retraces its own link the same way, consuming one mount
- * run of that `dst` as it goes. No reply address and no correlation id are needed anywhere
- * (RFC-0004 §D, `CONTEXT.md` §Path-as-route).
+ * A request that wants an answer names a return path in `src`, and every hop that stripped a
+ * `dst` mount run prepended its own name for the inbound link to it (route_dst_is_source_route).
+ * By the time the request reaches the terminus, `src` spells the whole way back — in the frame,
+ * in the hands of the node that has to answer. So the terminus answers with ONE write whose
+ * `dst` is the request's src, and sends it back over the bidirectional link the request arrived
+ * on; each hop retraces its own link the same way, consuming one mount run of that `dst` as it
+ * goes. No correlation table is needed on any hop (RFC-0030 §8, `CONTEXT.md` §Path-as-route).
  *
  * That is the other half of the statelessness in route_multi_hop. A forwarder with a request
  * table would need an entry per in-flight request, a timeout to reap it, and a policy for what
  * happens when it overflows. Carrying the return route instead costs bytes on the wire and
- * nothing on the hop.
+ * nothing on the hop. A request whose `src` is empty asks for no reply, and no hop grows it.
  *
- * The reply terminates where `dst` runs out of route segments that name a child: at the origin,
- * whose `on_reply` sink fires (ADR-0055 — rope-native, no decode and no flatten in the router).
+ * The reply is an ordinary write: where its `dst` runs out of route segments that name a child,
+ * at the origin, it lands in the vertex the origin named as its return path. (A host-API request
+ * through a door names a pending record's token instead, and the reply reaches that record: see
+ * two_nodes_one_value.)
  *
  * Runs under ctest as `example_route_reply_home`; returns non-zero on any failed check.
  */
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -47,7 +50,6 @@ namespace {
 using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::wire::opt_t;
 using tr::wire::type_t;
@@ -69,12 +71,6 @@ struct recording_link_t : tr::net::transport_t {
         for (const auto part : iov) flat.insert(flat.end(), part.begin(), part.end());
         sent.push_back(std::move(flat));
     }
-};
-
-/** @brief What the origin's reply sink saw — the terminal `FWD{REPLY}`, flattened once. */
-struct reply_sink_t {
-    std::size_t count = 0;             /**< @brief Replies that terminated here. */
-    std::vector<std::byte> last_frame; /**< @brief The last one's complete bytes. */
 };
 
 /** @brief A `PATH` TLV over @p segs — RFC-0018 packed segment records, `opt.PL` clear. */
@@ -106,13 +102,14 @@ std::vector<std::byte> fwd_read(std::initializer_list<std::string_view> dst,
     return out;
 }
 
-/** @brief The `PATH` child at index @p i of @p frame, re-encoded — or empty if absent. */
-std::vector<std::byte> path_child(std::span<const std::byte> frame, std::size_t i) {
+/** @brief The child at index @p i of @p frame, re-encoded, if it has type @p type — or empty. */
+std::vector<std::byte> child_of(std::span<const std::byte> frame, std::size_t i,
+                                type_t type = type_t::PATH) {
     const auto tlv = tr::wire::tlv_node_t::over(frame);
     if (!tlv) return {};
     const tr::wire::tlv_children_t kids = tlv->children();
     const auto at = std::ranges::next(kids.begin(), static_cast<std::ptrdiff_t>(i), kids.end());
-    if (at == kids.end() || (*at).type() != type_t::PATH) return {};
+    if (at == kids.end() || (*at).type() != type) return {};
     const std::span<const std::byte> whole = (*at).bytes();  // the child's own encoding
     return {whole.begin(), whole.end()};
 }
@@ -124,12 +121,12 @@ int main() {
 
     // The origin: it holds the link to A and a sink for replies that get all the way back.
     graph_t graph_o;
-    tr::net::fwd_router_t router_o(graph_o);
+    tr::net::fwd_router_t router_o(graph_o, tr::net::boot_epoch_t{1});
     recording_link_t o_to_a;
 
     // The terminus: it holds the vertex and its link back toward the origin.
     graph_t graph_b;
-    tr::net::fwd_router_t router_b(graph_b);
+    tr::net::fwd_router_t router_b(graph_b, tr::net::boot_epoch_t{1});
     recording_link_t b_to_o;
 
     if (!router_o.attach_link("a", o_to_a) || !router_b.attach_link("o", b_to_o)) {
@@ -139,61 +136,55 @@ int main() {
     const auto v = graph_b.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
     (void)graph_b.write(v, *tr::view::over_bytes(value_tlv(0x2A)));
 
-    reply_sink_t sink;
-    router_o.on_reply(
-        [](void* ctx, const tr::view::rope_t& reply) {
-            auto* s = static_cast<reply_sink_t*>(ctx);
-            ++s->count;
-            // The router hands the reply over rope-native; a sink that wants contiguous bytes
-            // materializes once and keeps the view alive while it reads (ADR-0052/ADR-0055).
-            const tr::view::view_t flat = reply.materialize();
-            const auto b = flat.bytes();
-            s->last_frame.assign(b.begin(), b.end());
-        },
-        &sink);
+    // The origin's return path: a vertex of its own, where the answer will land.
+    const auto ret = graph_o.register_vertex(path_t("/app/ret"), role_t::STORED_VALUE);
 
-    // The app hands its READ to its own router over a link the router calls "app". The frame
-    // carries an EMPTY src: the origin has nothing to prepend yet.
-    router_o.on_frame("app", fwd_read({"a", "sensor", "temp"}, {}));
+    // The app hands its READ to its own router over a link the router calls "app". The frame's
+    // src names the return path below that link, /ret; the router prepends the link's name.
+    router_o.on_frame("app", fwd_read({"a", "sensor", "temp"}, {"ret"}));
     check(ok, o_to_a.sent.size() == 1, "the origin forwarded the READ toward A");
     if (o_to_a.sent.size() != 1) return 1;
-    check(ok, path_child(o_to_a.sent[0], 2) == path_tlv({"app"}),
-          "and grew src to /app — the one hop the request has taken so far");
+    check(ok, child_of(o_to_a.sent[0], 2) == path_tlv({"app", "ret"}),
+          "and grew src to /app/ret — the one hop the request has taken so far");
 
     // The terminus resolves /sensor/temp locally and answers. It sends the reply on the link
     // the request ARRIVED on, addressed to the src it was handed.
     router_b.on_frame("o", o_to_a.sent[0]);
     check(ok, b_to_o.sent.size() == 1, "the terminus answered on the link the request came in on");
     if (b_to_o.sent.size() != 1) return 1;
-    check(ok, path_child(b_to_o.sent[0], 1) == path_tlv({"app"}),
-          "the REPLY's dst IS the request's accumulated src — no correlation table was consulted");
-    // Its src is the terminus's PAIR for /sensor/temp (RFC-0029 §6.2): the responder's address
-    // from the origin's vantage, which the origin can adopt and spell as its next `dst`.
-    std::vector<std::byte> want_src;
+    const std::vector<std::byte> answer = b_to_o.sent[0];
+    check(
+        ok,
+        child_of(answer, 0, type_t::VALUE) == value_tlv(static_cast<std::uint8_t>(fwd_op_t::WRITE)),
+        "the reply is a WRITE");
+    check(ok, child_of(answer, 1) == path_tlv({"app", "ret"}),
+          "its dst IS the request's accumulated src — no correlation table was consulted");
+    check(ok, child_of(answer, 2) == path_tlv({}),
+          "its own src is empty: a reply asks for no reply");
+    check(ok, child_of(answer, 4, type_t::VALUE) == value_tlv(0x2A),
+          "its payload is the value the terminus read");
+    // Its reverse child carries the terminus's PAIR for /sensor/temp (RFC-0029 §6.2, RFC-0030
+    // §8.7): the responder's address from the origin's vantage, which the origin can adopt and
+    // spell as its next `dst`.
+    std::vector<std::byte> want_rev;
     if (const auto slot = graph_b.vertex_slot(v)) {
         std::array<std::byte, tr::wire::kPathPairRecordBytes> rec{};
         tr::wire::path_pair_store(rec, {.index = slot->index, .generation = slot->generation});
-        tr::wire::emit_tlv(want_src, tr::wire::type_t::PATH, tr::wire::opt_t{}, rec);
+        tr::wire::emit_tlv(want_rev, type_t::PATH_REF_REVERSE, opt_t{}, rec);
     }
-    check(ok, path_child(b_to_o.sent[0], 2) == want_src,
-          "and its src is the responder's PAIR, which is how the answer carries its provenance");
+    check(ok, child_of(answer, 3, type_t::PATH_REF_REVERSE) == want_rev,
+          "and its reverse child is the responder's PAIR: the answer carries its provenance");
 
-    // Back at the origin, "app" names no child, so the route is spent and the reply terminates.
-    router_o.on_frame("a", b_to_o.sent[0]);
-    check(ok, sink.count == 1, "the reply reached the origin's on_reply sink");
-    check(ok, !sink.last_frame.empty() && sink.last_frame == b_to_o.sent[0],
-          "byte-for-byte the frame the terminus emitted — the origin was one hop away");
+    // Back at the origin, "app" names no child, so the route is spent: the write lands in
+    // /app/ret, the origin's own vertex.
+    router_o.on_frame("a", answer);
+    const auto got = graph_o.read(ret);
+    check(ok,
+          got && *got && (*got)->only().bytes().size() == value_tlv(0x2A).size() &&
+              std::ranges::equal((*got)->only().bytes(), value_tlv(0x2A)),
+          "the reply landed in the origin's /app/ret: the value the terminus read");
 
-    const auto reply = tr::wire::tlv_node_t::over(sink.last_frame);
-    bool is_result = false;
-    if (reply) {
-        const tr::wire::tlv_children_t kids = reply->children();
-        const auto kind = std::ranges::next(kids.begin(), 3, kids.end());  // VALUE kind
-        is_result = kind != kids.end() && (*kind).payload().size() == 1 &&
-                    static_cast<reply_kind_t>((*kind).payload()[0]) == reply_kind_t::RESULT;
-    }
-    check(ok, is_result, "and it is kind=RESULT, carrying the value the terminus read");
-
-    std::printf("request src /app -> reply dst /app; no correlation entry anywhere\n");
+    std::printf(
+        "request src /ret -> /app/ret -> reply dst /app/ret; no correlation entry anywhere\n");
     return ok ? 0 : 1;
 }

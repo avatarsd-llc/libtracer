@@ -743,7 +743,8 @@ class node_t {
         tr::mem::block_source_t* const link_src = rx_src_ != nullptr ? rx_src_ : plane_fallback_;
         tr::mem::block_source_t* const rx_default = link_src;
         router_ = std::make_unique<fwd_router_t>(
-            *g_, tr::net::router_planes_t{.link_src = link_src, .rx = rx_default});
+            *g_, tr::net::boot_epoch_t{1},
+            tr::net::router_planes_t{.link_src = link_src, .rx = rx_default});
     }
 
     /** @brief Build each lane's links, frame, vertices and — in NARROW — its own two stores. */

@@ -162,7 +162,7 @@ template <class O>
 void run() {
     graph_t g;
     (void)g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     record_link_t<O> a;
     record_link_t<O> b;
     record_link_t<O> r(/*ropes=*/true);
@@ -220,7 +220,7 @@ void run() {
         std::printf("a host-API read through the door a (the node's own frame, on no link):\n");
         const std::size_t before = O::calls;
         const std::size_t sent = a.calls_at_send.size();
-        tr::graph::pending_t slot{[](void*, const tr::view::rope_t&) {}, nullptr};
+        tr::graph::pending_t slot{[](void*, const tr::graph::pending_outcome_t&) {}, nullptr};
         const auto dst = g.make_path("/a/sensor/temp");
         check(dst && g.read(*dst, slot).has_value() && a.calls_at_send.size() == sent + 1,
               "  the read went out on a");

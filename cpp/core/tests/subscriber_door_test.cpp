@@ -135,7 +135,7 @@ view_t owned_bytes(const std::vector<std::byte>& bytes) {
 void test_single_hop() {
     std::printf("owner subscribe — direct peer, dst is the residual below the mount:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_link_t b;
     (void)router.attach_link("net/ws-client/b", b);
     (void)g.register_vertex(path_t("/light/rgb"), role_t::STORED_VALUE);
@@ -156,7 +156,7 @@ void test_single_hop() {
 void test_multi_hop_residual() {
     std::printf("owner subscribe — nested target, the residual is the NEXT hop's route:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_link_t b;
     (void)router.attach_link("net/ws-client/b", b);
     (void)g.register_vertex(path_t("/s/t"), role_t::STORED_VALUE);
@@ -172,7 +172,7 @@ void test_multi_hop_residual() {
 void test_rejections() {
     std::printf("owner subscribe — rejections, by value:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_link_t b;
     (void)router.attach_link("net/ws-client/b", b);
     (void)g.register_vertex(path_t("/p"), role_t::STORED_VALUE);
@@ -225,7 +225,7 @@ void test_mount_carry_never_scans() {
     std::printf("owner subscribe / mount-routed wire door — the mount's token is carried:\n");
     constexpr std::size_t kLinks = 64;  // past the ~32-link crossover the scan is priced at
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     std::deque<fake_link_t> links(kLinks);
     std::vector<std::string> names(kLinks);
     for (std::size_t i = 0; i < kLinks; ++i) {
@@ -314,7 +314,7 @@ struct seen_t {
  *         three producers. */
 struct node_t {
     graph_t g;
-    fwd_router_t router{g};
+    fwd_router_t router{g, tr::net::boot_epoch_t{1}};
     fake_link_t a;
     fake_link_t b;
     vertex_handle_t p[3];
@@ -569,7 +569,7 @@ void test_owner_edge_bytes() {
     tr::mem::source_backend_t backend(src);
     graph_t g(src);
     fwd_router_t router(
-        g,
+        g, tr::net::boot_epoch_t{1},
         {.link_src = &src, .rx = &src, .flat = &backend, .egress = &backend, .retained = &backend});
     fake_link_t b;
     (void)router.attach_link("net/ws-client/b", b);

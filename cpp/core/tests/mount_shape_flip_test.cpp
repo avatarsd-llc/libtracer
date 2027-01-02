@@ -161,7 +161,7 @@ void await_reader(const std::atomic<bool>& started) {
 void shape_snapshot_is_coherent() {
     std::printf("shape-flip storm: the egress snapshot is coherent\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     p2p_link_t p2p;
     bus_link_t bus;
     p2p_link_t peer;
@@ -243,7 +243,7 @@ void shape_snapshot_is_coherent() {
 void forward_never_broadcasts() {
     std::printf("shape-flip storm: a directed dst never reaches the broadcast send\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     p2p_link_t inbound;
     p2p_link_t p2p;
     bus_link_t bus;

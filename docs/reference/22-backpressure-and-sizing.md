@@ -308,9 +308,8 @@ The #1491/#1494 topology: one producer streaming into one node as fast as the no
   and never the answer.
 - A stream server, WebSocket or TCP, reads a session only while its egress is idle, and one
   read completes at most three frames (WebSocket) or two records (TCP), so the replies a
-  stalled session's own requests leave waiting, beside an answer to each AWAIT it has parked,
-  always fit its control lane: none is shed (`cpp/platform/blocks/posix-sockets/include/libtracer/platform/posix_endpoint.hpp:slot_server_t::read_pass`,
-  #3197 (AWAIT answers in the control lane), #3210 (TCP server reply bound)).
+  stalled session's own requests leave waiting always fit its control lane: none is shed (`cpp/platform/blocks/posix-sockets/include/libtracer/platform/posix_endpoint.hpp:slot_server_t::read_pass`,
+  #3197 (answers in the control lane), #3210 (TCP server reply bound)).
 - A stream's frames to a peer wait in that stream's own lane and are shed or refused past its
   depth, so a streamer cannot build an unbounded backlog the control answers would queue behind.
 - **Designated pressure point**: the stream's own ring (best-effort), *upstream* of the shared
@@ -598,9 +597,9 @@ Three properties hold by construction:
   signal* — a fail-deadly health check. The link-seam counters distinguish link saturation from
   vertex pressure after the fact.
 - **Poll-only.** Introspection fields are readable and never awaitable: counters are not writes,
-  so nothing wakes on them. A monitor polls; it does not subscribe. An `await`
-  carrying a `:stats` selector answers `ERROR{tr::schema::not_found}`, as every field-tailed
-  `await` does.
+  so nothing wakes on them. A monitor polls; it does not subscribe. There is no await on
+  the wire to ask with: opcode 2 is retired, and a terminus answers it
+  `ERROR{tr::schema::type_mismatch}`.
 
 ### Recipe B — probe-vertex timing
 

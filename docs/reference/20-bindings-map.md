@@ -90,7 +90,7 @@ The split is load-bearing, not cosmetic: the core package ships **no transport**
 - The core package publishes exactly two live entry points, the barrel and `./wire`. The `./mem` (L0), `./view` (L1) and `./graph` (L4) subpaths named in the ADR are **reserved, not implemented** — importing them resolves to nothing.
 - There is therefore no TS graph runtime. The capability matrix records that as absent *by design*, not as a gap awaiting work.
 - The client SDK and both transports are pre-1.0. The client package's own README labels itself EXPERIMENTAL; the workspace README and the [capability matrix](../capability-matrix.md) mark the client and both transports functional-but-experimental. That is a surface-stability caveat, not an unpublished-scaffold one: they are on the registry, they carry test suites, and CI runs them — but their APIs may still move. The codec core does not carry the caveat.
-- The client's `kind=ERROR` reply codes are provisional until the ERROR registry ([#8](https://github.com/avatarsd-llc/libtracer/issues/8)) pins the code set.
+- The client's error reply codes are provisional until the ERROR registry ([#8](https://github.com/avatarsd-llc/libtracer/issues/8)) pins the code set.
 - There is no MCU story. TypeScript addresses the **WIDE** end — browser, edge function, Node service — and nothing else. A `wasm32` target for one of the native cores, which would give the browser a non-TS option, is an open request ([#1386](https://github.com/avatarsd-llc/libtracer/issues/1386)), not a shipped capability.
 
 ### One version, one tag

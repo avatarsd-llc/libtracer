@@ -677,7 +677,7 @@ class tap_link_t final : public tr::net::transport_t {
  */
 void arm_router_over_wire(const char* label, bool real_egress) {
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router(graph);
+    tr::net::fwd_router_t router(graph, tr::net::boot_epoch_t{1});
 
     tr::net::tcp_transport_t in_link(0);
     if (!in_link.ok()) return;

@@ -17,7 +17,7 @@ FWD { op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/x,
 **Behavioural expectation.** The producer first admitted [`target-local`](../target-local/description.md),
 the same append with no policy. Then this frame arrives, from the same peer or another:
 
-- it answers `REPLY{kind=RESULT}` with the same slot and a new generation;
+- it answers a reply write carrying the same slot and a new generation;
 - `:subscribers[]` lists one entry, which carries `delivery_policy = 0x0001`;
 - the next write to `/sensor/temp` reaches `/control/input` once;
 - a clear guarded by the first generation answers `tr::path::not_found` and clears nothing;

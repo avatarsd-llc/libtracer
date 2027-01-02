@@ -114,7 +114,7 @@ int sweep_add_child(const char* what, tr::net::link_kind_t kind) {
         bool added = false;
         {
             tr::graph::graph_t graph{tr::mem::heap_source()};
-            tr::net::fwd_router_t router{graph, {.link_src = &src}};
+            tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}, {.link_src = &src}};
             Link link;
             added = router.attach_link("net/ws/a", link, nullptr, kind);
             if (src.refused_ == 0) {

@@ -176,7 +176,7 @@ class fake_rope_link_t : public transport_t {
 std::vector<std::vector<std::byte>> forward_as_rope(std::span<const std::byte> frame,
                                                     std::span<const std::size_t> cuts) {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_rope_link_t cli;
     fake_link_t up;
     (void)router.attach_link("cli", cli);  // inbound (rope) link
@@ -195,7 +195,7 @@ std::vector<std::vector<std::byte>> forward_as_rope_with(std::span<const std::by
                                                          std::span<const std::size_t> cuts,
                                                          tr::mem::block_source_t& rx) {
     graph_t g;
-    fwd_router_t router(g, {.rx = &rx});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.rx = &rx});
     fake_rope_link_t cli;
     fake_link_t up;
     (void)router.attach_link("cli", cli);
@@ -234,7 +234,7 @@ std::vector<std::vector<std::byte>> forward_as_rope_per_child(
     std::span<const std::byte> frame, std::span<const std::size_t> cuts,
     tr::mem::block_source_t& child_rx, tr::mem::block_source_t& router_default) {
     graph_t g;
-    fwd_router_t router(g, {.rx = &router_default});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.rx = &router_default});
     fake_rope_link_t cli;
     fake_link_t up;
     (void)router.attach_link("cli", cli, &child_rx);  // inbound link brings its own slab
@@ -246,7 +246,7 @@ std::vector<std::vector<std::byte>> forward_as_rope_per_child(
 /** @brief The oracle: route the identical `frame` contiguously (the span-cursor path). */
 std::vector<std::vector<std::byte>> forward_contiguous(std::span<const std::byte> frame) {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     fake_link_t cli;
     fake_link_t up;
     (void)router.attach_link("cli", cli);
@@ -376,7 +376,7 @@ int main() {
             const auto temp = path_t::parse("/sensor/temp");
             tr::graph::vertex_handle_t v = g.register_vertex(*temp, role_t::STORED_VALUE);
             (void)g.write(v, make_value(b_value_u32(0x04D2u)));
-            fwd_router_t router(g);
+            fwd_router_t router(g, tr::net::boot_epoch_t{1});
             fake_rope_link_t in;
             (void)router.attach_link("in", in);
             in.inject(rope_split(f, cuts));
@@ -446,7 +446,7 @@ int main() {
             const auto temp = path_t::parse("/sensor/temp");
             tr::graph::vertex_handle_t v = g.register_vertex(*temp, role_t::STORED_VALUE);
             (void)g.write(v, make_value(b_value_u32(0x04D2u)));
-            fwd_router_t router(g);
+            fwd_router_t router(g, tr::net::boot_epoch_t{1});
             fake_rope_link_t in;
             (void)router.attach_link("in", in);
             in.inject(rope_split(f, cuts));
@@ -495,7 +495,7 @@ int main() {
                                       std::span<const std::size_t> cuts) {
             graph_t g;
             (void)g.register_vertex(path_t("/up"), role_t::STORED_VALUE);
-            fwd_router_t router(g);
+            fwd_router_t router(g, tr::net::boot_epoch_t{1});
             fake_rope_link_t cli;
             fake_link_t up;
             (void)router.attach_link("cli", cli);
@@ -553,7 +553,7 @@ int main() {
         graph_t g;
         const auto sensor = path_t::parse("/sensor");
         tr::graph::vertex_handle_t v = g.register_vertex(*sensor, role_t::STORED_VALUE);
-        fwd_router_t router(g);
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
         fake_rope_link_t in;
         (void)router.attach_link("in", in);  // reply goes back over the inbound link
         const std::uint32_t kWritten = 0x0BADF00Du;
@@ -582,7 +582,7 @@ int main() {
         graph_t g;
         const auto sensor = path_t::parse("/sensor");
         tr::graph::vertex_handle_t v = g.register_vertex(*sensor, role_t::STORED_VALUE);
-        fwd_router_t router(g);
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
         fake_rope_link_t in;
         (void)router.attach_link("in", in);
 
@@ -671,7 +671,7 @@ int main() {
         // draws from the router's, which is what every existing call site relies on.
         counting_source_t only_default{"router-default"};
         graph_t g2;
-        fwd_router_t r2(g2, {.rx = &only_default});
+        fwd_router_t r2(g2, tr::net::boot_epoch_t{1}, {.rx = &only_default});
         fake_rope_link_t cli2;
         fake_link_t up2;
         (void)r2.attach_link("cli", cli2);

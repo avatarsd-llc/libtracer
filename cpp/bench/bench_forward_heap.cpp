@@ -839,7 +839,7 @@ int main() {
     // "out" is a pure FORWARD hop (strip "out" from dst, prepend "in" to src, send on
     // "out") — the exact hot path the 16KB node runs, no terminus, no local vertex.
     graph_t graph;
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     capture_transport_t in_link;
     capture_transport_t out_link;
     router.attach_link("in", in_link);

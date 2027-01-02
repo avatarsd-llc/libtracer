@@ -193,7 +193,7 @@ bytes_t b_pair_hop(path_pair_t head) {
 /** @brief The enforcing node: the mount, the local HANDLER and their one `:acl`. */
 struct node_t {
     graph_t g;
-    fwd_router_t router{g};
+    fwd_router_t router{g, tr::net::boot_epoch_t{1}};
     recorder_t far;
     std::vector<std::string> sink_subjects; /**< @brief Each admitted `/sink` write's subject. */
 

@@ -206,14 +206,19 @@ int main() {
         check(out == want, "rebuild: shrunk-dst + grown-src bytes == the reference re-encode");
     }
 
-    // 3b. A REPLY grows src by this hop's part of the forward route — its NAME run when it
-    //     has no PAIR to give, never nothing (RFC-0029 §6.2, amending RFC-0004 §B).
+    // 3b. A reply write keeps its EMPTY src and grows its PATH_REF_REVERSE child by this hop's
+    //     element — its NAME run when it has no PAIR to give, never nothing (RFC-0030 §8.4).
     {
-        const bytes_t frame =
-            b_fwd(fwd_op_t::REPLY, b_path({"back", "home"}), b_path({}), {}, payload);
+        bytes_t seed;
+        (void)tr::wire::emit_path_segment(seed, "far");
+        const bytes_t frame = tr::testing::b_fwd_reply(b_path({"back", "home"}), payload, seed);
         const auto out = forward_bytes(span_cursor_t{frame}, "in");
-        const bytes_t want = b_fwd(fwd_op_t::REPLY, b_path({"home"}), b_path({"in"}), {}, payload);
-        check(out == want, "rebuild: a REPLY shrinks dst and grows src by the NAME run");
+        bytes_t grown;
+        (void)tr::wire::emit_path_segment(grown, "in");
+        grown.insert(grown.end(), seed.begin(), seed.end());
+        const bytes_t want = tr::testing::b_fwd_reply(b_path({"home"}), payload, grown);
+        check(out == want,
+              "rebuild: a reply write shrinks dst, keeps src empty and grows the reverse child");
     }
 
     // 3c. The optional FIELD selector rides through untouched, in position.
@@ -228,12 +233,18 @@ int main() {
         check(out == want, "rebuild: the FIELD selector is carried byte-identically");
     }
 
-    // 3d. A single-segment dst shrinks to an empty PATH (the next hop is the terminus).
+    // 3d. A single-segment dst shrinks to an empty PATH (the next hop is the terminus), and an
+    //     EMPTY src stays empty: it is the no-reply marker, which no hop grows (RFC-0030 §8.5).
     {
         const bytes_t frame = b_fwd(fwd_op_t::WRITE, b_path({"child"}), b_path({}), {}, payload);
         const auto out = forward_bytes(span_cursor_t{frame}, "in");
-        const bytes_t want = b_fwd(fwd_op_t::WRITE, b_path({}), b_path({"in"}), {}, payload);
-        check(out == want, "rebuild: a single-segment dst shrinks to an empty PATH");
+        const bytes_t want = b_fwd(fwd_op_t::WRITE, b_path({}), b_path({}), {}, payload);
+        check(out == want,
+              "rebuild: a single-segment dst shrinks to an empty PATH; the empty src stays empty");
+        const bytes_t read = b_fwd(fwd_op_t::READ, b_path({"child", "x"}), b_path({}), {}, payload);
+        check(forward_bytes(span_cursor_t{read}, "in") ==
+                  b_fwd(fwd_op_t::READ, b_path({"x"}), b_path({}), {}, payload),
+              "rebuild: whatever the op, an empty src crosses the hop empty");
     }
 
     // 3e. Rope cursor, split at EVERY byte: the gathered egress is byte-identical

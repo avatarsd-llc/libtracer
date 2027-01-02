@@ -97,7 +97,7 @@ int main() {
     bool ok = true;
 
     graph_t g;
-    tr::net::fwd_router_t router(g);
+    tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
     // The default constructor registers the factories for the kinds this BUILD compiled —
     // udp/tcp/ws. It registers no module names at all, for any of them.
     tr::net::transport_vertex_t net(g, router);

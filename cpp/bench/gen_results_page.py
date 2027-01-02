@@ -226,7 +226,7 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "rows run over a payload ladder up to 64 KiB, and the `cliff-alloc-*` rows time one "
         "segment alloc/free at every size of the allocator-cliff ladder.",
         "ns p50 / p99 / mean · deliveries/s",
-        "per-PR + per-push gate, thirty-seven canonical points"),
+        "per-PR + per-push gate, forty canonical points"),
     instrument_t(
         "bench_forward_demux.cpp", "framed", ("routing",),
         "Drives one FWD forward hop through the inbound link's own receiver against a registry "
@@ -369,6 +369,13 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "`run_resolve_profile.sh` runs it under callgrind to split the terminus by phase. "
         "A diagnostic, not a gate.",
         "ns p50 / p99 · instructions per write"),
+    instrument_t(
+        "bench_door_round_trip.cpp", "framed", (),
+        "Times one request round trip through a door between two routers joined by synchronous "
+        "links: the requester mints the token and sends, the responder answers with a reply "
+        "write, and the requester matches it to its pending record; a read and an acknowledged "
+        "write, 64 B to 64 KiB. A diagnostic, not a gate.",
+        "ns p50 · instructions per round trip · peak RSS"),
     instrument_t(
         "bench_chain_delivery_pair.cpp", "framed", (),
         "Stream delivery over the RFC-0029 PAIR chain at 1 and 3 hops, 64 B to 16 KiB, "

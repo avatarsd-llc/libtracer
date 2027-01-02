@@ -154,7 +154,7 @@ void emit_path(std::vector<std::byte>& out, const std::vector<std::string>& segs
 /** @brief Time one (@p w, @p n) cell. */
 [[nodiscard]] cell_t measure(std::size_t w, std::size_t n, double seconds, bool broken) {
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     std::vector<counting_link_t> links(n);
     counting_link_t inbound;
     for (std::size_t i = 0; i < n; ++i) router.attach_link(join(mount_segments(w, i)), links[i]);
@@ -230,7 +230,7 @@ template <class Op>
 /** @brief Time the two lookups of the (@p w, @p n) cell's last-registered mount. */
 [[nodiscard]] lookup_t measure_lookup(std::size_t w, std::size_t n, double seconds) {
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     std::vector<counting_link_t> links(n);
     for (std::size_t i = 0; i < n; ++i) {
         const std::string name = join(mount_segments(w, i));

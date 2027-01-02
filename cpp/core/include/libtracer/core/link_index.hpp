@@ -10,8 +10,8 @@
  * because `graph_t` holds the index by value, and nothing outside the graph unit names the
  * type. Applications reach the index only through `graph_t`'s link doors (`intern_link`,
  * `intern_link_hinted`, `release_link`, `link_edge_candidates`, `link_index_name_lookups`)
- * and through `graph_t::evict_link_edges` / `graph_t::evict_route_edges`, which stay on
- * `graph_t` because they also walk the vertex tree under the map lock.
+ * and through `graph_t::evict_link_edges`, which stays on
+ * `graph_t` because it also walks the vertex tree under the map lock.
  *
  * Extracted from `graph.cpp` (#1710) so the per-link record the RFC-0029 slices key on has
  * a seam of its own, and so a slice that edits the graph unit does not collide with it. The

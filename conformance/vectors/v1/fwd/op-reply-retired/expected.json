@@ -1,0 +1,17 @@
+{
+  "name": "op-reply-retired",
+  "category": "fwd",
+  "hex": "0F404E00010001000306002900036E657408646F776E6C696E6B0161036E657408646F776E6C696E6B03636C69087265706C792D657006000B000016080300000001000000010001000001000400D2040000",
+  "total_bytes": 82,
+  "malformed_input": true,
+  "decoded": {
+    "type": "0x0F FWD",
+    "structured": true,
+    "meaning": "FWD{ op=0x03, dst=/net/downlink/a/net/downlink/cli/reply-ep, src=<pair 3:1>, kind=RESULT, VALUE u32=1234 } — the retired REPLY opcode: the former fwd-reply-result bytes. Every receiving node drops it, emits no frame and counts it malformed_rx (RFC-0030 §10.1).",
+    "note": "malformed_input: opcode 3 names no defined operation once REPLY is retired. These are, byte for byte, the fwd-reply-result vector before #1946."
+  },
+  "answer": {
+    "frames": 0,
+    "meaning": "dropped at any receiving node, counted malformed_rx"
+  }
+}

@@ -6,11 +6,11 @@
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
  * A node arena-decodes a FWD, resolves it against a LOCAL vertex, applies
- * READ / WRITE / AWAIT (+ a FIELD :field selector), and builds the FWD{REPLY} as
+ * READ / WRITE (+ a FIELD :field selector), and builds the reply write (RFC-0030 §8.3) as
  * a zero-copy rope. The load-bearing check (like graph_test's "read is a clone")
  * is that the reply payload SHARES the vertex's stored segment — proven via
  * use_count + segment-pointer identity on the rope links, before any flatten.
- * The AWAIT cases exercise the waiter/condvar path under TSan. New ADR-0041
+ * The retired AWAIT and REPLY opcodes get their RFC-0030 §10.1 answers. New ADR-0041
  * cases: a CRC-carrying WRITE stores trailer-LESS bytes (§4), and a
  * non-canonical dst PATH still resolves via the path_key re-emit fallback (§3).
  * Input FWDs are built via the codec (round-trip-safe), replies decoded back.
@@ -24,10 +24,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iterator>
 #include <memory>
 #include <memory_resource>
 #include <new>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -55,7 +57,6 @@ using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::op_resolver_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::graph::share_hint_t;
 using tr::graph::status_t;
@@ -135,16 +136,60 @@ decoded_reply_t decode_reply(const tr::view::rope_t& reply) {
 std::uint8_t value_u8(const tlv_t& v) { return tr::detail::load_le<std::uint8_t>(v.payload); }
 
 /**
- * @brief The registered u16 error code of a STATUS{ ERROR{ VALUE u16 LE } } payload (RFC-0002 §C) —
- *        0 when the shape doesn't match.
+ * @brief True iff @p r is a reply write (RFC-0030 §8.3): `WRITE`, `dst`, the empty `src`, ONE
+ *        `PATH_REF_REVERSE` child and ONE payload TLV after it.
  */
-std::uint16_t status_error_code(const tlv_t& status) {
-    if (status.type != type_t::STATUS || status.children.size() != 1) return 0;
-    const tlv_t& err = status.children[0];
-    if (err.type != type_t::ERROR || !err.opt.pl || err.children.empty()) return 0;
+bool is_reply(const tlv_t& r) {
+    return r.type == type_t::FWD && r.children.size() == 5 && r.children[0].type == type_t::VALUE &&
+           value_u8(r.children[0]) == static_cast<std::uint8_t>(fwd_op_t::WRITE) &&
+           r.children[1].type == type_t::PATH && r.children[2].type == type_t::PATH &&
+           r.children[2].payload.empty() && r.children[3].type == type_t::PATH_REF_REVERSE;
+}
+
+/** @brief A reply write that answers with a result (its payload is not a top-level `ERROR`). */
+bool is_result(const tlv_t& r) { return is_reply(r) && r.children[4].type != type_t::ERROR; }
+
+/** @brief A reply write whose payload is a top-level `ERROR` (RFC-0030 §8.6). */
+bool is_error(const tlv_t& r) { return is_reply(r) && r.children[4].type == type_t::ERROR; }
+
+/** @brief A result that is the empty `STATUS` a plain WRITE is acknowledged with. */
+bool is_ack(const tlv_t& r) {
+    return is_result(r) && r.children[4].type == type_t::STATUS && r.children[4].payload.empty() &&
+           r.children[4].children.empty();
+}
+
+/**
+ * @brief The registered u16 code of an error reply's top-level `ERROR{ VALUE u16 LE }` payload
+ *        (RFC-0002 §C, RFC-0030 §8.6) — 0 when the shape doesn't match.
+ */
+std::uint16_t error_code_of(const tlv_t& r) {
+    if (!is_error(r)) return 0;
+    const tlv_t& err = r.children[4];
+    if (!err.opt.pl || err.children.empty()) return 0;
     const tlv_t& id = err.children[0];
     if (id.type != type_t::VALUE || id.payload.size() != 2) return 0;
     return tr::detail::load_le<std::uint16_t>(id.payload);
+}
+
+/** @brief The reverse child's body of a reply write (`PATH_REF_REVERSE`, RFC-0030 §8.7). */
+std::span<const std::byte> reverse_of(const tlv_t& r) {
+    return is_reply(r) ? r.children[3].payload : std::span<const std::byte>{};
+}
+
+/** @brief The packed body of a `PATH` TLV's bytes. */
+std::vector<std::byte> body_of(const std::vector<std::byte>& path_tlv) {
+    const auto d = tr::wire::decode(path_tlv);
+    return d ? std::vector<std::byte>(d->payload.begin(), d->payload.end())
+             : std::vector<std::byte>{};
+}
+
+/** @brief One PAIR record (`00 16 08 <index LE> <generation LE>`, RFC-0029 §4). */
+std::vector<std::byte> pair_record(std::uint32_t index, std::uint32_t generation) {
+    return body_of(tr::testing::b_path_pair(index, generation));
+}
+
+bool same(std::span<const std::byte> a, std::span<const std::byte> b) {
+    return std::ranges::equal(a, b);
 }
 
 // ---------------------------------------------------------------------------
@@ -170,8 +215,9 @@ void test_read_zero_copy() {
     check(reply.has_value(), "resolve READ produced a reply");
 
     const auto& links = reply->links();
-    check(links.size() == 2, "reply rope = fresh head + 1 roped payload link");
-    const tr::view::view_t& payload_link = links.back();
+    check(links.size() == 2,
+          "reply rope = fresh head (the reverse child in it) + 1 roped payload link");
+    const tr::view::view_t& payload_link = links[1];
     check(payload_link.owner.get() == (*stored)->only().owner.get(),
           "reply payload link SHARES the stored segment (segment-pointer identity)");
     // The property this test exists for is unchanged and is the one above: the reply's payload
@@ -182,25 +228,20 @@ void test_read_zero_copy() {
 
     const auto dr = decode_reply(*reply);
     const tlv_t& r = dr.tlv;
-    check(r.type == type_t::FWD && r.children.size() == 5, "reply decodes to a 5-child FWD");
-    check(value_u8(r.children[0]) == static_cast<std::uint8_t>(fwd_op_t::REPLY), "op == REPLY");
-    check(r.children[3].type == type_t::VALUE &&
-              value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-          "kind == RESULT");
-    // reply dst == request src (/reply-ep); reply src == the target's PAIR (RFC-0029 §6.2).
+    check(is_result(r), "reply = a 5-child reply write: WRITE, dst, empty src, 0x15, value");
+    // reply dst == request src (/reply-ep); the reverse child == the target's PAIR (§8.7).
     check(tr::wire::equal(r.children[1], *tr::wire::decode(b_path({"reply-ep"}))),
           "reply dst == request src (/reply-ep)");
     const auto slot = g.vertex_slot(v);
-    check(slot && tr::wire::equal(r.children[2], *tr::wire::decode(tr::testing::b_path_pair(
-                                                     slot->index, slot->generation))),
-          "reply src == the PAIR for /sensor/temp");
+    check(slot && same(reverse_of(r), pair_record(slot->index, slot->generation)),
+          "a success reply's reverse child carries the PAIR for /sensor/temp");
     check(r.children[4].type == type_t::VALUE && r.children[4].payload.size() == 4 &&
               tr::detail::load_le<std::uint32_t>(r.children[4].payload) == 1234,
           "reply payload decodes to the written VALUE u32=1234");
 }
 
 void test_write() {
-    std::printf("WRITE a VALUE -> reply kind=RESULT, vertex LKV updated:\n");
+    std::printf("WRITE a VALUE -> the empty STATUS acknowledges it, vertex LKV updated:\n");
     graph_t g;
     op_resolver_t resolver(g);
     const auto path = path_t::parse("/sensor/temp");
@@ -212,9 +253,11 @@ void test_write() {
     check(reply.has_value(), "resolve WRITE produced a reply");
     const auto dr = decode_reply(*reply);
     const tlv_t& r = dr.tlv;
-    check(r.type == type_t::FWD && r.children.size() == 4, "WRITE reply = 4 children (no payload)");
-    check(value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-          "WRITE reply kind == RESULT");
+    check(is_ack(r), "a plain WRITE's ack payload is the empty STATUS");
+    check(tr::wire::encode(r.children[4]).size() == 4, "... exactly the 4 bytes `09 00 00 00`");
+    const auto slot = g.vertex_slot(v);
+    check(slot && same(reverse_of(r), pair_record(slot->index, slot->generation)),
+          "... and its reverse child carries the PAIR of the vertex it applied");
     const auto rd = g.read(v);
     check(rd.has_value() && (*rd)->only().bytes().size() == 5 /*VALUE 01 00 01 00 2A*/,
           "vertex LKV updated by the WRITE");
@@ -223,197 +266,179 @@ void test_write() {
           "stored value decodes to the written byte 0x2A");
 }
 
-void test_await() {
-    std::printf("AWAIT -> next write; and a timeout -> ERROR(TIMEOUT):\n");
-    graph_t g;
-    op_resolver_t resolver(g);
-    const auto path = path_t::parse("/sensor/temp");
-    tr::graph::vertex_handle_t v = g.register_vertex(*path, role_t::STORED_VALUE);
-
-    // 5s await; a writer thread supplies the next value after a short delay.
-    std::vector<std::byte> tobuf(8);
-    tr::detail::store_le<std::uint64_t>(tobuf, 5'000'000'000ull);  // 5s
-    const auto fwd = b_fwd(fwd_op_t::AWAIT, b_path({"sensor", "temp"}), b_path({"reply-ep"}), {},
-                           b_value(tobuf));
-    // The AWAIT op resolves through `graph_t::await`, which is EDGE-triggered (it sees a
-    // write ordered after it arms), so a write landing before the resolve gets there is never
-    // observed — the #1418 defect. The `sleep_for(40ms)` this replaced was a guess about how
-    // long that takes. Re-arm from the writer until the resolve is out, under a deadline that
-    // exceeds the 5 s await timeout above so a broken wake path still fails rather than hangs.
-    // Every re-arm writes the same 0x7B, so the payload assertion is unchanged.
-    std::atomic<bool> resolved{false};
-    std::thread writer([&] {
-        // A BACKSTOP against a resolve that never returns, not a synchronization window: the
-        // 5 s await above always releases this loop, so the deadline cannot fire in a real
-        // failure. Generous on purpose — giving up while the resolving thread is merely
-        // starved would reintroduce the defect this fix removes.
-        const auto deadline = std::chrono::steady_clock::now() + 30s;
-        while (!resolved.load(std::memory_order_acquire) &&
-               std::chrono::steady_clock::now() < deadline) {
-            (void)g.write(v, make_value(b_value({0x7B})));  // VALUE u8=123
-            std::this_thread::sleep_for(2ms);
-        }
-    });
-    auto reply = resolve_bytes(resolver, fwd);
-    resolved.store(true, std::memory_order_release);
-    writer.join();
-    check(reply.has_value(), "resolve AWAIT returned");
-    const auto dr = decode_reply(*reply);
-    const tlv_t& r = dr.tlv;
-    check(value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-          "AWAIT reply kind == RESULT");
-    check(r.children.size() == 5 && r.children[4].type == type_t::VALUE &&
-              value_u8(r.children[4]) == 0x7B,
-          "AWAIT reply payload == the next write (VALUE u8=123)");
-
-    // Timeout path, no writer. The `await_timeout` hint (1ms) is the requester's and is not run
-    // here (RFC-0004 Amendment 3, #2579): the wait ends when the application's clock door,
-    // `graph_t::expire_awaits`, ends it. `kNoDeadline` ends every wait, deadline or not.
-    std::vector<std::byte> tbuf(8);
-    tr::detail::store_le<std::uint64_t>(tbuf, 1'000'000ull);  // 1ms
-    const auto fwd_to =
-        b_fwd(fwd_op_t::AWAIT, b_path({"sensor", "temp"}), b_path({"reply-ep"}), {}, b_value(tbuf));
-    auto reply_to = tr::testing::with_expiry(
-        g, 0, [&] { return resolve_bytes(resolver, fwd_to); }, &tr::testing::end_every_await);
-    const auto drto = decode_reply(*reply_to);
-    const tlv_t& rto = drto.tlv;
-    check(value_u8(rto.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
-          "AWAIT timeout reply kind == ERROR");
-    check(status_error_code(rto.children[4]) == 0x0041 /*tr::flow::timeout*/,
-          "ERROR payload == STATUS{ ERROR{ VALUE u16=0x0041 tr::flow::timeout } }");
-}
-
 /**
- * @brief #585: an AWAIT carrying a FIELD selector answers SCHEMA_NOT_FOUND instead of
- *        silently awaiting the whole vertex.
- *
- * Pre-fix, the selector was decoded, validated, and then DISCARDED, so `await <v>:<anything>`
- * was byte-identical to `await <v>` — a peer asking to be woken on one facet got the vertex,
- * or `tr::flow::timeout`, which it cannot tell from a quiet link.
- *
- * Verified against a build with the guard deleted: exactly TWO assertions flip — the two
- * status-CODE checks, which see 0x0041 `tr::flow::timeout` there instead of 0x0031. Read those
- * two. The `-> ERROR` checks beside them pass on the broken build too (a timeout is also an
- * ERROR reply), and the field-less case is an explicit CONTROL that must pass both ways,
- * pinning that ordinary await is untouched.
+ * @brief RFC-0030 §10.1: the retired opcodes at a terminus. AWAIT (2) with a non-empty `src` is
+ *        answered a reply write carrying `ERROR{tr::schema::type_mismatch}`; with an empty `src`
+ *        it is malformed and dropped. REPLY (3) is dropped whatever its `src`.
  */
-void test_await_field_selector_is_enotty() {
-    std::printf("AWAIT + :field -> ERROR(SCHEMA_NOT_FOUND), never a silent vertex await:\n");
+void test_retired_opcodes() {
+    std::printf("RFC-0030 §10.1 — the retired AWAIT and REPLY opcodes at a terminus:\n");
     graph_t g;
     op_resolver_t resolver(g);
-    tr::testing::carry_test_links(resolver);  // a remote subscribe needs its link's pairs (#1941)
-    const auto path = path_t::parse("/sensor/temp");
-    (void)g.register_vertex(*path, role_t::STORED_VALUE);
+    const tr::graph::vertex_handle_t v =
+        g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
+    (void)g.write(v, make_value(b_value({0x2A})));
+    const auto empty = b_path(std::initializer_list<std::string_view>{});
 
-    std::vector<std::byte> tbuf(8);
-    tr::detail::store_le<std::uint64_t>(tbuf, 1'000'000ull);  // 1ms, so the control is quick
-
-    const auto await_with = [&](const std::vector<std::byte>& sel) {
-        const auto f = b_fwd(fwd_op_t::AWAIT, b_path({"sensor", "temp"}), b_path({"reply-ep"}), sel,
-                             b_value(tbuf));
-        // The synchronous arm runs no deadline (#2579): the suite's clock door ends the wait.
-        auto reply = tr::testing::with_expiry(
-            g, 0, [&] { return resolve_bytes(resolver, f); }, &tr::testing::end_every_await);
-        check(reply.has_value(), "resolve AWAIT returned");
-        return decode_reply(*reply);
-    };
-    const auto field_named = [](const char* name) {
-        std::vector<std::byte> out;
-        tr::wire::emit_tlv(out, type_t::FIELD, opt_t{.pl = true}, b_name(name));
-        return out;
-    };
-
-    // A field that does not exist for ANY verb.
-    {
-        const auto d = await_with(field_named("zzz_no_such_field"));
-        const tlv_t& r = d.tlv;
-        check(value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
-              "AWAIT :zzz_no_such_field -> ERROR");
-        check(status_error_code(r.children[4]) == 0x0031 /*tr::schema::not_found*/,
-              "... and the code is SCHEMA_NOT_FOUND, not flow::timeout");
+    const auto await_asked = resolve_bytes(
+        resolver, tr::testing::b_fwd_raw_op(tr::graph::kRetiredAwaitOp, b_path({"sensor", "temp"}),
+                                            b_path({"reply-ep"})));
+    check(await_asked.has_value(), "op 2 with a non-empty src is answered");
+    if (await_asked) {
+        const auto d = decode_reply(*await_asked);
+        check(is_error(d.tlv) && error_code_of(d.tlv) == 0x0030 /*tr::schema::type_mismatch*/,
+              "... a reply write carrying ERROR{tr::schema::type_mismatch}");
+        check(tr::wire::equal(d.tlv.children[1], *tr::wire::decode(b_path({"reply-ep"}))),
+              "... addressed to the request's src");
+        check(same(reverse_of(d.tlv), body_of(b_path({"sensor", "temp"}))),
+              "... its reverse child carries the request's dst NAMEs, never a PAIR");
     }
+    const auto await_silent = resolve_bytes(
+        resolver,
+        tr::testing::b_fwd_raw_op(tr::graph::kRetiredAwaitOp, b_path({"sensor", "temp"}), empty));
+    check(!await_silent.has_value(), "op 2 with an empty src is malformed: dropped, no reply");
 
-    // A field that DOES exist for read and write. Still ENOTTY: the field is real, the
-    // await surface is not (RFC-0010 §C). This is what separates "unknown field" from
-    // "await has no field surface" — the fix is the second, not the first.
-    {
-        const auto d = await_with(field_named("subscribers"));
-        const tlv_t& r = d.tlv;
-        check(value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
-              "AWAIT :subscribers -> ERROR (the field is real; the await is not)");
-        check(status_error_code(r.children[4]) == 0x0031 /*tr::schema::not_found*/,
-              "... SCHEMA_NOT_FOUND, though READ/WRITE serve :subscribers fine");
-    }
-
-    // The node-scoped census (#1503 step 5, RFC-0010 Amendment 1 §D.6). "Readable, never
-    // awaitable" needs NO new guard and mints no new status: counters are not writes
-    // and wake no awaiter, so nothing could ever fire such a wait, and the unconditional refusal
-    // above already answers it — the amendment CITES this rule rather than adding one.
-    // Named here so a future narrowing of that guard fails a test that says `:stats`.
-    {
-        std::vector<std::byte> sel;
-        std::vector<std::byte> levels = b_name("stats");
-        const auto mem = b_name("mem");
-        const auto control = b_name("control");
-        levels.insert(levels.end(), mem.begin(), mem.end());
-        levels.insert(levels.end(), control.begin(), control.end());
-        tr::wire::emit_tlv(sel, type_t::FIELD, opt_t{.pl = true}, levels);
-        const auto d = await_with(sel);
-        const tlv_t& r = d.tlv;
-        check(value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
-              "AWAIT :stats.mem.control -> ERROR (the census READS fine; the await does not)");
-        check(status_error_code(r.children[4]) == 0x0031 /*tr::schema::not_found*/,
-              "... SCHEMA_NOT_FOUND, never flow::timeout — a counter can never wake a wait");
-    }
-
-    // The `fwd/fwd-await-field-not-found` conformance vector's own bytes (#2731): the same
-    // :stats.mem.control selector, with no await_timeout, refused before any wait.
-    {
-        const auto f = vector_bytes("fwd/fwd-await-field-not-found");
-        auto reply = tr::testing::with_expiry(
-            g, 0, [&] { return resolve_bytes(resolver, f); }, &tr::testing::end_every_await);
-        check(reply.has_value(), "the fwd-await-field-not-found vector resolves");
-        if (reply) {
-            const auto d = decode_reply(*reply);
-            check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR) &&
-                      status_error_code(d.tlv.children[4]) == 0x0031 /*tr::schema::not_found*/,
-                  "... and answers ERROR{SCHEMA_NOT_FOUND}, as the vector says");
-        }
-    }
-
-    // CONTROL — passes with or without the fix. Ordinary await must still time out.
-    {
-        const auto d = await_with({});
-        const tlv_t& r = d.tlv;
-        check(status_error_code(r.children[4]) == 0x0041 /*tr::flow::timeout*/,
-              "control: a field-less AWAIT still answers flow::timeout");
+    for (const auto& src : {b_path({"reply-ep"}), empty}) {
+        const auto r = resolve_bytes(
+            resolver,
+            tr::testing::b_fwd_raw_op(tr::graph::kRetiredReplyOp, b_path({"sensor", "temp"}), src));
+        check(!r.has_value(), src.size() > 4
+                                  ? "op 3 with a non-empty src is dropped, never answered"
+                                  : "op 3 with an empty src is dropped");
     }
 }
 
 /**
- * @brief #2113: the LOCAL `subscribe` and `await` on a `:field` path refuse with the status the
- *        wire AWAIT answers (reference/02 §#585), instead of binding the whole vertex.
+ * @brief The `"answer"` of conformance vector @p case_dir's `expected.json`: the bytes of its
+ *        one answer frame, or nothing when it declares `"frames": 0` (conformance/HARNESS.md,
+ *        "The answer key"). A tiny scan, the runner's no-JSON-parser shape.
+ */
+std::optional<std::vector<std::byte>> answer_of(std::string_view case_dir) {
+    std::ifstream f(tr::testing::vectors_dir() / case_dir / "expected.json");
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const std::size_t answer = text.find("\"answer\"");
+    if (answer == std::string::npos) return std::nullopt;
+    const std::size_t key = text.find("\"hex\"", answer);
+    if (key == std::string::npos) return std::vector<std::byte>{};
+    const std::size_t q1 = text.find('"', text.find(':', key + 5) + 1);
+    const std::size_t q2 = text.find('"', q1 + 1);
+    std::vector<std::byte> out;
+    const auto nib = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+    for (std::size_t i = q1 + 1; i + 1 < q2; i += 2)
+        out.push_back(static_cast<std::byte>(nib(text[i]) << 4 | nib(text[i + 1])));
+    return out;
+}
+
+/**
+ * @brief The RFC-0030 §10.1 / §8.6 vectors' own bytes against their manifest's `answer`:
+ *        `fwd/op-await-retired` and `fwd/write-error-value-refused` draw exactly the answer
+ *        frame, byte for byte; `fwd/op-reply-retired` draws none.
+ */
+void test_retired_and_error_value_vectors() {
+    std::printf("RFC-0030 §10.1 / §8.6 vectors against their `answer`:\n");
+    for (const char* name : {"fwd/op-await-retired", "fwd/write-error-value-refused"}) {
+        graph_t g;
+        op_resolver_t resolver(g);
+        (void)g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
+        const auto want = answer_of(name);
+        check(want && !want->empty(), std::string(name) + ": the manifest carries one answer");
+        const auto reply = resolve_bytes(resolver, vector_bytes(name));
+        check(reply.has_value(), std::string(name) + ": the terminus answers");
+        if (!reply || !want) continue;
+        const tr::view::view_t flat = reply->flatten();
+        check(std::ranges::equal(flat.bytes(), *want),
+              std::string(name) + ": the answer frame, byte for byte");
+        check(!g.read(*path_t::parse("/sensor/temp")).has_value(),
+              std::string(name) + ": and nothing was stored");
+    }
+    {
+        graph_t g;
+        op_resolver_t resolver(g);
+        (void)g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
+        const auto want = answer_of("fwd/op-reply-retired");
+        check(want && want->empty(), "fwd/op-reply-retired: the manifest answers no frame");
+        check(!resolve_bytes(resolver, vector_bytes("fwd/op-reply-retired")).has_value(),
+              "fwd/op-reply-retired: dropped, never answered");
+    }
+    {
+        // RFC-0021 Amendment 4's vector, arriving over `link-a` (this router-less resolver
+        // carries no door run): the composed target drops only the trailing token.
+        graph_t g;
+        op_resolver_t resolver(g);
+        tr::testing::carry_test_links(resolver);
+        const tr::graph::vertex_handle_t v =
+            g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
+        const auto reply = resolve_bytes(
+            resolver, vector_bytes("subscriber/append-composed-target-drops-token"), "link-a");
+        check(reply.has_value(), "append-composed-target-drops-token: answered");
+        if (!reply) return;
+        const auto d = decode_reply(*reply);
+        const std::string token = tr::testing::reply_token(1, 0, 1);
+        check(is_result(d.tlv) && d.tlv.children[4].type == type_t::VALUE &&
+                  d.tlv.children[4].payload.size() == 8 &&
+                  tr::wire::equal(d.tlv.children[1],
+                                  *tr::wire::decode(b_path({"display", "temp", token}))),
+              "... the ack: the 8-byte identity, to the whole src, token included");
+        const auto listed = tr::testing::read_subscribers(g, v);
+        check(listed && listed->size() == 1 &&
+                  std::ranges::equal((*listed)[0].bytes(),
+                                     b_subscriber({"link-a", "display", "temp"})),
+              "... the stored target: the return address less only its last `~o` segment");
+    }
+}
+
+/**
+ * @brief RFC-0030 §8.6: `ERROR` is never a value. A data write (no FIELD) whose payload is a
+ *        top-level `ERROR` is refused `tr::schema::type_mismatch` and stores nothing.
+ */
+void test_data_write_of_an_error_is_refused() {
+    std::printf("RFC-0030 §8.6 — a data write of a top-level ERROR is refused:\n");
+    graph_t g;
+    op_resolver_t resolver(g);
+    const tr::graph::vertex_handle_t v =
+        g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
+    (void)g.write(v, make_value(b_value({0x2A})));
+    const auto holds_2a = [&] {
+        const auto rd = g.read(v);
+        if (!rd) return false;
+        const auto inner = tr::wire::decode((*rd)->only());
+        return inner && inner->type == type_t::VALUE && value_u8(*inner) == 0x2A;
+    };
+    const auto fwd = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}), {},
+                           tr::testing::b_error(0x0020));
+    const auto reply = resolve_bytes(resolver, fwd);
+    check(reply.has_value(), "the write is answered");
+    if (reply) {
+        const auto d = decode_reply(*reply);
+        check(is_error(d.tlv) && error_code_of(d.tlv) == 0x0030 /*tr::schema::type_mismatch*/,
+              "... ERROR{tr::schema::type_mismatch}");
+        check(same(reverse_of(d.tlv), body_of(b_path({"sensor", "temp"}))),
+              "... and an error reply's reverse child carries the request's dst NAMEs");
+    }
+    check(holds_2a(), "... and the vertex still holds what it held");
+    // The same write with an empty src is refused in silence (RFC-0004 Amendment 2).
+    const auto silent =
+        resolve_bytes(resolver, b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}),
+                                      b_path(std::initializer_list<std::string_view>{}), {},
+                                      tr::testing::b_error(0x0020)));
+    check(silent.has_value() && silent->total_length() == 0,
+          "an unacknowledged one is refused in silence (the empty rope)");
+    check(holds_2a(), "... and stores nothing either");
+}
+
+/**
+ * @brief #2113: the LOCAL `subscribe` and `await` on a `:field` path refuse SCHEMA_NOT_FOUND
+ *        (reference/02 §#585), instead of binding the whole vertex.
  *
  * Pre-fix, both doors resolved `path.key()` and dropped `path.field()`: a callback subscribed to
  * `/x:schema` fired on every value write to `/x`, and an await on it waited on the vertex and
  * timed out. Every selector is refused, `:subscribers` and `:acl` included — the rule is that a
- * field has no notification surface, not that the field is unknown. The status compared against
- * is read from the wire reply, so the two doors cannot drift apart silently.
+ * field has no notification surface, not that the field is unknown.
  */
 void test_local_subscribe_await_field_path_matches_remote() {
-    std::printf("local subscribe/await on a :field path -> the remote AWAIT's status:\n");
+    std::printf("local subscribe/await on a :field path -> SCHEMA_NOT_FOUND:\n");
     graph_t g;
-    op_resolver_t resolver(g);
     (void)g.register_vertex(*path_t::parse("/x"), role_t::STORED_VALUE);
-
-    std::vector<std::byte> tbuf(8);
-    tr::detail::store_le<std::uint64_t>(tbuf, 1'000'000ull);  // 1ms
-    std::vector<std::byte> sel;
-    tr::wire::emit_tlv(sel, type_t::FIELD, opt_t{.pl = true}, b_name("schema"));
-    const auto remote = decode_reply(*resolve_bytes(
-        resolver, b_fwd(fwd_op_t::AWAIT, b_path({"x"}), b_path({"reply-ep"}), sel, b_value(tbuf))));
-    check(status_error_code(remote.tlv.children[4]) == 0x0031 /*tr::schema::not_found*/,
-          "baseline: the remote AWAIT on :schema answers SCHEMA_NOT_FOUND");
 
     int fired = 0;
     const auto on_value = [](void* c, const tr::graph::value_t&) { ++*static_cast<int*>(c); };
@@ -453,20 +478,14 @@ void test_local_subscribe_await_field_path_matches_remote() {
 }
 
 /**
- * @brief RFC-0008 Amendment 2 (#1506) — the WIRE face of the await fix: `FWD{AWAIT}` at a
- *        HANDLER vertex answers a RESULT carrying the `on_read`-composed value, not an ERROR.
- *
- * The terminus calls `graph_t::await`, so it inherits the correction with no resolver change at
- * all — which is precisely why the behaviour is wire-visible and the instrument is an
- * amendment. Pre-fix this frame answered `ERROR{ tr::path::not_found }` *after* the awaited
- * write had already reached the handler's `on_write`. The `FWD{READ}` of the same vertex is the
- * positive control: the two ops must answer alike.
+ * @brief RFC-0008 Amendment 2 (#1506): a `FWD{READ}` at a HANDLER vertex answers a result
+ *        carrying the `on_read`-composed value, not an ERROR.
  */
-void test_await_at_a_handler_replies_with_the_composed_value() {
-    std::printf("AWAIT at a HANDLER terminus -> RESULT(on_read value), not ERROR:\n");
+void test_read_at_a_handler_replies_with_the_composed_value() {
+    std::printf("READ at a HANDLER terminus -> the on_read value, not ERROR:\n");
     graph_t g;
     op_resolver_t resolver(g);
-    // Written on the writer thread's on_write, read in the awaiter's on_read: atomic.
+    // Written in on_write, read in on_read.
     auto last = std::make_shared<std::atomic<std::uint8_t>>(0);
     tr::graph::handlers_t h;
     auto h_on_write = [last](const tr::graph::value_t& value,
@@ -484,43 +503,17 @@ void test_await_at_a_handler_replies_with_the_composed_value() {
     const auto path = path_t::parse("/dev/seam");
     tr::graph::vertex_handle_t v = g.register_vertex(*path, role_t::HANDLER, std::move(h));
 
-    // POSITIVE CONTROL: FWD{READ} of the same vertex composes from the seam.
+    // FWD{READ} of the vertex composes from the seam.
     check(g.write(v, make_value(b_value({0x2A}))).has_value(), "the handler accepts a write");
     {
         const auto f = b_fwd(fwd_op_t::READ, b_path({"dev", "seam"}), b_path({"reply-ep"}), {}, {});
         const auto reply = resolve_bytes(resolver, f);
-        check(reply.has_value(), "control — resolve READ returned");
+        check(reply.has_value(), "resolve READ returned");
         const auto d = decode_reply(*reply);
-        check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              "control — READ at a handler replies RESULT");
+        check(is_result(d.tlv), "READ at a handler replies a result");
         check(d.tlv.children.size() == 5 && value_u8(d.tlv.children[4]) == 0x2A,
-              "control — and the payload is the composed VALUE u8=42");
+              "and the payload is the composed VALUE u8=42");
     }
-
-    std::vector<std::byte> tobuf(8);
-    tr::detail::store_le<std::uint64_t>(tobuf, 5'000'000'000ull);  // 5s
-    const auto fwd =
-        b_fwd(fwd_op_t::AWAIT, b_path({"dev", "seam"}), b_path({"reply-ep"}), {}, b_value(tobuf));
-    // Edge-triggered, so re-arm the write until the resolve is out (see test_await).
-    std::atomic<bool> resolved{false};
-    std::thread writer([&] {
-        const auto deadline = std::chrono::steady_clock::now() + 30s;
-        while (!resolved.load(std::memory_order_acquire) &&
-               std::chrono::steady_clock::now() < deadline) {
-            (void)g.write(v, make_value(b_value({0x5B})));
-            std::this_thread::sleep_for(2ms);
-        }
-    });
-    auto reply = resolve_bytes(resolver, fwd);
-    resolved.store(true, std::memory_order_release);
-    writer.join();
-    check(reply.has_value(), "resolve AWAIT returned");
-    const auto d = decode_reply(*reply);
-    check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-          "AWAIT at a handler replies RESULT — pre-fix this was ERROR{path::not_found}");
-    check(d.tlv.children.size() == 5 && d.tlv.children[4].type == type_t::VALUE &&
-              value_u8(d.tlv.children[4]) == 0x5B,
-          "and the payload is the on_read-composed VALUE u8=91");
 }
 
 /**
@@ -649,9 +642,8 @@ void test_handler_deliver_written_fwd_terminus() {
     const auto reply = resolve_bytes(resolver, fwd, "peer-a");
     check(reply.has_value(), "resolve WRITE produced a reply");
     const auto dr = reply ? decode_reply(*reply) : decoded_reply_t{};
-    check(dr.tlv.children.size() == 4 &&
-              value_u8(dr.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-          "the writer gets its acknowledgement exactly as before (kind=RESULT)");
+    check(is_ack(dr.tlv),
+          "the writer gets its acknowledgement exactly as before (the empty STATUS)");
     check(*writes == 1, "on_write ran at the terminus");
     check(*at_out == 0 && *at_dev == 0,
           "and nothing was delivered: not to the terminus's subscriber, not to its ancestor's");
@@ -672,16 +664,25 @@ void test_subscribers_field() {
         append(body, b_value({0x01}));  // index_mode=ELEMENT, no index => "[]"
         tr::wire::emit_tlv(field_append, type_t::FIELD, opt_t{.pl = true}, body);
     }
-    // Two subscribes (distinct targets) to assert slot order.
+    // Two subscribes (distinct targets) to assert slot order. Each append's result is the
+    // installed entry's identity: ONE 8-byte `VALUE`, u32 slot then u32 generation (§9.7).
+    std::vector<std::uint32_t> slots;
     for (const char* tgt : {"sub-a", "sub-b"}) {
         const auto wfwd = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"reply-ep"}),
                                 field_append, b_subscriber({tgt}));
         auto wr = resolve_bytes(resolver, wfwd);
         const auto dwr = decode_reply(*wr);
         const tlv_t& r = dwr.tlv;
-        check(value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              std::string("subscribe ") + tgt + " => RESULT");
+        check(is_result(r), std::string("subscribe ") + tgt + " => a result");
+        const bool identity = is_result(r) && r.children[4].type == type_t::VALUE &&
+                              r.children[4].payload.size() == 8;
+        check(identity, "... whose payload is the 8-byte entry identity, not the empty STATUS");
+        if (!identity) continue;
+        slots.push_back(tr::detail::load_le<std::uint32_t>(r.children[4].payload.first(4)));
+        check(tr::detail::load_le<std::uint32_t>(r.children[4].payload.subspan(4)) != 0,
+              "... and its generation is never 0");
     }
+    check(slots.size() == 2 && slots[0] != slots[1], "the two appends name two distinct slots");
 
     // Reference handles on the stored slot segments (slot order).
     const auto refsubs = tr::testing::read_subscribers(g, v);
@@ -694,15 +695,14 @@ void test_subscribers_field() {
 
     // Rope: [head (incl. POINT wrapper header)] + [slot0 view] + [slot1 view].
     const auto& links = reply->links();
-    check(links.size() == 3, "reply rope = head + N=2 roped slot links");
+    check(links.size() == 3, "reply rope = head (the reverse child in it) + N=2 roped slot links");
     check(links[1].owner.get() == (*refsubs)[0].owner.get() &&
               links[2].owner.get() == (*refsubs)[1].owner.get(),
           "slot links SHARE the stored SUBSCRIBER segments in slot order (zero-copy)");
 
     const auto dr = decode_reply(*reply);
     const tlv_t& r = dr.tlv;
-    check(value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-          ":subscribers[] read kind == RESULT");
+    check(is_result(r), ":subscribers[] read a result");
     const tlv_t& wrapper = r.children[4];
     check(wrapper.type == type_t::POINT && wrapper.opt.pl && wrapper.children.size() == 2,
           "payload is a PL=1 wrapper with 2 SUBSCRIBER children");
@@ -735,8 +735,7 @@ void test_write_trailer_sliced() {
     auto reply = resolve_bytes(resolver, fwd);
     check(reply.has_value(), "resolve WRITE(trailered VALUE) produced a reply");
     const auto dr = decode_reply(*reply);
-    check(value_u8(dr.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-          "trailered WRITE reply kind == RESULT");
+    check(is_result(dr.tlv), "trailered WRITE reply a result");
 
     // Stored-at-rest: header + body only (6 bytes), opt trailer bits cleared,
     // and the stored TLV is self-consistent (decodes with no trailer).
@@ -775,8 +774,8 @@ void test_non_canonical_dst() {
     auto reply = resolve_bytes(resolver, fwd);
     check(reply.has_value(), "resolve READ with an LL-widened dst PATH header produced a reply");
     const auto dr = decode_reply(*reply);
-    check(value_u8(dr.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-          "the packed body is the key whatever the PATH header's own width (kind == RESULT)");
+    check(is_result(dr.tlv),
+          "the packed body is the key whatever the PATH header's own width (a result)");
     check(dr.tlv.children.size() == 5 && value_u8(dr.tlv.children[4]) == 0x2A,
           "reply payload is the stored value (0x2A)");
 
@@ -795,8 +794,7 @@ void test_non_canonical_dst() {
     auto esc_reply = resolve_bytes(resolver, esc_fwd);
     check(esc_reply.has_value(), "a dst carrying the escape still gets an ANSWER");
     const auto esc_dr = decode_reply(*esc_reply);
-    check(value_u8(esc_dr.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR) &&
-              status_error_code(esc_dr.tlv.children[4]) == 0x0021,
+    check(is_error(esc_dr.tlv) && error_code_of(esc_dr.tlv) == 0x0021,
           "the len==0 escape in KEY context answers tr::path::invalid (RFC-0018 §5.4)");
 }
 
@@ -982,20 +980,18 @@ void test_wildcard_and_not_local() {
     check(wreply.has_value(), "wildcard resolve produced a reply (not a hard error)");
     const auto dwild = decode_reply(*wreply);
     const tlv_t& wr = dwild.tlv;
-    check(value_u8(wr.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
-          "[*] on a data target => kind=ERROR");
-    check(status_error_code(wr.children[4]) == 0x0021 /*tr::path::invalid*/,
-          "ERROR payload == STATUS{ ERROR{ VALUE u16=0x0021 tr::path::invalid } }");
+    check(is_error(wr), "[*] on a data target => an ERROR reply");
+    check(error_code_of(wr) == 0x0021 /*tr::path::invalid*/,
+          "ERROR payload == ERROR{ VALUE u16=0x0021 tr::path::invalid }");
 
     // dst not local: an unregistered path => NOT_FOUND.
     const auto nfwd = b_fwd(fwd_op_t::READ, b_path({"nope", "missing"}), b_path({"reply-ep"}));
     auto nreply = resolve_bytes(resolver, nfwd);
     const auto dnr = decode_reply(*nreply);
     const tlv_t& nr = dnr.tlv;
-    check(value_u8(nr.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
-          "non-local dst => kind=ERROR");
-    check(status_error_code(nr.children[4]) == 0x0020 /*tr::path::not_found*/,
-          "ERROR payload == STATUS{ ERROR{ VALUE u16=0x0020 tr::path::not_found } }");
+    check(is_error(nr), "non-local dst => an ERROR reply");
+    check(error_code_of(nr) == 0x0020 /*tr::path::not_found*/,
+          "ERROR payload == ERROR{ VALUE u16=0x0020 tr::path::not_found }");
 }
 
 /**
@@ -1036,9 +1032,8 @@ void test_undefined_opcode_answers_addressed_error() {
         if (!reply) continue;
         const auto d = decode_reply(*reply);
         const tlv_t& r = d.tlv;
-        check(value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
-              "undefined opcode => kind=ERROR");
-        check(status_error_code(r.children[4]) == 0x0030 /*tr::schema::type_mismatch*/,
+        check(is_error(r), "undefined opcode => an ERROR reply");
+        check(error_code_of(r) == 0x0030 /*tr::schema::type_mismatch*/,
               "... and the code is schema::type_mismatch (the format's unknown-code verdict)");
     }
 
@@ -1050,8 +1045,7 @@ void test_undefined_opcode_answers_addressed_error() {
         check(reply.has_value(), "the fwd-op vector produced a REPLY");
         if (!reply) continue;
         const auto d = decode_reply(*reply);
-        check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR) &&
-                  status_error_code(d.tlv.children[4]) == 0x0030 /*tr::schema::type_mismatch*/,
+        check(is_error(d.tlv) && error_code_of(d.tlv) == 0x0030 /*tr::schema::type_mismatch*/,
               "... ERROR{schema::type_mismatch}, as the vector says");
     }
 
@@ -1060,8 +1054,7 @@ void test_undefined_opcode_answers_addressed_error() {
         auto reply = resolve_op(static_cast<std::uint8_t>(fwd_op_t::READ));
         check(reply.has_value(), "control: plain READ resolves");
         const auto d = decode_reply(*reply);
-        check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              "control: a defined opcode still answers RESULT");
+        check(is_result(d.tlv), "control: a defined opcode still answers a result");
     }
 }
 
@@ -1095,11 +1088,10 @@ void test_transport_down_reaches_the_wire() {
     check(reply.has_value(), "a refusing HANDLER still produces an addressed reply");
     const auto dec = decode_reply(*reply);
     const tlv_t& r = dec.tlv;
-    check(value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
-          "a TRANSPORT_DOWN status => kind=ERROR");
-    check(status_error_code(r.children[4]) == 0x0060 /*tr::transport::down*/,
-          "ERROR payload == STATUS{ ERROR{ VALUE u16=0x0060 tr::transport::down } }");
-    check(status_error_code(r.children[4]) != 0x0020 /*tr::path::not_found*/,
+    check(is_error(r), "a TRANSPORT_DOWN status => an ERROR reply");
+    check(error_code_of(r) == 0x0060 /*tr::transport::down*/,
+          "ERROR payload == ERROR{ VALUE u16=0x0060 tr::transport::down }");
+    check(error_code_of(r) != 0x0020 /*tr::path::not_found*/,
           "it is NOT tr::path::not_found — the code whose disposition says stop retrying");
 }
 
@@ -1115,8 +1107,7 @@ void test_transport_down_reaches_the_wire() {
 
 /** @brief Whether @p dec is an addressed `ERROR` reply carrying `tr::path::not_found`. */
 [[nodiscard]] bool is_not_found(const auto& dec) {
-    return value_u8(dec.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR) &&
-           status_error_code(dec.tlv.children[4]) == 0x0020 /*tr::path::not_found*/;
+    return is_error(dec.tlv) && error_code_of(dec.tlv) == 0x0020 /*tr::path::not_found*/;
 }
 
 void test_write_to_a_missing_vertex_is_refused() {
@@ -1190,8 +1181,7 @@ void test_write_creates_through_the_parent_hook() {
               "the app installs a creation hook on /dev");
 
         const auto remote = remote_write(resolver, {"dev", "ota"});
-        check(value_u8(remote.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              "a remote WRITE to the missing /dev/ota now succeeds");
+        check(is_result(remote.tlv), "a remote WRITE to the missing /dev/ota now succeeds");
         check(seen.calls == 1 && seen.payload > 0, "the hook ran once and saw the payload");
         const auto stored = g.read(path_t("/dev/ota"));
         check(stored.has_value(), "the vertex the hook created serves the written value");
@@ -1276,8 +1266,7 @@ void test_denied_creator_draws_nothing() {
     const std::size_t drawn = src.draws - before;
     check(reply.has_value(), "the denied WRITE is answered");
     const auto dec = decode_reply(*reply);
-    check(value_u8(dec.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR) &&
-              status_error_code(dec.tlv.children[4]) == 0x0050 /*tr::access::denied*/,
+    check(is_error(dec.tlv) && error_code_of(dec.tlv) == 0x0050 /*tr::access::denied*/,
           "the remote writer gets PERMISSION_DENIED, not BACKPRESSURE or NOT_FOUND");
     check(seen.calls == 0, "the hook never ran");
     check(drawn == 0, "the graph's source served nothing for the denied write");
@@ -1301,8 +1290,7 @@ void test_denied_creator_draws_nothing() {
         auto r = resolve_bytes(resolver, *f, "peer");
         check(r.has_value(), "the non-creating request is answered");
         const auto d = decode_reply(*r);
-        check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR) &&
-                  status_error_code(d.tlv.children[4]) == 0x0020 /*tr::path::not_found*/,
+        check(is_error(d.tlv) && error_code_of(d.tlv) == 0x0020 /*tr::path::not_found*/,
               "a non-creating remote request to a missing child is NOT_FOUND, not denied");
     }
     const auto local =
@@ -1338,9 +1326,8 @@ void test_out_of_range_index_mode() {
     check(reply.has_value(), "malformed-mode resolve produced a reply (soft error, not a crash)");
     const auto dr = decode_reply(*reply);
     const tlv_t& r = dr.tlv;
-    check(value_u8(r.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
-          "index_mode=3 => kind=ERROR");
-    check(status_error_code(r.children[4]) == 0x0021 /*tr::path::invalid*/,
+    check(is_error(r), "index_mode=3 => an ERROR reply");
+    check(error_code_of(r) == 0x0021 /*tr::path::invalid*/,
           "ERROR payload == INVALID_PATH (0x0021) — the index is rejected, not dropped");
 }
 
@@ -1461,8 +1448,7 @@ void test_subscription_observer() {
                                b_field_subs_append(), b_subscriber({"ui", "other"}));
         auto reply = resolve_bytes(resolver, fwd, "link-a");
         const auto d = decode_reply(*reply);
-        check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              "the external subscribe resolved to RESULT");
+        check(is_result(d.tlv), "the external subscribe resolved to a result");
     }
     check(seen.size() == local_events + 1, "an external :subscribers[] append fires exactly once");
     const std::string added = seen.empty() ? std::string{} : render(seen.back());
@@ -1489,8 +1475,7 @@ void test_subscription_observer() {
                                b_field_subs_at(1), b_evict_sentinel());
         auto reply = resolve_bytes(resolver, fwd, "link-a");
         const auto d = decode_reply(*reply);
-        check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              "the external :subscribers[1] clear resolved to RESULT");
+        check(is_result(d.tlv), "the external :subscribers[1] clear resolved to a result");
     }
     check(render(seen.back()) == "REMOVED /sensor/temp -> /ui/other via link-a [1]",
           "the external clear fires REMOVED, naming the DEPARTING edge's target");
@@ -1538,7 +1523,7 @@ void test_subscription_observer() {
                                b_field_subs_at(0), b_subscriber({"ui", "other"}));
         auto reply = resolve_bytes(resolver, fwd, "link-c");
         const auto d = decode_reply(*reply);
-        check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
+        check(is_result(d.tlv),
               "a third party's replace of the owner's slot 0 is admitted (no resolver)");
     }
     check(seen.size() == before_foreign + 2 &&
@@ -1553,8 +1538,7 @@ void test_subscription_observer() {
                                b_field_subs_at(9999), b_subscriber({"ui", "panel"}));
         auto reply = resolve_bytes(resolver, fwd, "link-c");
         const auto d = decode_reply(*reply);
-        check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
-              "a :subscribers[9999] replace is refused (INVALID_PATH)");
+        check(is_error(d.tlv), "a :subscribers[9999] replace is refused (INVALID_PATH)");
     }
     check(seen.size() == before_refused, "a REFUSED external subscribe fires nothing");
 
@@ -1620,9 +1604,7 @@ void test_routed_append_needs_no_target() {
     check(reply.has_value(), "the routed append produced a reply");
     if (!reply) return;
     const auto d = decode_reply(*reply);
-    check(d.tlv.children.size() > 3 &&
-              value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-          "... RESULT: the targetless record is admitted");
+    check(is_result(d.tlv), "... a result: the targetless record is admitted");
     check(g.own_subs(v) == 1, "... into one slot");
 
     check(g.write(v, make_value({0x01, 0x00, 0x01, 0x00, 0x42})).has_value(),
@@ -1644,6 +1626,94 @@ void test_routed_append_needs_no_target() {
     check(!local && local.error() == status_t::TYPE_MISMATCH,
           "ablation: the local `:subscribers[]` door refuses the same bytes TYPE_MISMATCH");
     check(g.own_subs(v) == 1, "... and admits no second slot");
+}
+
+/**
+ * @brief RFC-0021 Amendment 4: a `SUBSCRIBER` with no `PATH` whose request `src` ends in a reply
+ *        token (`~o…`) stores the target composed WITHOUT that one segment, and the stored
+ *        reverse chain loses it too; the append's ack still goes to the whole `src`.
+ *
+ * A requester that wants its append acknowledged and delivered to a vertex of its own seeds
+ * `<target>/~o<token>`: the ack matches by the token, the deliveries go to the target. Exactly
+ * the LAST record is stripped, and only when it is of the reserved grammar: the control's last
+ * segment is an ordinary name and is kept.
+ */
+void test_composed_target_strips_a_trailing_token() {
+    std::printf("RFC-0021 Am.4 — a composed target loses a trailing reply token:\n");
+    graph_t g;
+    op_resolver_t resolver(g);
+    tr::testing::carry_test_links(resolver);  // a remote subscribe needs its link's pairs (#1941)
+    resolver.on_reverse_ref(
+        [](void*, std::string_view) -> std::optional<tr::wire::path_ref_element_t> {
+            return tr::wire::path_ref_element_t{.index = 7, .generation = 3};
+        },
+        nullptr);
+    const tr::graph::vertex_handle_t v =
+        g.register_vertex(*path_t::parse("/am4/src"), role_t::STORED_VALUE);
+    const tr::graph::vertex_handle_t ctl =
+        g.register_vertex(*path_t::parse("/am4/ctl"), role_t::STORED_VALUE);
+    std::vector<std::byte> seen_route;
+    std::vector<std::byte> seen_reverse;
+    std::size_t deliveries = 0;
+    const tr::testing::remote_sink_guard_t sink(
+        g, [&](const tr::graph::remote_delivery_t& d, const tr::graph::value_t&) {
+            ++deliveries;
+            seen_route.assign(d.return_route.bytes().begin(), d.return_route.bytes().end());
+            seen_reverse.assign(d.reverse_route.bytes().begin(), d.reverse_route.bytes().end());
+        });
+    std::vector<std::byte> bare;  // a SUBSCRIBER naming no target: it means its writer
+    tr::wire::emit_tlv(bare, type_t::SUBSCRIBER, opt_t{.pl = true}, {});
+    const std::string token = tr::testing::reply_token(1, 0, 1);
+    // The append as a requester seeds it, with a reverse child a hop before this node created
+    // from the origin's `src`, so it ends in the same token.
+    const auto append_from = [&](std::initializer_list<std::string_view> dst,
+                                 const std::vector<std::byte>& src,
+                                 const std::vector<std::byte>& reverse_body) {
+        std::vector<std::byte> reverse;
+        tr::wire::emit_tlv(reverse, type_t::PATH_REF_REVERSE, opt_t{}, reverse_body);
+        const auto fwd = tr::testing::detail::fwd_frame(
+            tr::testing::fwd_op_child(static_cast<std::uint8_t>(fwd_op_t::WRITE)), b_path(dst),
+            b_field_subs_append(), src, bare, reverse, true);
+        return resolve_bytes(resolver, fwd, "link-a");
+    };
+
+    const auto src = b_path({"reply-ep", token});
+    const auto reply = append_from({"am4", "src"}, src, body_of(b_path({"hop-a", token})));
+    check(reply.has_value(), "the append is answered");
+    if (!reply) return;
+    const auto d = decode_reply(*reply);
+    check(is_result(d.tlv) && d.tlv.children[4].type == type_t::VALUE &&
+              d.tlv.children[4].payload.size() == 8,
+          "... with the 8-byte entry identity");
+    check(tr::wire::equal(d.tlv.children[1], *tr::wire::decode(src)),
+          "... addressed to the WHOLE src, token included: the ack matches by the token");
+    const auto listed = tr::testing::read_subscribers(g, v);
+    check(listed && listed->size() == 1 &&
+              std::ranges::equal((*listed)[0].bytes(), b_subscriber({"link-a", "reply-ep"})),
+          "the stored target is /link-a/reply-ep: the one trailing token segment is stripped");
+
+    check(g.write(v, make_value(b_value({0x42}))).has_value(), "the producer writes");
+    check(deliveries == 1, "... and the write is delivered once");
+    check(seen_route == b_path({"reply-ep"}), "... along the src without its token");
+    std::vector<std::byte> want_rev = pair_record(7, 3);
+    append(want_rev, body_of(b_path({"hop-a"})));
+    check(seen_reverse == tr::testing::b_path_body(want_rev),
+          "... and the stored reverse chain is this node's PAIR + the hop's run, token stripped");
+
+    // Control: a last segment that is an ordinary name is part of the target and is kept.
+    deliveries = 0;
+    const auto plain_src = b_path({"reply-ep", "plain"});
+    const auto plain =
+        append_from({"am4", "ctl"}, plain_src, body_of(b_path({"hop-a", "reply-ep", "plain"})));
+    check(plain.has_value() && is_result(decode_reply(*plain).tlv), "control: the append lands");
+    const auto ctl_listed = tr::testing::read_subscribers(g, ctl);
+    check(ctl_listed && ctl_listed->size() == 1 &&
+              std::ranges::equal((*ctl_listed)[0].bytes(),
+                                 b_subscriber({"link-a", "reply-ep", "plain"})),
+          "control: with no trailing token nothing is stripped");
+    check(g.write(ctl, make_value(b_value({0x43}))).has_value() && deliveries == 1 &&
+              seen_route == plain_src,
+          "control: the delivery goes along the whole src");
 }
 
 /**
@@ -1671,16 +1741,14 @@ void test_ts_echo() {
     };
     constexpr std::int64_t kNs = 987'654'321'000LL;
 
-    // A stamped READ: kind=RESULT, and the reply's own trailer carries the request's stamp.
+    // A stamped READ: a result, and the reply's own trailer carries the request's stamp.
     {
         const auto fwd =
             with_ts(b_fwd(fwd_op_t::READ, b_path({"sensor", "temp"}), b_path({"reply-ep"})), kNs);
         auto reply = resolve_bytes(resolver, fwd);
         check(reply.has_value(), "stamped READ resolves");
         const auto d = decode_reply(*reply);
-        check(d.tlv.type == type_t::FWD &&
-                  value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              "stamped READ answers kind=RESULT");
+        check(d.tlv.type == type_t::FWD && is_result(d.tlv), "stamped READ answers a result");
         check(d.tlv.opt.ts && !d.tlv.opt.tf, "the reply's outer header claims a TF=0 trailer");
         check(d.tlv.trailer && d.tlv.trailer->ts && !d.tlv.trailer->ts->relative &&
                   d.tlv.trailer->ts->value == kNs,
@@ -1691,15 +1759,14 @@ void test_ts_echo() {
               "the copied route TLVs stay trailer-sliced (no per-child stamp)");
     }
 
-    // A stamped MISS: the addressed kind=ERROR echoes too — RTT is answerable on failure.
+    // A stamped MISS: the addressed ERROR reply echoes too — RTT is answerable on failure.
     {
         const auto fwd =
             with_ts(b_fwd(fwd_op_t::READ, b_path({"no", "where"}), b_path({"reply-ep"})), kNs);
         auto reply = resolve_bytes(resolver, fwd);
         check(reply.has_value(), "stamped READ of an unknown path resolves to a reply");
         const auto d = decode_reply(*reply);
-        check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
-              "... kind=ERROR");
+        check(is_error(d.tlv), "... an ERROR reply");
         check(d.tlv.opt.ts && d.tlv.trailer && d.tlv.trailer->ts && d.tlv.trailer->ts->value == kNs,
               "... and the error reply echoes the stamp all the same");
     }
@@ -1746,7 +1813,7 @@ void test_ts_echo() {
  *   stamped request by copying its stamp onto the reply so the origin can compute
  *   `RTT = origin_now - echoed_stamp` on its own clock. A relative offset at the root has no
  *   anchor, so echoing it would propagate a meaningless number. Declining is not an error —
- *   the frame still resolves and still answers `RESULT`.
+ *   the frame still resolves and still answers a result.
  *
  * The **control** is what stops "no trailer on the reply" from being vacuous: the identical
  * frame with `TF` cleared and an absolute stamp DOES come back echoed, so the silence above is
@@ -1763,7 +1830,7 @@ void test_tf1_reserved_root() {
     (void)g.write(v, make_value(b_value({0x2A})));
 
     const auto tf1 = vector_bytes("stream/tf1-reserved");
-    check(tf1.size() == 42, "the stream/tf1-reserved vector loaded (42 bytes)");
+    check(tf1.size() == 65, "the stream/tf1-reserved vector loaded (65 bytes)");
 
     // Rule 1: decode records the flag AND the signed delta, and succeeds.
     const auto dec = tr::wire::decode(tf1);
@@ -1778,7 +1845,7 @@ void test_tf1_reserved_root() {
     // The vector is fwd/fwd-read plus the flag: a one-variable experiment, asserted rather
     // than asserted-in-prose. Everything below is therefore about TF=1 and nothing else.
     const auto plain = vector_bytes("fwd/fwd-read");
-    check(plain.size() == 38 && tf1.size() == plain.size() + 4,
+    check(plain.size() == 61 && tf1.size() == plain.size() + 4,
           "the vector is fwd/fwd-read + a 4-byte relative trailer");
     check(std::equal(plain.begin() + 4, plain.end(), tf1.begin() + 4),
           "... with a byte-identical body — the whole diff is the opt byte and the trailer");
@@ -1788,8 +1855,8 @@ void test_tf1_reserved_root() {
         auto reply = resolve_bytes(resolver, tf1);
         check(reply.has_value(), "the TF=1-stamped READ resolves to a reply");
         const auto d = decode_reply(*reply);
-        check(value_u8(d.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              "... and answers kind=RESULT — declining the echo is not refusing the frame");
+        check(is_result(d.tlv),
+              "... and answers a result — declining the echo is not refusing the frame");
         check(!d.tlv.opt.ts && !d.tlv.trailer.has_value(),
               "the reply carries NO trailer: an anchorless root stamp is never echoed");
     }
@@ -1816,10 +1883,11 @@ void test_tf1_reserved_root() {
 int main() {
     test_read_zero_copy();
     test_write();
-    test_await();
-    test_await_field_selector_is_enotty();
+    test_retired_opcodes();
+    test_data_write_of_an_error_is_refused();
+    test_retired_and_error_value_vectors();
     test_local_subscribe_await_field_path_matches_remote();
-    test_await_at_a_handler_replies_with_the_composed_value();
+    test_read_at_a_handler_replies_with_the_composed_value();
     test_handler_deliver_written_false();
     test_handler_deliver_written_fwd_terminus();
     test_subscribers_field();
@@ -1836,6 +1904,7 @@ int main() {
     test_denied_creator_draws_nothing();
     test_subscription_observer();
     test_routed_append_needs_no_target();
+    test_composed_target_strips_a_trailing_token();
     test_ts_echo();
     test_tf1_reserved_root();
     return tr::testing::summary("op_resolve");

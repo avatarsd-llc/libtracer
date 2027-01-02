@@ -308,7 +308,7 @@ void self_heal_link_t::stop() {
         const std::lock_guard l(m_);
         stop_ = true;
         // No departure is reported from here: the owner removed the link from the router
-        // first, and that removal took every edge and AWAIT of every connection.
+        // first, and that removal took every edge and pending request of every connection.
         park_locked(std::move(inner_));
         dead = std::exchange(corpses_, nullptr);
         live_gen_ = 0;

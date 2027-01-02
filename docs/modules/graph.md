@@ -484,7 +484,7 @@ keep the buffer unchanged until the target has moved on.
 
 `status_t` (`cpp/core/include/libtracer/core/status.hpp:status_t`) is the error side of every
 `result_t`. When the operation arrived over the wire, the FWD resolver maps it to the
-registered `tr::` error code the `kind=ERROR` reply carries (`error_code(status_t)`,
+registered `tr::` error code the reply write's `ERROR` payload carries (`error_code(status_t)`,
 `cpp/core/src/fwd_reply.cpp:error_code` — a private TU under `src/`, not part of the
 public API).
 

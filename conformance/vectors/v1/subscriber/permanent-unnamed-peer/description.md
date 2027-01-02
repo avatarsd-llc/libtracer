@@ -16,7 +16,7 @@ FWD { op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/x,
 **Behavioural expectation.** The record names no `PATH`, so its target is the writer (Amendment 2,
 rule 2). A peer of a flat listener sends this frame:
 
-- the append answers `REPLY{kind=ERROR}` with `tr::path::invalid` (`0x0021`);
+- the append answers a reply write carrying a top-level `ERROR{tr::path::invalid}` (`0x0021`);
 - `:subscribers[]` lists no entry, and the next write to `/sensor/temp` sends that peer nothing.
 
 A peer whose name the listener made up for one connection is refused the same way: `p0~7`, and

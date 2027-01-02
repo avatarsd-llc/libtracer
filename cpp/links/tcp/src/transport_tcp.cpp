@@ -35,12 +35,9 @@ constexpr std::size_t kPrefixBytes = length_prefix_framer_t::kPrefixBytes;
 constexpr int kFramesPerRead = 2;
 
 // Each read starts only on an idle egress, so a session's own read replies waiting in the
-// control lane are at most one read's. Beside them, one answer per AWAIT the session has
-// parked, which a writer's thread produces whenever the awaited vertex changes. Both fit, so
-// neither sheds the other (#3197, #3210).
-static_assert(kFramesPerRead + static_cast<int>(graph::config_t::kMaxAwaitsPerLink) <=
-                  kEgressControlDepth,
-              "one read's replies and the session's AWAIT answers must fit the control lane");
+// control lane are at most one read's, and they fit it (#3154, #3197, #3210).
+static_assert(kFramesPerRead <= kEgressControlDepth,
+              "one read's replies must fit the control lane");
 
 /**
  * @brief The gathered `[u32-LE prefix, spans...]` record EVERY stream sender
@@ -532,8 +529,8 @@ read_end_t tcp_server_transport_t::on_readable(session_base_t& base, int fd) {
     });
     // Frame ingress reads each prefix first and each body straight into its exact segment
     // (ADR-0087 §1). Each read starts on an idle egress (read_pass) and completes at most
-    // kFramesPerRead records, which the control lane always has room for beside an answer to
-    // each AWAIT the session has parked: the session's own replies are never shed (#3210).
+    // kFramesPerRead records, which the control lane always has room for: the session's own
+    // replies are never shed (#3210).
     return read_pass(s, [&] { return s.ingress.read(fd, *backend_, framing); });
 }
 

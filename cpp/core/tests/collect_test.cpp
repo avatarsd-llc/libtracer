@@ -310,7 +310,7 @@ void test_remove_connection_parks_only_over_a_bus_link() {
     // no on_children, so the identity vertex bears no seam, so teardown parks nothing.
     {
         graph_t g;
-        fwd_router_t router(g);
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
         transport_vertex_t net(g, router);
         p2p_link_t link;
         check(create_conn(g, net, link, "p2p"), "created /net/ws-client/p2p over a p2p link");
@@ -325,7 +325,7 @@ void test_remove_connection_parks_only_over_a_bus_link() {
     // --- the leaking case: a bus-capable link (the CAN / peer_named=true shape).
     {
         graph_t g;
-        fwd_router_t router(g);
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
         transport_vertex_t net(g, router);
         bus_capable_link_t link;
         check(create_conn(g, net, link, "bus"), "created /net/ws-client/bus over a BUS link");
@@ -410,7 +410,7 @@ void test_one_park_drains_every_kind() {
     std::size_t before = 0;
     std::size_t seams = 0;
     {
-        fwd_router_t router(g);
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
         transport_vertex_t net(g, router);
         bus_capable_link_t link;
         // A bus connection's teardown parks a seam AND its link block.
@@ -578,7 +578,7 @@ void test_park_is_bounded() {
         // A plane destroyed with a connection whose retire does not fit collects once and
         // asks again: what was ripe makes room, and the connection is retired, not forced.
         graph_t g;
-        fwd_router_t router(g);
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
         (void)g.register_vertex(path_t("/dev"), role_t::STORED_VALUE);
         counted_bus_link_t::shut_downs = 0;
         {
@@ -607,7 +607,7 @@ void test_park_is_bounded() {
     }
     {
         graph_t g;
-        fwd_router_t router(g);
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
         transport_vertex_t net(g, router);
         bus_capable_link_t link;
         p2p_link_t p2p;
@@ -631,7 +631,7 @@ void test_park_is_bounded() {
         // its own, so with an application seam beneath the connection and no room for it the
         // removal is refused whole: the connection stays as it was and can be removed later.
         graph_t g;
-        fwd_router_t router(g);
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
         transport_vertex_t net(g, router);
         (void)net.register_module("own", "counted", tr::net::conn_role_t::DIAL);
         net.register_transport_type(

@@ -18,7 +18,7 @@ The entire control and data surface is three operations. Every flow below decomp
 | ---- | ---- | ---- | ---- |
 | `read(path)` | Fetch the last-known-value at `path` | No (configurable: blocks under `reliable`) | TLV view (ownership transferred to caller) or NOT_FOUND |
 | `write(path, tlv)` | Push `tlv` to `path`, fan out to subscribers | No (back-pressure may queue) | OK or error code |
-| `await(path, now, deadline)` | Block until next write at `path`, or until the deadline passes on the application's clock | Yes | TLV view or TIMEOUT |
+| `await(path, now, deadline)` | Block until next write at a local `path`, or until the deadline passes on the application's clock | Yes | TLV view or TIMEOUT |
 
 Subscriptions, QoS and ACL — every control surface — are encoded as **writes to fields under the `:` separator**. There is no separate `subscribe()`, `connect()` or `set_qos()` verb.
 
@@ -107,7 +107,7 @@ Consequences:
 - **Chains do not relay.** With `A→B` and `B:subscribers→C`, a write to A does **not** reach C. Subscribe C to A directly — one subtree subscription covers a whole subtree with one edge — or make B a controller or handler whose logic re-emits.
 - **The target-perspective claim holds.** A delivery is indistinguishable from a direct write *at the target*: same store, same ACL gate, same readiness. What is not part of delivery is the *continuation* of propagation.
 
-**How a remote delivery learns its chain** ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §7). A delivery is `FWD{WRITE, src = empty}` and has no reply leg, so a subscription edge learns its chain elsewhere. A subscribe request that crosses hops accumulates the reverse chain unconditionally: each forwarding hop prepends its element for the link the request arrived on, as a PAIR or as NAMEs, to the request's `PATH_REF_REVERSE` child, and the responder stores it beside the canonical return route. An edge that holds no chain — a mount-routed subscription whose record spelled its target, whichever door made it, or a permanent edge after its link went down — learns on its **first fire**: that one delivery carries a non-empty `src` naming its node's single learn endpoint with the edge in the tail, the terminus answers a `REPLY` whose `src` carries the forward chain, and every later delivery is `src`-empty again. A refused chain is a drop; the edge falls back to its canonical route on the next delivery and re-learns. *Implementation status:* the reverse chain is accumulated with no flag (#2245, learn the PAIR chain with no flag); the first-fire learn is not implemented.
+**How a remote delivery learns its chain** ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §7). A delivery is `FWD{WRITE, src = empty}` and has no reply leg, so a subscription edge learns its chain elsewhere. A subscribe request that crosses hops accumulates the reverse chain unconditionally: each forwarding hop prepends its element for the link the request arrived on, as a PAIR or as NAMEs, to the request's `PATH_REF_REVERSE` child, and the responder stores it beside the canonical return route. An edge that holds no chain — a mount-routed subscription whose record spelled its target, whichever door made it, or a permanent edge after its link went down — learns on its **first fire**: that one delivery carries a non-empty `src` naming its node's reply endpoint with a reply token in the tail, the terminus answers with a reply write whose `0x15` child carries the forward chain, and every later delivery is `src`-empty again. A refused chain is a drop; the edge falls back to its canonical route on the next delivery and re-learns. *Implementation status:* the reverse chain is accumulated with no flag (#2245, learn the PAIR chain with no flag); the first-fire learn is not implemented.
 
 `dst`-monotonicity of `FWD` routes is a separate property of a separate plane: it bounds how far a **remote operation** travels between nodes ([07-host-embedding.md](07-host-embedding.md) §loop safety), whereas terminal delivery bounds how far a **subscription** propagates within a graph. Neither implies the other, and an implementation needs both.
 
@@ -143,19 +143,15 @@ on the next write.
    | <── STATUS=ERROR(TIMEOUT) ───|
 ```
 
-A **remote** `await` (an `FWD{AWAIT}` arriving over a link) is answered the same way, but the
-waiting happens at the vertex and not on the link: the terminus parks a one-shot waiter, drawn
-from the router's long-lived link plane, and returns that link's receive context at once. A
-link parks at most `config_t::kMaxAwaitsPerLink` waiters, per session on a listener that
-carries several; one more is answered BACKPRESSURE, and a session that reuses a departed
-session's slot releases that session's waiters. The
-reply goes out on the next write, from the writer's thread. The terminus enforces no deadline:
-the requester owns it (RFC-0004 Amendment 3), and `await_timeout` is only its hint. A waiter
-whose vertex never changes is released when the link goes down or the node tears down. Because
-replies name no request op, do not pipeline a `read` behind an `await` on the same vertex over
-one link: their two RESULTs cannot be told apart. Later requests on the same link are not held behind it, so their replies may arrive
-first, as the reply-ordering invariant below already allows
-([ADR-0084](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0084-remote-await-completes-from-a-receiver-side-waiter.md)).
+**There is no remote `await`.** On the wire, `await` is not an operation: opcode 2 is retired,
+and a terminus answers an `AWAIT` that asked for a reply with `ERROR{tr::schema::type_mismatch}`
+and drops one that did not ([05 §Reserved range](05-protocol-tlvs.md#reserved-range-0x0f--0x1f)).
+A requester that wants the next write of a remote vertex subscribes to it, so the terminus holds
+no waiter, no deadline and no parked reply for it: the only state is the subscription entry, on
+the producer, charged as every entry is. An `await` on the host API over a one-shot
+subscription, so that an application waits on a remote vertex as it waits on a local one, is
+planned for the second slice of [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946);
+it adds no opcode.
 
 `await` is logically equivalent to `subscribe + receive-one + unsubscribe`. An implementation MAY make it cheaper than the literal sequence, for instance by not creating a persistent SUBSCRIBER record.
 
@@ -199,7 +195,7 @@ There is no `subscribe()` verb — a subscription **is** a control-plane field-w
 ```{mermaid}
 sequenceDiagram
     accTitle: Subscribing by writing a SUBSCRIBER record
-    accDescr: The subscriber writes a SUBSCRIBER with a target and qos to /sensor/temp:subscribers[] on the producer node, which field-writes it into slot N of the vertex and acknowledges, with a FWD REPLY when the subscriber is remote. Later writes to /sensor/temp fan out to that slot, by local re-dispatch or by FWD WRITE to a remote subscriber.
+    accDescr: The subscriber writes a SUBSCRIBER with a target and qos to /sensor/temp:subscribers[] on the producer node, which field-writes it into slot N of the vertex and acknowledges, with a reply write when the subscriber is remote. Later writes to /sensor/temp fan out to that slot, by local re-dispatch or by FWD WRITE to a remote subscriber.
     autonumber
     participant App as Subscriber
     participant N as Producer node
@@ -207,7 +203,7 @@ sequenceDiagram
     App->>N: write("/sensor/temp:subscribers[]",<br/>SUBSCRIBER{ target, qos })
     N->>V: field_write → store SUBSCRIBER at slot N
     V-->>N: ok
-    N-->>App: ack (FWD{REPLY} when remote: the entry's slot and generation)
+    N-->>App: ack (when remote, a reply write: FWD{WRITE} to src, VALUE slot and generation)
     Note over App,V: future writes to /sensor/temp fan out to the slot —<br/>local re-dispatch, or FWD{WRITE} (chain delivery) to a remote subscriber
 ```
 
@@ -293,28 +289,29 @@ A remote operation rides an **`FWD`** frame that carries its own route ([RFC-000
 match one of its mount runs (longest first) — not by the first segment alone:
 
 - **Forward hop** — the leading `dst` segments match one of this node's transport mount runs. The hop reads roughly three TLV headers **by offset**, with no decoded tree; a **single-link (contiguous)** frame gathers into a stack array of layout-derived size and allocates nothing on the hop (CI-gated at zero allocations for that arm; the gate covers the hop's own work against a stub link, not the shipping transport's `iovec` table, which spills to the heap above 16 spans), while a **multi-link rope** frame draws its scatter-gather table from the injected receive source, because the sub-span count is the sender's choice and is known only at run time. It strips that whole leading mount run from `dst`, prepends the inbound link's own mount run to `src`, and scatter-gather-sends the result: stack-built replacement heads plus untouched views over the original frame bytes.
-- **Terminus** — the leading `dst` segments name a local, non-transport vertex. The frame is arena-decoded into a flat pre-order array of span nodes over the frame bytes, drawn from an injected **nothrow** block source (see [09 §where the wire decode draws from](09-memory-substrate.md)); the operation is applied to the local graph, and the `FWD{REPLY}` head is direct-emitted into one exactly-sized segment.
+- **Terminus** — the leading `dst` segments name a local, non-transport vertex. The frame is arena-decoded into a flat pre-order array of span nodes over the frame bytes, drawn from an injected **nothrow** block source (see [09 §where the wire decode draws from](09-memory-substrate.md)); the operation is applied to the local graph, and, when `src` is not empty, the reply write's head is direct-emitted into one exactly-sized segment and sent over the link the request arrived on.
 
 Exhaustion of the terminus decode budget is a **reject**, never an allocation failure and never an abort: the decode answers `tr::tlv::nesting_too_deep`, RFC-0006's "exceeds this receiver's decode resources" ([ADR-0065 — failable allocation gets its own seam](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0065-failable-allocation-gets-its-own-seam-block-source.md)). Nesting depth has no protocol constant; it is whatever the receiver's injected decode resources permit ([RFC-0006 — resource-bounded nesting depth](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0006-resource-bounded-nesting-depth.md)).
 
 ```{mermaid}
 sequenceDiagram
     accTitle: One FWD operation through a forward hop
-    accDescr: The client sends FWD with dst /h/sensor/temp to the forward hop. The hop reads about three headers by offset, with no decoded tree and no heap allocation for a contiguous frame, demuxes the leading dst mount run to a transport child, strips that run, prepends its inbound-link mount run to src and scatter-gather sends to the terminus. The terminus arena-decodes the frame, applies the read, write or await to the local vertex, and direct-emits FWD REPLY to the accumulated src. The hop routes the REPLY by the same step without growing src, to the client reply sink.
+    accDescr: The client sends FWD with dst /h/sensor/temp to the forward hop. The hop reads about three headers by offset, with no decoded tree and no heap allocation for a contiguous frame, demuxes the leading dst mount run to a transport child, strips that run, prepends its inbound-link mount run to src and scatter-gather sends to the terminus. The terminus arena-decodes the frame, applies the read or write to the local vertex, and direct-emits one reply write, a FWD WRITE to the accumulated src with an empty src of its own, back over the arrival link. The hop routes the reply by the same step: its empty src stays empty and its reverse child gains the hop's element. At the client the reply's token names the pending request, which it ends.
     autonumber
     participant C as Client node
     participant H as Forward hop
     participant T as Terminus node
-    C->>H: FWD{op, dst=/h/sensor/temp, src=[], payload}
+    C->>H: FWD{op, dst=/h/sensor/temp, src=/~oT, payload?}
     Note over H: offset dispatch — read ~3 headers by offset,<br/>no decoded tree, zero heap allocations for a<br/>contiguous frame, injected receive source for a rope
     H->>H: leading dst mount run → transport child<br/>(child-registry demux)
-    H->>T: strip leading dst mount run · prepend inbound-link mount run to src<br/>scatter-gather send: stack heads + untouched frame views
+    H->>T: strip leading dst mount run · prepend inbound-link mount run to src (/c/~oT)<br/>scatter-gather send: stack heads + untouched frame views
     Note over T: leading dst segments name a local vertex → terminus
     T->>T: arena-decode the frame into a flat<br/>pre-order array of span nodes
-    T->>T: apply the operation — read/write/await —<br/>to the local vertex
-    T->>H: FWD{REPLY, dst = accumulated src}<br/>direct-emitted into one exactly-sized segment
-    Note over H: a REPLY routes by the same per-hop step<br/>but does not accumulate src
-    H->>C: FWD{REPLY} delivered to the originator's reply sink
+    T->>T: apply the operation — read or write —<br/>to the local vertex
+    T->>H: FWD{WRITE, dst=/c/~oT, src=[], outcome, 0x15{T}}<br/>direct-emitted into one exactly-sized segment
+    Note over H: the reply routes by the same per-hop step:<br/>its empty src stays empty, 0x15 gains H's element
+    H->>C: FWD{WRITE, dst=/~oT, src=[], outcome, 0x15{H, T}}
+    Note over C: the token names a pending request:<br/>matched on the link its request used, ended once
 ```
 
 Invariants:
@@ -322,8 +319,8 @@ Invariants:
 - **Forwarders are stateless.** There is no per-request table: the forward route is the shrinking `dst` and the return route is the growing `src`, both carried in the frame. A hop may reboot mid-operation and the reply routes regardless. *Scope of the claim ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §9.1): a hop holds **no hard state** — nothing whose loss changes an answer — and no per-request state, ever. A learned chain of PAIR elements, held by the origin or by a subscription edge, is soft: a stale one costs one refused operation (`tr::path::not_found`) and the holder re-sends against the canonical string it still holds. A stream delivery is chain delivery and leaves no per-flow state on the hops, so the reboot property above holds for it too. It carries an empty `src`, so a stale element in its chain is dropped at that hop with no answer; the edge's chain is cleared by a departure (RFC-0029 §8) and its next fire learns again (§7.2). A minting hop holds no per-flow state either.*
 - **Loop-free by construction.** `dst` is consumed monotonically per hop, so a delivery travels exactly as far as its explicit route and no further — a physical cycle is harmless per-op, not rejected (there is no revisit check). No dedup state exists anywhere on the path; parallel links to one peer are *different explicit addresses* (deliberate redundancy), not auto-multipath.
 - **The payload bytes never move on a forward hop.** Only the two route PATHs are rewritten; the rest of the frame is sent as views over the inbound bytes.
-- **A REPLY expects no reply** (RFC-0004 §B): it routes hop-by-hop along the return route and terminates at the originator's reply sink. Its `src` is not a return route: each host on the way back prepends its own part of the **forward** route — a PAIR where it can issue one, its NAME run where not, never nothing — so the origin learns the chain it spells its next request with ([RFC-0029](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0029-one-path-primitive.md) §6.2, amending RFC-0004 §B).
-- **Replies carry no ordering promise** *(informative)*. Nothing in the spec orders the replies on one link: a request forwarded across a mount answers later than a local one sent after it, and overtaking is normal. `FWD` carries no correlation id either, so an originator correlates a `REPLY` by its `src` suffix. It matches the **oldest outstanding request whose `dst` ends with the reply's `src`**, and falls back to arrival order only among requests that suffix cannot tell apart. Assuming FIFO pairing hands every caller after the first overtake the previous request's answer.
+- **A reply is a write and expects no reply** ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §8.3): it is a `WRITE` to the request's `src`, with an empty `src` of its own, and routes hop by hop along that return route to the requester's reply endpoint. Its `0x15` child grows by each node's part of the **forward** route — a PAIR where the node can issue one, its NAME run where not, never nothing — so the requester learns the chain it spells its next request with (RFC-0030 §8.7).
+- **Replies carry no ordering promise, and none is needed** *(informative)*. Nothing in the spec orders the replies on one link: a request forwarded across a mount answers later than a local one sent after it, and overtaking is normal. `FWD` carries no correlation field; each request's `src` ends in a **reply token** the requester minted, and the reply's `dst` ends in the same token. The requester matches a reply by that token, and only when it arrives on the link, and from the peer, its request used ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.2, [05 §`0x0F`](05-protocol-tlvs.md)). Arrival order plays no part, so any number of requests may be outstanding on one link; a reply that matches nothing is dropped and counted.
 
 ---
 
@@ -366,29 +363,32 @@ Memory exhaustion is the first failure a constrained node meets, and it is a **f
 ```{mermaid}
 sequenceDiagram
     accTitle: Where a write meets each memory bound
-    accDescr: A client sends FWD WRITE to dst /b/sensor. If the link RX backend is exhausted while reassembling, the frame is drained and counted as a drop with no reply, since no route is known yet. If the decode budget is exhausted, the frame is rejected as tlv nesting too deep. If the value backend is exhausted, the write is rejected as backpressure, and the client gets a FWD REPLY of kind ERROR carrying the status. A success reply too large to assemble becomes an addressed ERROR backpressure reply on the same link, never a silent drop.
+    accDescr: A client sends FWD WRITE to dst /b/sensor. If the link RX backend is exhausted while reassembling, the frame is drained and counted as a drop with no reply, since no route is known yet. If the decode budget is exhausted, the frame is rejected as tlv nesting too deep. If the value backend is exhausted, the write is rejected as backpressure, and the client gets a reply write carrying a top-level ERROR. A success reply too large to assemble becomes an addressed ERROR backpressure reply on the same link, never a silent drop.
     autonumber
     participant C as Client node
     participant L as Link (receiver side)
     participant D as Decode
     participant V as Vertex store
-    C->>L: FWD{WRITE, dst=/b/sensor, payload}
+    C->>L: FWD{WRITE, dst=/b/sensor, src=/~oT, payload}
     L->>L: reassemble into a segment from the RX backend
     Note over L: ① RX backend exhausted →<br/>drain the frame's bytes, count a drop,<br/>NO reply (no route is known yet)
     L->>D: complete frame
     Note over D: ② decode budget exhausted →<br/>reject: tr::tlv::nesting_too_deep
     D->>V: apply the write
     Note over V: ③ value backend exhausted →<br/>reject: tr::flow::backpressure
-    V-->>C: FWD{REPLY, kind=ERROR}<br/>STATUS{ ERROR{ VALUE u16 LE } }
-    Note over V,C: ④ a SUCCESS reply too large to assemble<br/>becomes an addressed kind=ERROR backpressure reply<br/>on the same link — never a silent drop
+    V-->>C: FWD{WRITE, dst=/~oT, src=[]}<br/>ERROR{ VALUE u16 LE }
+    Note over V,C: ④ a SUCCESS reply too large to assemble<br/>becomes an addressed ERROR backpressure reply<br/>on the same link — never a silent drop
 ```
 
 | Site | Condition | What the peer observes |
 | ---- | ---- | ---- |
 | ① Link receive | The receive backend cannot allocate a segment for the reassembled frame | Nothing. The frame's bytes are drained, a drop is counted, and no reply is emitted — the route to reply along has not been parsed yet |
-| ② Decode | The receiver's injected decode resources cannot hold the open-node state or the node array | The codec classifies the refusal `tr::tlv::nesting_too_deep` — RFC-0006's "exceeds this receiver's decode resources" — and that is what the terminus COUNTS on (`arena_dropped`). What goes on the wire is an **addressed** `kind=ERROR` reply carrying `tr::flow::backpressure`, built on the stack from the request's own bytes ([#1612](https://github.com/avatarsd-llc/libtracer/issues/1612)) — the arena that refused cannot fund the reply, and nothing else is asked to; routes too long for the stack store are a counted drop, nothing sent ([#2480](https://github.com/avatarsd-llc/libtracer/issues/2480)) |
-| ③ Store | The vertex's value backend has no free slot, or the value exceeds a slot | `STATUS=ERROR` carrying `tr::flow::backpressure` |
-| ④ Reply assembly | The reply's link table or head segment cannot be allocated | An **addressed** `kind=ERROR` reply carrying `tr::flow::backpressure`, routed back along the accumulated `src` on the same link |
+| ② Decode | The receiver's injected decode resources cannot hold the open-node state or the node array | The codec classifies the refusal `tr::tlv::nesting_too_deep` — RFC-0006's "exceeds this receiver's decode resources" — and that is what the terminus COUNTS on (`arena_dropped`). What goes on the wire is an **addressed** reply write carrying `ERROR{tr::flow::backpressure}`, built on the stack from the request's own bytes ([#1612](https://github.com/avatarsd-llc/libtracer/issues/1612)) — the arena that refused cannot fund the reply, and nothing else is asked to; routes too long for the stack store are a counted drop, nothing sent ([#2480](https://github.com/avatarsd-llc/libtracer/issues/2480)) |
+| ③ Store | The vertex's value backend has no free slot, or the value exceeds a slot | A reply write carrying `ERROR{tr::flow::backpressure}` |
+| ④ Reply assembly | The reply's link table or head segment cannot be allocated | An **addressed** reply write carrying `ERROR{tr::flow::backpressure}`, routed back along the accumulated `src` on the same link |
+
+An addressed answer goes only to a request whose `src` is not empty: an unacknowledged write is
+refused in silence at every site.
 
 Rules that hold at every site:
 
@@ -493,9 +493,9 @@ read("/sensor/temp:schema")  -> what fields exist
 
 ## Error propagation
 
-Every flow that can fail returns a STATUS TLV. The body of STATUS carries zero or more ERROR TLVs; an empty STATUS is OK. Each ERROR carries a registered `tr::<concept>::<error>` identity as a u16, little-endian, in its first-child VALUE ([RFC-0002 — protocol error model](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0002-protocol-error-model.md) §C/§D). The registry is closed: applications never emit protocol errors. Codes are listed in [05-protocol-tlvs.md](05-protocol-tlvs.md) §error codes.
+Every flow that can fail answers with a status. On the wire that is an empty STATUS for success, or an ERROR: a reply write carries one at top level, and a STATUS body carries zero or more. Each ERROR carries a registered `tr::<concept>::<error>` identity as a u16, little-endian, in its first-child VALUE ([RFC-0002 — protocol error model](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0002-protocol-error-model.md) §C/§D). The registry is closed: applications never emit protocol errors. Codes are listed in [05-protocol-tlvs.md](05-protocol-tlvs.md) §error codes.
 
-A caller sees an error through the **synchronous return** of `read`, `write` or `await` — locally as the operation's result, remotely as an `FWD{REPLY}` with `kind=ERROR` carrying `STATUS{ ERROR{ VALUE u16 } }`. That path is complete and is what a conforming implementation must produce.
+A caller sees an error through the **synchronous return** of `read`, `write` or `await` locally, as the operation's result. Remotely it sees it in the reply write to its request: a payload that is one top-level `ERROR{ VALUE u16 }`, not wrapped in `STATUS`, which the host API hands to the pending handle as the outcome's error. That path is complete and is what a conforming implementation must produce.
 
 **Asynchronous** error notification — a subscriber learning about a transport-down event without polling — has **no ratified spelling**. The `:status` field this page once named is not a valid selector; a field read or write to it answers `tr::schema::not_found`, and the schema a vertex actually emits does not carry it (surface under review, [#584](https://github.com/avatarsd-llc/libtracer/issues/584)). When a spelling is ratified it is intended to be an ordinary subscription over the ordinary subscribe-via-field-write flow, with no special API; until then, such notifications reach a subscriber only as writes the publisher's own logic emits, or through the connection vertex's link state.
 

@@ -409,7 +409,8 @@ std::vector<std::byte> fwd_write(const std::vector<std::string>& dst,
     return frame;
 }
 
-/** @brief FWD{ op=READ, dst, src } — a remote read whose REPLY source-routes back. */
+/** @brief FWD{ op=READ, dst, src } — a remote read whose reply, a write to `src`, source-routes
+ *         back. */
 std::vector<std::byte> fwd_read(const std::vector<std::string>& dst,
                                 const std::vector<std::string>& src) {
     std::vector<std::byte> body;
@@ -505,7 +506,7 @@ bool read_line(int fd, std::string& out) {
     }
 }
 
-/** @brief The peer's reply counter — bumped by `fwd_router_t::on_reply`. */
+/** @brief The peer's reply counter — bumped by each reply write landing in `/self/peer-reply`. */
 struct reply_sink_t {
     std::atomic<std::size_t> n{0};
 };
@@ -522,7 +523,7 @@ struct reply_sink_t {
  *                        writes/reads whose payload sizes follow `<mix>` — the SAME
  *                        mix the census graph was built with, so an arm's S_E is not
  *                        confounded by the storm rewriting its values at a different
- *                        size; reply `DONE` once the last READ's REPLY has come back
+ *                        size; reply `DONE` once the last READ's reply has come back
  *                        (TCP order ⇒ every earlier op was processed by then), then
  *                        tear the node down.
  *   `QUIT`             → exit 0.
@@ -541,16 +542,19 @@ int peer_main(int cmd_fd, int rsp_fd) {
         const auto mix = static_cast<mix_t>(mix_id);
 
         graph_t g;
-        tr::net::fwd_router_t router(g);
+        tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
+        // A READ's reply is a write to the request's `src`: the READs below name
+        // `/self/peer-reply`, a vertex of this node, and a local subscription counts each
+        // reply that lands there. Declared before the link, so it outlives the receive thread.
+        reply_sink_t sink;
+        (void)g.register_vertex(path_t("/self/peer-reply"), tr::graph::role_t::STORED_VALUE);
+        auto on_landed = [&sink](const tr::graph::value_t&) {
+            sink.n.fetch_add(1, std::memory_order_relaxed);
+        };
+        (void)g.subscribe(path_t("/self/peer-reply"), on_landed);
         tr::net::transport_vertex_t net(g, router);
         (void)net.register_module(std::string(tr::net::kTcpClientSuggestedModule), "tcp",
                                   tr::net::conn_role_t::DIAL);
-        reply_sink_t sink;
-        router.on_reply(
-            [](void* ctx, const tr::view::rope_t&) {
-                static_cast<reply_sink_t*>(ctx)->n.fetch_add(1, std::memory_order_relaxed);
-            },
-            &sink);
 
         const auto w = g.write(path_t("/net/tcp-client/conn"),
                                tcp_conn_spec("srv", static_cast<std::uint16_t>(port), "127.0.0.1"));
@@ -569,14 +573,14 @@ int peer_main(int cmd_fd, int rsp_fd) {
             return d;
         };
 
-        // The handshake: one FWD READ whose REPLY proves the census node accepted the
+        // The handshake: one FWD READ whose reply proves the census node accepted the
         // connection and its terminus answered. A bare connect() is not observable.
         //
         // A SPEC-created dial is dormant at creation, and an op on a link that is not up
         // is a counted drop that only starts the dial and never waits for it (RFC-0014
         // Amendment 5, #2303). So the READ is RE-SENT every 200 ms until one is answered:
         // a single send is always dropped, which failed every arm of this census (#2468).
-        // A READ sent before the link is up draws no REPLY, so only the answered one counts.
+        // A READ sent before the link is up draws no reply, so only the answered one counts.
         const std::size_t before = sink.n.load(std::memory_order_relaxed);
         bool up = false;
         for (int i = 0; i < 400 && !up; ++i) {
@@ -587,7 +591,7 @@ int peer_main(int cmd_fd, int rsp_fd) {
                 std::this_thread::sleep_for(10ms);
         }
         if (!up)
-            std::fprintf(stderr, "census peer: no REPLY to the handshake FWD read came back\n");
+            std::fprintf(stderr, "census peer: no reply to the handshake FWD read came back\n");
         (void)write_all(rsp_fd, up ? "READY\n" : "FAIL\n", up ? 6 : 5);
         if (!up) continue;
 
@@ -608,7 +612,7 @@ int peer_main(int cmd_fd, int rsp_fd) {
                 ++reads;
             }
         }
-        // The final READ's REPLY is the drain barrier: one ordered TCP stream, so every
+        // The final READ's reply is the drain barrier: one ordered TCP stream, so every
         // op ahead of it has already been applied at the census node.
         for (int i = 0; i < 2000; ++i) {
             if (sink.n.load(std::memory_order_relaxed) - reads_before >= reads) break;
@@ -686,8 +690,9 @@ sample_t run_census(mix_t mix, std::size_t ops, int cmd_fd, int rsp_fd) {
     // --- S_C: router + transport vertex + the SPEC-created TCP listener ------
     const std::uint16_t port = free_port();
     tr::net::fwd_router_t router(
-        g, tr::net::router_planes_t{
-               .link_src = &g_net, .rx = &g_net, .flat = &g_net_rx, .egress = &g_net_rx});
+        g, tr::net::boot_epoch_t{1},
+        tr::net::router_planes_t{
+            .link_src = &g_net, .rx = &g_net, .flat = &g_net_rx, .egress = &g_net_rx});
     // Slim, so only the `tcp` factory is in the catalog, and it reads `kCountedLink` off the
     // vertex: the listener is built by the built-in factory, as a stock node builds it.
     tr::net::transport_vertex_t net(g, router, "/net", &g_net_rx, tr::net::slim_net, &g_net,

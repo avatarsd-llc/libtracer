@@ -11,7 +11,7 @@
  * every name-keyed and slot-keyed bound-path lookup walks — never learned it: `remove_child`
  * left the ctx resolving, `add_child` of the same name appended a second, and `ctx_by_name`
  * answers with the FIRST match. So after one create/remove/create cycle every consumer of the
- * name — `hop_mint`, and through it the reply-mint contribution and the responder's reverse
+ * name — `hop_mint`, and through it a relay's reverse element and the responder's reverse
  * element — was handed the DEAD context, and one `child_rx_ctx_t` (+ its mount run)
  * leaked per cycle onto a chain the bound hop walks per frame.
  *
@@ -25,7 +25,7 @@
  * below are assertion failures, never a sanitizer report, which is the proof of that claim.
  *
  * Asserted:
- *   - a REMOVED child stops minting its reference (read off a relayed reply's `src`), even
+ *   - a REMOVED child stops minting its reference (read off a relayed reply's reverse child), even
  *     while its connection vertex is still registered (the tombstone must be on the ctx, not
  * inferred from the graph);
  *   - a re-added child answers with the NEW tenancy's element, and that element egresses over
@@ -161,8 +161,8 @@ void make_conn_vertex(graph_t& g) {
 
 /**
  * @brief The PAIR this router mints for @ref kMount, read where production reads it: the
- *        element it prepends to the `src` of a REPLY that came back over that link
- *        (RFC-0029 §6.2), relayed onto @p in (the child @ref kIn).
+ *        element it prepends to the `PATH_REF_REVERSE` child of a reply write that came back
+ *        over that link (RFC-0030 §8.4 rule 2), relayed onto @p in (the child @ref kIn).
  *
  * The same `hop_mint` answers the responder's reverse-element seam. `nullopt` is the hop
  * contributing its NAME run instead, or relaying nothing: it has no reference to give.
@@ -170,20 +170,18 @@ void make_conn_vertex(graph_t& g) {
 std::optional<path_ref_element_t> minted_ref(fwd_router_t& r, const sink_link_t& in) {
     std::vector<std::byte> far;
     tr::testing::emit_path_pair(far, path_ref_element_t{.index = 7, .generation = 0});
-    std::vector<std::byte> src;
-    tr::wire::emit_tlv(src, type_t::PATH, opt_t{}, far);
+    const std::byte pv{0x2A};
+    std::vector<std::byte> value;
+    tr::wire::emit_tlv(value, type_t::VALUE, opt_t{}, std::span<const std::byte>(&pv, 1));
     const std::size_t before = in.sends();
-    r.on_frame(kMount, tr::testing::b_fwd_reply(tr::graph::reply_kind_t::RESULT,
-                                                b_path({"net", "mod", "in", "reply-ep"}), src));
+    r.on_frame(kMount,
+               tr::testing::b_fwd_reply(b_path({"net", "mod", "in", "reply-ep"}), value, far));
     // A reply over a REMOVED child is stopped at the ingress (#2302) and relays nothing: that
     // is the strongest form of "mints no reference", so it answers nullopt too.
     if (in.sends() == before) return std::nullopt;
-    const auto f = tr::wire::tlv_node_t::over(in.last());
-    if (!f) return std::nullopt;
-    std::size_t at = 0;  // children: op, dst, src, kind, payload
-    for (const tr::wire::tlv_node_t c : f->children())
-        if (at++ == 2) return tr::wire::path_pair_at(c.payload(), 0);
-    return std::nullopt;
+    const tr::testing::reply_t rep = tr::testing::read_reply(in.last());
+    if (!rep.ok) return std::nullopt;
+    return tr::wire::path_pair_at(rep.reverse, 0);
 }
 
 /**
@@ -213,7 +211,7 @@ void bound_forward(fwd_router_t& r, path_ref_element_t e) {
 void test_removed_child_stops_referencing() {
     std::printf("a removed child mints no reference\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     make_conn_vertex(g);
     sink_link_t link;
     sink_link_t in;
@@ -237,7 +235,7 @@ void test_removed_child_stops_referencing() {
 void test_readd_resolves_the_new_tenancy() {
     std::printf("a re-added child resolves to the CURRENT tenancy\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     sink_link_t first;
     sink_link_t second;
     sink_link_t in;
@@ -269,7 +267,7 @@ void test_readd_resolves_the_new_tenancy() {
 void test_readd_as_bus_drops_the_slot() {
     std::printf("a name re-added as a BUS mount mints no reference\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     make_conn_vertex(g);
     sink_link_t p2p;
     bus_sink_link_t bus;
@@ -306,7 +304,7 @@ bool anchored(const graph_t& g) {
 void test_bus_p2p_bus_removal_departs_the_session() {
     std::printf("bus -> point-to-point -> bus: the removal departed the session\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     make_conn_vertex(g);
     bus_sink_link_t bus;
     sink_link_t p2p;
@@ -340,7 +338,7 @@ void test_bus_p2p_bus_removal_departs_the_session() {
 void test_late_departure_while_p2p() {
     std::printf("a late departure while point-to-point is a no-op\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     make_conn_vertex(g);
     bus_sink_link_t bus;
     sink_link_t p2p;
@@ -365,7 +363,7 @@ void test_late_departure_while_p2p() {
 void test_churn_does_not_grow_the_chain() {
     std::printf("create/remove churn does not grow the receiver chain\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     make_conn_vertex(g);
     sink_link_t a;
     sink_link_t b;
@@ -403,7 +401,7 @@ void test_churn_does_not_grow_the_chain() {
 void test_duplicate_add_rebinds() {
     std::printf("a duplicate add of a live name rebinds\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     make_conn_vertex(g);
     sink_link_t a;
     sink_link_t b;
@@ -429,7 +427,7 @@ void test_duplicate_add_rebinds() {
 void test_forward_reaches_the_new_link() {
     std::printf("a forward after churn leaves over the CURRENT link\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     make_conn_vertex(g);
     sink_link_t first;
     sink_link_t second;

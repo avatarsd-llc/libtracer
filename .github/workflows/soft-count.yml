@@ -40,6 +40,11 @@ on:
       baseline:
         description: Commit or tag to compare with (empty = the merge base with main)
         default: ''
+      split:
+        description: >-
+          Split instead of count: one cpp/bench target, run under callgrind in both arms; each
+          counted window's cost is printed by function (callgrind_annotate), arm beside arm
+        default: ''
 
 permissions:
   contents: read
@@ -57,7 +62,7 @@ jobs:
     timeout-minutes: 45
     env:
       FLAGS: -falign-functions=64 -DBENCH_SOFT_COUNT
-      TARGETS: bench_libtracer bench_chain_delivery bench_forward_demux bench_store_sweep
+      TARGETS: bench_libtracer bench_chain_delivery bench_forward_demux bench_store_sweep bench_door_round_trip
     steps:
       # The whole commit graph for the merge base, file contents only when git reads them.
       - uses: actions/checkout@v4
@@ -83,13 +88,49 @@ jobs:
           # older than #3559 prints no count for its store rows, and those read NOT COUNTED.
           cp cpp/bench/bench_common.hpp ../base/cpp/bench/
       - name: Build both arms
+        env:
+          SPLIT: ${{ inputs.split }}
         run: |
+          [ -z "$SPLIT" ] || [[ "$SPLIT" =~ ^[A-Za-z0-9_]+$ ]] || { echo "::error::split must be one cpp/bench target name"; exit 1; }
           for d in . ../base; do
             cmake -S "$d/cpp/bench" -B "$d/build-count" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$FLAGS"
+            # A baseline that predates a target does not build it; soft_count.py reads its rows
+            # as not gated.
+            t=""
+            for x in ${SPLIT:-$TARGETS}; do grep -q "add_executable($x " "$d/cpp/bench/CMakeLists.txt" && t="$t $x"; done
             # shellcheck disable=SC2086
-            cmake --build "$d/build-count" --target $TARGETS --parallel "$(nproc)"
+            cmake --build "$d/build-count" --target $t --parallel "$(nproc)"
+          done
+      # Each `pmu_read` of a counted build dumps the cost since the last one (bench_common.hpp
+      # `soft_read`), so dump 2k is exactly the k-th row's counted window.
+      - name: Split each counted window by function (dispatch with `split`)
+        if: inputs.split != ''
+        env:
+          SPLIT: ${{ inputs.split }}
+          LIBTRACER_BENCH_ALLOC_PINNED: "1"
+          BENCH_SOFT_COUNT_KEEP: "1"
+        run: |
+          for arm in base cand; do
+            b=build-count; [ "$arm" = cand ] || b=../base/build-count
+            out="$RUNNER_TEMP/split-$arm/cost"
+            mkdir -p "$(dirname "$out")"
+            BENCH_SOFT_COUNT_FILE="$out" valgrind --tool=callgrind --dump-line=no \
+              --callgrind-out-file="$out" --log-file="$out.log" "$b/$SPLIT" | tee "$out.rows"
+          done
+          n=$(find "$RUNNER_TEMP/split-cand" -name 'cost.[0-9]*' | wc -l)
+          for ((i = 2; i <= n; i += 2)); do
+            for arm in base cand; do
+              echo "=== window $((i / 2)) ($arm) ==="
+              f="$RUNNER_TEMP/split-$arm/cost.$i"
+              echo "fn entries: $(grep -c '^fn=' "$f")"
+              callgrind_annotate --auto=no --threshold=100 "$f" | grep -E '^ *[0-9,]+ ' | head -60
+              # The callers of the functions most often below another's cost: window 1 only.
+              [ "$i" != 2 ] || callgrind_annotate --auto=no --threshold=100 --tree=caller "$f" |
+                grep -E -B8 '^ *[0-9,]+ .*\* .*(parse_header|learn|read_reply_write)' | cut -c1-220 | head -120
+            done
           done
       - name: Count instructions per operation (advisory)
+        if: inputs.split == ''
         run: |
           set -o pipefail
           python3 cpp/bench/soft_count.py --baseline-build ../base/build-count \

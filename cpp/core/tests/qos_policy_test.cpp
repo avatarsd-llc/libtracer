@@ -70,7 +70,6 @@ using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::op_resolver_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::graph::status_t;
 using tr::graph::vertex_handle_t;
@@ -527,8 +526,8 @@ std::vector<std::byte> b_fwd_to_reply_ep(fwd_op_t op, const std::vector<std::byt
 }
 
 /**
- * @brief Resolve @p frame and re-encode the ERROR child of the reply's STATUS — the exact
- *        bytes a peer receives inside the `kind=ERROR` reply.
+ * @brief Resolve @p frame and re-encode the top-level ERROR payload of the reply write — the
+ *        exact bytes a peer receives as an error reply's payload (RFC-0030 §8.6).
  * @return the ERROR TLV bytes, or an empty vector if the reply was not a well-formed error.
  */
 std::vector<std::byte> error_child_bytes(op_resolver_t& resolver,
@@ -538,15 +537,9 @@ std::vector<std::byte> error_child_bytes(op_resolver_t& resolver,
     const auto reply = resolver.resolve(*arena, {});
     if (!reply) return {};
     const tr::view::view_t flat = reply->flatten();
-    const auto dec = tr::wire::decode(flat.bytes());
-    if (!dec || dec->children.size() < 5) return {};
-    if (dec->children[3].type != type_t::VALUE || dec->children[3].payload.size() != 1) return {};
-    if (std::to_integer<std::uint8_t>(dec->children[3].payload[0]) !=
-        static_cast<std::uint8_t>(reply_kind_t::ERROR))
-        return {};
-    const tlv_t& status = dec->children[4];
-    if (status.type != type_t::STATUS || status.children.size() != 1) return {};
-    return tr::wire::encode(status.children[0]);
+    const tr::testing::reply_t r = tr::testing::read_reply(flat.bytes());
+    if (!r.ok || !r.error) return {};
+    return std::vector<std::byte>(r.payload.begin(), r.payload.end());
 }
 
 // ---------------------------------------------------------------------------

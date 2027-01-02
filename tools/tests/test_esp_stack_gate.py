@@ -52,12 +52,9 @@ RESOLVE = "tr::graph::op_resolver_t::resolve(C)"
 WRITE = "tr::graph::graph_t::write(D)"
 BRANCH = "tr::graph::graph_t::write_branch(E)"
 SEND = "tr::net::ws_client_transport_t::send(F)"
-WAKE = "tr::graph::vertex_t::wake_waiters()"
 REMOTE_EDGE = "tr::graph::graph_t::dispatch_edge_remote(G)"
-AWAIT_THUNK = "tr::net::fwd_router_t::await_fired_thunk(void*, tr::graph::await_waiter_t&)"
 REMOTE = ("tr::net::fwd_router_t::fwd_router_t(H)::{lambda(void*, tr::graph::remote_delivery_t "
           "const&, tr::graph::value_t const&)#1}")
-ANSWER = "tr::net::fwd_router_t::answer_await(I)"
 DELIVER = "tr::net::fwd_router_t::deliver_remote(J)"
 CAN_SEND = "tr::net::can_transport_t::send(K)"
 TWAI = "tr::net::twai_link_t::write_raw(L)"
@@ -72,7 +69,6 @@ SITES_FILE = os.path.join(SITES_DIR, "sites.cpp")
 SITE_LINES: list[str] = []
 # What each kind of indirect call's source line says.
 RX = "if (s.span_fn != nullptr) s.span_fn(s.span_ctx, frame);"
-FIRE = "fired->fire(fired->ctx, *fired);"
 SINK = "sink.fn("
 REPLY = "in.send_to(in.inbound_reply_to(), iov);"
 CAN_RAW = "link_->write_raw(out);"
@@ -139,18 +135,17 @@ def gate_main(texts, target="esp32c6", toolchain=TOOLCHAIN, callers=None):
 # The hook, send and CAN nodes sit off the path (nothing calls them) unless a test links them,
 # so every indirect edge resolves and the base path stays the receive and terminus path.
 FRAMES = {RECV: 200, INGRESS: 250, SPAN: 64, ROPE: 80, IMPL: 600, ROPE_IMPL: 608, TERM: 560,
-          RESOLVE: 880, WRITE: 128, SEND: 176, ASSERT: 300, WAKE: 32, REMOTE_EDGE: 48,
-          AWAIT_THUNK: 16, REMOTE: 0, ANSWER: 240, DELIVER: 208, CAN_SEND: 48, TWAI: 48}
+          RESOLVE: 880, WRITE: 128, SEND: 176, ASSERT: 300, REMOTE_EDGE: 48,
+          REMOTE: 0, DELIVER: 208, CAN_SEND: 48, TWAI: 48}
 EDGES = [(RECV, INGRESS), (INGRESS, site(RX)), (SPAN, IMPL), (ROPE, ROPE_IMPL), (ROPE, IMPL),
          (ROPE_IMPL, IMPL), (IMPL, TERM), (TERM, RESOLVE), (TERM, site(REPLY)),
-         (RESOLVE, WRITE), (WRITE, ASSERT), (WAKE, site(FIRE)),
-         (REMOTE_EDGE, site(SINK)), (AWAIT_THUNK, ANSWER), (ANSWER, site(REPLY)),
+         (RESOLVE, WRITE), (WRITE, ASSERT),
+         (REMOTE_EDGE, site(SINK)),
          (REMOTE, DELIVER), (DELIVER, site(REPLY)), (CAN_SEND, site(CAN_RAW))]
 # The callers EDGES resolves per edge, as EDGE_CALLERS pins them (names without parameters).
 FIXTURE_CALLERS = {
     "receiver thunk": (gate._base(INGRESS),), "remote delivery": (gate._base(REMOTE_EDGE),),
-    "await fired": (gate._base(WAKE),),
-    "router sends": tuple(gate._base(n) for n in (TERM, ANSWER, DELIVER)),
+    "router sends": tuple(gate._base(n) for n in (TERM, DELIVER)),
     "CAN raw link": (gate._base(CAN_SEND),),
 }
 
@@ -183,11 +178,6 @@ class StackGateTest(unittest.TestCase):
         frames = dict(FRAMES, **{SEND: 2000})
         _total, path = run([ci(frames, edges)], "owning")
         self.assertEqual([n for _, n in path][-2:], [TERM, SEND])
-
-    def test_a_fired_await_walks_into_its_answer_and_the_link_send(self):
-        frames = dict(FRAMES, **{SEND: 3000})
-        _total, path = run([ci(frames, EDGES + [(WRITE, WAKE)])], "owning")
-        self.assertEqual([n for _, n in path][-5:], [WRITE, WAKE, AWAIT_THUNK, ANSWER, SEND])
 
     def test_a_remote_edge_walks_into_the_router_lambda_and_its_delivery(self):
         frames = dict(FRAMES, **{SEND: 3000})
@@ -258,8 +248,8 @@ class StackGateTest(unittest.TestCase):
 
     def test_an_unreadable_call_site_fails_closed(self):
         missing = (gate.INDIRECT, os.path.join(SITES_DIR, "gone.cpp") + ":3:1")
-        edges = [(s, missing) if s == ANSWER and d != AWAIT_THUNK and isinstance(d, tuple)
-                 else (s, d) for s, d in EDGES]
+        edges = [(s, missing) if s == DELIVER and isinstance(d, tuple) else (s, d)
+                 for s, d in EDGES]
         with self.assertRaises(KeyError):
             run([ci(FRAMES, edges)], "owning")
         rc, out = gate_main([ci(FRAMES, edges)])
@@ -273,8 +263,8 @@ class StackGateTest(unittest.TestCase):
 
     def test_an_edge_that_resolves_nothing_fails_closed(self):
         # Each edge's one target or caller renamed away: either router thunk, the remote
-        # edge's dispatcher, the await's waker, the CAN raw link.
-        for gone in ({AWAIT_THUNK}, {REMOTE}, {REMOTE_EDGE}, {WAKE}, {TWAI}):
+        # edge's dispatcher, the CAN raw link.
+        for gone in ({REMOTE}, {REMOTE_EDGE}, {TWAI}):
             frames = {k: v for k, v in FRAMES.items() if k not in gone}
             edges = [e for e in EDGES if not gone & set(e)]
             with self.subTest(gone=sorted(gone)), self.assertRaises(KeyError):
@@ -287,9 +277,8 @@ class StackGateTest(unittest.TestCase):
     def test_main_lists_the_edges_it_resolved(self):
         _rc, out = gate_main([ci(FRAMES, EDGES)])
         self.assertIn("- remote delivery: 1 caller(s) -> 1 target(s)", out)
-        self.assertIn("- await fired: 1 caller(s) -> 1 target(s)", out)
         self.assertIn(f"  from {gate._base(DELIVER)}", out)
-        self.assertIn("- router sends: 3 caller(s) -> 2 target(s)", out)
+        self.assertIn("- router sends: 2 caller(s) -> 2 target(s)", out)
 
     def test_inline_frames_merge_across_tus_at_their_largest(self):
         other = ci({TERM: 700}, [], tu="b.cpp")

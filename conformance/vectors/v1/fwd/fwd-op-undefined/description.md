@@ -1,6 +1,6 @@
 # fwd/fwd-op-undefined
 
-FWD{ op=0x04, dst=/sensor/temp, src=/reply-ep }: opcode 4, the first value RFC-0004 §B leaves undefined.
+FWD{ op=0x04, dst=/sensor/temp, src=/reply-ep }: opcode 4, the first value RFC-0004 §B never defined (2 and 3, once `AWAIT` and `REPLY`, are retired).
 
 ```
 0f402200010001000406000c000673656e736f720474656d7006000900087265706c792d6570
@@ -18,7 +18,7 @@ FWD{ op=0x04, dst=/sensor/temp, src=/reply-ep }: opcode 4, the first value RFC-0
 ## The rule this pins
 
 annex 05 §Reserved range (RFC-0029 §5.3): the `op` byte's opcode is `op & 0x3F`, and bits 7 and
-6 are reserved and MUST be zero. RFC-0004 §B defines opcodes 0 to 3. A forwarder masks the byte
+6 are reserved and MUST be zero. RFC-0004 §B defines opcodes 0 (`READ`) and 1 (`WRITE`); 2 and 3 are retired (RFC-0030 §10.1, `fwd/op-await-retired`, `fwd/op-reply-retired`). A forwarder masks the byte
 and never switches on it, so it routes this frame on unchanged.
 
 The answer is the reference terminus's behaviour, not normative text: it answers

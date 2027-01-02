@@ -17,7 +17,8 @@
  *       noise/<case>/identity.json (RFC-0038 Appendix A) is replayed and each recorded value
  *       compared: the key map, every XXpsk3, IKpsk2 and IK message byte for byte, and the
  *       first-message MAC's verdicts (#3336).
- * expected.json stays as the human-readable / cross-language spec.
+ * expected.json stays as the human-readable / cross-language spec: its "decoded" and "answer"
+ * keys (a terminus's expected response, conformance/HARNESS.md) are never read here.
  */
 
 #include <algorithm>
@@ -223,13 +224,14 @@ std::optional<std::string> packed_path_illegal(std::span<const std::byte> body) 
 
 /**
  * @brief Why a `FWD` is not a legal frame, or `nullopt` if it is — RFC-0004 §B's child order
- *        `{ op, dst, [FIELD], src, [kind] … }`, with a defined opcode in the raw `op` byte, a
- *        non-empty `src` on a `READ` or `AWAIT`, and `kind ∈ {RESULT, ERROR}` REQUIRED on a
- *        `REPLY`.
+ *        `{ op, dst, [FIELD], src, … }`, with a defined opcode (`READ` or `WRITE`) in the raw
+ *        `op` byte and a non-empty `src` on a `READ`.
  *
- * Deliberately the HEAD only: what follows `src` (payload, `await_timeout`, the reverse list)
- * is op- and flag-dependent and already parsed by the terminus; the head is what every
- * conformant origin must spell, and the slot the a99d362f defect dropped.
+ * Deliberately the HEAD only: what follows `src` (the payload, the `PATH_REF_REVERSE` child a
+ * reply write or a subscribe request carries after it) is op-dependent and already parsed by
+ * the terminus; the head is what every conformant origin must spell, and the slot the a99d362f
+ * defect dropped. The retired `AWAIT` (2) and `REPLY` (3) name no operation (RFC-0030 §10.1):
+ * a vector that carries one declares `malformed_input`.
  */
 std::optional<std::string> fwd_illegal(const tlv_t& t) {
     if (!t.opt.pl) return "FWD is not structured (RFC-0004 §B: opt.PL = 1)";
@@ -241,8 +243,9 @@ std::optional<std::string> fwd_illegal(const tlv_t& t) {
     // The RAW byte: bits 7-6 are reserved and MUST be zero (RFC-0029 §5.3), so a set bit names
     // no operation, as the terminus reads it. Only a forwarder masks.
     const auto opcode = std::to_integer<std::uint8_t>(ch[0].payload[0]);
-    if (opcode > static_cast<std::uint8_t>(tr::graph::fwd_op_t::REPLY))
-        return "FWD op names no defined operation, or sets a reserved bit (RFC-0004 §B)";
+    if (opcode > static_cast<std::uint8_t>(tr::graph::fwd_op_t::WRITE))
+        return "FWD op names no defined operation, a retired one, or sets a reserved bit "
+               "(RFC-0004 §B, RFC-0030 §10.1)";
     // `dst` and `src` MAY each be a `PATH_REF` (RFC-0024 §9.1's amendment of RFC-0004 §B).
     const auto is_address = [](const tlv_t& c) {
         return c.type == type_t::PATH || c.type == type_t::PATH_REF;
@@ -253,18 +256,9 @@ std::optional<std::string> fwd_illegal(const tlv_t& t) {
     if (i < ch.size() && ch[i].type == type_t::FIELD) ++i;
     if (i >= ch.size() || !is_address(ch[i])) return "FWD src is missing or not a PATH / PATH_REF";
     // A zero-length `src` asks for no reply, and only a WRITE may (RFC-0004 Amendment 2).
-    if ((opcode == static_cast<std::uint8_t>(tr::graph::fwd_op_t::READ) ||
-         opcode == static_cast<std::uint8_t>(tr::graph::fwd_op_t::AWAIT)) &&
-        ch[i].payload.empty() && ch[i].children.empty())
-        return "FWD READ / AWAIT has a zero-length src (RFC-0004 Amendment 2)";
-    ++i;
-    if (opcode != static_cast<std::uint8_t>(tr::graph::fwd_op_t::REPLY)) return std::nullopt;
-    if (i >= ch.size() || !is_u8_value(ch[i]))
-        return "FWD{REPLY} has no u8 VALUE kind after src (RFC-0004 §B)";
-    const auto kind = std::to_integer<std::uint8_t>(ch[i].payload[0]);
-    if (kind != static_cast<std::uint8_t>(tr::graph::reply_kind_t::RESULT) &&
-        kind != static_cast<std::uint8_t>(tr::graph::reply_kind_t::ERROR))
-        return "FWD{REPLY} kind is neither RESULT nor ERROR (RFC-0004 §B)";
+    if (opcode == static_cast<std::uint8_t>(tr::graph::fwd_op_t::READ) && ch[i].payload.empty() &&
+        ch[i].children.empty())
+        return "FWD READ has a zero-length src (RFC-0004 Amendment 2)";
     return std::nullopt;
 }
 
@@ -762,21 +756,47 @@ int main(int argc, char** argv) {
         check(!fail, label + (fail ? ": " + *fail : std::string()));
     }
     {
-        // The gate itself, against a known-bad frame: a FWD{REPLY} with no `kind` — the exact
-        // shape a since-retired RFC-0027 label vector banked before a99d362f. Undeclared it must
-        // fail and the message must name the flag; declared it must pass.
-        static constexpr std::array no_kind_reply{
+        // The gate itself, against known-bad frames: a READ with an empty `src`, and a frame
+        // carrying the retired REPLY opcode (RFC-0030 §10.1). Undeclared each must fail and the
+        // message must name the flag; declared each must pass.
+        static constexpr std::array empty_src_read{
             std::byte{0x0F}, std::byte{0x40}, std::byte{0x0D}, std::byte{0x00},  // FWD, PL=1
             std::byte{0x01}, std::byte{0x00}, std::byte{0x01}, std::byte{0x00},
-            std::byte{0x03},                                                     // op = REPLY
+            std::byte{0x00},                                                     // op = READ
             std::byte{0x06}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},  // dst = /
-            std::byte{0x06}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},  // src = /
+            std::byte{0x06}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},  // src = <empty>
         };
-        const auto undeclared = legality_failure(no_kind_reply, /*declared=*/false);
-        check(undeclared && undeclared->find(kMalformedInputKey) != std::string::npos,
-              "an undeclared illegal input.bin fails, naming the malformed_input flag");
-        check(!legality_failure(no_kind_reply, /*declared=*/true),
-              "the same frame passes once it declares malformed_input");
+        static constexpr std::array retired_reply{
+            std::byte{0x0F}, std::byte{0x40}, std::byte{0x0F}, std::byte{0x00},  // FWD, PL=1
+            std::byte{0x01}, std::byte{0x00}, std::byte{0x01}, std::byte{0x00},
+            std::byte{0x03},                                                     // op = 3
+            std::byte{0x06}, std::byte{0x00}, std::byte{0x00}, std::byte{0x00},  // dst = /
+            std::byte{0x06}, std::byte{0x00}, std::byte{0x02}, std::byte{0x00},  // src = /x
+            std::byte{0x01}, std::byte{'x'},
+        };
+        for (const std::span<const std::byte> bad : {std::span<const std::byte>(empty_src_read),
+                                                     std::span<const std::byte>(retired_reply)}) {
+            const auto undeclared = legality_failure(bad, /*declared=*/false);
+            check(undeclared && undeclared->find(kMalformedInputKey) != std::string::npos,
+                  "an undeclared illegal input.bin fails, naming the malformed_input flag");
+            check(!legality_failure(bad, /*declared=*/true),
+                  "the same frame passes once it declares malformed_input");
+        }
+        // A reply write is a legal frame: a WRITE whose `PATH_REF_REVERSE` child stands before
+        // its payload passes undeclared.
+        static constexpr std::array reply_write{
+            std::byte{0x0F}, std::byte{0x40}, std::byte{0x19}, std::byte{0x00},  // FWD, PL=1
+            std::byte{0x01}, std::byte{0x00}, std::byte{0x01}, std::byte{0x00},
+            std::byte{0x01},                                                     // op = WRITE
+            std::byte{0x06}, std::byte{0x00}, std::byte{0x02}, std::byte{0x00},  // dst = /x
+            std::byte{0x01}, std::byte{'x'},  std::byte{0x06}, std::byte{0x00},
+            std::byte{0x00}, std::byte{0x00},                                    // src = <empty>
+            std::byte{0x15}, std::byte{0x00}, std::byte{0x02}, std::byte{0x00},  // 0x15{x}
+            std::byte{0x01}, std::byte{'x'},  std::byte{0x09}, std::byte{0x00},
+            std::byte{0x00}, std::byte{0x00},  // STATUS{}
+        };
+        check(!legality_failure(reply_write, /*declared=*/false),
+              "a reply write (WRITE, empty src, 0x15, payload) is a legal input.bin");
     }
 
     std::printf("Negative vectors (decode(reject.bin) fails with expected.json's error):\n");

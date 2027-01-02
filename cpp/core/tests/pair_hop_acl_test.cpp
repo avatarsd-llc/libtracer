@@ -199,7 +199,7 @@ struct fake_bus_t final : tr::net::transport_t, tr::net::bus_link_t {
  *         mount, and the one `:acl` on every connection vertex that exists. */
 struct node_t {
     graph_t g;
-    fwd_router_t router{g};
+    fwd_router_t router{g, tr::net::boot_epoch_t{1}};
     fake_bus_t bus;
     recorder_t p2p;
 

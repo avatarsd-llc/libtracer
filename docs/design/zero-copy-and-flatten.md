@@ -260,14 +260,12 @@ direction, not a budget.
 Row ⑦ has changed shape rather than disappearing. The span fallback in
 `receiver_slot_t::deliver_rope`
 (`cpp/core/include/libtracer/core/receiver_slot.hpp:receiver_slot_t::deliver_rope`) still exists for a
-slot with no rope sink installed, but the router does not flatten on the reply path: a REPLY that
-reaches its originator is handed to the sink rope-native
-(`cpp/core/src/fwd_router.cpp:fwd_router_t::on_frame_rope_impl`). The contract at
-`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::on_reply` states it — the router performs
-no decode and no
-flatten, a rope-delivered reply reaches the sink zero-copy, a sink that wants contiguous bytes
-holds `const view_t m = reply.materialize()`, and only a multi-link reply pays one flatten, on
-demand. The escape hatch is the consumer's, not the router's.
+slot with no rope sink installed. A reply write that reaches its requester is matched in
+contiguous bytes (`cpp/core/src/fwd_router.cpp:fwd_router_t::on_frame_rope_impl`): a single-link
+reply, the common case, is matched zero-copy, and only a multi-link reply pays one flatten, from
+the injected `flat` backend. The contract at
+`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::take_reply` states it: the pending
+record's sink is lent the payload as a rope over that view, and a sink that keeps it copies it.
 
 ### 4.2 Sites the rope cursor does not reach
 

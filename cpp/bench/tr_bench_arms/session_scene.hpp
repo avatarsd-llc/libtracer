@@ -181,45 +181,57 @@ enum class request_t : std::uint8_t {
            tr::wire::emit_tlv(out, tr::wire::type_t::FWD, {.pl = true}, tr::mem::as_span(body));
 }
 
-/** @brief A reply's kind and, for an ERROR, its registered status code. */
+/** @brief How a reply write read: not one, a result, or an `ERROR` and its code. */
 struct reply_read_t {
-    int kind = -1;                  /**< @brief The `kind` byte; -1 when the reply did not parse. */
-    std::uint16_t code = 0;         /**< @brief `STATUS{ERROR{code}}`'s code; 0 for a RESULT. */
-    std::span<const std::byte> src; /**< @brief The reply's `src` payload. */
+    /** @brief -1: not a reply write; 0: a result; 1: an `ERROR`. */
+    int kind = -1;
+    std::uint16_t code = 0;         /**< @brief `ERROR{code}`'s code; 0 for a result. */
+    std::span<const std::byte> rev; /**< @brief Its `PATH_REF_REVERSE` child's body. */
 
-    /** @brief Whether the reply is a RESULT. */
-    [[nodiscard]] bool result() const noexcept {
-        return kind == static_cast<int>(tr::graph::reply_kind_t::RESULT);
-    }
+    /** @brief Whether the reply carries a result. */
+    [[nodiscard]] bool result() const noexcept { return kind == 0; }
 };
 
-/** @brief Read @p reply as a REPLY (RFC-0004 §B: op, dst, src, kind, then STATUS{ERROR{code}}). */
+/**
+ * @brief Read @p reply as a reply write (RFC-0030 §8.3): `op=WRITE`, the `dst`, the empty `src`,
+ *        then one payload TLV and a `PATH_REF_REVERSE` child, in either order (a child is told by
+ *        its type). An error's payload is a top-level `ERROR{ VALUE u16 code }`.
+ */
 [[nodiscard]] inline reply_read_t read_reply(std::span<const std::byte> reply) {
     reply_read_t out;
     const auto root = tr::wire::tlv_node_t::over(reply, tr::mem::heap_source());
     if (!root) return out;
     std::size_t i = 0;
+    bool shape = true;
+    int kind = 0;
     for (const tr::wire::tlv_node_t k : root->children()) {
         const auto p = k.payload();
-        if (i == 2) out.src = p;
-        if (i == 3 && !p.empty()) out.kind = std::to_integer<std::uint8_t>(p[0]);
-        if (i++ != 4) continue;
-        for (const tr::wire::tlv_node_t err : k.children())
-            for (const tr::wire::tlv_node_t code : err.children())
+        const bool rev = k.type() == tr::wire::type_t::PATH_REF_REVERSE;
+        if (i == 0)
+            shape = p.size() == 1 && std::to_integer<std::uint8_t>(p[0]) ==
+                                         static_cast<std::uint8_t>(tr::graph::fwd_op_t::WRITE);
+        if (i == 2) shape = shape && k.type() == tr::wire::type_t::PATH && p.empty();
+        if (i >= 3 && rev) out.rev = p;
+        if (i >= 3 && k.type() == tr::wire::type_t::ERROR) {
+            kind = 1;
+            for (const tr::wire::tlv_node_t code : k.children())
                 if (code.payload().size() == 2)
                     out.code = static_cast<std::uint16_t>(
                         std::to_integer<std::uint16_t>(code.payload()[0]) |
                         std::to_integer<std::uint16_t>(code.payload()[1]) << 8);
+        }
+        ++i;
     }
+    if (shape && i == 5) out.kind = kind;
     return out;
 }
 
-/** @brief The PAIR a RESULT acknowledgement's `src` names, when it names exactly one. */
+/** @brief The PAIR a result acknowledgement's reverse child names, when it names exactly one. */
 [[nodiscard]] inline std::optional<tr::wire::path_pair_t> acked_pair(
     std::span<const std::byte> reply) {
     const reply_read_t r = read_reply(reply);
-    if (!r.result() || r.src.size() != tr::wire::kPathPairRecordBytes) return std::nullopt;
-    return tr::wire::path_pair_at(r.src, 0);
+    if (!r.result() || r.rev.size() != tr::wire::kPathPairRecordBytes) return std::nullopt;
+    return tr::wire::path_pair_at(r.rev, 0);
 }
 
 /** @brief The `-acl` rows' subject lookup: the caller's own bytes are its token. */

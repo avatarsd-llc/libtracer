@@ -336,13 +336,12 @@ deployment:
   link is up again, so what was written during the outage is not replayed. A consumer that needs
   the current value reads it once on reconnect. The edge is state in memory: a restart of the
   producer loses it ([05 §Entry lifetime](05-protocol-tlvs.md#entry-lifetime)).
-- **A lost reply is silence.** Because there is no correlation-id and no per-hop request state
-  (RFC-0004 §D), a one-shot whose reply is lost to a partition produces no answer rather than an
-  error, and `cpp/core/include/libtracer/core/fwd_router.hpp` exposes no reply-deadline surface —
-  ending
-  the wait is the caller's concern. That holds for a remote `await` too, whether or not it reaches
-  its terminus: the deadline is the requester's (RFC-0004 Amendment 3). The terminus parks a
-  waiter and answers on the next change, and enforces no `await_timeout`.
+- **A lost reply is a pending handle the application ends.** No node but the requester holds
+  anything for a request ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.6), so a one-shot whose reply is lost to a partition
+  produces no answer rather than an error. Its pending handle stays pending until the application
+  cancels it, or its own deadline passes on its own clock, or the requester's link to the door goes
+  down, which ends it with `tr::transport::down` (RFC-0030 §9.4). The library reads no clock to
+  decide it. A reply that arrives after the handle ended matches nothing and is dropped and counted.
 
 **What recovery is.** A `DIAL` link with a standing binding re-dials with `backoff`, timed by the
 application's `now` (RFC-0014 §Erratum 2026-11-03), and has no give-up bound and no
@@ -476,42 +475,25 @@ and the caller owns the retry ([ADR-0066](https://github.com/avatarsd-llc/libtra
 
 ### The acknowledgement is the reply to a `WRITE` with a non-empty `src`
 
-A `WRITE` whose `src` is non-empty is answered by at most one `REPLY`: `kind=RESULT` with an empty
-payload when it was applied, or `kind=ERROR` carrying `STATUS{ERROR}` when it was refused
-(RFC-0004 §D and its erratum of 2026-10-23). A `WRITE` with an empty `src` is answered by nothing,
-whatever happened (RFC-0004 Amendment 2), so it can never be acknowledged. A node under memory pressure can also drop a
-reply and count it (`reply_iov_dropped`, [22 §2](22-backpressure-and-sizing.md)), so a missing
-reply means only that no answer arrived. Ask for the
-acknowledgement by seeding a reply route; do not wait for a `STATUS` write on a subscription.
+A `WRITE` whose `src` is non-empty is answered by at most one reply write: its payload is the empty
+`STATUS` when the write was applied (the entry identity for a `:subscribers[]` append), or a
+top-level `ERROR` when it was refused
+([RFC-0030](../spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §8.3, §8.6).
+A `WRITE` with an empty `src` is answered by nothing, whatever happened (RFC-0004 Amendment 2), so
+it can never be acknowledged. A node under memory pressure can also drop a reply and count it
+(`reply_iov_dropped`, [22 §2](22-backpressure-and-sizing.md)), so a missing reply means only that
+no answer arrived. Ask for the acknowledgement by seeding a reply path; do not wait for a `STATUS`
+write on a subscription.
 Those are application data on the standing plane, not acknowledgements.
 
-The originator matches the reply to its request from the reply's own route:
-
-- The reference core gives each request through a door (a host-API read or write with a
-  `graph::pending_t`) a reply route of its own, a fresh one-segment token, unless the handle
-  names one. It accepts the reply only on the link, and from the bus peer, the request used
-  (RFC-0030 §9.2 rule 2).
-- The TypeScript client does the same: each one-shot request sends `src = <replyEndpoint>/q<n>`
-  (a subscribe keeps `<replyEndpoint>/sub<n>`), so the reply's `dst` carries that token and the
-  client takes the request the token names. Only a reply with no token in its `dst` falls back to
-  the older **`src` suffix** match and then to arrival order
-  ([#1530](https://github.com/avatarsd-llc/libtracer/issues/1530);
-  [04 §Multi-hop FWD forwarding](04-communication-flows.md#multi-hop-fwd-forwarding)).
-
-**Same-path requests.** Because each attempt carries its own reply token, two outstanding writes
-to the **same path** are told apart by the reply's `dst`, not by arrival order. A client that
-builds its own reply route gets the same property by giving each attempt a **fresh reply route**:
-a reply endpoint of its own, so the reply's `dst` names the attempt. That is sender-side only. No
-other node reads the route as anything but a path, and nothing changes on the wire.
-
-*Forthcoming:* [RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md)
-§8–§9 (accepted; implementation
-[#1946](https://github.com/avatarsd-llc/libtracer/issues/1946)) turns the reply into an ordinary
-`WRITE` to the requester's reply endpoint, an empty `STATUS` for an applied `WRITE` and an `ERROR`
-for a refused one, matched by the token the requester seeds as the last segment of `src`. A fresh
-token per attempt is then the rule, and a duplicate or late reply is dropped and counted at the
-reply endpoint. The pattern on this page does not change: the token is still a `src` segment, not a
-field.
+The requester matches the reply to its request by the **reply token**, the last segment of the
+request's `src` and so of the reply's `dst` (RFC-0030 §9.2,
+[05 §`0x0F`](05-protocol-tlvs.md)). Each request through a door gets a fresh token, so two
+outstanding writes to the **same path** are told apart by the token, not by arrival order. A reply
+is accepted only on the link, connection and peer its request used; one that came back another
+way is dropped and counted (`reply_arrival_dropped`), and a duplicate or late reply too
+(`reply_unmatched`). The token is a `src` segment, not a
+field: no other node reads the route as anything but a path, and nothing else changes on the wire.
 
 ### A retry is safe because of the operation's shape
 
@@ -534,18 +516,17 @@ way as a command verb, or by rewriting it as a whole-value write.
 ### The deadline and the retry belong to the application
 
 The library starts no timer and reads no clock for a one-shot operation, and the link stays
-fire-and-forget. The requester owns the deadline, as it already does for an `AWAIT`
-([RFC-0004](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md) Amendment 3). The application
-decides how long to wait, on its own clock:
+fire-and-forget. The requester owns the deadline (RFC-0030 §10.3). The application decides how
+long to wait, on its own clock:
 
-1. Send the `WRITE` with a reply route, and note the attempt's deadline from the application's own
+1. Send the `WRITE` with a reply path, and note the attempt's deadline from the application's own
    `now`.
-2. When the reply arrives, the operation is done: `RESULT` means applied, and `ERROR` carries the
-   reason. A `BACKPRESSURE` error asks for a slower retry, not a different operation
+2. When the reply arrives, the operation is done: the empty `STATUS` means applied, and an `ERROR`
+   carries the reason. A `BACKPRESSURE` error asks for a slower retry, not a different operation
    ([22 §2](22-backpressure-and-sizing.md#2-the-two-pressure-arms-stated-once), the reliable arm).
 3. When `now` passes the deadline with no reply, cancel the pending request, then retry, with a
-   fresh reply route if attempts must be told apart, and back off between attempts. A reply that
-   arrives after the cancel answers a request that no longer exists, and is ignored.
+   fresh token for each attempt, and back off between attempts. A reply that arrives after the
+   cancel matches no pending request, and is dropped and counted.
 4. On a link that acknowledges nothing (UDP, CAN), this loop is the only acknowledgement there is.
    On every link, a missing reply means "no answer arrived", not "the peer is gone"
    ([04 §Waiting for a reply that a drop consumed](04-communication-flows.md#waiting-for-a-reply-that-a-drop-consumed)).

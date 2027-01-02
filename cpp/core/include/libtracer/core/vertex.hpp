@@ -2208,9 +2208,32 @@ class vertex_t {
     /** @brief What an append found instead of a free target: the one live entry with its target,
      *         which it either duplicates or replaced (RFC-0021 Amendment 3 rule 7). */
     struct edge_match_t {
-        bool found = false;           /**< @brief A live entry has this target. */
-        bool same = false;            /**< @brief ... and these options, so nothing changed. */
-        bool was_suspended = false;   /**< @brief The entry replaced was suspended (#1533). */
+        bool found = false;         /**< @brief A live entry has this target. */
+        bool same = false;          /**< @brief ... and these options, so nothing changed. */
+        bool was_suspended = false; /**< @brief The entry replaced was suspended (#1533). */
+        /** @brief Input: the node judges no subject (no resolver), so any caller may refresh a
+         *         live entry's way back (RFC-0021 Amendment 5). */
+        bool any_subject = false;
+        /** @brief The live entry was the same subscription but its way back had moved (a new
+         *         reverse chain, return route or link), and the append refreshed it in place:
+         *         slot, generation and subject kept (RFC-0021 Amendment 5). */
+        bool refreshed = false;
+        /** @brief ... but the append's subject was not the entry's, so it refreshed nothing and
+         *         is refused (RFC-0021 Amendment 5). @ref same stays set: nothing was written. */
+        bool refused = false;
+
+        /**
+         * @brief Judge a remote duplicate of @p live by @p s (RFC-0021 Amendment 5): the same
+         *        subscription whose way back has moved — a session that came back under the same
+         *        name carries a new reverse chain — is refreshed by its own subject, or by any
+         *        caller on a node that judges none, and refused for any other.
+         */
+        void judge_way_back(const subscriber_remote_t& live, const subscriber_t& s) noexcept {
+            if (!same || live.same_way_back(*s.remote.get())) return;
+            refreshed = any_subject || live.caller() == s.remote->caller();
+            refused = !refreshed;
+            same = refused;
+        }
         std::uint32_t generation = 0; /**< @brief Its generation (#3429: never 0 for an edge). */
         remote_ptr_t remote;          /**< @brief The cold half of the entry it replaced. */
         view::view_t record;          /**< @brief The record of the entry it replaced. */
@@ -2313,6 +2336,8 @@ class vertex_t {
             // A duplicate append installs nothing and answers the live entry (RFC-0030 §9.7
             // rule 2), decided under this lock so two identical appends cannot both land.
             idx = live_duplicate(b, s, same, match);
+            // A duplicate installs nothing, and neither does one refused for its subject; one
+            // whose way back moved is refreshed in place below (RFC-0021 Amendment 5).
             if (idx != kNoSlot && match->same) return idx;
             // The slot of the entry this replaces, else the lowest free one: the first index the
             // live entries, in slot order, skip — or one past the end of the table (#2737: there
@@ -2331,6 +2356,8 @@ class vertex_t {
                 match->was_suspended = !old.active.load(std::memory_order_relaxed);
                 match->remote = old.remote;
                 match->record = b->published_views()[at];
+                // A refresh keeps the entry's identity; a replace lands a new one.
+                if (match->refreshed) s.generation = match->generation;
             }
             // A published entry names its slot in 16 bits (#3509), so the slot it could not name
             // is refused. The table grows only once the edge is published, so a refused add
@@ -2618,90 +2645,6 @@ class vertex_t {
                 e.cleared = true;
                 p->views()[&e - p->entries()] = {};  // frees the retained view in place
                 e.active.store(false, std::memory_order_release);  // the departed peer stops
-                ++n;
-            }
-            if (n != 0) (void)try_publish_edges(*b);
-        }
-        if (n != 0) scan_retired_edges(*b);
-        return n;
-    }
-
-    /**
-     * @brief Reclaim the remote edges whose delivery @p link AND stored return @p route both
-     *        match — the per-vertex half of `graph_t::evict_route_edges` (#1223 step 5).
-     *
-     * The narrow sibling of @ref evict_link_edges — where that one reclaims EVERY edge a
-     * departed link admitted, this one reclaims exactly the edge(s) whose next hop refused
-     * the stored route with an addressed `tr::path::invalid` (RFC-0020) — the one wire
-     * observation a producer gets about a route whose terminal session departed. Matching
-     * `link` alone would evict every edge sharing the mount; matching the route alone would
-     * let any link speak for another's edges — both keys are required, and the route compare
-     * is BYTE-equal on the stored PATH TLV (the same bytes `deliver_remote` emits as the
-     * delivery `dst`, which are the bytes the refusing hop echoes back — see
-     * `reject_bus_name_hop`'s swap). Only routed edges qualify: an edge into this node
-     * stores no route, and `route` never compares equal to its empty view. A @p link
-     * that is not valid, or an EMPTY @p route, matches nothing, as in @ref evict_link_edges
-     * (#1056).
-     *
-     * @param link  The pair of the link the refusal arrived on (the edge's
-     *              delivery link `belongs_to` it, whichever epoch of a flat link it carries).
-     * @param route The refused route — the whole TLV bytes echoed by the rejecting hop: a
-     *              canonical PATH, or (RFC-0024 §7.1 amendment 1) the PAIR-spelled `PATH` a
-     *              reverse-list delivery was refused as (RFC-0029 §4.2).
-     * @param bound_echo True ⇔ @p route is the element-spelled form — the caller classified the
-     *              echo's type byte (this header stays wire-type-agnostic), and the match
-     *              runs against the stored reverse list's emitted suffix instead of the
-     *              canonical return route.
-     * @param suspended Incremented once per evicted edge that was suspended (#1533), as in
-     *        @ref evict_link_edges.
-     * @return The number of edges evicted (the caller unwinds this many, less
-     *         @p suspended, from the RFC-0005 listener bookkeeping).
-     */
-    std::size_t evict_route_edges(link_pair_t link, std::span<const std::byte> route,
-                                  bool bound_echo, std::size_t& suspended) {
-        if (route.empty()) return 0;
-        edge_block_t* b = nullptr;
-        std::size_t n = 0;
-        {
-            const std::lock_guard lock(vertex_stripe_of(this).m);
-            b = edges_locked();
-            if (b == nullptr) return 0;
-            edge_pub_t* const p = b->pub.load(std::memory_order_relaxed);
-            for (pub_edge_t& e : b->published()) {
-                if (e.cleared || e.remote == nullptr) continue;
-                // `belongs_to` is false for a pair that names no link (#1056). A permanent edge is
-                // ended by no refusal: the hop that answered may only have lost its own next
-                // connection (RFC-0021 Amendment 3 rule 4).
-                if (e.remote->permanent || !e.remote->link.belongs_to(link)) continue;
-                bool hit = false;
-                if (!bound_echo) {
-                    const std::span<const std::byte> stored = e.remote->return_route.bytes();
-                    hit = stored.size() == route.size() &&
-                          std::equal(stored.begin(), stored.end(), route.begin());
-                } else if (!e.remote->reverse_route.empty()) {
-                    // The BOUND twin (RFC-0024 §7.1 amendment 1): a delivery that rode the
-                    // reverse chain is refused as a PAIR-spelled `PATH` echo — the emitted
-                    // `dst`, which is the stored chain MINUS the element this node consumed
-                    // locally. Matched on the BODY against the stored suffix rather than
-                    // whole-TLV byte-equal, because the refusing hop re-encodes the echo and
-                    // only the element records are canonical; comparing re-encoded header
-                    // bytes would couple eviction to an encoder detail. Both bodies sit
-                    // behind fixed 4-byte headers for the same grammar reason.
-                    const std::span<const std::byte> rev = e.remote->reverse_route.bytes();
-                    const std::span<const std::byte> echo_body =
-                        route.size() > 4 ? route.subspan(4) : std::span<const std::byte>{};
-                    const std::span<const std::byte> rev_tail =
-                        rev.size() > 4 + wire::kPathPairRecordBytes
-                            ? rev.subspan(4 + wire::kPathPairRecordBytes)
-                            : std::span<const std::byte>{};
-                    hit = !rev_tail.empty() && echo_body.size() == rev_tail.size() &&
-                          std::equal(rev_tail.begin(), rev_tail.end(), echo_body.begin());
-                }
-                if (!hit) continue;
-                suspended += static_cast<std::size_t>(!e.active.load(std::memory_order_relaxed));
-                e.cleared = true;
-                p->views()[&e - p->entries()] = {};  // frees the retained view in place
-                e.active.store(false, std::memory_order_release);  // the refused route stops
                 ++n;
             }
             if (n != 0) (void)try_publish_edges(*b);
@@ -4099,6 +4042,7 @@ class vertex_t {
         match->same = (s.target_key || at->remote->link.belongs_to(s.remote->link) ||
                        ((kLastingNames != 0) & at->remote->permanent & s.remote->permanent) != 0) &&
                       same(b->published_views()[at - live.begin()], s.source_view);
+        if (!s.target_key) match->judge_way_back(*at->remote.get(), s);
         return at->slot;
     }
 

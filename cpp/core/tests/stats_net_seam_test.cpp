@@ -149,19 +149,19 @@ void test_router_seam_is_live() {
     std::printf("RFC-0010 Am.2 §D.4: :stats.router.drops is the router's whole block, live:\n");
     graph_t g;
     (void)g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
 
     const auto fresh_bytes = read_bytes(g, "/sink:stats.router.drops");
     const auto fresh = tr::wire::decode(fresh_bytes);
     check(fresh && fresh->type == type_t::SETTINGS && fresh->opt.pl,
           "the answer is ONE structured SETTINGS TLV, the Amendment 1 §D.3 shape");
-    check(fresh && fresh->children.size() == 18, "nine NAME/VALUE pairs — every per-cause noun");
+    check(fresh && fresh->children.size() == 20, "ten NAME/VALUE pairs — every per-cause noun");
     check(fresh && counter(*fresh, "malformed_rx") == 0 && counter(*fresh, "arena_dropped") == 0 &&
               counter(*fresh, "flatten_dropped") == 0 && counter(*fresh, "retired_rx") == 0,
-          "…and all nine are zero on a router that has seen nothing");
+          "…and all ten are zero on a router that has seen nothing");
     // These bytes are the `settings/stats-seam-net-router` conformance vector.
     const std::string expect =
-        "0b401f01"                                            // SETTINGS PL=1, len=287
+        "0b403e01"                                            // SETTINGS PL=1, len=318
         "02000f00666c617474656e5f64726f70706564"              // NAME "flatten_dropped"
         "010008000000000000000000"                            // VALUE u64 = 0
         "02001300666f72776172645f696f765f64726f70706564"      // "forward_iov_dropped"
@@ -179,6 +179,8 @@ void test_router_seam_is_live() {
         "02000a00726574697265645f7278"                        // NAME "retired_rx"
         "010008000000000000000000"                            // VALUE u64 = 0
         "020015007265706c795f6172726976616c5f64726f70706564"  // "reply_arrival_dropped"
+        "010008000000000000000000"                            // VALUE u64 = 0
+        "02000f007265706c795f756e6d617463686564"              // NAME "reply_unmatched"
         "010008000000000000000000";                           // VALUE u64 = 0
     check(hex(fresh_bytes) == expect, "the block is byte-exact (the stats-seam-net-router vector)");
     if (hex(fresh_bytes) != expect) std::printf("  actual: %s\n", hex(fresh_bytes).c_str());
@@ -216,7 +218,7 @@ void test_link_seams() {
     std::printf("RFC-0010 Am.2 §D.4: :stats.link.<child> is PER LINK; :stats.labels is retired:\n");
     graph_t g;
     (void)g.register_vertex(*path_t::parse("/sink"), role_t::STORED_VALUE);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
 
     counting_link_t up;
     counting_link_t down;
@@ -318,7 +320,7 @@ void test_net_seams_are_node_scoped() {
     graph_t g;
     (void)g.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
     (void)g.register_vertex(*path_t::parse("/actuator/relay"), role_t::STORED_VALUE);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     counting_link_t up;
     up.counters = {.dropped_rx = 2, .malformed_rx = 0, .dropped_tx = 0};
     check(router.attach_link("up", up), "one link registered");
@@ -340,7 +342,7 @@ void test_unserved_net_names_are_caller_independent() {
     graph_t g;
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
     (void)g.register_vertex(*path_t::parse("/dev"), role_t::STORED_VALUE);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     counting_link_t up;
     check(router.attach_link("up", up), "one link registered");
 
@@ -371,7 +373,7 @@ void test_net_seams_are_read_only() {
     std::printf("RFC-0010 Am.2 §D.6: a write to a net-plane seam is ENOTTY:\n");
     graph_t g;
     (void)g.register_vertex(*path_t::parse("/dev"), role_t::STORED_VALUE);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     const auto p = path_t::parse("/dev:stats.router.drops");
     check(p.has_value(), "the spelling parses");
     const auto vh = g.find(p->key());

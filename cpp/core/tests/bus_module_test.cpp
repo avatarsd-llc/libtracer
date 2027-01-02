@@ -255,7 +255,7 @@ void test_the_spec_factory_refuses_the_key_when_closed() {
     std::printf("(e) SPEC{peer_named=1} is answered with an error when closed:\n");
     tr::net::wait_module_t io;
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router, "/net", &tr::mem::net_backend(), nullptr, nullptr, &io);
     declare_listener_modules(net);
     const std::string ws_conn = endpoint_of(tr::net::kWsServerSuggestedModule);

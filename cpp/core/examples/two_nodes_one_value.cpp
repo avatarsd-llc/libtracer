@@ -106,26 +106,14 @@ struct inbox_t {
 };
 
 /**
- * @brief A reply record's sink. A reply is `FWD{ op, dst, src, kind, result? }`: keep whether
- *        `kind` is ERROR, and the result, one whole TLV as the vertex stores it.
+ * @brief A reply record's sink: keep whether the request was refused (an `ERROR`, or the link
+ *        going down), and the payload, one whole TLV: the value a read read, as the vertex
+ *        stores it, or a write's acknowledgement.
  */
-void on_reply(void* ctx, const tr::view::rope_t& reply) {
+void on_reply(void* ctx, const tr::graph::pending_outcome_t& out) {
     auto* const inbox = static_cast<inbox_t*>(ctx);
-    const tr::view::view_t flat = reply.materialize();
-    const auto frame = tr::wire::tlv_node_t::over(flat.bytes());
-    if (!frame) return inbox->put({}, true);
-    bool error = false;
-    std::span<const std::byte> result;
-    int i = 0;
-    for (const tr::wire::tlv_node_t child : frame->children()) {
-        if (i == 3)
-            error = child.payload().size() == 1 &&
-                    child.payload()[0] !=
-                        std::byte{std::to_underlying(tr::graph::reply_kind_t::RESULT)};
-        if (i == 4) result = child.wire();
-        ++i;
-    }
-    inbox->put(result, error);
+    const tr::view::view_t flat = out.payload.materialize();
+    inbox->put(flat.bytes(), out.error.has_value());
 }
 
 void check(bool& ok, bool cond, const char* what) {
@@ -142,8 +130,8 @@ int main() {
     //    threads stop before the routers they deliver into are gone.
     tr::graph::graph_t node_a;
     tr::graph::graph_t node_b;
-    fwd_router_t router_a(node_a);
-    fwd_router_t router_b(node_b);
+    fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
     tr::net::loopback_channel_t channel;
 
     (void)node_b.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);   // the source

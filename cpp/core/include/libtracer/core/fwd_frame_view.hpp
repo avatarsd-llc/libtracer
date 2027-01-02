@@ -171,7 +171,7 @@ struct fwd_pre_t {
     std::size_t op_pos = 0;   /**< @brief Offset of the op VALUE TLV. */
     std::size_t op_total = 0; /**< @brief Its total size. */
 
-    std::size_t op_body_off = 0; /**< @brief Its body — read to test for REPLY. */
+    std::size_t op_body_off = 0; /**< @brief Its body — read for the opcode. */
     /** @brief Its body length. Carried rather than re-checked so the rebuild keeps its own
      *         `body_len == 0` rejection: the peek does NOT reject an empty op (such a frame
      *         falls through to the terminus decode today), and making the peek stricter would
@@ -243,11 +243,9 @@ enum class fwd_dst_kind_t : std::uint8_t {
     /**
      * @brief A canonical `PATH` with NO records — a fully consumed address.
      *
-     * The shape a terminating REPLY carries (its `dst` is the request's accumulated `src`, and
-     * every hop on the way back consumed its own part of it), and the shape of a request
-     * addressed to this node's own root. There is nothing to descend, so it takes neither the
-     * mount descent nor a bound arm; it terminates here. It is an answer of its own, with the
-     * headers kept in the filled `fwd_pre_t`, so the terminus split and the refusal
+     * The shape of a request addressed to this node's own root. There is nothing to descend, so it
+     * takes neither the mount descent nor a bound arm; it terminates here. It is an answer of its
+     * own, with the headers kept in the filled `fwd_pre_t`, so the terminus split and the refusal
      * correlation read their offsets instead of parsing the same headers again (#1794).
      */
     EMPTY,
@@ -418,6 +416,7 @@ struct trailing_reverse_t {
     std::size_t pos = 0;      /**< @brief Offset of the `PATH_REF_REVERSE` child's own header. */
     std::size_t body_off = 0; /**< @brief Offset of its body: the elements already on the wire. */
     std::size_t body_len = 0; /**< @brief Length of that body. */
+    std::size_t end = 0;      /**< @brief Offset just past the whole child. */
 };
 
 /**
@@ -453,8 +452,10 @@ template <class Cursor>
         const auto h = read_fwd_header(cur, pos);
         if (!h || h->total == 0 || pos + h->total > end) return std::nullopt;
         if (h->type == wire::type_t::PATH_REF_REVERSE)
-            found =
-                trailing_reverse_t{.pos = pos, .body_off = h->body_off, .body_len = h->body_len};
+            found = trailing_reverse_t{.pos = pos,
+                                       .body_off = h->body_off,
+                                       .body_len = h->body_len,
+                                       .end = pos + h->total};
         pos += h->total;
     }
     return found;
@@ -814,10 +815,9 @@ inline constexpr std::size_t kFwdSrcHdrCap = 6;
  * At 10 the headroom to the transport spill is **7 regions**. Keep the mount one span and this
  * constant does not move when the descent is uncapped.
  *
- * **A REPLY's element (RFC-0029 §6.2) does not move it either**: a reply grows `src` by this
- * hop's PAIR (one region) or by the NAME run (regions 5-7), never both, so a reply emits at
- * most the same 10. A relayed SUBSCRIBE request's reverse child (§7.1) adds a head, a second
- * NAME run and the old body — up to 15 — and the router gathers that cold frame into its
+ * **A reverse child does not move it**: a relayed SUBSCRIBE request's (RFC-0029 §7.1) or reply
+ * write's (RFC-0030 §8.4) reverse child adds a head, a NAME run and the old body — up to 15 —
+ * and the router gathers that cold frame into its
  * growable table instead (`route_fwd_forward`), so this constant, and the code placement of
  * the hot arm that the constant sizes, stay as measured. It was once raised to 11 and cost
  * `bench_forward_rope` a disjoint **+13% at fan 2** in branch mispredicts on a shape that
@@ -856,9 +856,10 @@ struct fwd_rebuild_t {
     std::span<const std::byte> mount_tlv;
     /** @brief The one-byte packed length prefix for @ref extra_seg (RFC-0018). */
     std::array<std::byte, 1> extra_hdr;
-    /** @brief A REPLY's `src` grows by @ref own, not by the NAME run. These three flags fill
-     *         the alignment hole before @ref ts_window, keeping the struct at 256 (#1235). */
-    bool src_pair = false;
+    /** @brief `src` grows by the NAME run: it arrived non-empty (RFC-0030 §8.4 rule 1); an empty
+     *         `src` asks for no reply and stays empty (§8.5). These three flags fill the
+     *         alignment hole before @ref ts_window, keeping the struct at 256 (#1235). */
+    bool grow_src = false;
     bool rev = false;      /**< @brief A reverse child follows the tail. */
     bool rev_pair = false; /**< @brief The reverse element is @ref own's PAIR record. */
     /**
@@ -903,13 +904,10 @@ struct fwd_rebuild_t {
     std::size_t tail_off = 0;     /**< @brief Bytes after src (payload etc.). */
     std::size_t tail_len = 0;     /**< @brief Length of the tail region. */
     /**
-     * @brief This hop's own element when it is a PAIR (RFC-0029 §6.2, §7.1): the 11-byte
-     *        escape record — behind the reverse child's fresh header on a subscribe request.
-     *
-     * On a forwarded REPLY it holds the bare record, and @ref src_pair says `src` grows by it
-     * instead of by the NAME run. On a relayed subscribe request it holds the
-     * `PATH_REF_REVERSE` header, then the record when @ref rev_pair is set; without the
-     * record the element is the NAME run (@ref push_run), emitted a second time.
+     * @brief This hop's reverse child head (RFC-0029 §7.1, RFC-0030 §8.4 rule 2): the
+     *        `PATH_REF_REVERSE` header, then this hop's 11-byte PAIR record when @ref rev_pair
+     *        is set; without the record the element is the NAME run (@ref push_run), emitted a
+     *        second time.
      */
     stack_writer_t<4 + wire::kPathPairRecordBytes> own;
     std::size_t rev_body_off = 0; /**< @brief The reverse child's body already on the wire. */
@@ -996,24 +994,37 @@ struct fwd_rebuild_t {
         if (rem_dst_len > 0) region(rem_dst_off, rem_dst_len);
         if (sel_total > 0) region(sel_pos, sel_total);
         push(head2.span());
-        // This hop's own part of the route, prepended: its PAIR on a reply that has one, else
-        // its NAME run — ONE span for the precomputed mount run, plus at most a
-        // header-and-bytes pair for a dynamically-named peer. Nothing is copied.
-        if (src_pair) {
-            push(own.span());
-        } else {
-            push_run(push);
-        }
+        // This hop's own part of the way back, prepended to a `src` that asks for a reply: its
+        // NAME run — ONE span for the precomputed mount run, plus at most a header-and-bytes
+        // pair for a dynamically-named peer. Nothing is copied. An empty `src` stays empty.
+        if (grow_src) push_run(push);
         if (src_body_len > 0) region(src_body_off, src_body_len);
+        // A frame with a reverse child takes the out-of-line tail: only a reply write or a
+        // relayed subscribe request carries one, so the hot hop keeps its shape.
+        if (rev) return gather_reverse_tail(cur, push);
         if (tail_len > 0) region(tail_off, tail_len);
-        // A subscribe request's reverse child, re-headed one element longer: `tail` stops
-        // short of the old child, so it is never forwarded twice (RFC-0029 §7.1).
-        if (rev) gather_reverse(cur, push);
-        // The preserved trailer timestamp goes LAST — after the whole body, reverse child
-        // included —
-        // because that is where the grammar's `total = header + length + ts_size` reads it
-        // (#1109). Verbatim source bytes: this hop reads no clock and rewrites no stamp.
+        // The preserved trailer timestamp goes LAST — after the whole body — because that is
+        // where the grammar's `total = header + length + ts_size` reads it (#1109). Verbatim
+        // source bytes: this hop reads no clock and rewrites no stamp.
         if (const std::size_t ts = ts_bytes(); ts > 0) region(ts_off(), ts);
+    }
+
+    /**
+     * @brief The tail of a frame that carries a reverse child: the child, re-headed one element
+     *        longer, in the place it had — before the tail when the tail starts after the old
+     *        child (a reply write's, RFC-0030 §8.3), after it otherwise (a subscribe request's,
+     *        or one this hop creates from `src`, RFC-0029 §7.1) — then the trailer stamp.
+     *
+     * `tail` leaves the old child out, so it is never forwarded twice. Out of line for the
+     * reason @ref gather_reverse is.
+     */
+    template <class Cursor, class Push>
+    [[gnu::noinline]] void gather_reverse_tail(const Cursor& cur, Push& push) const {
+        const bool first = rev_body_off < tail_off && rev_body_off != src_body_off;
+        if (first) gather_reverse(cur, push);
+        if (tail_len > 0) cur.for_each_span(tail_off, tail_len, push);
+        if (!first) gather_reverse(cur, push);
+        if (const std::size_t ts = ts_bytes(); ts > 0) cur.for_each_span(ts_off(), ts, push);
     }
 
     /** @brief One region of a chained source, kept out of line (see @ref gather). */
@@ -1043,32 +1054,14 @@ static_assert(sizeof(fwd_rebuild_t) <= 256,
               "regresses the forward demux path (#1235)");
 
 /**
- * @brief This hop's element on a forwarded REPLY (RFC-0029 §6.2): its PAIR for the connection
- *        vertex the reply arrived over, when it can issue one. Kept OUT OF LINE.
+ * @brief This hop's reverse-direction element, prepended to a frame's `PATH_REF_REVERSE` child
+ *        (RFC-0030 §8.4 rule 2): a reply write's, or a relayed subscribe request's, which is
+ *        created when the request carries none (RFC-0029 §7.1). Kept OUT OF LINE.
  *
- * `noinline` against @ref rebuild_fwd_forward's `flatten`, and it is a measurement, not a
- * preference: `flatten` pulls everything a function calls into it, and the supplier's lookup
- * dragged into the rebuild's body cost `bench_forward_rope` **+13% at fan 2** in branch
- * mispredicts on a request hop that never takes this branch. Out of line, the request hop
- * sees one not-taken branch.
- *
- * Without a PAIR the reply's `src` grows by the NAME run instead, so the origin never receives
- * a route that skips a hop.
- */
-template <class MintFn>
-[[gnu::noinline]] void rebuild_reply_own(MintFn& mint_fn, fwd_rebuild_t& r) {
-    const std::optional<wire::path_ref_element_t> own = mint_fn();
-    if (!own) return;
-    std::array<std::byte, wire::kPathPairRecordBytes> rec{};
-    wire::path_pair_store(rec, *own);
-    r.own.raw(rec);
-    r.src_pair = true;
-}
-
-/**
- * @brief This hop's reverse-direction element on a relayed subscribe request (RFC-0029 §7.1),
- *        prepended to the request's `PATH_REF_REVERSE` child — created when the request
- *        carries none. Out of line for the same measured reason as @ref rebuild_reply_own.
+ * `noinline` against @ref rebuild_fwd_forward's `flatten`, and it is a measurement: `flatten`
+ * pulls everything a function calls into it, and the supplier's lookup dragged into the
+ * rebuild's body cost `bench_forward_rope` **+13% at fan 2** in branch mispredicts on a request
+ * hop that never takes this branch.
  *
  * The element is the PAIR for the identity the request arrived on, else the NAME run, so the
  * list never skips a hop and is never stripped. The child a hop CREATES starts with the
@@ -1077,17 +1070,27 @@ template <class MintFn>
  * A list that would outgrow a 16-bit body is left off (the request goes on, canonical only).
  *
  * @param src_off,src_len The request's `src` body as it arrived (the create seed).
+ * @param create          A subscribe request: create the child when the frame carries none.
+ *                        Any other frame without one is left as it is.
  */
 template <class Cursor, class MintFn>
 [[gnu::noinline]] void rebuild_request_reverse(const Cursor& cur, std::size_t pos,
                                                std::size_t body_end, std::size_t src_off,
-                                               std::size_t src_len, MintFn& mint_fn,
+                                               std::size_t src_len, MintFn& mint_fn, bool create,
                                                fwd_rebuild_t& r) {
     const std::optional<trailing_reverse_t> found = peek_trailing_reverse(cur, pos, body_end);
+    if (!found && !create) return;
     r.rev_body_off = found ? found->body_off : src_off;
     r.rev_body_len = found ? found->body_len : src_len;
-    // The tail stops short of an existing child either way: re-headed below, or dropped.
-    if (found) r.tail_len = found->pos - pos;
+    // The tail leaves out an existing child either way: re-headed below, or dropped. A reply
+    // write's child comes first, before its payload, so there the tail is what follows it; a
+    // subscribe request's comes last, so there the tail is what precedes it.
+    if (found && found->pos == pos && found->end < body_end) {
+        r.tail_off = found->end;
+        r.tail_len = body_end - found->end;
+    } else if (found) {
+        r.tail_len = found->pos - pos;
+    }
     const std::optional<wire::path_ref_element_t> own = mint_fn();
     const std::size_t body = r.rev_body_len + (own ? wire::kPathPairRecordBytes : r.run_bytes());
     if (body > 0xFFFFu) return;
@@ -1099,6 +1102,60 @@ template <class Cursor, class MintFn>
     }
     r.rev = true;
     r.rev_pair = own.has_value();
+}
+
+/**
+ * @brief True iff a frame's `dst` ends in a reply token of this node's spelling
+ *        (RFC-0030 §9.1): its last record is `kReplyTokenChars` bytes beginning `~o`.
+ *
+ * The terminus's one extra test, and a forward hop's, so it is shaped for the delivery that is
+ * not a reply: one
+ * bounds compare and three byte loads at the `dst`'s end refuse it. Only a `dst` those three
+ * bytes accept is walked record by record, so a name that merely contains them is not taken
+ * for a token. A token of another length is no token this node minted: that write reaches the
+ * terminus like any other, whose path lookup refuses the reserved segment.
+ */
+template <class Cursor>
+[[nodiscard]] bool ends_in_reply_token(const Cursor& cur, const fwd_pre_t& pre) {
+    constexpr std::size_t kRecord = 1 + wire::kReplyTokenChars;
+    if (!pre.valid || pre.dst_end < pre.dst_body_off + kRecord) return false;
+    const std::size_t at = pre.dst_end - kRecord;
+    if (static_cast<std::uint8_t>(cur.byte_at(at)) != wire::kReplyTokenChars ||
+        static_cast<std::uint8_t>(cur.byte_at(at + 1)) != '~' ||
+        static_cast<std::uint8_t>(cur.byte_at(at + 2)) != 'o')
+        return false;
+    std::size_t pos = pre.dst_body_off;
+    while (pos < at) {
+        const auto len = static_cast<std::uint8_t>(cur.byte_at(pos));
+        pos += len != wire::kPackedEscapeLen
+                   ? 1u + len
+                   : wire::kPackedEscapeOverhead + static_cast<std::uint8_t>(cur.byte_at(pos + 2));
+    }
+    return pos == at;
+}
+
+/**
+ * @brief True ⇔ the child at @p pos may not be the last one before @p end: a reverse child
+ *        there, or a child that ends short of @p end (a payload with a reverse child behind it).
+ *
+ * Read off the header's raw fields, not parsed: the forward hop asks it of every `WRITE`, and
+ * a delivery answers it with four byte loads. A malformed header only costs the full look
+ * that follows a `true`, which parses it properly. @p no_reply answers `false` at once: a frame
+ * that cannot be a reply write (it asks for an answer, or its `dst` is element-headed, as a
+ * delivery down a bound chain is; a reply's `dst` is the names its request's `src` spelled)
+ * carries a reverse child only as a subscribe does, which has a selector.
+ */
+template <class Cursor>
+[[nodiscard]] bool more_than_one_child(const Cursor& cur, std::size_t pos, std::size_t end,
+                                       bool no_reply) {
+    if (no_reply || pos + 4 > end) return false;
+    if (static_cast<wire::type_t>(cur.byte_at(pos)) == wire::type_t::PATH_REF_REVERSE) return true;
+    const wire::opt_t o = wire::opt_t::decode(static_cast<std::uint8_t>(cur.byte_at(pos + 1)));
+    const std::size_t head = o.ll ? 6u : 4u;
+    const std::size_t trailer = (o.ts ? (o.tf ? 4u : 8u) : 0u) + (o.cr ? (o.cw ? 2u : 4u) : 0u);
+    return pos + head > end ||
+           pos + head + static_cast<std::size_t>(cur.load_le(pos + 2, o.ll ? 4u : 2u)) + trailer <
+               end;
 }
 
 /**
@@ -1118,9 +1175,10 @@ template <class Cursor>
  *        tree (ADR-0038 inv. #1).
  *
  * Layout: `FWD{ op VALUE, dst PATH, FIELD? sel, src PATH, tail }` — consumes the leading
- * `dst` records the routing decision named (@ref fwd_pre_t::strip_at), grows src by
- * this hop's own part of the route — @p mount_tlv on a request, its PAIR or that run on a
- * reply (RFC-0029 §6.2, amending RFC-0004 §B) — and synthesizes the two fresh stack heads. The
+ * `dst` records the routing decision named (@ref fwd_pre_t::strip_at), grows a non-empty src by
+ * this hop's own part of the way back — @p mount_tlv — and leaves an empty one empty (RFC-0030
+ * §8.4, §8.5), prepends this hop's element to a `PATH_REF_REVERSE` child the frame carries, and
+ * synthesizes the two fresh stack heads. The rule is opcode-agnostic. The
  * caller scatter-gathers the result via
  * @ref fwd_rebuild_t::gather — no payload copy, zero heap.
  *
@@ -1150,13 +1208,9 @@ template <class Cursor>
  *                       ENCODED as a run of packed records (precomputed per child, #508).
  * @param  extra_seg     One further mount segment whose name is only known now — a bus PEER.
  *                       Empty when the mount is fully precomputed.
- * @param  mint_fn       This hop's PAIR on a forwarded REPLY, supplied LAZILY: invoked at most
- *                       once, and only on a reply. Laziness is the point — deciding eagerly
- *                       meant reading the op byte a second time on EVERY forwarded frame,
- *                       and that duplicate read is a rope-cursor byte walk on a fragmented
- *                       frame. Defaults to @ref no_mint_t (the NAME run is contributed).
- * @param  reverse_mint_fn The REVERSE-direction twin, invoked at most once and only on a
- *                       relayed subscribe request (RFC-0029 §7.1).
+ * @param  reverse_mint_fn This hop's PAIR for the link the frame arrived on, supplied LAZILY:
+ *                       invoked at most once, and only on a frame whose reverse child this hop
+ *                       stamps. Defaults to @ref no_mint_t (the NAME run is contributed).
  * @retval std::nullopt The frame is not a well-formed forwardable FWD (no peeked headers, an
  *         empty op, a strip past the `dst`, an unspellable peer segment, or a `src` that
  *         cannot be relayed) — the caller drops it.
@@ -1176,11 +1230,10 @@ template <class Cursor>
  *       @ref read_fwd_header itself: that inlines it into the cold control-frame and terminus
  *       paths too and measured **+16 to +24%** — strictly worse than doing nothing.
  */
-template <class Cursor, class MintFn = no_mint_t, class ReverseMintFn = no_mint_t>
+template <class Cursor, class ReverseMintFn = no_mint_t>
 [[gnu::flatten]] [[nodiscard]] std::optional<fwd_rebuild_t> rebuild_fwd_forward(
     const Cursor& cur, const fwd_pre_t& pre, std::span<const std::byte> mount_tlv,
-    std::string_view extra_seg, MintFn mint_fn = MintFn{},
-    ReverseMintFn reverse_mint_fn = ReverseMintFn{}) {
+    std::string_view extra_seg, ReverseMintFn reverse_mint_fn = ReverseMintFn{}) {
     // The peek's rejections are the peek's; these are the ones only a rebuild can make. An
     // EMPTY op is one of them on purpose (see `fwd_pre_t::op_body_len`: the peek accepts it,
     // so the check lives here or a malformed frame would change fate). A strip past the `dst`
@@ -1194,10 +1247,9 @@ template <class Cursor, class MintFn = no_mint_t, class ReverseMintFn = no_mint_
     // where the operation is applied, not here.
     const auto op =
         static_cast<graph::fwd_op_t>(cur.byte_at(pre.op_body_off) & graph::kFwdOpcodeMask);
-    const bool is_reply = op == graph::fwd_op_t::REPLY;
 
-    // `src` is a `PATH` in both directions: a reply's carries the forward route (RFC-0029 §6.2),
-    // a request's the way back. Anything else cannot accumulate, so it is not forwarded.
+    // `src` is a `PATH`: the way back, or empty for a frame that asks for no reply. Anything else
+    // cannot accumulate, so it is not forwarded.
     const auto src = locate_fwd_src(cur, pre);
     if (!src) return std::nullopt;
     const fwd_hdr_t* const src_h = &src->hdr;
@@ -1211,19 +1263,29 @@ template <class Cursor, class MintFn = no_mint_t, class ReverseMintFn = no_mint_
     r.src_body_off = src_h->body_off;
     r.src_body_len = src_h->body_len;
 
-    // This hop's own part of the route, in either direction (RFC-0029 §6.2, §7.1): a relayed
-    // REPLY's `src` grows by this hop's PAIR, else by its NAME run below; a relayed subscribe
-    // request's reverse child gets this hop's reverse element. Both are calls, never inlined
-    // here (see `rebuild_reply_own`), and no other frame reaches either.
+    // This hop's own part of the way back (RFC-0030 §8.4): a non-empty `src` grows by its NAME
+    // run below, and a WRITE's reverse child gets this hop's element — a reply write's, or a
+    // relayed subscribe request's, created there when it has none. A READ carries no reverse
+    // child. The reverse arm is a call, never inlined here (see `rebuild_request_reverse`).
     r.mount_tlv = mount_tlv;
     r.extra_seg = extra_seg;
     r.extra_hdr[0] = static_cast<std::byte>(extra_seg.size());
-    if (is_reply) {
-        rebuild_reply_own(mint_fn, r);
-    } else if (op == graph::fwd_op_t::WRITE && r.sel_total > 0 &&
-               is_subscribe_request(cur, pos, pre.body_end)) {
+    r.grow_src = src_h->body_len != 0;
+    // Only a frame that can carry a reverse child is looked into: a subscribe (it has a
+    // selector) or one with more than its payload after `src`, as a reply write has. A delivery
+    // or a plain write is neither: one header read at most, and it is read no further. A frame
+    // that asks for an answer, or whose `dst` is element-headed (a delivery down a bound chain),
+    // cannot be a reply write and is not read at all.
+    const bool no_reply = r.grow_src || (pre.dst_end > pre.dst_body_off &&
+                                         static_cast<std::uint8_t>(cur.byte_at(pre.dst_body_off)) ==
+                                             wire::kPackedEscapeLen);
+    const bool may_reverse =
+        op == graph::fwd_op_t::WRITE && r.tail_len > 0 &&
+        (r.sel_total > 0 || more_than_one_child(cur, pos, pre.body_end, no_reply));
+    if (may_reverse) {
+        const bool subscribe = r.sel_total > 0 && is_subscribe_request(cur, pos, pre.body_end);
         rebuild_request_reverse(cur, pos, pre.body_end, r.src_body_off, r.src_body_len,
-                                reverse_mint_fn, r);
+                                reverse_mint_fn, subscribe, r);
     }
 
     // The leading `dst` records this hop consumes, as the routing decision recorded them. The
@@ -1232,11 +1294,11 @@ template <class Cursor, class MintFn = no_mint_t, class ReverseMintFn = no_mint_
     r.rem_dst_off = pre.strip_at;
     r.rem_dst_len = pre.dst_end - pre.strip_at;
 
-    // What `src` grows by: this hop's PAIR on a reply that has one, else its NAME run — the
+    // What `src` grows by: nothing when it is empty, else this hop's NAME run — the
     // precomputed mount run, plus ONE length byte and the bytes of a dynamic bus-peer segment.
     // The only bound on a mount path is the packed record's `u8` length field; beyond that it
     // is limited solely by the frame fitting the link's `max_frame`/MTU, never by a buffer.
-    const std::size_t grown = r.src_pair ? wire::kPathPairRecordBytes : r.run_bytes();
+    const std::size_t grown = r.grow_src ? r.run_bytes() : 0u;
     const std::size_t new_dst_body = r.rem_dst_len;
     const std::size_t new_src_body = src_h->body_len + grown;
     // `tail_len` no longer covers a reverse child this hop re-heads, so the body accounts for

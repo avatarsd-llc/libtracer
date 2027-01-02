@@ -1,7 +1,7 @@
 /**
  * @file
  * @brief A reused session slot gets a fresh name, so a forwarded subscription made by the
- *        previous session is reaped rather than delivered to the new one.
+ *        previous session is never delivered to the new one.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -12,9 +12,10 @@
  * landing in the SAME slot. B still holds S1's route; B's next delivery must not reach S2.
  *
  * With the tenancy generation in the session name (`p<slot>~<gen>`), S2's name differs from
- * S1's, so A refuses B's delivery along the stale route and the existing refused-route
- * reclaim removes B's edge. The test pins both halves: S2 receives nothing, and B's edge is
- * gone. A control delivery to S1 first proves the route worked while S1 was live. Every socket
+ * S1's, so A drops B's delivery along the stale route. A delivery asks for no reply (an empty
+ * `src`, RFC-0030 §8.5), so A tells B nothing and B keeps its edge until its own link to A
+ * departs; what the test pins is that S2 receives nothing. A control delivery to S1 first
+ * proves the route worked while S1 was live. Every socket
  * is driven on the test's own thread (#3489), which also carries the pipe's frames across.
  */
 
@@ -110,14 +111,19 @@ bytes_t b_subscriber(const bytes_t& target) {
 /** @brief One half of an in-memory A<->B pair: send() parks frames; the test carries them. */
 class pipe_link_t : public transport_t {
    public:
-    void send(std::span<const std::byte> f) override { q_.emplace_back(f.begin(), f.end()); }
+    void send(std::span<const std::byte> f) override {
+        ++sent;
+        q_.emplace_back(f.begin(), f.end());
+    }
     void send(std::span<const std::span<const std::byte>> iov) override {
+        ++sent;
         bytes_t flat;
         for (const auto& s : iov) flat.insert(flat.end(), s.begin(), s.end());
         q_.push_back(std::move(flat));
     }
     void inject(std::span<const std::byte> f) { rx_.deliver_borrowed(f); }
     std::vector<bytes_t> take() { return std::exchange(q_, {}); }
+    std::size_t sent = 0; /**< @brief Frames sent over this end, in all. */
 
    private:
     std::vector<bytes_t> q_;
@@ -178,8 +184,8 @@ std::vector<std::string> peers_of(const tr::net::tcp_server_transport_t& s) {
 void run() {
     graph_t ga;
     graph_t gb;
-    fwd_router_t ra(ga);
-    fwd_router_t rb(gb);
+    fwd_router_t ra(ga, tr::net::boot_epoch_t{1});
+    fwd_router_t rb(gb, tr::net::boot_epoch_t{1});
     pipe_link_t a_to_b;
     pipe_link_t b_to_a;
     check(ra.attach_link("b", a_to_b), "A mounts B as b");
@@ -229,18 +235,16 @@ void run() {
     check(subscribers() == 1, "B still holds S1's edge: nothing told B about the departure");
 
     // ---- B delivers along S1's stale route --------------------------------------------------
+    const std::size_t toward_b = a_to_b.sent;
     (void)gb.write(v, make_value(b_value_u32(0x2222)));
-    check(pump(io,
-               [&] {
-                   carry(a_to_b, b_to_a);
-                   return subscribers() == 0;
-               }),
-          "A refused the stale route and B's edge was reaped");
     (void)gb.write(v, make_value(b_value_u32(0x3333)));
     for (int i = 0; i < 8; ++i) carry(a_to_b, b_to_a);
     tr::testing::pump_for(io, 50ms);  // a stray frame would cross the socket here
-    check(s2->deliveries(0x2222) == 0, "the new occupant receives none of S1's deliveries");
-    check(s2->deliveries(0x3333) == 0, "…and none after the edge is gone");
+    check(s2->deliveries(0x2222) == 0 && s2->deliveries(0x3333) == 0,
+          "the new occupant receives none of S1's deliveries");
+    check(a_to_b.sent == toward_b,
+          "A answered nothing back toward B: a delivery asks for no reply");
+    check(subscribers() == 1, "B keeps S1's edge until its own link to A departs");
 }
 
 }  // namespace

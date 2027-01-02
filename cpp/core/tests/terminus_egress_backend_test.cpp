@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief #795 — the terminus FWD{REPLY}'s egress-construction segment (the reply HEAD) draws
+ * @brief #795 — the terminus reply write's egress-construction segments (the reply HEAD) draw
  *        from the router's injected `egress` backend, not the global heap — and a refusal
  *        degrades by value, never an abort.
  *
@@ -22,9 +22,10 @@
  * allocation at `view::heap_alloc` and the first check of every case here reddens.
  *
  * The span (arena) tier is the case that matters for the MCU class: a synchronous CAN/UART child
- * delivers a contiguous SPAN, and for a READ the arena tier borrows every span — so the reply
- * HEAD is the ONLY allocation the whole resolve makes. `served() == 1` on that path is therefore
- * exactly the head, and the global-new comparison isolates it cleanly.
+ * delivers a contiguous SPAN, and for a READ the arena tier borrows every span — so the reply's
+ * own segments (the head, and the tail that carries its `PATH_REF_REVERSE` child after the
+ * roped value, RFC-0030 §8.3) are the ONLY allocations the whole resolve makes, and the
+ * global-new comparison isolates them cleanly.
  */
 
 #include <algorithm>
@@ -137,7 +138,6 @@ namespace {
 using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::graph::vertex_handle_t;
 using tr::net::fwd_router_t;
@@ -284,36 +284,21 @@ tr::view::rope_t as_rope(std::span<const std::byte> bytes, std::size_t links) {
 
 /** @brief What one reply frame IS — the facts every case below asserts on. */
 struct reply_facts_t {
-    bool is_fwd_reply = false;   /**< @brief An `FWD` whose op child is `REPLY`. */
-    bool kind_error = false;     /**< @brief Its `kind` child is `ERROR` (vs `RESULT`). */
-    std::uint16_t code = 0;      /**< @brief The `STATUS{ERROR{VALUE u16}}` registered code. */
+    bool is_fwd_reply = false;   /**< @brief A reply write (RFC-0030 §8.3). */
+    bool kind_error = false;     /**< @brief Its payload is a top-level `ERROR` (vs a result). */
+    std::uint16_t code = 0;      /**< @brief The `ERROR{VALUE u16}` registered code. */
     std::size_t route_bytes = 0; /**< @brief Bytes in the reply's `dst` PATH — 0 ⇒ truncated. */
 };
 
-/** @brief Read @p frame as an `FWD{REPLY}` — an unparseable frame answers all-false. */
+/** @brief Read @p frame as a reply write — an unparseable frame answers all-false. */
 reply_facts_t read_reply(std::span<const std::byte> frame) {
     reply_facts_t f;
-    const auto dec = tr::wire::decode(frame);
-    if (!dec || dec->type != type_t::FWD || dec->children.size() < 4) return f;
-    const tlv_t& op = dec->children[0];
-    if (op.type != type_t::VALUE || op.payload.size() != 1) return f;
-    if (static_cast<fwd_op_t>(std::to_integer<std::uint8_t>(op.payload[0])) != fwd_op_t::REPLY)
-        return f;
+    const tr::testing::reply_t r = tr::testing::read_reply(frame);
+    if (!r.ok) return f;
     f.is_fwd_reply = true;
-    if (dec->children[1].type == type_t::PATH)
-        f.route_bytes = dec->children[1].payload.size();  // packed body (RFC-0018)
-    const tlv_t& kind = dec->children[3];
-    if (kind.type != type_t::VALUE || kind.payload.size() != 1) return f;
-    f.kind_error = static_cast<reply_kind_t>(std::to_integer<std::uint8_t>(kind.payload[0])) ==
-                   reply_kind_t::ERROR;
-    if (!f.kind_error || dec->children.size() < 5) return f;
-    const tlv_t& status = dec->children[4];
-    if (status.type != type_t::STATUS || status.children.size() != 1) return f;
-    const tlv_t& err = status.children[0];
-    if (err.type != type_t::ERROR || err.children.empty()) return f;
-    const tlv_t& id = err.children[0];
-    if (id.type == type_t::VALUE && id.payload.size() == 2)
-        f.code = tr::detail::load_le<std::uint16_t>(id.payload);
+    f.route_bytes = r.dst.size();  // packed body (RFC-0018)
+    f.kind_error = r.error.has_value();
+    f.code = r.error.value_or(0);
     return f;
 }
 
@@ -361,10 +346,10 @@ std::vector<std::byte> read_frame() {
  * @brief A span-delivered terminus READ builds its reply HEAD from the injected egress backend,
  *        and those bytes leave the global heap.
  *
- * The arena tier borrows every span on a READ, so the reply head is the ONLY allocation the
- * resolve makes: `served() == 1` is exactly the head. Two instruments — `served() > 0` (the
- * seam is consulted; ZERO on the pre-#795 code) and the strict global-new comparison (the head's
- * bytes came out of the slab, not `malloc`).
+ * The arena tier borrows every span on a READ, so the reply's own segments (its head, and the
+ * tail after the roped value) are the ONLY allocations the resolve makes. Two instruments —
+ * `served() > 0` (the seam is consulted; ZERO on the pre-#795 code) and the strict global-new
+ * comparison (the head's bytes came out of the slab, not `malloc`).
  */
 void test_span_tier_reply_head_draws_from_egress() {
     std::printf("a span-delivered terminus READ builds its reply head from the egress backend:\n");
@@ -380,7 +365,7 @@ void test_span_tier_reply_head_draws_from_egress() {
         (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(0x2A2A2A2Au))));
         // egress is the 6th ctor arg; flat/rx keep their heap defaults so the ONLY injected
         // backend under test here is the reply-egress one.
-        fwd_router_t router(n.g, raw_planes(&egress));
+        fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes(&egress));
         (void)router.attach_link("in", n.in);
         g_allocs = 0;
         g_arm = true;
@@ -394,7 +379,7 @@ void test_span_tier_reply_head_draws_from_egress() {
         check(n.in.sent.size() == 1, "and the request was answered");
         if (n.in.sent.size() == 1) {
             const reply_facts_t f = read_reply(n.in.sent[0]);
-            check(f.is_fwd_reply && !f.kind_error, "with a kind=RESULT reply (nothing degraded)");
+            check(f.is_fwd_reply && !f.kind_error, "with a result reply (nothing degraded)");
         }
     }
 
@@ -402,7 +387,7 @@ void test_span_tier_reply_head_draws_from_egress() {
     {
         node_t n;
         (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(0x2A2A2A2Au))));
-        fwd_router_t router(n.g, raw_planes());  // egress on the raw heap
+        fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes());  // egress on the raw heap
         (void)router.attach_link("in", n.in);
         g_allocs = 0;
         g_arm = true;
@@ -423,12 +408,12 @@ void test_span_tier_reply_head_draws_from_egress() {
 
 /**
  * @brief A fully-refusing egress backend under a terminus READ answers BY VALUE — the resolve
- *        does not abort, and no `kind=RESULT` reply is built on bytes it could not allocate.
+ *        does not abort, and no `result` reply is built on bytes it could not allocate.
  *
  * When egress refuses the RESULT head the rope is empty; `or_backpressure` then tries the error
  * head, which the same refusing backend also declines — so no reply can be built FROM THE
  * BACKEND and the router drops the RESULT. Since #1612 the router then answers from the stack:
- * an addressed `STATUS{BACKPRESSURE}` that reaches no allocator. Never an abort either way. The
+ * an addressed `ERROR{BACKPRESSURE}` that reaches no allocator. Never an abort either way. The
  * backend-built BACKPRESSURE reply — where the error head CAN be allocated — is the next case.
  */
 void test_egress_refusal_is_answered_by_value() {
@@ -436,7 +421,7 @@ void test_egress_refusal_is_answered_by_value() {
     node_t n;
     (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(0x33333333u))));
     arming_backend_t egress;
-    fwd_router_t router(n.g, raw_planes(&egress));
+    fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes(&egress));
     (void)router.attach_link("in", n.in);
 
     egress.arm();
@@ -451,7 +436,7 @@ void test_egress_refusal_is_answered_by_value() {
     if (n.in.sent.size() == 1) {
         const reply_facts_t f = read_reply(n.in.sent[0]);
         check(f.is_fwd_reply && f.kind_error && f.code == backpressure_code(),
-              "which is the addressed kind=ERROR STATUS{BACKPRESSURE} (#1612)");
+              "which is the addressed ERROR{BACKPRESSURE} (#1612)");
     }
 
     // The positive control: the same request is served once memory returns, so the drop above
@@ -462,45 +447,45 @@ void test_egress_refusal_is_answered_by_value() {
     check(n.in.sent.size() == 1, "the same request is answered once memory returns");
     if (n.in.sent.size() == 1) {
         const reply_facts_t f = read_reply(n.in.sent[0]);
-        check(f.is_fwd_reply && !f.kind_error, "with the kind=RESULT reply it always gave");
+        check(f.is_fwd_reply && !f.kind_error, "with the result reply it always gave");
     }
 }
 
 /**
  * @brief The addressed-BACKPRESSURE degrade: when the RESULT reply's head is refused but the
  *        smaller error head CAN be allocated, the terminus answers an addressed
- *        `kind=ERROR STATUS{BACKPRESSURE}` — built from the egress backend.
+ *        `ERROR{BACKPRESSURE}` — built from the egress backend.
  *
  * This is the reply path's must-not-drop guarantee (`or_backpressure`): a reply whose RESULT
  * assembly failed on OOM is answered by value on the SAME link, never a silent drop. The
- * exhaustion is targeted at the FIRST egress draw only — the RESULT head — so the head alloc
- * refuses (empty rope), `or_backpressure` runs, and the error head is the SECOND egress draw,
- * which is served. `served() > 0` proves that error head came from the injection (the global
- * heap on the pre-#795 code); the addressed BACKPRESSURE with an intact route proves the
- * degrade answered by value.
+ * exhaustion is targeted at the FIRST egress draw only — the result's first segment (its
+ * reverse-child tail, drawn before the head) — so the result assembly refuses (empty rope),
+ * `or_backpressure` runs, and the error head is the SECOND egress draw, which is served. `served()
+ * > 0` proves that error head came from the injection (the global heap on the pre-#795 code); the
+ * addressed BACKPRESSURE with an intact route proves the degrade answered by value.
  */
 void test_saturated_reply_degrades_to_addressed_backpressure() {
     std::printf("a refused RESULT head degrades to an addressed BACKPRESSURE built from egress:\n");
     node_t n;
     (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(0x44444444u))));
     arming_backend_t egress;
-    fwd_router_t router(n.g, raw_planes(&egress));
+    fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes(&egress));
     (void)router.attach_link("in", n.in);
 
-    // Refuse ONLY the RESULT head (the first egress draw): the rope is empty, `or_backpressure`
+    // Refuse ONLY the result's first egress draw: the rope is empty, `or_backpressure`
     // fires, and the error head — the second draw — is served. That is the saturated-snapshot
     // degrade `or_backpressure` exists for, answered by value on the same link.
     egress.refuse_first(1);
     router.on_frame("in", read_frame());
 
-    check(egress.refusals() > 0, "instrument: the RESULT head draw was refused");
+    check(egress.refusals() > 0, "instrument: the result's first egress draw was refused");
     check(egress.served() > 0,
           "instrument: and the egress backend served the degraded reply's error head");
     check(n.in.sent.size() == 1, "the saturated reply is answered, not dropped");
     if (n.in.sent.size() == 1) {
         const reply_facts_t f = read_reply(n.in.sent[0]);
         check(f.is_fwd_reply && f.kind_error && f.code == backpressure_code(),
-              "as an addressed kind=ERROR STATUS{BACKPRESSURE}");
+              "as an addressed ERROR{BACKPRESSURE}");
         check(f.route_bytes > 0, "with an INTACT return route — never a truncated reply");
     }
 }
@@ -550,17 +535,17 @@ void test_ack_is_built_in_the_reply_store() {
               "instrument: an un-lent resolve draws its ack head from egress");
         // The same resolve lent a store asks egress for nothing and emits the same bytes.
         alignas(tr::view::segment_t) std::array<std::byte, 256> store;
-        const auto lent = r.resolve(*arena, "in", nullptr, nullptr, nullptr, store);
+        const auto lent = r.resolve(*arena, "in", nullptr, nullptr, store);
         check(egress.served() == 1, "a resolve lent a store asks egress for nothing more");
         check(lent && gathered(*lent) == reference, "and its reply is byte-identical");
     }
     check(read_reply(reference).is_fwd_reply && !read_reply(reference).kind_error,
-          "instrument: the reference is a kind=RESULT acknowledgement");
+          "instrument: the reference is a result acknowledgement");
 
     for (const bool ropes : {false, true}) {
         node_t n;
         arming_backend_t egress;
-        fwd_router_t router(n.g, raw_planes(&egress));
+        fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes(&egress));
         rec_link_t rope_in{/*ropes=*/true};
         (void)router.attach_link("in", n.in);
         (void)router.attach_link("rin", rope_in);
@@ -591,7 +576,7 @@ void test_reply_store_overflows_to_egress() {
         const std::vector<std::byte> src = b_path({a, b});
         node_t n;
         arming_backend_t egress;
-        fwd_router_t router(n.g, raw_planes(&egress));
+        fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes(&egress));
         (void)router.attach_link("in", n.in);
         router.on_frame("in", write_frame(src));
         check(egress.served() == 1, "the oversized head is drawn from egress");
@@ -615,7 +600,7 @@ void test_default_egress_unchanged() {
     std::printf("an un-injected node answers both tiers exactly as before:\n");
     node_t n;
     (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(0x77777777u))));
-    fwd_router_t router(n.g);  // no egress argument at all
+    fwd_router_t router(n.g, tr::net::boot_epoch_t{1});  // no egress argument at all
     (void)router.attach_link("in", n.in);
 
     const std::vector<std::byte> frame = read_frame();

@@ -242,7 +242,7 @@ void push_to_a_reused_slot(const char* kind) {
             g.register_vertex(*path_t::parse("/other"), role_t::STORED_VALUE);
         (void)g.write(sink, make_value(b_value_u32(1)));
         (void)g.write(other, make_value(b_value_u32(2)));
-        fwd_router_t router(g);
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
         g_reuse = reuse_t{
             .driver = std::this_thread::get_id(),
             .leave = [] { st::a.reset(); },
@@ -318,7 +318,7 @@ void subscribe_toward_an_inbound_peer(const char* kind) {
         const vertex_handle_t other =
             g.register_vertex(*path_t::parse("/other"), role_t::STORED_VALUE);
         (void)g.write(other, make_value(b_value_u32(2)));
-        fwd_router_t router(g);
+        fwd_router_t router(g, tr::net::boot_epoch_t{1});
         Server server(0, Config{.max_peers = 4, .peer_named = true});
         check(router.attach_link("cli", server), "  the listener is a routed child");
         frame_sink_t rx_a;

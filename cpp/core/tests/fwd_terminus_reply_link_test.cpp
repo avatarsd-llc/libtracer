@@ -117,15 +117,11 @@ struct bus_record_link_t : transport_t, tr::net::bus_link_t {
     }
 };
 
-/** @brief Is @p frame a `FWD{REPLY}` whose `dst` is byte-for-byte @p req_src? */
+/** @brief Is @p frame a reply write (RFC-0030 §8.3) whose `dst` is byte-for-byte @p req_src? */
 bool is_reply_to(std::span<const std::byte> frame, std::span<const std::byte> req_src) {
-    const auto dec = tr::wire::decode(frame);
-    if (!dec || dec->type != type_t::FWD || dec->children.size() < 2) return false;
-    const auto& op = dec->children[0];
-    if (op.type != type_t::VALUE || op.payload.size() != 1 ||
-        std::to_integer<std::uint8_t>(op.payload[0]) != std::to_underlying(fwd_op_t::REPLY))
-        return false;
-    return std::ranges::equal(tr::wire::encode(dec->children[1]), req_src);
+    const tr::testing::reply_t r = tr::testing::read_reply(frame);
+    const auto src = tr::wire::decode(req_src);
+    return r.ok && src && src->type == type_t::PATH && std::ranges::equal(r.dst, src->payload);
 }
 
 /** @brief A graph with one stored vertex, `/sensor/temp`, for a READ to land on. */
@@ -138,7 +134,7 @@ void test_contextless_door_counts_a_lookup() {
     std::printf("the public by-name door has no ctx, so its reply is one counted lookup:\n");
     graph_t g;
     seed(g);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     record_link_t client;
     (void)router.attach_link("client", client);
 
@@ -154,7 +150,7 @@ void test_flat_span_reply_leaves_on_inbound_link() {
     std::printf("a flat span-tier request is answered on its inbound link, no name lookup:\n");
     graph_t g;
     seed(g);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     record_link_t other;
     record_link_t client;
     (void)router.attach_link("other", other);
@@ -164,7 +160,7 @@ void test_flat_span_reply_leaves_on_inbound_link() {
     client.inject(b_fwd(fwd_op_t::READ, b_path({"sensor", "temp"}), src));
     check(client.sent.size() == 1, "exactly one frame went back on the inbound link");
     check(!client.sent.empty() && is_reply_to(client.sent[0], src),
-          "...and it is the FWD{REPLY} addressed to the request's src");
+          "...and it is the reply write addressed to the request's src");
     check(other.sent.empty(), "no other link saw it");
     check(router.reply_name_lookups() == 0, "the reply took ZERO by-name lookups");
 }
@@ -174,14 +170,14 @@ void test_flat_rope_reply_leaves_on_inbound_link() {
     std::printf("a flat rope-tier request is answered on its inbound link, no name lookup:\n");
     graph_t g;
     seed(g);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     record_link_t client(/*ropes=*/true);
     (void)router.attach_link("client", client);
 
     const auto src = b_path({"client", "back"});
     client.inject_rope(b_fwd(fwd_op_t::READ, b_path({"sensor", "temp"}), src));
     check(client.sent.size() == 1 && is_reply_to(client.sent[0], src),
-          "one FWD{REPLY} to the request's src went back on the inbound link");
+          "one reply write to the request's src went back on the inbound link");
     check(router.reply_name_lookups() == 0, "the reply took ZERO by-name lookups");
 }
 
@@ -199,7 +195,7 @@ void test_refusal_answer_leaves_on_inbound_link() {
     graph_t g;
     seed(g);
     refusing_source_t rx;
-    fwd_router_t router(g, {.rx = &rx});
+    fwd_router_t router(g, tr::net::boot_epoch_t{1}, {.rx = &rx});
     record_link_t client;
     (void)router.attach_link("client", client);
 
@@ -216,14 +212,14 @@ void test_bus_reply_keeps_peer_resolution() {
     std::printf("a bus request is still answered through the peer's directed endpoint:\n");
     graph_t g;
     seed(g);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     bus_record_link_t bus;
     (void)router.attach_link("bus", bus);
 
     const auto src = b_path({"n7", "back"});
     bus.inject(b_fwd(fwd_op_t::READ, b_path({"sensor", "temp"}), src));
     check(bus.peer.sent.size() == 1 && is_reply_to(bus.peer.sent[0], src),
-          "one FWD{REPLY} reached peer n7's directed endpoint");
+          "one reply write reached peer n7's directed endpoint");
     check(bus.broadcasts == 0, "nothing was broadcast on the bus itself");
     check(router.reply_name_lookups() == 1, "the bus reply resolved the peer by name, once");
 }

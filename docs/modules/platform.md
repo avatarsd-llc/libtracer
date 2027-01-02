@@ -173,8 +173,7 @@ Its locks are empty types whose operations compile away. Core's drain and conten
 find their predicate already true on one executor; one whose predicate is false, which no other
 context could ever make true, stops the program instead of returning. Core's data wait,
 `graph_t::await`, does not wait on such a build: an unchanged vertex answers `TIMEOUT` at
-once, and so does the synchronous AWAIT of an `op_resolver_t` with no await-defer sink. A
-router defers its AWAITs, as on any build. The policy declares `kSingleExecutor`, which core
+once. The policy declares `kSingleExecutor`, which core
 reads as `tr::kSingleExecutor`. With it, the park table may have no stripes, and a socket link
 given no wait module is refused instead of running a thread of its own (`tr::net::kLinkThreads`
 is false): a built-in factory answers `TYPE_MISMATCH` for it. On ESP-IDF,

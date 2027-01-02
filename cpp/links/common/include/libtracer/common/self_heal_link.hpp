@@ -15,8 +15,8 @@
  * whose inner socket comes and goes underneath it — so the registry never rebinds and
  * the subscriber edges bound on the link itself survive a transient loss (the soft half of
  * RFC-0014 §Teardown; eviction happens only on the hard `NAME`-remove path). What the far
- * side made over one connection (its edges, its deferred `AWAIT`s, the tokens a reply or a
- * forward carries) is that connection's: it names the connection's epoch (@ref
+ * side made over one connection (its edges, the requests this node sent over it, the tokens a
+ * reply or a forward carries) is that connection's: it names the connection's epoch (@ref
  * tr::net::self_heal_link_t::link_epoch), and leaves when that connection does.
  */
 #pragma once

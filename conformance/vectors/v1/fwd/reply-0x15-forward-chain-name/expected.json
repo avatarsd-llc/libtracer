@@ -1,0 +1,12 @@
+{
+  "name": "reply-0x15-forward-chain-name",
+  "category": "fwd",
+  "hex": "0F404800010001000106001700167E6F30303030303030313030303030303030303030310600000015001800036E65740675706C696E6B0162001608030000000100000001000400D2040000",
+  "total_bytes": 76,
+  "decoded": {
+    "type": "0x0F FWD",
+    "structured": true,
+    "meaning": "FWD{ op=WRITE, dst=/~o00000001000000000001, src=<empty>, 0x15{net/uplink/b<pair 3:1>}, VALUE u32=1234 } — a reply write as a relaying hop forwards it: dst shrunk by the consumed mount run, src still empty, and the 0x15 child grown at its FRONT by the hop's element, its NAME run `net/uplink/b`, because it can issue no PAIR for that link (its connection vertex retired under it), ahead of the responder's seed (RFC-0030 §8.4 rule 2, §8.7).",
+    "note": "NAME run arm; the twin reply-0x15-forward-chain-pair differs only in the hop's element. Replaces reply-src-accumulates-forward-route-name (#1946): the chain moved from the reply's src to its 0x15 child."
+  }
+}

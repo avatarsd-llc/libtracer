@@ -6,6 +6,7 @@
 #include "libtracer/core/path_object.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <new>
 #include <optional>
@@ -74,11 +75,18 @@ std::optional<vertex_slot_t> path_object_t::element0() const noexcept {
 
 void path_object_t::set_element0(std::optional<vertex_slot_t> e) const noexcept {
     // A saturated generation is never honoured (deref_vertex_slot), so it doubles as "none".
-    // A write that loses the counter to another is dropped: the next door resolves again.
+    // A write that loses the counter to another is dropped: the next door resolves again. The
+    // element already held is not written again, so a request through a door, which misses here
+    // every time, costs no write.
+    const std::uint32_t index = e ? e->index : 0;
+    const std::uint32_t gen = e ? e->generation : kGenerationSaturated;
+    if (b_->e0_index.load(std::memory_order_relaxed) == index &&
+        b_->e0_gen.load(std::memory_order_relaxed) == gen)
+        return;
     std::uint32_t s = 0;
     if (!begin_write(s)) return;
-    b_->e0_index.store(e ? e->index : 0, std::memory_order_relaxed);
-    b_->e0_gen.store(e ? e->generation : kGenerationSaturated, std::memory_order_relaxed);
+    b_->e0_index.store(index, std::memory_order_relaxed);
+    b_->e0_gen.store(gen, std::memory_order_relaxed);
     end_write(s);
 }
 
@@ -89,37 +97,46 @@ std::size_t path_object_t::chain(std::span<std::byte> out) const noexcept {
         if ((s & 1U) != 0) continue;
         const std::uint32_t len = b_->chain_len.load(std::memory_order_relaxed);
         if (len == 0 || len > out.size()) return 0;
-        for (std::size_t w = 0; w * 4 < len; ++w) {
-            const std::uint32_t word = b_->chain[w].load(std::memory_order_relaxed);
-            std::memcpy(out.data() + w * 4, &word, std::min<std::size_t>(4, len - w * 4));
-        }
+        // Whole words into a local copy, then one copy of the bytes out once the read held.
+        std::array<std::uint32_t, kChainWords> words;
+        for (std::size_t w = 0; w * 4 < len; ++w)
+            words[w] = b_->chain[w].load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_acquire);
-        if (b_->seq.load(std::memory_order_relaxed) == s) return len;
+        if (b_->seq.load(std::memory_order_relaxed) != s) continue;
+        std::memcpy(out.data(), words.data(), len);
+        return len;
     }
     return 0;
 }
 
-bool path_object_t::learn(std::span<const std::byte> chain) noexcept {
-    if (b_ == nullptr || chain.empty()) return false;
+bool path_object_t::learn(std::span<const std::byte> chain) const noexcept {
+    // A chain naming a reply endpoint is no route: requests made on it would end in a token.
+    if (b_ == nullptr || chain.empty() || wire::holds_reply_token(chain)) return false;
     if (chain.size() > kPathChainCapacity) {
         // The reply taught a chain this build cannot hold, so the one held is no longer the
         // route: drop it and stay canonical (§5.4).
         clear_chain();
         return false;
     }
+    // The chain as whole words, its tail zero-padded. One the object already holds is not
+    // written again: a steady route costs a compare per reply and no write (a torn read only
+    // costs a rewrite).
+    std::array<std::uint32_t, kPathChainCapacity / 4> words{};
+    std::memcpy(words.data(), chain.data(), chain.size());
+    const std::size_t n = (chain.size() + 3) / 4;
+    bool same = b_->chain_len.load(std::memory_order_relaxed) == chain.size();
+    for (std::size_t w = 0; same && w < n; ++w)
+        same = b_->chain[w].load(std::memory_order_relaxed) == words[w];
+    if (same) return true;
     std::uint32_t s = 0;
     if (!begin_write(s)) return false;
-    for (std::size_t w = 0; w * 4 < chain.size(); ++w) {
-        std::uint32_t word = 0;
-        std::memcpy(&word, chain.data() + w * 4, std::min<std::size_t>(4, chain.size() - w * 4));
-        b_->chain[w].store(word, std::memory_order_relaxed);
-    }
+    for (std::size_t w = 0; w < n; ++w) b_->chain[w].store(words[w], std::memory_order_relaxed);
     b_->chain_len.store(static_cast<std::uint32_t>(chain.size()), std::memory_order_relaxed);
     end_write(s);
     return true;
 }
 
-void path_object_t::clear_chain() noexcept {
+void path_object_t::clear_chain() const noexcept {
     // Length 0 is "no chain", and a single store needs no counter: a reader that loaded the old
     // length before it either finishes its copy and is confirmed by the counter, or reads 0.
     // A clear that races a learn in progress can be overwritten by that learn's length store,
@@ -129,14 +146,35 @@ void path_object_t::clear_chain() noexcept {
 }
 
 void path_object_t::release() noexcept {
-    if (b_ == nullptr) return;
-    // TODO(#1946): the block is freed on the application's release alone. Once pending handles
-    // exist, a pending handle that refers to this object must hold the free off (§5.1 item 4).
-    mem::block_source_t* const src = b_->src;
-    const std::size_t bytes = b_->block_bytes;
-    b_->~body_t();
-    src->release(b_, bytes, alignof(body_t));
+    drop_share(b_);
     b_ = nullptr;
+}
+
+const void* path_object_t::share() const noexcept {
+    if (b_ == nullptr) return nullptr;
+    b_->refs.fetch_add(1, std::memory_order_relaxed);
+    return b_;
+}
+
+bool path_object_t::learn_shared(const void* share, std::span<const std::byte> chain) noexcept {
+    if (share == nullptr) return false;
+    // A view over the shared block, let go before it could release anything.
+    path_object_t view{const_cast<body_t*>(static_cast<const body_t*>(share))};
+    const bool learned = view.learn(chain);
+    view.b_ = nullptr;
+    return learned;
+}
+
+void path_object_t::drop_share(const void* share) noexcept {
+    if (share == nullptr) return;
+    auto* const b = const_cast<body_t*>(static_cast<const body_t*>(share));
+    // The last holder frees the block, the object's release or a pending request's end,
+    // whichever comes last (RFC-0030 §5.1 item 4).
+    if (b->refs.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
+    mem::block_source_t* const src = b->src;
+    const std::size_t bytes = b->block_bytes;
+    b->~body_t();
+    src->release(b, bytes, alignof(body_t));
 }
 
 result_t<path_object_t> graph_t::make_path(std::string_view text) {
@@ -221,7 +259,8 @@ result_t<std::optional<value_ref_t>> graph_t::read(const path_object_t& p,
                                       .key = p.key(),
                                       .field = field,
                                       .payload = none,
-                                      .pending = &pending},
+                                      .pending = &pending,
+                                      .path = &p},
                                      caller);
     if (!sent) return std::unexpected(sent.error());
     if (!*sent) return std::unexpected(status_t::NOT_FOUND);
@@ -243,7 +282,8 @@ result_t<bool> graph_t::write_through(const path_object_t& p, const field_path_t
                                       .key = p.key(),
                                       .field = field,
                                       .payload = value,
-                                      .pending = pending},
+                                      .pending = pending,
+                                      .path = &p},
                                      caller);
     if (!sent || *sent) return sent;
     // A miss creates only where a parent's creation hook admits it (RFC-0030 §7), as the string

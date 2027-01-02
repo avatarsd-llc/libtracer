@@ -233,8 +233,9 @@ void run_arm(const kind_arm_t& arm, bool with_default) {
     // The graph on the plane source too, so a net-pool draw in the window is the link's alone.
     tr::graph::graph_t g(plane);
     tr::net::fwd_router_t router(
-        g, tr::net::router_planes_t{
-               .link_src = &plane, .rx = &plane, .flat = &plane_rx, .egress = &plane_rx});
+        g, tr::net::boot_epoch_t{1},
+        tr::net::router_planes_t{
+            .link_src = &plane, .rx = &plane, .flat = &plane_rx, .egress = &plane_rx});
     int peer = -1;
     {
         tr::net::transport_vertex_t net(g, router, "/net", &plane_rx, &plane,
@@ -299,8 +300,9 @@ void omitted_io_is_the_io_source() {
     for (const tr::net::link_memory_t* node : {&omitted, &null_io}) {
         tr::graph::graph_t g(plane);
         tr::net::fwd_router_t router(
-            g, tr::net::router_planes_t{
-                   .link_src = &plane, .rx = &plane, .flat = &plane_rx, .egress = &plane_rx});
+            g, tr::net::boot_epoch_t{1},
+            tr::net::router_planes_t{
+                .link_src = &plane, .rx = &plane, .flat = &plane_rx, .egress = &plane_rx});
         {
             tr::net::transport_vertex_t net(g, router, "/net", &plane_rx, &plane, node);
             (void)net.register_module(std::string(tr::net::kTcpServerSuggestedModule), "tcp",
@@ -329,8 +331,9 @@ void null_egress_src_is_the_io_source() {
     tr::mem::source_backend_t plane_rx(plane);
     tr::graph::graph_t g(plane);
     tr::net::fwd_router_t router(
-        g, tr::net::router_planes_t{
-               .link_src = &plane, .rx = &plane, .flat = &plane_rx, .egress = &plane_rx});
+        g, tr::net::boot_epoch_t{1},
+        tr::net::router_planes_t{
+            .link_src = &plane, .rx = &plane, .flat = &plane_rx, .egress = &plane_rx});
     {
         // The egress source and the link memory left at their defaults, as a chip node writes it.
         tr::net::transport_vertex_t net(g, router, "/net", &plane_rx);
@@ -364,8 +367,9 @@ void own_memory_wins() {
 
     tr::graph::graph_t g;
     tr::net::fwd_router_t router(
-        g, tr::net::router_planes_t{
-               .link_src = &plane, .rx = &plane, .flat = &plane_rx, .egress = &plane_rx});
+        g, tr::net::boot_epoch_t{1},
+        tr::net::router_planes_t{
+            .link_src = &plane, .rx = &plane, .flat = &plane_rx, .egress = &plane_rx});
     int peer = -1;
     {
         tr::net::transport_vertex_t net(g, router, "/net", &plane_rx, tr::net::slim_net, &plane,

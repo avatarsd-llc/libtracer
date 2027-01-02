@@ -756,16 +756,6 @@ if(LIBTRACER_NET_PLANE)
     set_tests_properties(terminus_retire_race PROPERTIES LABELS core)
 endif()
 
-if(LIBTRACER_NET_PLANE)
-    # #914 — the router's five sink pairs are published as a unit: a setter racing the frame
-    # path can no longer hand a new `fn` the previous sink's `ctx` (TSan vehicle + a functional
-    # wrong-context detector on every build).
-    add_executable(fwd_sink_race_test fwd_sink_race_test.cpp)
-    target_link_libraries(fwd_sink_race_test PRIVATE libtracer Threads::Threads)
-    libtracer_test_warnings(fwd_sink_race_test)
-    add_test(NAME fwd_sink_race COMMAND fwd_sink_race_test)
-endif()
-
 # #1049 — the L4 analogue: graph_t's five configuration seams under a setter storm. The
 # three callback seams carry the same wrong-context detector as #914's; the child-type
 # catalog and the identity record (served ABOVE the READ gate, to an unauthenticated peer)
@@ -1429,12 +1419,6 @@ if(LIBTRACER_NET_PLANE)
         set_property(TEST fwd_read_budget PROPERTY SKIP_RETURN_CODE 77)
     endif()
 
-    # ADR-0084 — a remote AWAIT is answered from a one-shot receiver-side waiter charged to
-    # the receiving link's rx source, and never holds that link's receive context.
-    add_executable(fwd_await_defer_test fwd_await_defer_test.cpp)
-    target_link_libraries(fwd_await_defer_test PRIVATE libtracer)
-    libtracer_test_warnings(fwd_await_defer_test)
-    add_test(NAME fwd_await_defer COMMAND fwd_await_defer_test)
 endif()
 
 if(LIBTRACER_NET_PLANE)

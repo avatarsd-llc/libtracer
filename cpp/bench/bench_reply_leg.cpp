@@ -216,7 +216,7 @@ struct spread_t {
  */
 void run_point(std::size_t fanout, std::size_t width, pos_t pos) {
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
 
     // The registry: `width` children, with the subscribers' destination placed per `pos`.
     // Every child is a distinct heap object so no two share a slot's identity.

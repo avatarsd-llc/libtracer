@@ -78,7 +78,7 @@ std::expected<void, tr::wire::err_t> caller_is_subject(void*, std::string_view c
 void run_point(std::size_t depth, std::size_t payload, bool acl, bool pair) {
     graph_t g;
     session_link_t link;  // before the router, so the router is destroyed first
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     (void)router.attach_link(tr::bench::session::kLink, link);
 
     std::string path;

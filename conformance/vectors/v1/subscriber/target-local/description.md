@@ -16,7 +16,7 @@ FWD { op=WRITE, dst=/sensor/temp, FIELD :subscribers[], src=/x,
 **Behavioural expectation.** The producer has the vertices `/sensor/temp` and `/control/input`, and
 a peer sends this frame over a link:
 
-- the append answers `REPLY{kind=RESULT}` with the new entry's identity;
+- the append answers a reply write carrying the new entry's 8-byte identity;
 - the next write to `/sensor/temp` is written into `/control/input`;
 - the peer that sent the append receives no delivery: its `src` `/x` is only the route of the reply;
 - `:subscribers[N]` reads back a `SUBSCRIBER` whose `PATH` is `/control/input`.

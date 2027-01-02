@@ -61,8 +61,7 @@ The CRC-bearing frames are claimed by the heuristic on sight; for the rest set t
 ```
 libtracer                       all libtracer frames
 libtracer.type == 0x0f          FWD frames
-libtracer.fwd.op == 1           FWD WRITEs (READ=0 WRITE=1 AWAIT=2 REPLY=3)
-libtracer.fwd.kind == 1         FWD REPLYs carrying an ERROR (RESULT=0 ERROR=1)
+libtracer.fwd.op == 1           FWD WRITEs, replies included (READ=0 WRITE=1)
 libtracer.path contains "temp"  frames addressing a path with "temp"
 libtracer.path.pair.index       frames whose address carries a PAIR element
 libtracer.path.pair.index == 3  frames addressing vertex index 3 (on the issuing host)

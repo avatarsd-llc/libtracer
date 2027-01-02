@@ -168,13 +168,12 @@ M.STRUCTURED = {
   [0x11] = true, [0x12] = true, [0x13] = true,
 }
 
-M.FWD_OP = { [0] = "READ", [1] = "WRITE", [2] = "AWAIT", [3] = "REPLY" }
+M.FWD_OP = { [0] = "READ", [1] = "WRITE" }
 -- The `op` byte's flag bits (RFC-0024 §7.5): the opcode is `op & 0x3F`, bit 7 is the
 -- bound-path mint request. A dissector that switches on the raw byte renders every
 -- mint-flagged operation as an unknown opcode.
 M.FWD_OPCODE_MASK = 0x3F
 M.FWD_OP_FLAG_MINT_REQUEST = 0x80
-M.FWD_KIND = { [0] = "RESULT", [1] = "ERROR" }
 -- FIELD index_mode, the optional trailing u8 VALUE of a selector level
 -- (RFC-0004 §C; cpp/core/src/op_resolve_walk.hpp:315 `index_mode_t`). Any other
 -- byte is malformed and is rejected with INVALID_PATH by the reference
@@ -461,7 +460,7 @@ function M._semantics(b, node)
     if ragged then node.path_str = node.path_str .. " <ragged>" end
     if #pairs_ > 0 then node.path_pairs = pairs_ end
 
-  elseif t == 0x0F then -- FWD: VALUE op, PATH dst, PATH src, [VALUE kind (REPLY)]
+  elseif t == 0x0F then -- FWD: VALUE op, PATH dst, FIELD?, PATH src, payload?, PATH_REF_REVERSE?
     local fwd, paths, values = {}, {}, {}
     for _, c in ipairs(node.children) do
       if c.type == 0x01 and c.length >= 1 then
@@ -482,10 +481,6 @@ function M._semantics(b, node)
     fwd.mint_request = op_byte and (op_byte >= 128) or nil
     fwd.dst = paths[1]
     fwd.src = paths[2]
-    if fwd.op == 3 and values[2] then -- REPLY carries a kind after src
-      fwd.kind = values[2]
-      fwd.kind_name = M.FWD_KIND[fwd.kind] or ("kind?" .. fwd.kind)
-    end
     node.fwd = fwd
 
   elseif t == 0x10 then -- FIELD: one or more levels, each NAME + 0..3 VALUEs
@@ -622,7 +617,6 @@ function M.summary(node)
   local name = node.type_name
   if node.type == 0x0F and node.fwd then
     local s = "FWD " .. (node.fwd.op_name or "?")
-    if node.fwd.kind_name then s = s .. " " .. node.fwd.kind_name end
     if node.fwd.dst then s = s .. " dst=" .. node.fwd.dst end
     return s
   elseif node.type == 0x06 and node.path_str then
@@ -694,9 +688,9 @@ local function node_to_json(n)
   end
   if n.fwd then
     parts[#parts + 1] = string.format(
-      '"fwd":{"op":%s,"op_name":%s,"dst":%s,"src":%s,"kind":%s,"kind_name":%s}',
+      '"fwd":{"op":%s,"op_name":%s,"dst":%s,"src":%s}',
       tostring(n.fwd.op or "null"), jstr(n.fwd.op_name or ""), jstr(n.fwd.dst or ""),
-      jstr(n.fwd.src or ""), tostring(n.fwd.kind or "null"), jstr(n.fwd.kind_name or ""))
+      jstr(n.fwd.src or ""))
   end
   if n.field then
     local sp = {}
@@ -759,8 +753,7 @@ if rawget(_G, "Proto") then
 
   local vs_type = {}
   for code, nm in pairs(M.TYPE_NAMES) do vs_type[code] = string.format("%s (0x%02X)", nm, code) end
-  local vs_op   = { [0] = "READ", [1] = "WRITE", [2] = "AWAIT", [3] = "REPLY" }
-  local vs_kind = { [0] = "RESULT", [1] = "ERROR" }
+  local vs_op   = { [0] = "READ", [1] = "WRITE" }
 
   local f = {
     type     = ProtoField.uint8("libtracer.type", "Type", base.HEX, vs_type),
@@ -781,7 +774,6 @@ if rawget(_G, "Proto") then
     ppair_ix = ProtoField.uint32("libtracer.path.pair.index", "Path PAIR vertex index", base.DEC),
     ppair_gn = ProtoField.uint32("libtracer.path.pair.generation", "Path PAIR generation", base.DEC),
     fwd_op   = ProtoField.uint8("libtracer.fwd.op", "FWD op", base.DEC, vs_op),
-    fwd_kind = ProtoField.uint8("libtracer.fwd.kind", "FWD kind", base.DEC, vs_kind),
     fwd_dst  = ProtoField.string("libtracer.fwd.dst", "FWD dst"),
     fwd_src  = ProtoField.string("libtracer.fwd.src", "FWD src"),
     field_nm = ProtoField.string("libtracer.field.name", "Field"),
@@ -862,7 +854,6 @@ if rawget(_G, "Proto") then
     end
     if node.fwd then
       if node.fwd.op then gen(f.fwd_op, node.fwd.op) end
-      if node.fwd.kind then gen(f.fwd_kind, node.fwd.kind) end
       if node.fwd.dst then gen(f.fwd_dst, node.fwd.dst) end
       if node.fwd.src then gen(f.fwd_src, node.fwd.src) end
     end

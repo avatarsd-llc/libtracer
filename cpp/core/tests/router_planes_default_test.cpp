@@ -1,7 +1,8 @@
 /**
  * @file
  * @brief A router's unset planes take its graph's net plane (#3486): on a graph built over an
- *        injected root, `fwd_router_t r(g)` draws every router allocation from that root.
+ *        injected root, `fwd_router_t r(g, tr::net::boot_epoch_t{1})` draws every router allocation
+ * from that root.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -162,7 +163,8 @@ void unset_planes_draw_from_the_root() {
         heap_step("the graphs");
         const auto temp = node_a.register_vertex(sensor, role_t::STORED_VALUE);
         const auto mirror = node_b.register_vertex(mirror_path, role_t::STORED_VALUE);
-        tr::net::fwd_router_t router_a(node_a), router_b(node_b);
+        tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1}),
+            router_b(node_b, tr::net::boot_epoch_t{1});
         check_planes(router_a, node_a, root_a);
         check_planes(router_b, node_b, root_b);
         heap_step("the routers");
@@ -199,7 +201,10 @@ void unset_planes_draw_from_the_root() {
             int replies = 0;
         } got;
         tr::graph::pending_t slot(
-            [](void* c, const tr::view::rope_t&) { ++static_cast<reply_t*>(c)->replies; }, &got);
+            [](void* c, const tr::graph::pending_outcome_t& out) {
+                if (!out.error) ++static_cast<reply_t*>(c)->replies;
+            },
+            &got);
         const auto remote_obj = node_a.make_path(remote.key());
         check(remote_obj.has_value(), "node A names B's vertex by a path object");
         before = root_a.draws;
@@ -222,7 +227,7 @@ void an_injected_plane_stays() {
     counting_root_t root("root"), links("links");
     {
         graph_t g(root);
-        tr::net::fwd_router_t r(g, {.link_src = &links});
+        tr::net::fwd_router_t r(g, tr::net::boot_epoch_t{1}, {.link_src = &links});
         check(&r.link_source() == &links, "the injected link_src is the router's");
         check(&r.rx_source() == &root, "…and the planes left null still take the root");
     }

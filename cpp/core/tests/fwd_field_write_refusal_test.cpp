@@ -1,7 +1,7 @@
 /**
  * @file
  * @brief An acknowledged 16 KiB field write whose draw the node's source refuses is answered
- *        by exactly one frame: an addressed `FWD{REPLY, kind=ERROR, STATUS{BACKPRESSURE}}`.
+ *        by exactly one frame: an addressed reply write carrying `ERROR{BACKPRESSURE}`.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -53,7 +53,6 @@ using tr::graph::app_access_t;
 using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::net::fwd_router_t;
 using tr::net::transport_t;
@@ -63,6 +62,8 @@ using tr::wire::type_t;
 using tr::testing::b_fwd;
 using tr::testing::b_path;
 using tr::testing::check;
+using tr::testing::read_reply;
+using tr::testing::reply_t;
 
 /** @brief `tr::flow::backpressure` (RFC-0002 §C). */
 constexpr std::uint16_t kBackpressureCode = std::to_underlying(tr::wire::err_t::FLOW_BACKPRESSURE);
@@ -154,7 +155,8 @@ class session_link_t final : public transport_t {
 
 /** @brief The node: graph and router on one source, one link attached. */
 struct node_t {
-    explicit node_t(counting_source_t& src) : graph(src), router(graph, {.rx = &src}) {
+    explicit node_t(counting_source_t& src)
+        : graph(src), router(graph, tr::net::boot_epoch_t{1}, {.rx = &src}) {
         (void)router.attach_link("session", link);
         const auto v = graph.register_vertex(*path_t::parse(kTarget), role_t::STORED_VALUE);
         // A registration that cannot be served stops at init, so the handle is always live.
@@ -196,42 +198,11 @@ std::vector<std::byte> field_write(std::size_t n, std::uint8_t fill) {
                  value);
 }
 
-/** @brief What one reply frame says. */
-struct reply_t {
-    bool parsed = false;
-    std::uint8_t kind = 0xFF;
-    std::uint16_t code = 0; /**< @brief The ERROR's registered code; 0 for a RESULT. */
-};
-
-/** @brief Read @p frame as `FWD{REPLY, dst, src, kind[, STATUS{ERROR{code}}]}`. */
-reply_t read_reply(std::span<const std::byte> frame) {
-    reply_t r;
-    const auto dec = tr::wire::decode(frame);
-    if (!dec || dec->type != type_t::FWD || dec->children.size() < 4) return r;
-    const auto& c = dec->children;
-    if (c[0].payload.size() != 1 ||
-        std::to_integer<std::uint8_t>(c[0].payload[0]) != std::to_underlying(fwd_op_t::REPLY) ||
-        c[3].payload.size() != 1)
-        return r;
-    r.parsed = true;
-    r.kind = std::to_integer<std::uint8_t>(c[3].payload[0]);
-    if (c.size() == 5 && c[4].type == type_t::STATUS && c[4].children.size() == 1 &&
-        c[4].children[0].type == type_t::ERROR && c[4].children[0].children.size() == 1 &&
-        c[4].children[0].children[0].payload.size() == 2)
-        r.code = tr::detail::load_le<std::uint16_t>(c[4].children[0].children[0].payload);
-    return r;
-}
-
 /** @brief True when @p r is the addressed BACKPRESSURE ERROR. */
-bool is_backpressure(const reply_t& r) {
-    return r.parsed && r.kind == std::to_underlying(reply_kind_t::ERROR) &&
-           r.code == kBackpressureCode;
-}
+bool is_backpressure(const reply_t& r) { return r.ok && r.error == kBackpressureCode; }
 
-/** @brief True when @p r is a RESULT. */
-bool is_result(const reply_t& r) {
-    return r.parsed && r.kind == std::to_underlying(reply_kind_t::RESULT);
-}
+/** @brief True when @p r answers with a result (no top-level ERROR). */
+bool is_result(const reply_t& r) { return r.result(); }
 
 /** @brief True when `kp` holds @p n bytes whose last is @p fill. */
 bool kp_holds(const graph_t& g, std::size_t n, std::uint8_t fill) {
@@ -261,7 +232,7 @@ void test_refused_field_copy_is_one_error() {
         check(src.refused > 0, "instrument: a draw of 16 KiB or more was asked for and refused");
         check(node.link.frames.size() == 2, "exactly one frame answered the refused write");
         check(is_backpressure(read_reply(node.link.frames.back())),
-              "and it is FWD{REPLY, kind=ERROR, STATUS{tr::flow::backpressure}}");
+              "and it is a reply write carrying ERROR{tr::flow::backpressure}");
         check(kp_holds(node.graph, 64, 0x11), "kp keeps its prior bytes");
 
         node.link.arrive(request);

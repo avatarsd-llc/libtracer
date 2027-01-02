@@ -23,10 +23,10 @@
  *
  *   - **`parse_fwd` failures drop BY VALUE** (`resolve()` → `INVALID_PATH`, no frame). The
  *     frame is malformed at the level that carries `src`, so there is nowhere to reply to.
- *   - **Everything after it ANSWERS** — an assembled reply with `kind=ERROR` and the
- *     registered code. `src` parsed, so the peer can be told why: a non-`NAME` inside a
- *     `dst` `PATH` and an over-deep `FIELD` both come back as `tr::path::invalid` (0x0021),
- *     a payload-less `WRITE` as `tr::schema::type_mismatch` (0x0030).
+ *   - **Everything after it ANSWERS** — an assembled reply write whose payload is a top-level
+ *     `ERROR` carrying the registered code (RFC-0030 §8.6). `src` parsed, so the peer can be told
+ * why: a non-`NAME` inside a `dst` `PATH` and an over-deep `FIELD` both come back as
+ * `tr::path::invalid` (0x0021), a payload-less `WRITE` as `tr::schema::type_mismatch` (0x0030).
  *
  * Both shapes are pinned below. The split is the interesting part: it is the difference
  * between a peer that learns its frame was rejected and one that sees a silent timeout.
@@ -42,6 +42,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -125,34 +126,16 @@ bool refused(const tr::graph::result_t<tr::view::rope_t>& r) {
     return !r.has_value() && r.error() == status_t::INVALID_PATH;
 }
 
-/** @brief The reply's `kind`, and for `ERROR` the registered u16 code (RFC-0002 §C). */
-struct reply_info_t {
-    std::uint8_t kind = 0xFF;
-    std::uint16_t code = 0;
-};
-
-reply_info_t reply_info(const tr::view::rope_t& reply) {
+/** @brief The error code of @p reply read as a reply write (RFC-0030 §8.3), if it is one. */
+std::optional<std::uint16_t> reply_error(const tr::view::rope_t& reply) {
     const tr::view::view_t flat = reply.flatten();
-    const auto dec = tr::wire::decode(flat.bytes());
-    reply_info_t out;
-    if (!dec || dec->children.size() < 4) return out;
-    out.kind = tr::detail::load_le<std::uint8_t>(dec->children[3].payload);
-    if (dec->children.size() >= 5) {
-        const tr::wire::tlv_t& status = dec->children[4];
-        if (status.type == type_t::STATUS && !status.children.empty() &&
-            status.children[0].type == type_t::ERROR && !status.children[0].children.empty()) {
-            out.code = tr::detail::load_le<std::uint16_t>(status.children[0].children[0].payload);
-        }
-    }
-    return out;
+    const tr::testing::reply_t rr = tr::testing::read_reply(flat.bytes());
+    return rr.ok ? rr.error : std::nullopt;
 }
 
-/** @brief True when `resolve` ANSWERED with `kind=ERROR` carrying @p code. */
+/** @brief True when `resolve` ANSWERED with a top-level `ERROR` carrying @p code. */
 bool answered_error(const tr::graph::result_t<tr::view::rope_t>& r, std::uint16_t code) {
-    if (!r) return false;
-    const reply_info_t info = reply_info(*r);
-    return info.kind == static_cast<std::uint8_t>(tr::graph::reply_kind_t::ERROR) &&
-           info.code == code;
+    return r && reply_error(*r) == code;
 }
 
 /** @brief The positive control: a well-formed READ must still resolve on this resolver. */
@@ -263,10 +246,10 @@ int main() {
         still_works(r);
     }
 
-    // :575 — a REPLY is not a request. It arrives at the ORIGINATOR's reply sink, never at
-    // a resolver, so one here is a peer sending the wrong frame to the wrong door.
-    must_refuse(r, "an FWD carrying op=REPLY is refused by the request resolver",
-                b_fwd(fwd_op_t::REPLY, b_path({"sensor"}), b_path({"back"})));
+    // The retired REPLY opcode (RFC-0030 §10.1) is dropped, never answered, whatever its src.
+    must_refuse(r, "an FWD carrying the retired op=3 (REPLY) is dropped by the resolver",
+                tr::testing::b_fwd_raw_op(tr::graph::kRetiredReplyOp, b_path({"sensor"}),
+                                          b_path({"back"})));
 
     // :662 — a WRITE with no payload. Structurally well-formed enough to answer, so unlike
     // the cases above this one comes back as an assembled reply, not a by-value refusal.
@@ -276,10 +259,9 @@ int main() {
             resolve_bytes(r, b_fwd(fwd_op_t::WRITE, b_path({"sensor"}), b_path({"back"})));
         check(rep.has_value(), "  a payload-less WRITE is answered (a reply is assembled)");
         if (rep) {
-            const reply_info_t info = reply_info(*rep);
-            check(info.kind == static_cast<std::uint8_t>(tr::graph::reply_kind_t::ERROR),
-                  "  the reply is kind=ERROR");
-            check(info.code == 0x0030, "  carrying tr::schema::type_mismatch (0x0030)");
+            const std::optional<std::uint16_t> code = reply_error(*rep);
+            check(code.has_value(), "  the reply's payload is a top-level ERROR");
+            check(code == 0x0030, "  carrying tr::schema::type_mismatch (0x0030)");
         }
         still_works(r);
     }

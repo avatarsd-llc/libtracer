@@ -115,7 +115,7 @@ enum class arm_t : std::uint8_t { FIELD, VALUE, FIELD_NOACK, FIELD_PEER, FIELD_R
 struct point_t {
     graph_t g;
     session_link_t link;  // before the router, so the router is destroyed first
-    fwd_router_t router{g};
+    fwd_router_t router{g, tr::net::boot_epoch_t{1}};
     std::size_t payload;
     bytes_t request{tr::mem::heap_source()};
 

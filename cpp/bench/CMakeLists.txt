@@ -354,6 +354,12 @@ add_executable(bench_plain_value bench_plain_value.cpp)
 target_link_libraries(bench_plain_value PRIVATE libtracer)
 target_compile_options(bench_plain_value PRIVATE -Wall -Wextra)
 
+# #1946 — one request round trip through a door: the request out, the reply write back, the
+# pending record ended; read and acknowledged write, 64 B to 64 KiB.
+add_executable(bench_door_round_trip bench_door_round_trip.cpp)
+target_link_libraries(bench_door_round_trip PRIVATE libtracer)
+target_compile_options(bench_door_round_trip PRIVATE -Wall -Wextra)
+
 # #3284 — one acknowledged field write, request in and ack out; run_resolve_profile.sh splits
 # its terminus cost by phase under callgrind.
 add_executable(bench_field_write bench_field_write.cpp)

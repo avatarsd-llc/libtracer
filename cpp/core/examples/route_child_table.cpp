@@ -71,7 +71,7 @@ struct recording_link_t : tr::net::transport_t {
 int main() {
     bool ok = true;
     graph_t g;
-    tr::net::fwd_router_t router(g);
+    tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
     recording_link_t first, second;
 
     // Every mutation is its own statement, and every observation is a separate one. Mixing

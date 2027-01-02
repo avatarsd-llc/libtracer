@@ -64,7 +64,8 @@ int example_main() {
     // 6. A second node, and a link between them. Each router names the link by where it leads.
     graph_t node_b(mem_b);
     const auto mirror = node_b.register_vertex(path_t("/mirror/temp"), role_t::STORED_VALUE);
-    tr::net::fwd_router_t router_a(node_a), router_b(node_b);
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1}),
+        router_b(node_b, tr::net::boot_epoch_t{1});
     wire_t a_to_b, b_to_a;
     a_to_b.peer = &b_to_a;
     b_to_a.peer = &a_to_b;

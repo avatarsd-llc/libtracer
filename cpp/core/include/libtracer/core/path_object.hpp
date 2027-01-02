@@ -53,10 +53,11 @@ struct path_object_test_door_t;
  *    RFC-0024 §5.1). When the target was retired the dereference refuses, and the door resolves
  *    the canonical bytes again and re-learns it, with the same answer the canonical form gives
  *    (§5.2 Fallback);
- * 3. the **chain cache**: the elements beyond the first door, learned from a matched reply
- *    (§5.2 Learning). It is soft: losing or refusing it never changes an answer. Its capacity is
- *    the compile-time @ref kPathChainCapacity, stored inline, so learning never allocates; a
- *    chain that does not fit is not cached (§5.4).
+ * 3. the **chain cache**: the whole forward chain from this node's root, head-first, learned from
+ *    a matched reply (§5.2 Learning, §8.7): element 0 is the first door's PAIR, and the elements
+ *    after it are the nodes' beyond that door. It is soft: losing or refusing it never changes an
+ * answer. Its capacity is the compile-time @ref kPathChainCapacity, stored inline, so learning
+ * never allocates; a chain that does not fit is not cached (§5.4).
  *
  * A learn rewrites the inline chain under a sequence counter. A reader that races one retries a
  * few times and then reads no chain, which is the canonical form; nothing is freed while a
@@ -107,14 +108,17 @@ class path_object_t {
     [[nodiscard]] std::optional<vertex_slot_t> element0() const noexcept;
 
     /**
-     * @brief Copy the cached chain (the elements beyond the first door) into @p out.
+     * @brief Copy the cached chain (the whole forward chain, element 0 the first door's PAIR)
+     *        into @p out.
      * @return The chain's length in bytes, or 0 when there is none, it does not fit @p out, or a
      *         learn kept racing the copy: in every such case the caller uses the canonical form.
      */
     [[nodiscard]] std::size_t chain(std::span<std::byte> out) const noexcept;
 
     /**
-     * @brief Cache @p chain, a `PATH` body of the elements beyond the first door.
+     * @brief Cache @p chain, a `PATH` body of the whole forward chain, element 0 the first
+     *        door's PAIR. Const because the cache is soft state beside the canonical bytes: a
+     *        matched reply teaches it through the record that holds a const reference.
      * A chain larger than @ref kPathChainCapacity is not cached and drops the chain held, which
      * it supersedes, so the object goes back to the canonical form (§5.4).
      *
@@ -122,10 +126,22 @@ class path_object_t {
      *         names nothing, or when another learn is writing at the same moment (the cache is
      *         soft, so one of two racing learns is simply dropped).
      */
-    bool learn(std::span<const std::byte> chain) noexcept;
+    bool learn(std::span<const std::byte> chain) const noexcept;
 
     /** @brief Drop the cached chain (a chain-spelled request was answered `NOT_FOUND`, §5.2). */
-    void clear_chain() noexcept;
+    void clear_chain() const noexcept;
+
+    /**
+     * @brief Share this object's block with a pending request (RFC-0030 §5.1 item 4): the block
+     *        is freed only once the object is released AND every share is dropped, so a reply
+     *        that arrives after the application let the object go still teaches nothing freed.
+     * @return The share, or null for an object that names nothing.
+     */
+    [[nodiscard]] const void* share() const noexcept;
+    /** @brief @ref learn through a @p share, which may outlive the object it came from. */
+    static bool learn_shared(const void* share, std::span<const std::byte> chain) noexcept;
+    /** @brief Drop a @p share; the last one out frees the block. Null is a no-op. */
+    static void drop_share(const void* share) noexcept;
 
    private:
     friend class graph_t;
@@ -149,6 +165,7 @@ class path_object_t {
         std::atomic<std::uint32_t> e0_index;   // element 0's slot index
         std::atomic<std::uint32_t> e0_gen;     // its generation; kGenerationSaturated: none
         std::atomic<std::uint32_t> chain_len;  // 0: no chain
+        std::atomic<std::uint32_t> refs{1};    // the object's own, plus one per pending share
         std::array<std::atomic<std::uint32_t>, kChainWords> chain;  // inline chain cache
     };
 

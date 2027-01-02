@@ -289,7 +289,7 @@ struct standing_binding_t {
 void test_publish_does_not_hold_ctl_over_its_fan_out() {
     std::printf("S6: a liveness publish does not hold ctl_m_ across its subscriber fan-out:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     // Plain stack order, no `section_quiesce_t`: this section declares no engine-managed
     // kind, so the vertex owns no engine and the ONLY thread that ever publishes into the
     // binding below is the `completes()` thread this function already waits on. There is no
@@ -330,7 +330,7 @@ void test_publish_does_not_hold_ctl_over_its_fan_out() {
 void test_creation_birth_publish_is_outside_ctl() {
     std::printf("S6: a creation's birth liveness publishes with ctl_m_ already released:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     std::optional<transport_vertex_t> net_slot;
     net_slot.emplace(node, router);
@@ -436,7 +436,7 @@ struct thread_fanout_binding_t {
 void test_teardown_does_not_hold_ctl_over_the_engine_join() {
     std::printf("S6: teardown does not hold ctl_m_ while another thread publishes:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     dial_script_t script;  // outlives `net`: the engine's factory copy holds its address
     std::optional<transport_vertex_t> net_slot;
     net_slot.emplace(node, router);

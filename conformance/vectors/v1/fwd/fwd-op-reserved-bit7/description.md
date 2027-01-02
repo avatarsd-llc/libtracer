@@ -18,7 +18,7 @@ FWD{ op=0x80, dst=/sensor/temp, src=/reply-ep }: op byte 0x80, whose low six bit
 ## The rule this pins
 
 annex 05 §Reserved range (RFC-0029 §5.3): the `op` byte's opcode is `op & 0x3F`, and bits 7 and
-6 are reserved and MUST be zero. RFC-0004 §B defines opcodes 0 to 3. A forwarder masks the byte
+6 are reserved and MUST be zero. RFC-0004 §B defines opcodes 0 (`READ`) and 1 (`WRITE`); 2 and 3 are retired (RFC-0030 §10.1, `fwd/op-await-retired`, `fwd/op-reply-retired`). A forwarder masks the byte
 and never switches on it, so it routes this frame on unchanged.
 
 This byte sets a reserved bit, so no conformant origin sends it.

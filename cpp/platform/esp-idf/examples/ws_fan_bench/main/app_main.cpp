@@ -248,7 +248,7 @@ extern "C" void app_main() {
 
     static peak_source_t io;
     static tr::graph::graph_t graph;
-    static tr::net::fwd_router_t router{graph};
+    static tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     static tr::net::wait_module_t wait;
     static tr::net::ws_server_transport_t web{
         kPort, tr::net::ws_server_config_t{.memory = {.io = &io}, .wait = &wait}};

@@ -119,8 +119,9 @@ A plain local write at B now reaches both of A's sinks.
 
 A remote write and a remote read are `node_a.write` and `node_a.read` on the same path object.
 The write payload is one whole TLV. The read takes a pending handle and answers `nullopt`: the
-value is B's to give, and its reply is a `FWD{REPLY}` frame handed to the handle's sink, whose
-result child is the TLV B stores. A write without a handle is sent asking for no reply.
+value is B's to give. B answers with a write to the handle's reply token, and the handle's sink
+receives the outcome: an empty `error` and, as its payload, the TLV B stores. A write without a
+handle is sent asking for no reply.
 
 ```{literalinclude} /cpp/core/examples/two_nodes_one_value.cpp
 :language: cpp
@@ -131,11 +132,10 @@ result child is the TLV B stores. A write without a handle is sent asking for no
 The write lands on B's vertex, so B's subscribers see it, and A's sink receives it back as a
 delivery.
 
-```{admonition} Interim until #1946
+```{admonition} Interim: a read with no handle
 A read without a pending handle answers `NOT_FOUND` below a door, because it has nothing to wait
-on, and a reply to a handle-less write that a hop beyond the first still sends reaches the
-router's `on_reply` sink. #1946 (the reply is a remote write; AWAIT and REPLY retire) ships in
-the same release and closes both.
+on. The synchronous read through a door is the second slice of #1946 (the reply is a remote
+write).
 ```
 
 ## What the program prints

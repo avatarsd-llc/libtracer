@@ -169,43 +169,46 @@ class fake_link_t : public transport_t {
 
 // --- reply decoding ----------------------------------------------------------------------------
 
-/** @brief What one REPLY said: RESULT or an error code, and the RESULT's payload. */
+/** @brief What one reply write said: a result or an error code, and the result's payload. */
 struct answer_t {
     bool replied = false;
     bool ok = false;
     std::uint16_t error = 0;
     std::optional<pair_t> identity;  ///< an 8-byte VALUE payload
-    type_t payload_type{};           ///< the RESULT payload's type, if any
+    type_t payload_type{};           ///< the result payload's type, if any
     std::size_t deliveries = 0;      ///< FWD{WRITE} frames seen beside the reply
     bytes_t delivered_to{};          ///< the last delivery's `dst` body
-    bytes_t payload{};               ///< the RESULT payload, a whole TLV
+    bytes_t payload{};               ///< the result payload, a whole TLV
 };
 
-/** @brief Decode the frames @p link sent: its one REPLY and any deliveries. */
+/**
+ * @brief Decode the frames @p link sent: its one reply write (RFC-0030 §8.3: the empty `src`,
+ *        one payload, the reverse child last) and any deliveries (every other `FWD{WRITE}`).
+ */
 answer_t answer_of(fake_link_t& link) {
     answer_t a;
     for (const bytes_t& f : link.drain()) {
-        const auto d = tr::wire::decode(f);
-        if (!d || d->type != type_t::FWD || d->children.empty()) continue;
-        const auto op = std::to_integer<std::uint8_t>(d->children[0].payload[0]);
-        if (op == static_cast<std::uint8_t>(fwd_op_t::WRITE)) {
-            ++a.deliveries;
-            a.delivered_to.assign(d->children[1].payload.begin(), d->children[1].payload.end());
+        const tr::testing::reply_t r = tr::testing::read_reply(f);
+        if (r.ok) {
+            a.replied = true;
+            a.ok = r.result();
+            a.payload_type = r.payload_type;
+            a.payload.assign(r.payload.begin(), r.payload.end());
+            if (a.ok && r.payload_type == type_t::VALUE &&
+                r.payload_body.size() == tr::wire::kPairBytes)
+                a.identity = tr::wire::pair_load_le(r.payload_body);
+            a.error = r.error.value_or(0);
             continue;
         }
-        if (op != static_cast<std::uint8_t>(fwd_op_t::REPLY) || d->children.size() < 4) continue;
-        a.replied = true;
-        a.ok = std::to_integer<std::uint8_t>(d->children[3].payload[0]) ==
-               static_cast<std::uint8_t>(tr::graph::reply_kind_t::RESULT);
-        if (d->children.size() < 5) continue;
-        const tr::wire::tlv_t& p = d->children[4];
-        a.payload_type = p.type;
-        a.payload = tr::wire::encode(p);
-        if (a.ok && p.type == type_t::VALUE && p.payload.size() == tr::wire::kPairBytes)
-            a.identity = tr::wire::pair_load_le(p.payload);
-        if (!a.ok && p.type == type_t::STATUS && !p.children.empty() &&
-            !p.children[0].children.empty())
-            a.error = tr::detail::load_le<std::uint16_t>(p.children[0].children[0].payload);
+        const auto d = tr::wire::decode(f);
+        if (!d || d->type != type_t::FWD || d->children.size() < 2 ||
+            d->children[0].payload.size() != 1)
+            continue;
+        if (std::to_integer<std::uint8_t>(d->children[0].payload[0]) ==
+            static_cast<std::uint8_t>(fwd_op_t::WRITE)) {
+            ++a.deliveries;
+            a.delivered_to.assign(d->children[1].payload.begin(), d->children[1].payload.end());
+        }
     }
     return a;
 }
@@ -258,7 +261,7 @@ struct node_t {
     flat_link_t flat;
     named_link_t named;
     graph_t graph;
-    fwd_router_t router{graph};
+    fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     tr::graph::vertex_handle_t temp =
         graph.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
     tr::graph::vertex_handle_t input =
@@ -315,7 +318,7 @@ void test_target_local() {
     std::printf("a peer's PATH that names a vertex of the producer delivers into it\n");
     node_t n;
     const answer_t made = n.send(n.a, vector_bytes("subscriber/target-local"));
-    check(made.ok && made.identity.has_value(), "  RESULT with the entry's identity");
+    check(made.ok && made.identity.has_value(), "  a result with the entry's identity");
     check(n.publish(), "  the next write lands in /control/input");
     check(answer_of(n.a).deliveries == 0, "  and the writer is sent nothing");
     const answer_t listed = n.op(n.a, fwd_op_t::READ, f_slot(0));

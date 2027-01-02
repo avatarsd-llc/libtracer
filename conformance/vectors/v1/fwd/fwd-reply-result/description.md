@@ -1,10 +1,12 @@
 # fwd/fwd-reply-result
 
-FWD{ op=REPLY, dst=/net/downlink/a/net/downlink/cli/reply-ep, src=<pair 3:1>, kind=RESULT, payload=VALUE u32=1234 } — the **successful reply exactly as the terminus emits it**, source-routed home over the accumulated return route, its `src` seeded with the PAIR of the vertex that served it ([RFC-0029](../../../../../docs/spec/rfcs/0029-one-path-primitive.md) §6.2).
+FWD{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/reply-ep/~o00000001000000000001, src=<empty>, 0x15{<pair 3:1>}, VALUE u32=1234 } — the **successful reply exactly as the terminus emits it**: a reply write ([RFC-0030](../../../../../docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §8.3), not a fourth opcode.
 
 ## The point this frame depicts
 
-The terminus C of `fwd/fwd-routed-two-mount`'s route, the instant it has served the request and put the reply on the wire back toward B — **before any forwarder has consumed a mount run from it**. `fwd/fwd-reply-error` depicts the *same* point of the *same* route; the two vectors differ only in `kind` and payload.
+The terminus C of `fwd/fwd-routed-two-mount`'s route, the instant it has served a `READ` of
+`/sensor/temp` and put the reply on its link back toward B, before any forwarder has consumed a
+mount run from it. `fwd/fwd-reply-error` depicts the same point of the same route on the error side.
 
 ```
 client ◀── A ◀──(net/downlink/cli)── B ◀──(net/downlink/a)── C  [/sensor/temp]
@@ -12,88 +14,64 @@ client ◀── A ◀──(net/downlink/cli)── B ◀──(net/downlink/a)
                                                              └── this vector: the frame C emits
 ```
 
-The request that reaches C is the one `fwd/fwd-routed-two-mount` originates:
-`dst=/sensor/temp`, `src=/net/downlink/a/net/downlink/cli/reply-ep` — the `src` two forwarders have grown by their FULL `net/<module>/<name>` inbound mount runs (RFC-0014 §S2a / ADR-0061).
+The requester seeded `src` with its reply path, its reply endpoint `/reply-ep` followed by its token (`/reply-ep/~o00000001000000000001`, §8.2), the `src` `fwd/fwd-routed-two-mount` carries. A and B each
+prepended their arrival door's NAME run (§8.4 rule 1), and C, a receiver like any other, prepended its
+own (`net/downlink/b`, `fwd/terminus-stamps-arrival-door`). C answers with one reply write:
 
-The resolver assembles the reply's `dst` from the request's `src` verbatim, and seeds its `src` with
-the PAIR of the vertex it served (RFC-0029 §6.2 — the target's slot and generation, here `3:1`):
-
-| | request, as it arrives at C | reply, as C emits it |
+| | request, as stamped at C | reply, as C emits it |
 | --- | --- | --- |
-| `dst` | `/sensor/temp` | `/net/downlink/a/net/downlink/cli/reply-ep` |
-| `src` | `/net/downlink/a/net/downlink/cli/reply-ep` | `<pair 3:1>` |
+| `op` | `READ` | `WRITE` |
+| `dst` | `/sensor/temp` | `/net/downlink/a/net/downlink/cli/reply-ep/~o00000001000000000001` |
+| `src` | `/net/downlink/b/net/downlink/a/net/downlink/cli/reply-ep/~o00000001000000000001` | empty |
+| payload | — | the value TLV (§8.6) |
+| `0x15` | — | `<pair 3:1>`, the served vertex (§8.7) |
 
-So this vector's `dst` is byte-identical to `fwd/fwd-src-accumulated`'s `src`. That identity is the whole point: the accumulated `src` a forward hop builds **is** the reply's routable `dst`. The `src` is the start of the PAIR chain the origin learns: each relaying hop prepends its own element to it (`fwd/reply-src-accumulates-forward-route-pair`, `-name`).
+C walks the reply's `dst` from its own root: the head is its own door run, which the walk consumes,
+so the frame on C's link starts at B's run. On the wire the `dst` equals the `REPLY` `dst` this
+vector carried before, apart from the token (§8.4). There is no `kind` child: the requester reads an
+`ERROR` at top level as a failure and anything else as the result of the op it recorded (§8.6).
 
-## How that `dst` gets home
+## How it gets home
 
-The terminus's own first hop is implicit — C answers over the link the request arrived on, it does not route on `dst`. Every hop after that is the ordinary strip-K descent, in reverse:
+| Hop | Node | Registry match | `dst` after | `0x15` after |
+| --- | --- | --- | --- | --- |
+| — | C emits | its own door run (consumed) | `/net/downlink/a/net/downlink/cli/reply-ep/~o00000001000000000001` | `<pair 3:1>` |
+| 1 | B | `net/downlink/a` | `/net/downlink/cli/reply-ep/~o00000001000000000001` | `<B's element for its door to C><pair 3:1>` |
+| 2 | A | `net/downlink/cli` | `/reply-ep/~o00000001000000000001` | `<A's element for its door to B><B's …><pair 3:1>` |
+| — | client | `~o00000001000000000001` is a reply token at its reply endpoint | (a reply write, matched by token, §9.2) | the client prepends its own door element and learns the chain |
 
-| Hop | Node | Registry match | `strip_k` | `dst` after | `src` after |
-| --- | --- | --- | --- | --- | --- |
-| — | C emits | (answers over the inbound link) | — | **`/net/downlink/a/net/downlink/cli/reply-ep`** | **`<pair 3:1>`** |
-| 1 | B | `net/downlink/a` (B's link to A) | 3 | `/net/downlink/cli/reply-ep` | `<B's pair for C><pair 3:1>` |
-| 2 | A | `net/downlink/cli` (A's link to the client) | 3 | `/reply-ep` | `<A's pair for B><B's pair for C><pair 3:1>` |
-| — | client | no prefix of `reply-ep` is registered | — | (terminates — the REPLY sink) | — |
-
-A REPLY routes through the *same* `route_fwd_forward` a request does: `dst` shrinks by whole mount runs and `src` grows by whole mount runs, op-agnostically. Two consequences are visible above — the reply's `dst` is fully consumed to `/reply-ep` at the originator, and its `src` arrives as a PAIR chain spelling the outbound route back out again (a hop that holds no PAIR contributes its NAME run instead).
+Every hop stamps opcode-agnostically: the reply's `src` is empty and stays empty (§8.5), and its
+`0x15` child grows by one element per receiving node (§8.4 rule 2). The chain the client ends with
+is `fwd/reply-0x15-forward-chain`.
 
 ## Byte breakdown
 
-`0x0F FWD`, `opt.PL=1`, `length=0x004E` (78), 82 bytes total. The two `PATH`s carry packed
-`[u8 len][utf8]` segment records ([RFC-0018](../../../../../docs/spec/rfcs/0018-packed-path-segments.md)),
-so each is `opt=0x00` and each segment costs `1 + len` rather than `4 + len`; a PAIR element is the
-`00 16 08` escape followed by its `u32` index and `u32` generation (RFC-0029 §4.1).
+`0x0F FWD`, `opt.PL=1`, 104 bytes total. Paths are packed `[u8 len][utf8]` records (RFC-0018); a PAIR element is `00 16 08` + u32 index + u32 generation (RFC-0029 §4.1).
 
 | Offset | Bytes | Meaning |
 | --- | --- | --- |
-| 0 | `0F 40 4E 00` | FWD, PL=1, body length 78 |
-| 4 | `01 00 01 00 03` | VALUE u8 `0x03` — `op = REPLY` |
-| 9 | `06 00 29 00` | PATH `dst`, PL=0, body length 41 |
-| 13 | `03 "net"` | dst[0] — B's mount run for its link to A, segment 1 |
-| 17 | `08 "downlink"` | dst[1] — segment 2 (module) |
-| 26 | `01 "a"` | dst[2] — segment 3 (connection name) |
-| 28 | `03 "net"` | dst[3] — A's mount run for its link to the client, segment 1 |
-| 32 | `08 "downlink"` | dst[4] — segment 2 (module) |
-| 41 | `03 "cli"` | dst[5] — segment 3 (connection name) |
-| 45 | `08 "reply-ep"` | dst[6] — the originator's reply endpoint |
-| 54 | `06 00 0B 00` | PATH `src`, PL=0, body length 11 |
-| 58 | `00 16 08 03 00 00 00 01 00 00 00` | src[0] — PAIR 3:1, the served vertex at C |
-| 69 | `01 00 01 00 00` | VALUE u8 `0x00` — `kind = RESULT` |
-| 74 | `01 00 04 00 D2 04 00 00` | VALUE u32 LE `1234` — the served value |
+| 0 | `0F 40 64 00` | FWD, PL=1, body length 100 |
+| 4 | `01 00 01 00 01` | VALUE u8 `0x01` — `op = WRITE` |
+| 9 | `06 00 40 00` | PATH `dst`, PL=0, body length 64 |
+| 13 | `03 "net"` | B's mount run for its link to A, segment 1 |
+| 17 | `08 "downlink"` | segment 2 (module) |
+| 26 | `01 "a"` | segment 3 (connection name) |
+| 28 | `03 "net"` | A's mount run for its link to the client, segment 1 |
+| 32 | `08 "downlink"` | segment 2 (module) |
+| 41 | `03 "cli"` | segment 3 (connection name) |
+| 45 | `08 "reply-ep"` | the requester's reply endpoint |
+| 54 | `16 "~o00000001000000000001"` | the requester's reply token (`~o`, epoch 1, slot 0, generation 1) |
+| 77 | `06 00 00 00` | PATH `src`: the empty PATH (no reply wanted) |
+| 81 | `15 00 0B 00` | PATH_REF_REVERSE (`0x15`), PL=0, body length 11 |
+| 85 | `00 16 08 03 00 00 00 01 00 00 00` | PAIR 3:1 — the served vertex `/sensor/temp` at C (the responder's seed) |
+| 96 | `01 00 04 00 D2 04 00 00` | VALUE u32 LE `1234` — the served value |
 
 ## What this vector does and does not gate
 
-Per [HARNESS.md](../../../../HARNESS.md), a vector gates the **codec** only — the harness contract is `encode(decode(input.bin)) == input.bin`, and a static fixture routes nothing. The route swap and the homeward descent above are *behavioural* claims, bound where they can be false: `cpp/core/tests/fwd_two_mount_test.cpp` drives the production `fwd_router_t` / `transport_vertex_t` wiring, asserts byte-exactly that the request reaching C carries `src=/net/downlink/a/net/downlink/cli/reply-ep` (this vector's `dst`), and asserts that the REPLY reaches the client with `dst` fully consumed to `/reply-ep`. The whole frame, seeded `src` included, is pinned byte-exactly against the production router by `cpp/core/tests/path_pair_test.cpp`'s `learning_vectors()`.
-
-## Provenance — the bytes CHANGED on 2026-10-23
-
-The `src` was the request's `dst`, `/sensor/temp` (83 bytes, `0F404F…`). Under RFC-0029 §6.2 the
-terminus seeds a success reply's `src` with the PAIR of the vertex it served, so the origin learns
-a PAIR chain with no flag asking for one ([#2245](https://github.com/avatarsd-llc/libtracer/issues/2245));
-RFC-0029 §13.4 lists the `fwd/fwd-reply-*` vectors as keeping their `dst` and gaining that `src`.
-The bytes are pinned against the production router by `cpp/core/tests/path_pair_test.cpp`'s
-`learning_vectors()`.
-
-## Provenance — the bytes CHANGED on 2026-08-02
-
-This vector previously read
-`FWD{ op=REPLY, dst=/via_board/via_net/reply-ep, src=/sensor, kind=RESULT, payload=VALUE u32=1234 }`
-(76 bytes, `0f4048…`), described as "source-routed back via the accumulated route".
-
-Those bytes are **pre-S2a and do not compose**. Under the shipped per-module mount routing
-(RFC-0014 §S2a / ADR-0061) an accumulated return route is built out of whole three-segment
-`net/<module>/<name>` runs, so it can never be the two bare names `via_board`/`via_net` —
-neither of which is a mount key at all, and neither of which any node could match. The old
-frame described a routing model the implementation has never had.
-
-Changed under maintainer ruling (c) on [#419](https://github.com/avatarsd-llc/libtracer/issues/419),
-2026-08-02, on the DRAFT protocol (`v1.md`: adding a vector is free, changing existing bytes is a
-spec change — this one was authorised explicitly). Ruling (b) had already corrected the third
-route-bearing vector, `fwd/fwd-src-accumulated`; ruling (c) applies the identical fix to both
-reply vectors, so no conformance vector now carries the pre-S2a form. The `kind` and the
-payload are untouched — only the route was wrong.
+Per [HARNESS.md](../../../../HARNESS.md), a vector gates the **codec** only. The stamping, the walk and the homeward descent
+are behavioural claims bound in the C++ suite (HARNESS.md's behavioural table): the terminus's reply
+is pinned byte-exactly against the production router.
 
 ```
-0f404e00010001000306002900036e657408646f776e6c696e6b0161036e657408646f776e6c696e6b03636c69087265706c792d657006000b000016080300000001000000010001000001000400d2040000
+0f406400010001000106004000036e657408646f776e6c696e6b0161036e657408646f776e6c696e6b03636c69087265706c792d6570167e6f30303030303030313030303030303030303030310600000015000b00001608030000000100000001000400d2040000
 ```

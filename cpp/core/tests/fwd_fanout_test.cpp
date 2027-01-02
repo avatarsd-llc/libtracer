@@ -218,6 +218,14 @@ bool fwd_src_is_empty(const tlv_t& f) {
     return f.children.size() >= 3 && f.children[2].type == type_t::PATH &&
            f.children[2].payload.empty() && f.children[2].children.empty();
 }
+/**
+ * @brief True for a delivery: a `FWD{WRITE}` that is not a reply write. A subscribe is now
+ *        acknowledged by a reply write (RFC-0030 §8.3), which is a WRITE too; a delivery
+ *        carries no `PATH_REF_REVERSE` child, so it never reads as one.
+ */
+bool is_delivery(std::span<const std::byte> frame, const tlv_t& f) {
+    return fwd_op(f) == static_cast<int>(fwd_op_t::WRITE) && !tr::testing::read_reply(frame).ok;
+}
 using tr::testing::vector_bytes;
 /** @brief The three retired route-handle vectors (RFC-0032 §12.2), with their type codes. */
 constexpr std::array<std::pair<std::uint8_t, std::string_view>, 3> kRetiredVectors{{
@@ -236,7 +244,7 @@ std::vector<std::byte> fwd_dst_bytes(const tlv_t& f) {
 void test_full_route_fanout() {
     std::printf("Full-route producer fan-out:\n");
     graph_t graph;
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     fake_link_t link;
     (void)router.attach_link("client", link);
 
@@ -245,7 +253,7 @@ void test_full_route_fanout() {
     // Subscribe: dst=/sensor/temp, src=/client (the return route).
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
                       b_field_subscribers_append(), b_subscriber(false)));
-    link.drain();  // discard the subscribe REPLY
+    link.drain();  // discard the subscribe's reply
 
     (void)graph.write(v, make_value(b_value_u32(0xCAFEBABE)));
     const auto sent = link.drain();
@@ -267,7 +275,7 @@ void test_full_route_fanout() {
     bool any_write = false;
     for (const auto& f : after) {
         const auto d = tr::wire::decode(f);
-        if (d && fwd_op(*d) == static_cast<int>(fwd_op_t::WRITE)) any_write = true;
+        if (d && is_delivery(f, *d)) any_write = true;
     }
     check(!any_write, "volatile producer does NOT latch on subscribe");
 }
@@ -283,7 +291,7 @@ void test_full_route_fanout() {
 void test_full_route_fanout_multilink() {
     std::printf("Full-route fan-out of a multi-link value (scatter-gather, no flatten):\n");
     graph_t graph;
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     fake_link_t link;
     (void)router.attach_link("client", link);
 
@@ -291,7 +299,7 @@ void test_full_route_fanout_multilink() {
     auto v = graph.register_vertex(*p, role_t::STORED_VALUE);
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
                       b_field_subscribers_append(), b_subscriber(false)));
-    link.drain();  // discard the subscribe REPLY
+    link.drain();  // discard the subscribe's reply
 
     // Split one VALUE TLV across three rope links (zero-copy subviews of one
     // segment) — the fan-out must gather them back into the intact VALUE.
@@ -344,7 +352,7 @@ void test_full_route_fanout_multilink() {
 void test_full_route_fanout_zerocopy() {
     std::printf("Full-route fan-out egress is ZERO-COPY (spans point at the original segments):\n");
     graph_t graph;
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     fake_link_t link;
     (void)router.attach_link("client", link);
 
@@ -352,7 +360,7 @@ void test_full_route_fanout_zerocopy() {
     auto v = graph.register_vertex(*p, role_t::STORED_VALUE);
     link.inject(b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}), b_path({"client"}),
                       b_field_subscribers_append(), b_subscriber(false)));
-    link.drain();  // discard the subscribe REPLY (and its recorded iovs)
+    link.drain();  // discard the subscribe's reply (and its recorded iovs)
 
     // A 3-link rope over ONE segment (zero-copy subviews). Record each link's ORIGIN pointer BEFORE
     // the move: the stored+delivered rope shares this refcounted segment, so a zero-copy egress
@@ -392,7 +400,7 @@ void test_full_route_fanout_zerocopy() {
 void test_transient_local_latch() {
     std::printf("Transient-local latch on subscribe:\n");
     graph_t graph;
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     fake_link_t link;
     (void)router.attach_link("client", link);
 
@@ -410,7 +418,7 @@ void test_transient_local_latch() {
     std::uint32_t latched = 0;
     for (const auto& f : sent) {
         const auto d = tr::wire::decode(f);
-        if (d && fwd_op(*d) == static_cast<int>(fwd_op_t::WRITE)) {
+        if (d && is_delivery(f, *d)) {
             ++writes;
             latched = fwd_payload_u32(*d);
         }
@@ -426,7 +434,7 @@ void test_transient_local_latch() {
     int plain_writes = 0;
     for (const auto& f : link.drain()) {
         const auto d = tr::wire::decode(f);
-        if (d && fwd_op(*d) == static_cast<int>(fwd_op_t::WRITE)) ++plain_writes;
+        if (d && is_delivery(f, *d)) ++plain_writes;
     }
     check(plain_writes == 0, "a subscriber that did NOT request durability gets no latch");
 }
@@ -446,7 +454,7 @@ void test_transient_local_latch() {
 void test_retired_compact_opt_in_is_unknown() {
     std::printf("an older peer's delivery_compact opt-in is an unknown member:\n");
     graph_t graph;
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     fake_link_t link;
     (void)router.attach_link("client", link);
 
@@ -459,9 +467,8 @@ void test_retired_compact_opt_in_is_unknown() {
     const auto reply = link.drain();
     check(reply.size() == 1, "the subscribe is answered once");
     if (reply.size() == 1) {
-        const auto d = tr::wire::decode(reply[0]);
-        check(d && fwd_op(*d) == static_cast<int>(fwd_op_t::REPLY),
-              "the answer is a REPLY: the opt-in was not refused");
+        check(tr::testing::read_reply(reply[0]).result(),
+              "the answer is a reply write with a result: the opt-in was not refused");
     }
 
     for (const std::uint32_t x : {0xA1A1A1A1u, 0xB2B2B2B2u}) {
@@ -587,7 +594,7 @@ void test_unknown_type_vectors_skip_by_length() {
 void test_unknown_outer_type_keeps_the_link() {
     std::printf("an unassigned outer code leaves the link working:\n");
     graph_t graph;
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     fake_link_t link;
     fake_link_t other;
     (void)router.attach_link("client", link);
@@ -624,7 +631,7 @@ void test_unknown_outer_type_keeps_the_link() {
 void test_retired_label_frames_are_unknown() {
     std::printf("an older peer's ADVERTISE / COMPACT / HANDLE_NACK frames are unknown types:\n");
     graph_t graph;
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     fake_link_t link;
     fake_link_t other;  // a second link: a retired frame must send nothing on it
     (void)router.attach_link("client", link);

@@ -35,7 +35,7 @@ grow a noun). A **mem-class** seam (`:stats.mem.control`, `:stats.mem.ring`) car
 five-noun block — `capacity` / `in_use` / `peak` / `refused` / `largest_refused` — in the
 same shape.
 
-**The other three answers are byte-identical to vectors already held**, and are deliberately
+**The other two answers are byte-identical to vectors already held**, and are deliberately
 not duplicated here — duplicating them would claim the census carries per-surface detail it
 does not:
 
@@ -44,7 +44,6 @@ does not:
 | a recognised seam, caller the ACL admits | these bytes | this vector |
 | a recognised seam, caller the ACL **denies** | `ERROR{tr::access::denied}` (`0x0050`) | [`acl/denied-caller-undeclared-app-field`](../../acl/denied-caller-undeclared-app-field/description.md) |
 | an **unrecognised** `:stats` spelling (bare `:stats`, `:stats.mem`, `:stats.mem.nope`, any `[N]`), **any** caller | `ERROR{tr::schema::not_found}` (`0x0031`) | [`settings/removed-knob`](../removed-knob/description.md) |
-| an **AWAIT** carrying a `:stats` selector | `ERROR{tr::schema::not_found}` (`0x0031`) | [`settings/removed-knob`](../removed-knob/description.md) |
 
 The second and third rows together are the amendment's disclosure rule: **NAME validity
 resolves above the READ gate** (so an unrecognised spelling is caller-independent — no
@@ -52,16 +51,11 @@ spelling has two answers split by who asked, the RFC-0010 erratum's protocol-own
 while the **VALUE resolves below it**. That inverts `:identity`, which is pre-auth by design:
 a node's memory census is not first-contact material, so a denied caller is refused and
 thereby learns the seam exists — intended, and no more than the published `settings` /
-`children` namespaces already disclose. The fourth row needs no new rule at all: every
-field-tailed AWAIT has answered `SCHEMA_NOT_FOUND` unconditionally since
-[#585](https://github.com/avatarsd-llc/libtracer/issues/585), and counters are not writes,
-so nothing could ever fire such a wait.
+`children` namespaces already disclose.
 
 **Behavioural binding** (see [`../../../HARNESS.md`](../../../HARNESS.md) § *What a vector
 gates*): `cpp/core/tests/stats_field_test.cpp` pins these bytes byte-exact, the node-scoped
 invariant (unrelated vertices, and a vertex created afterwards, return byte-identical
 blocks), the gate inversion with `:identity` as its control, every unrecognised spelling at
 **both** an admitted and a denied caller, and the read-only half (a write answers
-`SCHEMA_NOT_FOUND`, whoever asks). The AWAIT row is bound by
-`cpp/core/tests/op_resolve_test.cpp` — `test_await_field_selector_is_enotty`, which drives the
-`:stats.mem.control` selector through the wire resolver beside its field-less control.
+`SCHEMA_NOT_FOUND`, whoever asks).

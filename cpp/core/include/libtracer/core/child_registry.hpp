@@ -358,7 +358,7 @@ class child_registry_t {
             // `multi_peer` test become a compile-time false, so the bus arm of each one — the
             // peer resolution, the peer fallback, the peer-named wiring — is discarded rather
             // than branched over (#375 deliverable 3). It does NOT delete the descent's
-            // rejected-hit REPLY: `reject_bus_name_hop` answers six other refusals
+            // rejected-hit reply: `reject_bus_name_hop` answers six other refusals
             // (`INVALID_PATH`, `NOT_FOUND`) and is emitted byte-identically under both
             // bindings — measured, not assumed.
             transport_t* const link = reinterpret_cast<transport_t*>(w & ~kWordBits);

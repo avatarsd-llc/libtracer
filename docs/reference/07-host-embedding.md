@@ -85,7 +85,7 @@ This is loop-freedom **by construction**. There is **no revisit check, no visite
 Consequences:
 
 - **Redundant links are visible, not folded.** Two routes to the same producer are two subscriptions delivering independently; an `await` timeout on one route detects a dead link while the other keeps delivering. The failover signal is the pair of deliveries itself.
-- **Replies are bounded the same way.** An `FWD{REPLY}`'s `dst` is the accumulated return route, consumed hop by hop; it does not grow `src`.
+- **Replies are bounded the same way.** A reply write's `dst` is the accumulated return route, consumed hop by hop; its `src` is empty, and an empty `src` stays empty at every hop.
 - **A client that walks the topology is not protected by any of this.** A recursive walk that *discovers* links and follows them — a decentralized topology render, say — gets no help from the router: it will orbit a physical cycle forever unless it carries its own visited-set, keyed by whatever node identity its deployment trusts. Deduplication across paths is client-side and is never core ([ADR-0044 — Transport-peer enumeration is stateless; matching device identities across paths is client-side](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0044-stateless-transport-peer-enumeration-separate-paths-client-side-identity.md) pt 3). The `:identity` facet below is the wire-readable key such a walk can use.
 
 ---

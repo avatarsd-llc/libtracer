@@ -414,7 +414,7 @@ class rope_t {
      *       `%tr::detail::try_reserve`'s `-fno-exceptions` probe window: a task switch
      *       between the probe's free and the `reserve` abort()s the node (#850). The
      *       router's egress iov tables took that migration in #981 and its two TERMINUS
-     *       REPLY tables in #1570, each gathering `links()` into a `%block_array_t` at the
+     *       reply tables in #1570, each gathering `links()` into a `%block_array_t` at the
      *       call site; this helper is now used by tests, examples and the bench only.
      * @retval false The span table could not be reserved — @p out is left empty.
      */

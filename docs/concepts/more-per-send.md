@@ -223,7 +223,7 @@ are not normative.
 - [RFC-0029](../spec/rfcs/0029-one-path-primitive.md) made the PAIR chain the learned route.
 - [ADR-0089](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0089-scatter-gather-is-the-one-required-transport-send.md)
   (2026-11-08) made the gathered send the one required transport send.
-- #3154 (pause reads on reply backpressure), #3197 (AWAIT answers in the control lane) and
+- #3154 (pause reads on reply backpressure), #3197 (answers in the control lane) and
   #3210 (TCP server reply bound) bounded the read pass and sized the control lane (v0.24.1).
 - #3225 (coalesce back-to-back frames) turned Nagle's algorithm off on WebSocket sockets and
   added `more_follows_t`.

@@ -38,12 +38,12 @@ frame on the path is dynamic and unbounded (an `alloca` or a VLA: its depth is n
 What the path counts, and what it leaves out, is fixed here so the number means one thing:
 
 * Indirect calls are resolved where the library makes them on this task (INDIRECT_EDGES): the
-  receiver slot into the router's thunk for the arm, the graph's write hooks into the router's
-  remote-delivery and await-fired thunks, and the router's sends into each link's `send`.
+  receiver slot into the router's thunk for the arm, the graph's write hook into the router's
+  remote-delivery thunk, and the router's sends into each link's `send`.
 * Only real call sites resolve (#2877). GCC labels each indirect call in the `.ci` with its
   source location; a caller resolves an edge only when one of its indirect calls sits on a
-  source line that makes that edge's call (the edge's `site`, e.g. `->fire(` for a fired
-  await). A frame whose indirect calls are an allocator's `try_alloc`, a link's
+  source line that makes that edge's call (the edge's `site`, e.g. `sink.fn(` for a remote
+  delivery). A frame whose indirect calls are an allocator's `try_alloc`, a link's
   `peer_name` or an application handler charges no hook's frames. A call site whose source
   cannot be read fails the run, so a moved checkout cannot shrink a row into a pass.
 * Every other indirect call is left out: an application handler or a subscriber's `on_write`
@@ -104,12 +104,8 @@ INDIRECT_EDGES = (
     ("remote delivery", r"^([^(]* )?tr::graph::graph_t::dispatch_edge_remote\(",
      r"\bsink\.fn\(",
      r"^tr::net::fwd_router_t::fwd_router_t\(.*lambda\(void\*, tr::graph::remote_delivery_t"),
-    # A fired await is woken by `vertex_t::wake_waiters` (`fired->fire(...)`), wherever the
-    # graph inlines it.
-    ("await fired", r"^([^(]* )?tr::graph::", r"->fire\(",
-     r"^tr::net::fwd_router_t::await_fired_thunk\("),
-    # The router's sends into each link's own (a reply or a refusal, a remote delivery, an
-    # await's answer, a forward hop). A file-local caller is matched with its TU, so another
+    # The router's sends into each link's own (a reply or a refusal, a remote delivery, a
+    # forward hop). A file-local caller is matched with its TU, so another
     # file's helpers do not count.
     ("router sends", r"^([^(]* )?tr::net::fwd_router_t::"
      r"|^fwd_router\.cpp:([^(]* )?tr::net::\(anonymous namespace\)::",
@@ -133,10 +129,8 @@ EDGE_CALLERS = {
         "tr::net::receiver_slot_t<tr::net::peer_handle_t>::deliver_rope",
     ),
     "remote delivery": ("tr::graph::graph_t::dispatch_edge_remote",),
-    "await fired": ("tr::graph::vertex_t::wake_waiters",),
     "router sends": (
         "fwd_router.cpp:tr::net::(anonymous namespace)::reply_to_asker",
-        "tr::net::fwd_router_t::answer_await",
         "tr::net::fwd_router_t::deliver_remote",
         "tr::net::fwd_router_t::route_fwd_forward<tr::wire::grammar::rope_cursor_t>",
         "tr::net::fwd_router_t::route_fwd_forward<tr::wire::grammar::span_cursor_t>",

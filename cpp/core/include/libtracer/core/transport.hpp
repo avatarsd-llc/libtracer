@@ -320,9 +320,9 @@ class bus_link_t {
      * reuses slots (a slot-positional `p<slot>~<gen>`) fires it once per new session, at the
      * claim, and BEFORE delivering any frame of that session, advancing the generation by
      * one per claim. The router's notifier first reclaims what the predecessor tenancy left:
-     * the slot-keyed anchor generation, and the subscriber edges and pending
-     * awaits filed under the predecessor's name, which @ref peer_name spells from the
-     * arriving handle one generation down. So a predecessor whose departure was never
+     * the slot-keyed anchor generation, the subscriber edges filed under the predecessor's
+     * name, which @ref peer_name spells from the arriving handle one generation down, and the
+     * requests this node's door sent to the predecessor. So a predecessor whose departure was never
      * reported leaves nothing for the successor to inherit and nothing for a later
      * name-keyed eviction to confuse with the successor's.
      * @note REFUSED on a link that is not @ref peer_named, for the reason
@@ -1553,15 +1553,16 @@ class transport_t {
      * Such a link has one routing identity for all its sessions, so a mid-life departure is
      * not the link's (@ref set_link_state_notifier fires only when the last session goes),
      * and it has no bus facet to report one through. Yet the router keeps state per session
-     * on it: a deferred AWAIT is answered to the session that asked (#2911) and is filed
-     * under that session's handle. The link fires this once per departed session that
-     * reached `open`, carrying the handle @ref inbound_peer answered for its frames, from the
-     * thread that observed the departure, after its own slot bookkeeping and with none of its
-     * locks held (the @ref set_link_state_notifier discipline). A last session's departure
-     * fires it before the link's down.
+     * on it: a request its door sent to one session is accepted back only from that session
+     * (RFC-0030 §9.2) and is filed under that session's handle. The link fires this once per
+     * departed session that reached `open`, carrying the handle @ref inbound_peer answered for its
+     * frames, from the thread that observed the departure, after its own slot bookkeeping and with
+     * none of its locks held (the @ref set_link_state_notifier discipline). A last session's
+     * departure fires it before the link's down.
      *
-     * `fwd_router_t::add_child` installs a notifier that releases the departed session's
-     * deferred AWAITs at once, matched by the child's name and the handle. The DEFAULT
+     * `fwd_router_t::add_child` installs a notifier that ends the requests its door sent to the
+     * departed session at once, with `TRANSPORT_DOWN`, matched by the child's connection and the
+     * handle. The DEFAULT
      * ignores the call: a link that is one session, or that has no sessions (a datagram
      * kind), never fires it. A peer-named link ignores it too: its departures go through
      * `bus_link_t::set_peer_down_notifier`.

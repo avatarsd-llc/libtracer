@@ -226,7 +226,7 @@ void test_lease_passed_remote_target() {
     graph_t g;
     seam_t seam;
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {subject_at, &seam});
-    fwd_router_t r(g);
+    fwd_router_t r(g, tr::net::boot_epoch_t{1});
     fake_link_t cli;
     check(r.attach_link("cli", cli), "link `cli` attached");
     const vertex_handle_t src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
@@ -349,7 +349,7 @@ void test_hook_denies_the_holder() {
     graph_t g;
     seam_t seam;
     g.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {subject_at, &seam});
-    fwd_router_t r(g);
+    fwd_router_t r(g, tr::net::boot_epoch_t{1});
     fake_link_t cli;
     check(r.attach_link("cli", cli), "link `cli` attached");
     const vertex_handle_t src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);

@@ -14,7 +14,7 @@
  * helpers live in an anonymous namespace: each of the two includers gets its own
  * internal-linkage copy — never a public surface.
  *
- * The FWD{REPLY} byte grammar is the one thing that does NOT live here (#887). It
+ * The reply-write byte grammar is the one thing that does NOT live here (#887). It
  * is declared in fwd_reply.hpp and defined ONCE, in fwd_reply.cpp: an
  * internal-linkage copy per includer meant the reply layout was compiled twice
  * over, and `fwd_router.cpp`'s bus-NAME-hop rejection hand-rolled a third that had
@@ -346,7 +346,7 @@ struct parsed_fwd_t {
 
 /**
  * @brief Parse the FWD child sequence positionally (RFC-0004 §B order: op, dst, FIELD?, src,
- *        [payload | await_timeout]) by FORWARD iteration over @p root's children.
+ *        payload?, PATH_REF_REVERSE?) by FORWARD iteration over @p root's children.
  *
  * Returns INVALID_PATH for a structurally malformed frame (the resolver turns
  * that into the error side, not a reply). The request is parsed straight into the returned
@@ -376,7 +376,9 @@ template <class N>
     // `resolve_node` answers it with #904's addressed refusal.
     const auto op_byte = detail::load_le<std::uint8_t>(op->body());
     p.op = static_cast<fwd_op_t>(op_byte);
-    p.op_defined = op_byte <= static_cast<std::uint8_t>(fwd_op_t::REPLY);
+    // READ and WRITE are the two operations (RFC-0030 §10.1); the retired AWAIT and REPLY codes
+    // are undefined here like any other, and `resolve_node` gives each its answer.
+    p.op_defined = op_byte <= static_cast<std::uint8_t>(fwd_op_t::WRITE);
 
     std::optional<N> dst = ch.next();
     // ONE address form (RFC-0029 §4.2): a `PATH` whose packed body mixes NAME and PAIR
@@ -400,28 +402,23 @@ template <class N>
     }
     p.src = std::move(*next);
 
-    std::optional<N> tail = ch.next();
     if (p.op == fwd_op_t::WRITE) {
-        // A subscribe request's LAST child may be the reverse-direction list, and it is told
-        // from the payload by its OWN TYPE — `PATH_REF_REVERSE` (`0x15`), never by position
-        // (RFC-0029 §7.1). A WRITE's payload is whatever stands here as long as it is not
-        // that type.
-        if (tail && tail->type() != type_t::PATH_REF_REVERSE) {
-            p.payload = std::move(*tail);
-            tail = ch.next();
+        // A WRITE's last children are its payload and, on a subscribe request or a reply write,
+        // the reverse-direction list, told from the payload by its OWN TYPE —
+        // `PATH_REF_REVERSE` (`0x15`), never by position (RFC-0029 §7.1, RFC-0030 §8.3): a
+        // subscribe request carries it after the payload, a reply write before. Only a WRITE
+        // uses the list (the remote-subscribe arm). Its body is read HERE, ahead of the walk's
+        // guards (the rope tier materializes it), so a refused flatten is answered BACKPRESSURE
+        // before anything is installed rather than read later as an empty list; a READ
+        // carrying the child neither keeps nor reads it.
+        for (std::optional<N> tail = ch.next(); tail; tail = ch.next()) {
+            if (tail->type() == type_t::PATH_REF_REVERSE) {
+                p.reverse = std::move(*tail);
+                static_cast<void>(p.reverse->body());
+            } else if (!p.payload) {
+                p.payload = std::move(*tail);
+            }
         }
-        // Only a WRITE uses the list (the remote-subscribe arm). Its body is read HERE, ahead
-        // of the walk's guards (the rope tier materializes it), so a refused flatten is
-        // answered BACKPRESSURE before anything is installed rather than read later as an
-        // empty list; a READ or AWAIT carrying the child neither keeps nor reads it.
-        if (tail && tail->type() == type_t::PATH_REF_REVERSE) {
-            p.reverse = std::move(*tail);
-            static_cast<void>(p.reverse->body());
-        }
-    } else if (p.op == fwd_op_t::AWAIT && tail && tail->type() == type_t::VALUE) {
-        // The `await_timeout` hint: the deadline is the requester's (RFC-0004 Amendment 3),
-        // and a terminus reads no clock to run it (#2579), so it is skipped unread.
-        tail = ch.next();
     }
     return out;
 }
@@ -603,7 +600,12 @@ template <class N>
     // A link registered with no mount run is one segment, its name.
     const std::string_view seg = carried.mount.empty() ? inbound : carried.peer_segment();
     const std::size_t head_n = carried.mount.size() + (seg.empty() ? 0 : 1 + seg.size());
-    const std::span<const std::byte> src = req.src.body();
+    // The return address minus a trailing reply token (RFC-0021 Amendment 4): a requester that
+    // wants its append acknowledged AND delivered to a vertex of its own seeds
+    // `<target>/~o<token>`. The ack goes to the whole `src`, and the entry targets what precedes
+    // the token. Exactly that one record is stripped, and only when it is of the reserved grammar.
+    const std::span<const std::byte> whole = req.src.body();
+    const std::span<const std::byte> src = whole.first(wire::reply_token_at(whole));
     const std::size_t path_n = head_n + src.size();
     const opt_t path_opt{.ll = path_n > 0xFFFFu};
     const std::size_t rest_n = record_n - wire::header_bytes(record.opt());
@@ -617,8 +619,11 @@ template <class N>
     // element 0 becomes @p own. A `PATH` body of path elements, stored VERBATIM behind this
     // node's own record: every delivery consumes element 0 locally and puts the rest on the wire
     // as its `dst`, so no delivery re-spells anything.
-    const std::span<const std::byte> chain =
+    // A chain a hop created starts from the origin's `src`, so it ends in the same token, which
+    // is stripped for the same reason (Amendment 4).
+    const std::span<const std::byte> rev_body =
         req.reverse ? req.reverse->body() : std::span<const std::byte>{};
+    const std::span<const std::byte> chain = rev_body.first(wire::reply_token_at(rev_body));
     const std::size_t chain_n = wire::kPathPairRecordBytes + chain.size();
     const std::size_t rev_n = own ? 4 + chain_n : 0;
     const view::segment_ptr_t block = view::segment_alloc(retained, sub_n + route_n + rev_n);
@@ -763,28 +768,28 @@ template <class N>
 }
 
 /**
- * @brief A kind=RESULT reply whose payload children are a stored rope value's links (ADR-0053 §6):
+ * @brief A result reply whose payload is a stored rope value's links (ADR-0053 §6):
  *        a single-link value contributes one payload child (the trivial case, identical to a view
  *        read); a multi-link stored value ropes ALL its links into the reply zero-copy — no
  *        flatten.
  */
 [[nodiscard]] view::rope_t assemble_result_rope(const reply_route_t& route, const value_t& payload,
-                                                mem::mem_backend_t& egress) {
+                                                mem::mem_backend_t& egress,
+                                                mem::mem_backend_t& tail) {
     // The links span feeds assemble directly — no heap copy of the link table. The
     // old std::vector staging copy was a per-reply transient that scaled with the
     // stored value's link count and ABORTED on heap exhaustion under -fno-exceptions
     // (the throwing std::allocator has no failure path on an MCU) — observed as an
     // OOM abort on a composed-root read's ~288-link reply. `payload` outlives the
     // call, so borrowing its span is safe.
-    return assemble_reply(route, reply_kind_t::RESULT, {}, payload.links(), payload.total_length(),
-                          egress);
+    return assemble_reply(route, {}, payload.links(), payload.total_length(), egress, tail);
 }
 
 /**
  * @brief An addressed ERROR reply, or BACKPRESSURE by value when its head cannot be drawn.
  *
  * The resolver's ONE out-of-memory signal (#2256). An empty rope from the walk means only
- * "nothing to send" (an unacknowledged WRITE, a deferred AWAIT); a reply that could not be
+ * "nothing to send" (an unacknowledged WRITE); a reply that could not be
  * assembled is `unexpected(BACKPRESSURE)`, which the router counts as `assemble_dropped` and
  * answers from the stack. Before, both were the empty rope, so every unacknowledged stream
  * delivery was counted as a drop and ran the refusal arm.
@@ -799,8 +804,8 @@ template <class N>
 /**
  * @brief Guard a built SUCCESS reply against a silent drop: an empty rope means the reply
  *        assembly hit OOM (the link-table reserve or the head segment) — turn it into an
- *        ADDRESSED kind=ERROR BACKPRESSURE reply instead, and into BACKPRESSURE by value when
- *        even that head is refused (@ref error_reply).
+ *        ADDRESSED `ERROR{tr::flow::backpressure}` reply instead, and into BACKPRESSURE by value
+ * when even that head is refused (@ref error_reply).
  *
  * The silent drop looked to a WS client like a dead session (no reply within its deadline)
  * and drove a teardown+redial churn — each redial re-primes the same large composed-root
@@ -861,11 +866,12 @@ template <class N>
  * two are the SAME code — the same `graph_t` call, with the same right, the same caller
  * context, the same reply assembly. That is what makes the outcomes identical by
  * construction rather than by two policies kept in sync, and it is where the per-operation
- * ACL re-check RFC-0024 §6.2 requires actually happens: `graph_t::read` / `write` / `await`
+ * ACL re-check RFC-0024 §6.2 requires actually happens: `graph_t::read` / `write`
  * evaluate `acl_allows` at @p v themselves, so neither spelling can skip a gate the other
  * takes and a generation match authorizes nothing.
  *
- * Also the one place a terminus seeds a reply's `src` with the target's PAIR (RFC-0029 §6.2).
+ * Also the one place a terminus seeds a reply's `PATH_REF_REVERSE` child with the target's
+ * PAIR (RFC-0030 §8.7).
  * The PAIR rides an operation that has already passed every gate on its way here, so a pair
  * is never produced for a destination the caller could not have reached canonically —
  * probing by PAIR yields exactly what probing by name yields (the anti-enumeration property).
@@ -877,10 +883,10 @@ template <class N, class ReplyError>
     mem::mem_backend_t& egress, mem::mem_backend_t& ack, mem::mem_backend_t& retained,
     const reply_route_t& route, const ReplyError& reply_error, const field_path_t& field,
     op_resolver_t::reverse_ref_fn_t reverse_ref_fn, void* reverse_ref_ctx,
-    link_token_seam_t link_token, await_defer_seam_t await_defer) {
-    // The success reply's `src` seed (RFC-0029 §6.2): this node's PAIR for the target vertex,
-    // the last element of the forward route, which every relaying hop then prepends to. Errors
-    // keep the residual NAMEs (`route`), which is the anti-enumeration property in code: a
+    link_token_seam_t link_token) {
+    // The success reply's reverse-child seed (RFC-0030 §8.7): this node's PAIR for the target
+    // vertex, the last element of the forward route, which every relaying hop then prepends to.
+    // Errors keep the residual NAMEs (`route`), which is the anti-enumeration property in code: a
     // denied operation answers denied and nothing else, never "denied, and here is a handle
     // to the thing you may not have".
     //
@@ -902,11 +908,11 @@ template <class N, class ReplyError>
         wire::path_pair_store(
             std::span<std::byte>(seed).subspan<4, wire::kPathPairRecordBytes>(),
             wire::path_pair_t{.index = slot->index, .generation = slot->generation});
-        ok.src_wire = seed;
+        ok.rev_wire = seed;
     }
 
-    // `resolve_node` refused REPLY and every undefined opcode before the call, so `op` is one
-    // of the three request opcodes: READ, then WRITE, and AWAIT is what is left.
+    // `resolve_node` answered every undefined opcode before the call (the retired AWAIT among
+    // them), so `op` is one of the two: READ, then WRITE.
     if (req.op == fwd_op_t::READ) {
         if (is_subscribers_array(field)) {
             // The slot table is a stack frame first, spilling to the table source
@@ -927,9 +933,9 @@ template <class N, class ReplyError>
             emit_cursor_t wout{wrapper.data()};
             wout.struct_header(type_t::POINT, wll, sub_len);
             return or_backpressure(
-                assemble_reply(
-                    ok, reply_kind_t::RESULT, std::span<const std::byte>(wrapper.data(), wout.p),
-                    std::span<const view::view_t>(subs.data(), subs.size()), sub_len, egress),
+                assemble_reply(ok, std::span<const std::byte>(wrapper.data(), wout.p),
+                               std::span<const view::view_t>(subs.data(), subs.size()), sub_len,
+                               egress, ack),
                 route, egress);
         }
         // One read type (RFC-0028 D11): a `:field` read composes a value, a plain value
@@ -943,7 +949,7 @@ template <class N, class ReplyError>
         // The composed-root case: graph.read may SUCCEED (a folded ~hundreds-of-links
         // snapshot) yet the reply's own link-table reserve fail on the fragmented heap.
         // or_backpressure keeps that from becoming a silent drop (the dead-web-ui bug).
-        return or_backpressure(assemble_result_rope(ok, **r, egress), route, egress);
+        return or_backpressure(assemble_result_rope(ok, **r, egress, ack), route, egress);
     }
     if (req.op == fwd_op_t::WRITE) {
         // The WRITE arm's refusals go through @p reply_error, `resolve_node`'s one refusal
@@ -953,6 +959,11 @@ template <class N, class ReplyError>
         // can answer a route that is not there.
         if (!req.payload.has_value()) return reply_error(status_t::TYPE_MISMATCH);
         const N& payload_node = *req.payload;
+        // An `ERROR` is never a value (RFC-0030 §8.6): a reply tells its outcome by the payload's
+        // top-level type, so a data write of one is refused. A reply write never reaches this
+        // walk: the router hands it to the reply endpoint before any terminus sees it.
+        if (field.empty() && payload_node.type() == type_t::ERROR)
+            return reply_error(status_t::TYPE_MISMATCH);
 
         // The writer's session, asked once for a field write, the one write that can store it (a
         // value write asks nothing). The carried link token (#1417) is asked for HERE and only
@@ -1034,12 +1045,16 @@ template <class N, class ReplyError>
             w = graph.write(v, field, std::move(value.rope), subject, link_token.link_kind,
                             inbound_link, nullptr, &id);
         }
+        // The result payload (RFC-0030 §8.6): the empty `STATUS`, or the installed entry's
+        // identity. Both are one TLV written whole into the same buffer.
         std::array<std::byte, 4 + wire::kPairBytes> identity;  // written whole just below
-        wire::store_header(identity, type_t::VALUE, wire::opt_t{}, wire::kPairBytes);
+        const bool installed = id.generation != 0;
+        wire::store_header(identity, installed ? type_t::VALUE : type_t::STATUS, wire::opt_t{},
+                           installed ? wire::kPairBytes : 0u);
         wire::pair_store_le(std::span<std::byte>(identity).subspan(4),
                             {.index = id.slot, .generation = id.generation});
         const std::span<const std::byte> result_tail =
-            std::span<const std::byte>(identity).first(identity.size() * (id.generation != 0));
+            std::span<const std::byte>(identity).first(installed ? identity.size() : 4u);
         // The session is asked again now that the write has landed: a departure that ran while
         // a `:subscribers` write was admitted may have found nothing to
         // evict yet, and an edge left behind it would be held for a session that no longer
@@ -1057,58 +1072,10 @@ template <class N, class ReplyError>
         if (!w) return error_reply(route, w.error(), egress);
         // The acknowledgement is built through `ack` (#1658): the caller's reply store when it
         // passed one, so an acked write allocates no reply head; `egress` otherwise.
-        return or_backpressure(assemble_reply(ok, reply_kind_t::RESULT, result_tail, {}, 0, ack),
-                               route, egress);  // OK: empty, or the installed entry's identity
+        return or_backpressure(assemble_reply(ok, result_tail, {}, 0, ack, ack), route,
+                               egress);  // OK: the empty STATUS, or the installed entry's identity
     }
-    // A FIELD selector has no await surface, and silently dropping it was a lie
-    // (#585). The selector is decoded and validated above and was then discarded,
-    // so `await <v>:<anything>` behaved exactly like `await <v>` — a peer asking
-    // to be woken on one facet was instead woken on the whole vertex, or told
-    // `tr::flow::timeout`, which is indistinguishable from a quiet link.
-    //
-    // RFC-0010 §C settles the direction rather than leaving it open: a field write
-    // "does NOT wake `await` on the vertex and does not propagate ... `await` on a
-    // single field is
-    // deliberately unsupported." Nothing can ever fire such a wait, so answering
-    // it is the ENOTTY of an unsupported ioctl -- SCHEMA_NOT_FOUND, the same code
-    // READ and WRITE already return for a facet they do not serve (CONTEXT.md
-    // §Field-write). This holds for EVERY selector, including `:subscribers` and
-    // `:acl`, which read and write fine: the field exists, the await does not.
-    //
-    // The local path-taking `graph_t::await` and `graph_t::subscribe` answer a
-    // `:field` path with the same SCHEMA_NOT_FOUND (#2113).
-    //
-    // The test is the selector's PRESENCE, not `field.empty()`: a zero-level `FIELD`
-    // decodes to an empty path, and answering that as a plain await would be a change
-    // of behaviour this refactor does not make.
-    if (req.selector.has_value()) return error_reply(route, status_t::SCHEMA_NOT_FOUND, egress);
-    // ADR-0084: with a deferral sink and a caller that can send a later reply, the
-    // wait leaves this thread. Blocking here held the receive context of the link the
-    // request arrived on, and every frame queued behind it. The READ gate answers first,
-    // as on the synchronous arm below.
-    // Two pointer tests, combined with `&` rather than branched on.
-    if ((await_defer.fn != nullptr) & (await_defer.deferred != nullptr)) {
-        if (!graph.allows(v, subject, acl_right_t::READ))
-            return error_reply(route, status_t::PERMISSION_DENIED, egress);
-        const deferred_await_t d{.vertex = v,
-                                 .subject = subject,
-                                 .inbound = link_token.inbound,
-                                 .dst = route.dst_wire,
-                                 .src = ok.src_wire,
-                                 .echo_ts = route.echo_ts};
-        const result_t<void> taken = await_defer.fn(await_defer.ctx, d);
-        if (!taken) return error_reply(route, taken.error(), egress);
-        *await_defer.deferred = true;
-        return rope_t{};
-    }
-    // The synchronous arm runs no deadline either (#2579): the wait ends on the next change,
-    // or with `TIMEOUT` when the application's `graph_t::expire_awaits` ends it. On a
-    // single-executor build (#2596) `graph_t::await` does not wait: an unchanged vertex answers
-    // `TIMEOUT` at once.
-    result_t<value_ref_t> r = graph.await(v, 0, kNoDeadline, subject);
-    if (!r) return error_reply(route, r.error(),
-                               egress);  // TIMEOUT => tr::flow::timeout
-    return or_backpressure(assemble_result_rope(ok, **r, egress), route, egress);
+    return std::unexpected(status_t::INVALID_PATH);  // unreachable: READ and WRITE returned
 }
 
 /**
@@ -1143,7 +1110,7 @@ template <class N>
 
 /**
  * @brief The ONE templated resolve walk (ADR-0053 §7): apply an @p N-read request FWD against @p
- *        graph and build the FWD{REPLY} rope.
+ *        graph and build the reply-write rope.
  *
  * Instantiated with `arena_node`
  * (span tier, byte-identical) and — 3c — the `tlv_view_t` reader (owning rope
@@ -1161,19 +1128,21 @@ template <class N>
     const view::view_t* frame_view, mem::mem_backend_t& flat, mem::mem_backend_t& egress,
     mem::mem_backend_t& ack, mem::mem_backend_t& retained,
     op_resolver_t::reverse_ref_fn_t reverse_ref_fn, void* reverse_ref_ctx,
-    const wire::path_ref_element_t* dst_target, link_token_seam_t link_token,
-    await_defer_seam_t await_defer) {
+    const wire::path_ref_element_t* dst_target, link_token_seam_t link_token) {
     result_t<parsed_fwd_t<N>> parsed = parse_fwd(root);
     if (!parsed) return std::unexpected(parsed.error());
     parsed_fwd_t<N>& req = *parsed;
-    if (req.op == fwd_op_t::REPLY) return std::unexpected(status_t::INVALID_PATH);
+    // The retired REPLY is dropped, never answered (RFC-0030 §10.1): the router drops it at
+    // ingress, and this is the walk's own guard for a caller that is not the router.
+    if (std::to_underlying(req.op) == kRetiredReplyOp)
+        return std::unexpected(status_t::INVALID_PATH);
 
-    // The reply's route is the request's routes swapped: reply dst = request src (the
-    // accumulated return route), reply src = request dst (this node's responder
-    // endpoint). Their trailer-excluded whole-TLV `wire` bytes feed every assemble
-    // below — read once here so the reply builder never reaches back into a specific
-    // node model (ADR-0053 §7 node-reader seam). parse_fwd guarantees both PATH nodes.
-    reply_route_t route{.dst_wire = req.src.wire(), .src_wire = req.dst.wire()};
+    // The reply write's route (RFC-0030 §8.3): its dst is the request's src (the accumulated
+    // return route), its src is empty, and its reverse child is seeded from the request's dst
+    // (this node's responder element). Their trailer-excluded whole-TLV `wire` bytes feed
+    // every assemble below — read once here so the reply builder never reaches back into a
+    // specific node model (ADR-0053 §7 node-reader seam). parse_fwd guarantees both PATH nodes.
+    reply_route_t route{.dst_wire = req.src.wire(), .rev_wire = req.dst.wire()};
     // The wire-time ECHO (#1109): a request whose OUTER FWD carries an absolute (TF=0)
     // stamp gets it echoed verbatim on the reply's own trailer — every reply below, error
     // replies included, so an origin measuring RTT gets its answer whatever the outcome.
@@ -1206,7 +1175,7 @@ template <class N>
     // detect): `src` was materialized whole for the route above, and guard 1 has just vouched
     // for it.
     req.no_reply = req.src.body().empty();
-    // Only a WRITE may go unacknowledged. A READ or an AWAIT produces a RESULT that has
+    // Only a WRITE may go unacknowledged. A READ (or the retired AWAIT) produces a result that has
     // nowhere to go — a request for an answer paired with a refusal to receive one, so it is
     // MALFORMED. It is dropped at the TERMINUS and not
     // NACKed, for the reason the whole clause exists: there is no route to carry a NACK.
@@ -1267,7 +1236,7 @@ template <class N>
     // wrong field, and an empty read reported as INVALID_PATH would blame the peer's frame for
     // this node's memory state. So the refusal is answered here, once, for every `dst`
     // spelling, and no later read can be refused. The reply route bytes are known good by
-    // guard 1, so this refusal is ADDRESSABLE and answers as the same kind=ERROR BACKPRESSURE
+    // guard 1, so this refusal is ADDRESSABLE and answers as the same ERROR BACKPRESSURE
     // an OOM'd reply assembly does (the client falls back on the same link rather than
     // presuming the node dead).
     if (!req.dst.spans_intact()) return reply_error(status_t::BACKPRESSURE);
@@ -1276,7 +1245,7 @@ template <class N>
     // The ELEMENT-spelled terminus: an RFC-0029 PAIR that the router already dereferenced as
     // the `dst`'s last element and hands in as @p dst_target. An element is not a key and is not
     // looked up — it is DEREFERENCED, and the op's own per-operation ACL then runs at the
-    // dereferenced vertex inside `graph_t::read` / `write` / `await`, on the identical `apply_op`
+    // dereferenced vertex inside `graph_t::read` / `write`, on the identical `apply_op`
     // the NAME spelling reaches (RFC-0029 §6.4: the gate at the vertex is one implementation, not
     // two). What is NOT here is the router's half — a table lookup, a link, a hop: this walk is
     // instantiated for a graph with no transports at all, so `fwd_router_t::route_pair_forward`
@@ -1320,8 +1289,7 @@ template <class N>
         v = *found;
     }
     return apply_op(graph, req, *v, inbound_link, subject, frame_view, flat, egress, ack, retained,
-                    route, reply_error, field, reverse_ref_fn, reverse_ref_ctx, link_token,
-                    await_defer);
+                    route, reply_error, field, reverse_ref_fn, reverse_ref_ctx, link_token);
 }
 
 }  // namespace

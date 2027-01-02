@@ -7,24 +7,24 @@ writer never mints and the three-clock model has no use for — and it is still 
 core MUST decode, record and carry. These are those bytes.
 
 ```
-FWD{ op=READ, dst=/sensor/temp, src=/reply-ep }   opt = PL|TS|TF, trailer_ts = i32 -250000 ns
+FWD{ op=READ, dst=/sensor/temp, src=/reply-ep/~o00000001000000000001 }   opt = PL|TS|TF, trailer_ts = i32 -250000 ns
 ```
 
 ```
-0F622200010001000006000C000673656E736F720474656D7006000900087265706C792D6570702FFCFF
+0F623900010001000006000C000673656E736F720474656D7006002000087265706C792D6570167E6F3030303030303031303030303030303030303031702FFCFF
 ```
 
 | Bytes | Meaning |
 | --- | --- |
 | `0F` | FWD |
 | `62` | `opt` = `PL` (0x40) + `TS` (0x20) + `TF` (0x02) — structured, trailer-stamped, **relative** |
-| `22 00` | body length 34 — the trailer is **excluded**, as it always is |
+| `39 00` | body length 57 — the trailer is **excluded**, as it always is |
 | `01 00 01 00 00` | `op` = READ (0x00) |
 | `06 00 0C 00 …` | `dst` = `/sensor/temp` (packed PATH) |
-| `06 00 09 00 …` | `src` = `/reply-ep` (packed PATH) |
+| `06 00 20 00 …` | `src` = `/reply-ep/~o00000001000000000001` (packed PATH) |
 | `70 2F FC FF` | trailer TS, **relative i32 LE = −250000 ns** (`TF=1` narrows the field 8 → 4) |
 
-42 bytes. The body is **byte-identical** to `fwd/fwd-read`'s 34-byte body; the whole diff against
+65 bytes. The body is **byte-identical** to `fwd/fwd-read`'s 57-byte body; the whole diff against
 that vector is the opt byte (`0x40` → `0x62`) and the four trailer bytes. That is deliberate — it
 makes the vector a one-variable experiment. Anything a core does differently with these bytes is
 about `TF=1` and nothing else.

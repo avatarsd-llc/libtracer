@@ -684,7 +684,7 @@ int run_guard() {
     // Construction and the first answer are outside every armed window on purpose — the arm
     // measures the steady state, which is what a peer drives.
     static tr::graph::graph_t label_graph;
-    static tr::net::fwd_router_t label_router_obj(label_graph);
+    static tr::net::fwd_router_t label_router_obj(label_graph, tr::net::boot_epoch_t{1});
     static null_link_t label_link_obj;
     static const std::vector<std::byte> retired_compact = [] {
         std::vector<std::byte> body;

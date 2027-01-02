@@ -1,0 +1,18 @@
+{
+  "name": "op-await-retired",
+  "category": "fwd",
+  "hex": "0F403000010001000206000C000673656E736F720474656D7006001700167E6F3030303030303031303030303030303030303031",
+  "total_bytes": 52,
+  "malformed_input": true,
+  "decoded": {
+    "type": "0x0F FWD",
+    "structured": true,
+    "meaning": "FWD{ op=0x02, dst=/sensor/temp, src=/~o00000001000000000001 } — the retired AWAIT opcode with a non-empty src. The terminus answers one reply write carrying ERROR{tr::schema::type_mismatch} (0x0030), so an old requester learns why; with an empty src it is dropped (RFC-0030 §10.1, §18 Q7).",
+    "note": "malformed_input: opcode 2 names no defined operation once AWAIT is retired, so the C++ legality pre-pass refuses it. Not a reject.bin case: the frame decodes, and a hop carries it on (it never reads op)."
+  },
+  "answer": {
+    "frames": 1,
+    "hex": "0F403E00010001000106001700167E6F30303030303030313030303030303030303030310600000015000C000673656E736F720474656D7008400600010002003000",
+    "meaning": "FWD{ op=WRITE, dst=/~o00000001000000000001, src=<empty>, 0x15{sensor, temp}, ERROR{ VALUE u16=0x0030 tr::schema::type_mismatch } }"
+  }
+}

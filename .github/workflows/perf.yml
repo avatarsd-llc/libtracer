@@ -208,6 +208,7 @@ jobs:
             -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
           cmake --build cpp/bench/build --target bench_libtracer bench_forward_heap \
             bench_chain_delivery bench_forward_demux bench_store_sweep bench_arms \
+            bench_door_round_trip \
             --parallel "$BUILD_JOBS"
       # #3562: the shared arm sets, the control set included, on the bench host, where PMU
       # cycles:u is readable. It judges only the limits the rows ship with (zero-alloc,
@@ -271,8 +272,12 @@ jobs:
           fi
           cmake -S "$bb" -B "$bb/build" -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
+          # A baseline that predates bench_door_round_trip (#1946) cannot build it (the door it
+          # times is not there): its three rows read "not gated" until it does.
+          door=""; if grep -q bench_door_round_trip "$bb/CMakeLists.txt"; then door=1; fi
           cmake --build "$bb/build" --target bench_libtracer bench_forward_heap \
-            bench_chain_delivery bench_forward_demux bench_store_sweep --parallel "$BUILD_JOBS"
+            bench_chain_delivery bench_forward_demux bench_store_sweep ${door:+bench_door_round_trip} \
+            --parallel "$BUILD_JOBS"
       # The gate's OWN decision rules, unit-tested before anything is timed: #763 was a
       # defect in the gate, not in what it measures, so the rules are regression-tested
       # against the recorded false-failure and true-regression sample sets.
@@ -509,7 +514,8 @@ jobs:
           cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
           cmake --build cpp/bench/build --target bench_libtracer bench_forward_heap \
-            bench_chain_delivery bench_forward_demux bench_store_sweep --parallel "$BUILD_JOBS"
+            bench_chain_delivery bench_forward_demux bench_store_sweep bench_door_round_trip \
+            --parallel "$BUILD_JOBS"
       # A hard, absolute gate (no baseline needed): the FWD forward hop MUST allocate
       # zero heap (ADR-0038 §16KB-RAM), measured by a global operator-new counter.
       - name: Build main's benchmark on this runner (baseline)
@@ -550,8 +556,12 @@ jobs:
           fi
           cmake -S "$bb" -B "$bb/build" -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
+          # A baseline that predates bench_door_round_trip (#1946) cannot build it: its three
+          # rows read "not gated" until it does.
+          door=""; if grep -q bench_door_round_trip "$bb/CMakeLists.txt"; then door=1; fi
           cmake --build "$bb/build" --target bench_libtracer bench_forward_heap \
-            bench_chain_delivery bench_forward_demux bench_store_sweep --parallel "$BUILD_JOBS"
+            bench_chain_delivery bench_forward_demux bench_store_sweep ${door:+bench_door_round_trip} \
+            --parallel "$BUILD_JOBS"
       # Builds are done; from here the runner's own processes only stream the log. Move them
       # (and only them, so the build steps above kept every bench CPU) off the bench CPUs.
       - name: Move the runner's own processes off the bench CPUs
@@ -907,7 +917,8 @@ jobs:
           cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
           cmake --build cpp/bench/build --target bench_libtracer bench_forward_heap \
-            bench_forward_demux bench_chain_delivery bench_store_sweep --parallel "$BUILD_JOBS"
+            bench_forward_demux bench_chain_delivery bench_store_sweep bench_door_round_trip \
+            --parallel "$BUILD_JOBS"
       # The baseline is the LAST BENCHED main commit (#2466): the newest ancestor whose own
       # push run succeeded, so the members of a batch whose runs were superseded are inside
       # this comparison. Only when that lookup fails does it fall back to the first parent,
@@ -946,8 +957,10 @@ jobs:
             fi
             cmake -S "$rb" -B "$rb/build" -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
+            door=""; if grep -q bench_door_round_trip "$rb/CMakeLists.txt"; then door=1; fi
             cmake --build "$rb/build" --target bench_libtracer \
-              bench_forward_heap bench_chain_delivery bench_forward_demux bench_store_sweep --parallel "$BUILD_JOBS"
+              bench_forward_heap bench_chain_delivery bench_forward_demux bench_store_sweep \
+              ${door:+bench_door_round_trip} --parallel "$BUILD_JOBS"
           else
             echo "root commit — no baseline to ratchet against"
           fi

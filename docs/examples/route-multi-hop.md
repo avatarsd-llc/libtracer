@@ -17,8 +17,8 @@ forwarder at all.
 - **The "before" values are read, not assumed.** The example snapshots B's counters and compares
   against the snapshot. Asserting `== 0` against a hard-coded zero would keep passing if the
   baseline ever moved.
-- **Each hop's wire bytes are asserted.** `dst=/c/sensor/temp, src=/cli` on the A→B wire,
-  `dst=/sensor/temp, src=/a/cli` on the B→C wire. The return route is visibly under
+- **Each hop's wire bytes are asserted.** `dst=/c/sensor/temp, src=/cli/ret` on the A→B wire,
+  `dst=/sensor/temp, src=/a/cli/ret` on the B→C wire. The return route is visibly under
   construction, one hop at a time.
 - **Hops are driven explicitly.** The frame a node emits is handed to the next node's
   `on_frame`. A `loopback_channel_t` or a socket does the same thing with threads in between —

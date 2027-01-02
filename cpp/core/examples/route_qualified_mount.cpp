@@ -101,7 +101,7 @@ std::vector<std::byte> fwd_write(std::initializer_list<std::string_view> dst,
 int main() {
     bool ok = true;
     graph_t g;
-    tr::net::fwd_router_t router(g);
+    tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
 
     // Both links are RFC-0014 qualified mounts, three route segments each. `net/<module>/<name>`
     // is a convention, not a parse: the registry stores the name and matches it as route segments.
@@ -113,14 +113,14 @@ int main() {
     }
 
     router.on_frame("net/ws-server/cli",
-                    fwd_write({"net", "ws-client", "b", "sensor", "temp"}, {}));
+                    fwd_write({"net", "ws-client", "b", "sensor", "temp"}, {"ret"}));
     check(ok, downstream.sent.size() == 1, "the three-wide mount matched and forwarded");
     if (downstream.sent.size() != 1) return 1;
 
     // K = 3 off dst, K = 3 onto src, in one hop. Anything less on either side is a defect:
     // too little stripped loops the frame, too little grown loses the reply.
     const std::vector<std::byte> expected =
-        fwd_write({"sensor", "temp"}, {"net", "ws-server", "cli"});
+        fwd_write({"sensor", "temp"}, {"net", "ws-server", "cli", "ret"});
     check(ok, downstream.sent[0] == expected,
           "dst lost all THREE mount route segments and src gained all three — byte-exact");
 
@@ -130,13 +130,14 @@ int main() {
     const bool added_deeper = router.attach_link("net/ws-client/b/inner", deeper);
     check(ok, added_deeper, "a deeper mount registers alongside the shallower one");
     downstream.sent.clear();
-    router.on_frame("net/ws-server/cli", fwd_write({"net", "ws-client", "b", "inner", "leaf"}, {}));
+    router.on_frame("net/ws-server/cli",
+                    fwd_write({"net", "ws-client", "b", "inner", "leaf"}, {"ret"}));
     check(ok, deeper.sent.size() == 1 && downstream.sent.empty(),
           "the LONGEST matching mount took the frame, not the first one that matched");
-    check(
-        ok,
-        !deeper.sent.empty() && deeper.sent[0] == fwd_write({"leaf"}, {"net", "ws-server", "cli"}),
-        "and it stripped its own width — four route segments, not the shallower mount's three");
+    check(ok,
+          !deeper.sent.empty() &&
+              deeper.sent[0] == fwd_write({"leaf"}, {"net", "ws-server", "cli", "ret"}),
+          "and it stripped its own width — four route segments, not the shallower mount's three");
 
     std::printf("mount width is per-slot: stripped 3 for /net/ws-client/b, 4 for its /inner\n");
     return ok ? 0 : 1;

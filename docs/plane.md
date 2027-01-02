@@ -14,8 +14,9 @@ explains.
 
 A libtracer network is one graph of named **vertices** spread across devices. A device is a
 **node** that holds part of the graph and reaches the rest through **connection vertices**, which
-are ordinary vertices too. Everything a node can do to another is a `read`, a `write` or an
-`await` on a path, and each one travels as a single self-routing `FWD` frame. A subscription, an
+are ordinary vertices too. Everything a node can do to another is a `read` or a `write` on a
+path, and each one travels as a single self-routing `FWD` frame; the answer, when one is asked
+for, is itself a write back to the requester. A subscription, an
 access rule or a new connection is not a separate verb: it is a write to a `:` field or a creator
 endpoint. The protocol never looks inside a value. Deadlines come from the application's clock,
 the library starts no timer, and whoever receives a cost pays for it from that link's own memory.
@@ -76,20 +77,27 @@ Rules: [annex 01 §Frame layout](reference/01-data-format.md#frame-layout);
 Depth: [Reference 02](reference/02-graph-model.md),
 [Reference 11](reference/11-vertex-roles-and-aggregation.md).
 
-## 2. The operations: read, write, await
+## 2. The operations: read and write
 
-There are three operations. `read` and `write` work on a vertex or on any field it offers. `await`
-works on a vertex only: an `await` with a `:field` selector answers `tr::schema::not_found`, even on
-a field that reads and writes normally, because a field write wakes no one.
+There are two operations. Both work on a vertex or on any field it offers.
 
 | Operation | Effect | Wire form |
 | --- | --- | --- |
 | `read` | return the current value or field | `FWD{op=READ=0}` |
 | `write` | apply a value or field write | `FWD{op=WRITE=1}` |
-| `await` | return at the next write, or fail at the requester's deadline | `FWD{op=AWAIT=2}` |
 
-A fourth opcode, `REPLY=3`, carries the answer back. There is no `subscribe`, `connect` or
-`create` operation on the wire. Those are writes:
+Opcodes 2 (`AWAIT`) and 3 (`REPLY`) are retired: a terminus answers an opcode 2 that
+asked for a reply with `ERROR{tr::schema::type_mismatch}`, and every node drops an opcode 3.
+Waiting for the next write is a subscription, not an operation.
+
+**The answer is a write.** When a request's `src` is not empty, the terminus answers it with one
+`FWD{WRITE}` whose `dst` is that `src`, whose own `src` is empty, and whose payload is the
+outcome: the value a `read` read, an empty `STATUS` for a `write`, or a top-level `ERROR`. The
+requester seeds `src` with a reply token, a segment that begins `~o` and that no vertex may take,
+and matches the reply to its pending request by it. It accepts the reply only on the link, and
+from the peer, its request used.
+
+There is no `subscribe`, `connect` or `create` operation on the wire. Those are writes:
 
 | To do this | Write this |
 | --- | --- |
@@ -104,12 +112,11 @@ Client libraries may offer a `subscribe()` helper, and the reference API calls i
 wire it is still a write.
 
 A write whose `src` is an empty `PATH` is **unacknowledged**: it is applied, and nothing comes
-back, whether it succeeded or was refused. `READ`, `AWAIT` and subscribe need a return route, so an
-empty `src` makes them malformed.
+back, whether it succeeded or was refused, and its empty `src` stays empty at every hop. `READ`
+and subscribe need a return route, so an empty `src` makes them malformed.
 
-**Planned, not shipped.** [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946) retires
-`AWAIT` and `REPLY` in favour of a reply that is itself a remote write. Until a spec amendment says
-so, `await` and `REPLY` are what a device implements.
+**Planned.** A remote wait on the host API, a wait over a one-shot subscription, is the second
+slice of [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946). It adds no opcode.
 
 Rules: [v1 §1](spec/v1.md#1-scope);
 [annex 05 §Reserved range](reference/05-protocol-tlvs.md#reserved-range-0x0f--0x1f), which also
@@ -133,13 +140,12 @@ by a `VALUE` u32 index and a `VALUE` u8 `index_mode` (`SCALAR=0`, `ELEMENT=1`, `
 
 ```text
 FWD (0x0F, opt.PL=1) {
-  VALUE op              READ=0 WRITE=1 AWAIT=2 REPLY=3; bits 6-7 reserved
+  VALUE op              READ=0 WRITE=1 (2 and 3 retired); bits 6-7 reserved
   PATH  dst             the route still to travel
   FIELD selector        optional, the :field tail
-  PATH  src             the return route so far, empty if unacknowledged
-  VALUE kind            REPLY only: RESULT=0 ERROR=1
-  <payload TLV>         WRITE and REPLY
-  VALUE await_timeout   optional, AWAIT only: a hint the terminus may ignore
+  PATH  src             the return route so far, empty if no reply is wanted
+  <payload TLV>         WRITE only; a reply write carries the outcome
+  PATH_REF_REVERSE      on a subscribe and on every reply write: the chain back
 }
 ```
 
@@ -149,9 +155,9 @@ A route is written out in full from the sender's own root, walking through conne
 `/net/uplink/b/sensor/temp` means "through my connection `net/uplink/b`, then `/sensor/temp` as that
 peer sees it". Each forwarding node removes the whole leading mount run
 (`net/<module>/<name>`, plus `/<peer>` on a bus) from `dst` and adds the mount run of the link the
-frame came in on to the front of `src`. `dst` shrinks, so a route is finite and cannot loop, and
-forwarders keep no per-request state. The node where `dst` runs out applies the operation and
-answers along `src`.
+frame came in on to the front of a non-empty `src`. `dst` shrinks, so a route is finite and cannot
+loop, and forwarders keep no per-request state. The node where `dst` runs out applies the operation
+and, when `src` is not empty, answers with a write to it over the link the request came in on.
 
 A node with one connection never forwards. A node with two or more connection vertices forwards
 between them.
@@ -204,7 +210,7 @@ evaluated against it.
 
 | Operation | Needs |
 | --- | --- |
-| read, `await`, reading a field, reading `:acl` | `READ` on the vertex |
+| read, reading a field, reading `:acl` | `READ` on the vertex |
 | write, writing a field | `WRITE` on the vertex |
 | subscribe | `READ` on the producer |
 | a delivery arriving | `WRITE` on the target |
@@ -233,7 +239,7 @@ Depth: [Reference 16](reference/16-websocket-session-auth.md),
 ## 5. Transports and Noise
 
 A transport moves whole frames and knows nothing about what is in them. Each connection is a vertex
-at `/net/<module>/<name>`. Its value is the link's liveness, so a peer can `read`, `await` or
+at `/net/<module>/<name>`. Its value is the link's liveness, so a peer can `read` it or
 subscribe to it. Framing below the TLV belongs to each transport:
 
 | Kind | Framing | Status |
@@ -334,10 +340,10 @@ A minimal device is one connection and a few vertices. It must:
 4. skip unknown type codes safely and answer the retired ones;
 5. parse canonical `PATH` bodies, enforce the name and length limits, and step over PAIR records;
 6. decode `FWD` and `FIELD`, reading the opcode as `op & 0x3F` and sending bits 6 and 7 as zero;
-7. answer `read`, `write` and `await` on its own vertices, with `REPLY` and the registered errors;
+7. answer `read` and `write` on its own vertices with a reply write carrying the outcome or a
+   registered error, answer a retired opcode 2 with `tr::schema::type_mismatch`, and drop opcode 3;
 8. honour an empty `src` as unacknowledged;
-9. answer `tr::schema::not_found` for any `:field` it does not offer, and for every `await` with a
-   `:field` selector, including on fields it does offer;
+9. answer `tr::schema::not_found` for any `:field` it does not offer;
 10. stop a delivery at its target, never relaying it onward;
 11. give its application a path handle for each repeated address, usable without allocating or
     parsing on the hot path.
@@ -365,13 +371,13 @@ behaviour with no wire bytes has no vector and belongs in your own test suite.
 | Core TLV payloads | [annex 05](reference/05-protocol-tlvs.md) | `tlv-types/*` |
 | Canonical `PATH` | [annex 03 §Path syntax](reference/03-addressing.md#path-syntax) | `path/path-sensor-temp`, `path/path-deep-255-packed`, `path/path-reserved-brackets` |
 | Stepping over PAIR records | [annex 05 §`0x06`](reference/05-protocol-tlvs.md#0x06--path) | `path/element-pair-encode`, `path/element-pair-bad-len`, `path/path-record-overruns-body` |
-| `FWD` head | [annex 05 §Reserved range](reference/05-protocol-tlvs.md#reserved-range-0x0f--0x1f) | `fwd/fwd-read`, `fwd/fwd-write-value`, `fwd/fwd-await-timeout`, `fwd/fwd-reply-result` |
+| `FWD` head | [annex 05 §Reserved range](reference/05-protocol-tlvs.md#reserved-range-0x0f--0x1f) | `fwd/fwd-read`, `fwd/fwd-write-value`, `fwd/fwd-reply-result`, `fwd/terminus-stamps-arrival-door` |
 | `op` masking and reserved bits | [annex 05 §Reserved range](reference/05-protocol-tlvs.md#reserved-range-0x0f--0x1f) | `fwd/fwd-op-undefined`, `fwd/fwd-op-reserved-bit6`, `fwd/fwd-op-reserved-bit7` |
 | `FIELD` selector | [annex 05 §Reserved range](reference/05-protocol-tlvs.md#reserved-range-0x0f--0x1f) | `field/field-scalar`, `field/field-indexed`, `field/field-append`, `field/field-nested`, `field/field-wildcard` |
-| Replies and errors | [§Error registry](reference/05-protocol-tlvs.md#error-registry-trconcepterror) | `errors/*`, `fwd/fwd-reply-error`, `fwd/reply-error-bare-ignored` |
+| Replies and errors | [§Error registry](reference/05-protocol-tlvs.md#error-registry-trconcepterror) | `errors/*`, `fwd/fwd-reply-error`, `fwd/reply-error-wrapped-not-an-error`, `fwd/write-error-value-refused` |
 | Unacknowledged write | [annex 05 §Reserved range](reference/05-protocol-tlvs.md#reserved-range-0x0f--0x1f) | `fwd/fwd-write-unacknowledged`, `fwd/fwd-read-empty-src` |
 | Unoffered field | [annex 03 §Field-path resolution](reference/03-addressing.md#field-path-resolution) | `settings/removed-knob`, `settings/delivery-mode-not-found` |
-| `await` with a `:field` refused | [annex 05 §`:stats`](reference/05-protocol-tlvs.md#the-seam-census-record--stats) | `fwd/fwd-await-field-not-found` |
+| Retired opcodes 2 and 3 | [annex 05 §Reserved range](reference/05-protocol-tlvs.md#reserved-range-0x0f--0x1f) | `fwd/op-await-retired`, `fwd/op-reply-retired` |
 | Path handles | [v1 §3.1](spec/v1.md#31-static-path-handle-conformance) | `path/path-sensor-temp` for the bytes; no wire bytes for the API |
 | Delivery stops at the target | [annex 05 §`0x04`](reference/05-protocol-tlvs.md#0x04--subscriber) | no wire bytes |
 

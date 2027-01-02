@@ -105,7 +105,8 @@ void test_refused_registration_reports_failure() {
     // On the raw heap (#1777): the default net sub-pool would serve the registry's chunk from a
     // warm slab, and the refusing `operator new` would never be asked.
     tr::graph::graph_t graph{tr::mem::heap_source()};
-    tr::net::fwd_router_t router{graph, {.link_src = &tr::mem::heap_source()}};
+    tr::net::fwd_router_t router{
+        graph, tr::net::boot_epoch_t{1}, {.link_src = &tr::mem::heap_source()}};
     counting_link_t link;
 
     g_refuse_nothrow_new = true;  // the FIRST chunk the registry asks for is refused
@@ -128,7 +129,8 @@ void test_open_allocator_still_registers() {
     // On the raw heap (#1777): the default net sub-pool would serve the registry's chunk from a
     // warm slab, and the refusing `operator new` would never be asked.
     tr::graph::graph_t graph{tr::mem::heap_source()};
-    tr::net::fwd_router_t router{graph, {.link_src = &tr::mem::heap_source()}};
+    tr::net::fwd_router_t router{
+        graph, tr::net::boot_epoch_t{1}, {.link_src = &tr::mem::heap_source()}};
     counting_link_t link;
     const bool added = router.attach_link("net/ws/a", link);
     check(added, "add_child succeeds");

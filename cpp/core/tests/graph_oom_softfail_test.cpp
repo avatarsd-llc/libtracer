@@ -59,7 +59,6 @@ using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::op_resolver_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::graph::status_t;
 using tr::view::rope_t;
@@ -186,10 +185,8 @@ decoded_reply_t decode_reply(const rope_t& reply) {
     return decoded_reply_t{std::move(flat), dec ? *dec : tlv_t{}};
 }
 std::uint8_t value_u8(const tlv_t& v) { return tr::detail::load_le<std::uint8_t>(v.payload); }
-/** @brief The registered u16 code of a STATUS{ ERROR{ VALUE u16 LE } } payload — 0 on mismatch. */
-std::uint16_t status_error_code(const tlv_t& status) {
-    if (status.type != type_t::STATUS || status.children.size() != 1) return 0;
-    const tlv_t& err = status.children[0];
+/** @brief The registered u16 code of a top-level ERROR{ VALUE u16 LE } payload — 0 on mismatch. */
+std::uint16_t error_code(const tlv_t& err) {
     if (err.type != type_t::ERROR || !err.opt.pl || err.children.empty()) return 0;
     const tlv_t& id = err.children[0];
     if (id.type != type_t::VALUE || id.payload.size() != 2) return 0;
@@ -857,8 +854,9 @@ void test_stream_drain_defer() {
  *
  * Injection targets EXACTLY the reply reserve: `heap_alloc` (the per-node POINT headers, the
  * reply head) bypasses `probe_fail_hook_t::hook`, so the only injectable reply allocation is
- * `assemble`'s `try_reserve(1 + fold_links)` — `(1 + fold_links) * sizeof(view_t)` bytes. The
- * fold's own reserve is one link smaller and its node/stack growths are a different element
+ * `assemble`'s `try_reserve(2 + fold_links)` (the head, the folded links, and the tail segment
+ * that carries the reply's `PATH_REF_REVERSE` child) — `(2 + fold_links) * sizeof(view_t)` bytes.
+ * The fold's own reserve is two links smaller and its node/stack growths are a different element
  * size, so `fail_exact` on that byte count fails ONLY the reply reserve.
  */
 void test_composed_read_reply_backpressure() {
@@ -875,7 +873,8 @@ void test_composed_read_reply_backpressure() {
         (void)g.write(path_t(name), make_value({static_cast<std::uint8_t>(i)}));
     }
     // The fold: root (POINT header + own LKV = 2 links) + each child (POINT header with its
-    // NAME TLV + LKV = 2 links); the reply prepends ONE FWD head link.
+    // NAME TLV + LKV = 2 links); the reply prepends ONE FWD head link and appends ONE tail link
+    // (the reverse child).
     const std::size_t fold_links = 2u + 2u * kChildren;
     const std::size_t reply_links = 1u + fold_links;
     const auto fwd = b_fwd(fwd_op_t::READ, b_path({"r"}), b_path({"reply-ep"}));
@@ -884,8 +883,9 @@ void test_composed_read_reply_backpressure() {
     {
         const auto arena = tr::wire::decode_into(fwd, tr::mem::heap_source());
         auto reply = resolver.resolve(*arena, "ws0");
-        check(reply.has_value() && reply->link_count() == reply_links,
-              "baseline composed reply = FWD head + folded snapshot links");
+        check(
+            reply.has_value() && reply->link_count() == reply_links,
+            "baseline composed reply = FWD head (the reverse child in it) + folded snapshot links");
     }
 
     // Fragmented heap: fail EXACTLY the reply's link-table reserve.
@@ -899,14 +899,16 @@ void test_composed_read_reply_backpressure() {
         check(reply.has_value() && reply->link_count() != 0,
               "the OOM reply is NOT a silently-dropped (link_count()==0) rope");
         const decoded_reply_t dr = decode_reply(*reply);
-        check(dr.tlv.type == type_t::FWD && dr.tlv.children.size() == 5,
-              "the reply is a well-formed 5-child FWD{REPLY}, never a headerless frame");
+        check(dr.tlv.type == type_t::FWD && dr.tlv.children.size() == 5 &&
+                  value_u8(dr.tlv.children[0]) == static_cast<std::uint8_t>(fwd_op_t::WRITE) &&
+                  dr.tlv.children[2].payload.empty() &&
+                  dr.tlv.children[3].type == type_t::PATH_REF_REVERSE,
+              "the reply is a well-formed 5-child reply write, never a headerless frame");
+        check(dr.tlv.children.size() == 5 && dr.tlv.children[4].type == type_t::ERROR,
+              "its payload is a top-level ERROR (an addressed reply, not a drop)");
         check(dr.tlv.children.size() == 5 &&
-                  value_u8(dr.tlv.children[3]) == static_cast<std::uint8_t>(reply_kind_t::ERROR),
-              "kind == ERROR (an addressed reply, not a drop)");
-        check(dr.tlv.children.size() == 5 &&
-                  status_error_code(dr.tlv.children[4]) == 0x0040 /*tr::flow::backpressure*/,
-              "ERROR payload == STATUS{ ERROR{ VALUE u16=0x0040 tr::flow::backpressure } }");
+                  error_code(dr.tlv.children[4]) == 0x0040 /*tr::flow::backpressure*/,
+              "ERROR payload == ERROR{ VALUE u16=0x0040 tr::flow::backpressure }");
     }
 }
 

@@ -355,7 +355,7 @@ void test_bus_peer_src_carries_the_mount() {
         recording_link_t out;
 
         tr::graph::graph_t graph;
-        tr::net::fwd_router_t router{graph};
+        tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
         std::string child(module);
         child += '/';
         child += conn;
@@ -402,7 +402,7 @@ void test_grown_src_round_trips() {
     recording_link_t out;
 
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     (void)router.attach_link("net/can/can0", bus);
     (void)router.attach_link("net/ws-client/out", out);
 
@@ -424,8 +424,7 @@ void test_grown_src_round_trips() {
         std::vector<std::byte> body;
         const std::byte pv[1] = {std::byte{0x07}};
         tr::wire::emit_tlv(body, type_t::VALUE, opt_t{}, std::span<const std::byte>(pv, 1));
-        reply = tr::testing::b_fwd(tr::graph::fwd_op_t::REPLY, tr::testing::b_path(segs),
-                                   tr::testing::b_path({"net", "ws-client", "out"}), {}, body);
+        reply = tr::testing::b_fwd_reply(tr::testing::b_path(segs), body);
     }
     const std::size_t before = n5.received;
     router.on_frame("net/ws-client/out", reply);
@@ -435,27 +434,15 @@ void test_grown_src_round_trips() {
 
 // --- the bus NAME is not a routable next-hop (ADR-0073 §3 / RFC-0020, #741) ---
 
-/** @brief The reply's (op, kind, registered error code) triple, or {-1,-1,-1} if unreadable. */
+/**
+ * @brief The reply's (op, error?, registered error code) triple, or {-1,-1,-1} when the frame is
+ *        not a reply write (RFC-0030 §8.3).
+ */
 std::array<int, 3> reply_shape(std::span<const std::byte> frame) {
-    std::array<int, 3> out{-1, -1, -1};
-    const auto dec = tr::wire::decode(frame);
-    if (!dec || dec->type != type_t::FWD) return out;
-    int value_seen = 0;
-    for (const auto& child : dec->children) {
-        if (child.type == type_t::VALUE && child.payload.size() == 1) {
-            out[static_cast<std::size_t>(value_seen == 0 ? 0 : 1)] =
-                std::to_integer<int>(child.payload[0]);
-            ++value_seen;
-        } else if (child.type == type_t::STATUS && !child.children.empty()) {
-            const auto& err = child.children[0];
-            if (err.type == type_t::ERROR && !err.children.empty() &&
-                err.children[0].payload.size() == 2) {
-                out[2] = std::to_integer<int>(err.children[0].payload[0]) |
-                         (std::to_integer<int>(err.children[0].payload[1]) << 8);
-            }
-        }
-    }
-    return out;
+    const tr::testing::reply_t r = tr::testing::read_reply(frame);
+    if (!r.ok) return {-1, -1, -1};
+    return {static_cast<int>(tr::graph::fwd_op_t::WRITE), r.error ? 1 : 0,
+            r.error ? static_cast<int>(*r.error) : -1};
 }
 
 /**
@@ -487,19 +474,13 @@ std::vector<std::byte> reply_dst_bytes(std::span<const std::byte> frame) {
 }
 
 /**
- * @brief The reply's `kind` byte, or `0xFF` if the frame has no readable one.
- *
- * A reply's children are `op`, `dst`, `src`, then the `kind` VALUE (RFC-0004 §D), so this
- * reads child 3. Used to assert that a case named for a REFUSAL actually got `kind=ERROR`
- * rather than a `RESULT` — the two leave through the same assembler, so a differential over
- * the route bytes alone cannot tell them apart.
+ * @brief True for an error reply write. Used to assert that a case named for a REFUSAL actually
+ *        got an `ERROR` rather than a result — the two leave through the same assembler, so a
+ *        differential over the route bytes alone cannot tell them apart.
  */
-std::uint8_t reply_kind_byte(std::span<const std::byte> frame) {
-    const auto dec = tr::wire::decode(frame);
-    if (!dec || dec->type != type_t::FWD || dec->children.size() < 4) return 0xFFu;
-    const auto& kind = dec->children[3];
-    if (kind.type != type_t::VALUE || kind.payload.size() != 1) return 0xFFu;
-    return std::to_integer<std::uint8_t>(kind.payload[0]);
+bool is_error_reply(std::span<const std::byte> frame) {
+    const tr::testing::reply_t r = tr::testing::read_reply(frame);
+    return r.ok && r.error.has_value();
 }
 
 /**
@@ -510,7 +491,7 @@ std::uint8_t reply_kind_byte(std::span<const std::byte> frame) {
  * peer names. Before the fix this frame fell through to the bus transport's `send()` —
  * which fans out to every open peer, drawing N replies for one request and scrambling FIFO
  * reply correlation (the #409 topology-walk failure). The rejection is ANSWERED — a single
- * directed `kind=ERROR` reply with `tr::path::invalid` (0x0021) — because `src` is intact,
+ * directed error reply write with `tr::path::invalid` (0x0021) — because `src` is intact,
  * matching the terminus resolver's own drop-by-value vs answered split.
  */
 void test_bus_name_hop_is_rejected() {
@@ -523,7 +504,7 @@ void test_bus_name_hop_is_rejected() {
     recording_link_t in;
 
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     (void)router.attach_link("net/ws-server/srv", bus);
     (void)router.attach_link("net/ws-client/in", in);
 
@@ -535,8 +516,9 @@ void test_bus_name_hop_is_rejected() {
     check(in.sent.size() == 1, "the inbound link is ANSWERED - one directed reply, no timeout");
     if (in.sent.size() == 1) {
         const auto shape = reply_shape(in.sent[0]);
-        check(shape[0] == static_cast<int>(tr::graph::fwd_op_t::REPLY), "the answer is a REPLY");
-        check(shape[1] == 1, "kind=ERROR");
+        check(shape[0] == static_cast<int>(tr::graph::fwd_op_t::WRITE),
+              "the answer is a reply write");
+        check(shape[1] == 1, "carrying a top-level ERROR");
         check(shape[2] == 0x0021, "the registered code is tr::path::invalid (0x0021)");
         const auto paths = paths_of(in.sent[0]);
         check(paths.size() == 2 && paths[0] == std::vector<std::string>{"origin"},
@@ -558,24 +540,24 @@ void test_bus_name_hop_is_rejected() {
 }
 
 /**
- * @brief The bus-NAME rejection reads the op byte MASKED — a flagged REPLY is still a REPLY.
+ * @brief On the bus-NAME rejection's route, the retired REPLY op byte is dropped MASKED and
+ *        counted, and a reply write is never answered.
  *
- * RFC-0024 §9.3: the `op` byte's top two bits are flags, and "a forwarder MUST mask rather
- * than switch on the raw byte". The rejection's own rule is that a REPLY is never answered
- * with a reply — an unroutable reply hop erroring BACK ping-pongs between two confused nodes.
- * Read RAW, an `op = 0x83` (REPLY with a flag bit) is not recognised as a REPLY at all, so the
- * guard waves it through and the node emits exactly the frame the guard exists to prevent.
+ * RFC-0024 §9.3: the `op` byte's top two bits are flags, and "a forwarder MUST mask rather than
+ * switch on the raw byte". The retired REPLY code (3) is dropped by every receiving node and
+ * counted in `malformed_rx` (RFC-0030 §10.1); read RAW, `0x83` would not be recognised as it.
+ * And the rejection's own rule — an unroutable reply is never answered with a reply, or two
+ * confused nodes ping-pong — now holds by the empty `src`: a reply write asks for no reply.
  */
 void test_bus_name_hop_masks_the_op_byte() {
-    std::printf(
-        "the bus-NAME rejection masks the op byte before testing for REPLY (RFC-0024 S9.3)\n");
+    std::printf("the bus-NAME route: retired op 3 dropped masked, a reply write never answered\n");
     bus_link_impl_t bus;
     p2p_link_t alice;
     bus.peers.emplace_back("alice", &alice);
     recording_link_t in;
 
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     (void)router.attach_link("net/ws-server/srv", bus);
     (void)router.attach_link("net/ws-client/in", in);
 
@@ -588,17 +570,22 @@ void test_bus_name_hop_masks_the_op_byte() {
                     make_fwd_op(static_cast<std::uint8_t>(tr::graph::fwd_op_t::WRITE), dst, src));
     check(in.sent.size() == 1, "a WRITE on this route is answered (the ablation)");
 
-    // The plain REPLY: dropped by value, the shipped behaviour.
-    router.on_frame("net/ws-client/in",
-                    make_fwd_op(static_cast<std::uint8_t>(tr::graph::fwd_op_t::REPLY), dst, src));
-    check(in.sent.size() == 1, "a plain REPLY (0x03) is dropped, never answered");
+    const std::size_t malformed = router.drop_stats().malformed_rx;
+    router.on_frame("net/ws-client/in", make_fwd_op(tr::graph::kRetiredReplyOp, dst, src));
+    check(in.sent.size() == 1, "the retired REPLY op (0x03) is dropped, never answered");
+    check(router.drop_stats().malformed_rx == malformed + 1, "and counted in malformed_rx");
 
-    // The same REPLY with a flag bit set. Masked, it is the same frame; raw, it is an unknown
-    // opcode and the node answers a reply with a reply.
-    router.on_frame(
-        "net/ws-client/in",
-        make_fwd_op(static_cast<std::uint8_t>(tr::graph::fwd_op_t::REPLY) | 0x80u, dst, src));
-    check(in.sent.size() == 1, "a FLAGGED REPLY (0x83) is dropped too — the byte is masked");
+    // The same byte with a flag bit set. Masked, it is the same frame.
+    router.on_frame("net/ws-client/in", make_fwd_op(tr::graph::kRetiredReplyOp | 0x80u, dst, src));
+    check(in.sent.size() == 1, "a FLAGGED 0x83 is dropped too — the byte is masked");
+    check(router.drop_stats().malformed_rx == malformed + 2, "and counted the same way");
+
+    // A reply write on the route: its `src` is empty, so the refusal answers nothing.
+    std::vector<std::byte> value;
+    const std::byte pv[1] = {std::byte{0x07}};
+    tr::wire::emit_tlv(value, type_t::VALUE, opt_t{}, std::span<const std::byte>(pv, 1));
+    router.on_frame("net/ws-client/in", tr::testing::b_fwd_reply(tr::testing::b_path(dst), value));
+    check(in.sent.size() == 1, "a reply write refused on this route is never answered");
     check(bus.broadcasts == 0 && alice.received == 0, "and nothing egressed the bus either way");
 }
 
@@ -612,7 +599,7 @@ void test_bus_name_hop_reject_from_peer() {
     bus.peers.emplace_back("bob", &bob);
 
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     (void)router.attach_link("net/ws-server/srv", bus);
 
     // alice addresses her OWN bus's NAME with a residual naming no peer.
@@ -668,7 +655,7 @@ void test_bus_name_hop_rejected_rope_arm() {
     rope_in_link_t in;
 
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     (void)router.attach_link("net/ws-server/srv", bus);
     (void)router.attach_link("net/ws-client/in", in);
 
@@ -682,9 +669,9 @@ void test_bus_name_hop_rejected_rope_arm() {
     check(in.sent.size() == 1, "the inbound link is ANSWERED (one directed reply)");
     if (in.sent.size() == 1) {
         const auto shape = reply_shape(in.sent[0]);
-        check(shape[0] == static_cast<int>(tr::graph::fwd_op_t::REPLY) && shape[1] == 1 &&
+        check(shape[0] == static_cast<int>(tr::graph::fwd_op_t::WRITE) && shape[1] == 1 &&
                   shape[2] == 0x0021,
-              "REPLY kind=ERROR with tr::path::invalid — same shape as the span arm");
+              "a reply write carrying ERROR tr::path::invalid — same shape as the span arm");
     }
 
     // Positive control: the same rope split, peer-directed — still forwards.
@@ -697,23 +684,23 @@ void test_bus_name_hop_rejected_rope_arm() {
 
 /**
  * @brief The bus-NAME rejection's reply bytes, pinned against an INDEPENDENT spelling of the
- *        RFC-0004 §D error grammar.
+ *        RFC-0030 §8.3 reply-write grammar.
  *
  * The router no longer owns an encoder of its own (#887) — it calls the resolver's
  * `assemble_error_reply`. That is only an improvement if the shared encoder still emits the
  * shipped layout, so this expectation is built here from the grammar itself rather than from
- * either implementation: `FWD{ VALUE op=REPLY, PATH dst=req.src, PATH src=req.dst,
- * VALUE kind=ERROR, STATUS{ ERROR{ VALUE u16 LE 0x0021 } } }`.
+ * either implementation: `FWD{ VALUE op=WRITE, PATH dst=req.src, PATH src=<empty>,
+ * ERROR{ VALUE u16 LE 0x0021 }, PATH_REF_REVERSE{ req.dst's body } }`.
  */
 void test_bus_name_hop_reply_bytes_are_pinned() {
-    std::printf("the bus-NAME rejection's reply bytes are the RFC-0004 S D error grammar\n");
+    std::printf("the bus-NAME rejection's reply bytes are the RFC-0030 reply-write grammar\n");
     bus_link_impl_t bus;
     p2p_link_t alice;
     bus.peers.emplace_back("alice", &alice);
     recording_link_t in;
 
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     (void)router.attach_link("net/ws-server/srv", bus);
     (void)router.attach_link("net/ws-client/in", in);
 
@@ -721,18 +708,18 @@ void test_bus_name_hop_reply_bytes_are_pinned() {
                     make_fwd({"net", "ws-server", "srv", "sensor", "temp"}, {"origin"}));
 
     std::vector<std::byte> body;
-    const std::byte op{static_cast<std::uint8_t>(tr::graph::fwd_op_t::REPLY)};
-    tr::wire::emit_tlv(body, type_t::VALUE, opt_t{}, std::span<const std::byte>(&op, 1));
-    emit_path(body, {"origin"});                                     // dst = request src
-    emit_path(body, {"net", "ws-server", "srv", "sensor", "temp"});  // src = request dst
-    const std::byte kind{static_cast<std::uint8_t>(tr::graph::reply_kind_t::ERROR)};
-    tr::wire::emit_tlv(body, type_t::VALUE, opt_t{}, std::span<const std::byte>(&kind, 1));
+    const std::byte wr{static_cast<std::uint8_t>(tr::graph::fwd_op_t::WRITE)};
+    tr::wire::emit_tlv(body, type_t::VALUE, opt_t{}, std::span<const std::byte>(&wr, 1));
+    emit_path(body, {"origin"});      // dst = request src
+    emit_path(body, {});              // src = empty: a reply asks for none
+    std::vector<std::byte> rev_body;  // the request's dst, its body verbatim
+    for (const std::string_view seg : {"net", "ws-server", "srv", "sensor", "temp"})
+        (void)tr::wire::emit_path_segment(rev_body, seg);
+    tr::wire::emit_tlv(body, type_t::PATH_REF_REVERSE, opt_t{}, rev_body);
     const std::array<std::byte, 2> code{std::byte{0x21}, std::byte{0x00}};  // tr::path::invalid
     std::vector<std::byte> err_body;
     tr::wire::emit_tlv(err_body, type_t::VALUE, opt_t{}, std::span<const std::byte>(code));
-    std::vector<std::byte> status_body;
-    tr::wire::emit_tlv(status_body, type_t::ERROR, opt_t{.pl = true}, err_body);
-    tr::wire::emit_tlv(body, type_t::STATUS, opt_t{.pl = true}, status_body);
+    tr::wire::emit_tlv(body, type_t::ERROR, opt_t{.pl = true}, err_body);
     std::vector<std::byte> expected;
     tr::wire::emit_tlv(expected, type_t::FWD, opt_t{.pl = true}, body);
 
@@ -764,7 +751,7 @@ void test_reject_and_terminus_agree_on_trailered_routes() {
     recording_link_t in;
 
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     (void)router.attach_link("net/ws-server/srv", bus);
     (void)router.attach_link("net/ws-client/in", in);
 
@@ -805,9 +792,8 @@ void test_reject_and_terminus_agree_on_trailered_routes() {
                     framed(tr::graph::fwd_op_t::WRITE, {"net", "ws-server", "srv", "zzz"}));
     router.on_frame("net/ws-client/in", framed(tr::graph::fwd_op_t::READ, {"nosuch"}));
     check(in.sent.size() == 2, "both refusals are answered");
-    check(in.sent.size() == 2 && reply_kind_byte(in.sent[1]) ==
-                                     static_cast<std::uint8_t>(tr::graph::reply_kind_t::ERROR),
-          "arm 2 really is a terminus REFUSAL (kind=ERROR), not a RESULT");
+    check(in.sent.size() == 2 && is_error_reply(in.sent[1]),
+          "arm 2 really is a terminus REFUSAL (an ERROR), not a result");
     if (in.sent.size() != 2) return;
 
     const std::vector<std::byte> rejected = reply_dst_bytes(in.sent[0]);
@@ -824,15 +810,17 @@ void test_reject_and_terminus_agree_on_trailered_routes() {
 }  // namespace
 
 /**
- * @brief A REPLY whose `dst` names a BUS mount exactly stays put; a point-to-point one leaves.
+ * @brief A reply write whose `dst` names a mount exactly terminates at its connection vertex:
+ *        nothing egresses, and nothing answers it.
  *
- * #2042: a REPLY's `dst` is a return route, so a run naming a point-to-point mount exactly is its
- * last hop and egresses over that link with an empty `dst`. A bus link's own NAME is still no
- * next hop (RFC-0020): the same REPLY naming a bus mount exactly must not reach the bus endpoint
- * (a broadcast) or any peer, and is never answered.
+ * A reply is an ordinary WRITE now (RFC-0030 §8.3), so a `dst` naming a mount exactly is, as for
+ * any request, the address of the connection vertex itself, and no longer a return route's last
+ * hop (the #2042 special case went with the REPLY op). A bus link's own NAME is still no next hop
+ * (RFC-0020): naming it must not reach the bus endpoint (a broadcast) or any peer. And the empty
+ * `src` asks for no reply, so the write is never answered.
  */
-void test_reply_naming_a_bus_mount_exactly_stays_put() {
-    std::printf("a REPLY naming a bus mount exactly stays put (#2042, RFC-0020)\n");
+void test_reply_naming_a_mount_exactly_stays_put() {
+    std::printf("a reply write naming a mount exactly stays put (RFC-0030 S8.3, RFC-0020)\n");
     bus_link_impl_t bus;
     p2p_link_t alice;
     p2p_link_t direct;
@@ -840,45 +828,40 @@ void test_reply_naming_a_bus_mount_exactly_stays_put() {
     recording_link_t in;
 
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}};
     (void)router.attach_link("net/ws-server/srv", bus);
     (void)router.attach_link("net/ws-client/c", direct);
     (void)router.attach_link("net/ws-client/in", in);
 
-    const auto reply = static_cast<std::uint8_t>(tr::graph::fwd_op_t::REPLY);
-    router.on_frame("net/ws-client/in", make_fwd_op(reply, {"net", "ws-server", "srv"}, {"x"}));
+    std::vector<std::byte> value;
+    const std::byte pv[1] = {std::byte{0x07}};
+    tr::wire::emit_tlv(value, type_t::VALUE, opt_t{}, std::span<const std::byte>(pv, 1));
+    router.on_frame(
+        "net/ws-client/in",
+        tr::testing::b_fwd_reply(tr::testing::b_path({"net", "ws-server", "srv"}), value));
     check(bus.broadcasts == 0 && alice.received == 0, "nothing egresses the bus or a peer");
-    check(in.sent.empty(), "and the REPLY is never answered");
+    check(in.sent.empty(), "and the reply write is never answered");
 
-    // The control: the same REPLY naming a point-to-point mount exactly leaves over it.
-    router.on_frame("net/ws-client/in", make_fwd_op(reply, {"net", "ws-client", "c"}, {"x"}));
-    check(direct.received == 1, "a point-to-point mount named exactly is the reply's last hop");
+    router.on_frame("net/ws-client/in", tr::testing::b_fwd_reply(
+                                            tr::testing::b_path({"net", "ws-client", "c"}), value));
+    check(direct.received == 0, "a point-to-point mount named exactly is not egressed either");
+    check(in.sent.empty(), "nor answered");
 }
 
 /**
- * @brief An empty-`src` request refused at a bus-NAME hop one forwarder in answers along the
- *        route that forwarder prepended, never along an empty one (#2477, ruled not a bug).
+ * @brief An empty-`src` request refused at a bus-NAME hop one forwarder in is answered by no one.
  *
- * RFC-0004 Amendment 2 §Scope boundary: forwarders are untouched, so every forwarding hop still
- * prepends its inbound-link `NAME` to `src`, "including when `src` arrives empty". By the time a
- * refusing hop reads `src`, then, it is a route, and the hop answers along it as it answers any
- * other request (`reject_bus_name_hop`). The marker an empty `src` carries survives only where it
- * is still empty at the terminus, and there `emit_refusal_reply` declines
- * (`fwd_terminus_refusal_reply_test`); this case pins the forwarder side of that boundary.
- *
- * The answer walks back to the forwarder, which delivers it on the origin's own link with an
- * empty `dst` (#2042): its last hop. No hop on the way back answers it again (a REPLY is never
- * answered), and nothing fans out on the bus.
+ * RFC-0030 §8.5: an empty `src` is the no-reply marker, and no hop grows it, so it is still empty
+ * when the refusing hop reads it. That hop declines to answer (`reject_bus_name_hop`), exactly as
+ * the terminus does (`emit_refusal_reply`), and nothing fans out on the bus.
  */
-void test_empty_src_refused_one_hop_in_answers_the_prepended_route() {
-    std::printf(
-        "empty src refused one forwarder in: answered along the prepended route "
-        "(RFC-0004 Am.2 scope boundary, #2477)\n");
+void test_empty_src_refused_one_hop_in_answers_nothing() {
+    std::printf("empty src refused one forwarder in: answered by no one (RFC-0030 S8.5)\n");
     // F, the forwarder the origin is attached to: origin link in, uplink to N out.
     recording_link_t origin;
     recording_link_t up;
     tr::graph::graph_t graph_f;
-    tr::net::fwd_router_t f{graph_f};
+    tr::net::fwd_router_t f{graph_f, tr::net::boot_epoch_t{1}};
     (void)f.attach_link("net/ws-client/in", origin);
     (void)f.attach_link("net/ws-client/up", up);
     // N, the node with the bus: F's frame arrives on `down`, and `srv` is the bus.
@@ -887,7 +870,7 @@ void test_empty_src_refused_one_hop_in_answers_the_prepended_route() {
     p2p_link_t alice;
     bus.peers.emplace_back("alice", &alice);
     tr::graph::graph_t graph_n;
-    tr::net::fwd_router_t n{graph_n};
+    tr::net::fwd_router_t n{graph_n, tr::net::boot_epoch_t{1}};
     (void)n.attach_link("net/ws-server/down", down);
     (void)n.attach_link("net/ws-server/srv", bus);
 
@@ -898,30 +881,12 @@ void test_empty_src_refused_one_hop_in_answers_the_prepended_route() {
     check(up.sent.size() == 1 && origin.sent.empty(), "F forwards the frame and answers nothing");
     if (up.sent.size() != 1) return;
     const auto fwd = paths_of(up.sent[0]);
-    const std::vector<std::string> prepended = {"net", "ws-client", "in"};
-    check(fwd.size() == 2 && fwd[1] == prepended,
-          "F prepended its inbound mount to the empty src: N sees a route");
+    check(fwd.size() == 2 && fwd[1].empty(), "F left the empty src EMPTY: N sees no route");
 
-    // N refuses the bus-NAME hop and answers along that route.
+    // N refuses the bus-NAME hop and answers nothing.
     n.on_frame("net/ws-server/down", up.sent[0]);
     check(bus.broadcasts == 0 && alice.received == 0, "nothing egresses the bus or a peer");
-    check(down.sent.size() == 1, "N answers the refused hop: one reply back toward F");
-    if (down.sent.size() != 1) return;
-    const auto shape = reply_shape(down.sent[0]);
-    check(shape[0] == static_cast<int>(tr::graph::fwd_op_t::REPLY) && shape[1] == 1 &&
-              shape[2] == 0x0021,
-          "the answer is REPLY{ERROR, tr::path::invalid}");
-    const auto back = paths_of(down.sent[0]);
-    check(!back.empty() && back[0] == prepended,
-          "its dst is the route F prepended, not an empty one");
-
-    // F routes the reply to its last hop, the origin's link, and answers nothing itself.
-    f.on_frame("net/ws-client/up", down.sent[0]);
-    check(up.sent.size() == 1, "F never answers the REPLY back up the uplink");
-    check(origin.sent.size() == 1, "the reply leaves F on the origin's own link (#2042)");
-    if (origin.sent.size() != 1) return;
-    const auto last = paths_of(origin.sent[0]);
-    check(!last.empty() && last[0].empty(), "with the route spent: an empty dst at its last hop");
+    check(down.sent.empty(), "N answers nothing: the origin asked for no reply");
 }
 
 namespace {
@@ -983,8 +948,8 @@ std::vector<std::byte> fwd_of(std::initializer_list<std::span<const std::byte>> 
  * malformed segment 0 never reaches the rebuild. A `dst` that is not a `PATH`, and an op that is
  * not one byte, is answered along nothing by either refusal arm.
  *
- * The one deliberate difference is the empty `src` (RFC-0004 Amendment 2 §Scope boundary,
- * #2477): the hop refusal answers along it and the terminus declines. Both LOCATE it.
+ * An empty `src` is located by the rebuild, which carries it on empty, and answered along by
+ * neither refusal arm (RFC-0030 §8.5): it asks for no reply.
  */
 void test_src_parity_over_one_corpus() {
     std::printf("one src locator: forward, hop refusal and terminus refusal agree (#2479)\n");
@@ -994,7 +959,7 @@ void test_src_parity_over_one_corpus() {
     bus.peers.emplace_back("alice", &alice);
     arming_rx_t rx;
     tr::graph::graph_t graph;
-    tr::net::fwd_router_t router{graph, {.rx = &rx}};
+    tr::net::fwd_router_t router{graph, tr::net::boot_epoch_t{1}, {.rx = &rx}};
     (void)router.attach_link("net/ws-server/down", down);
     (void)router.attach_link("net/ws-server/srv", bus);
 
@@ -1063,7 +1028,9 @@ void test_src_parity_over_one_corpus() {
     }
     {
         const auto [h, t] = both({tr::testing::b_path({})});
-        agree("empty src", h, t, true, std::vector<std::string>{}, std::nullopt);
+        check(forward_src(h) == src_seen_t{std::vector<std::string>{}},
+              "empty src: the forward rebuild locates it, and it stays empty");
+        agree("empty src", h, t, false, std::nullopt, std::nullopt);
     }
     agree("PATH_REF dst", fwd_of({read, path_ref, src}), {}, true, client, client);
     agree("PAIR head", fwd_of({read, tr::testing::b_path_pair(9999, 1), src}), {}, true, client,
@@ -1074,15 +1041,14 @@ void test_src_parity_over_one_corpus() {
     // terminus refusal must not echo the VALUE it found there as the reply's route.
     agree("non-PATH dst", {}, fwd_of({read, junk, src}), false, std::nullopt, std::nullopt);
     {
-        // The op is a u8. A REPLY op two bytes wide is malformed, so neither refusal arm
-        // answers along its `src`, and the refused-route reclaim does not act on it either
-        // (edge_eviction_test). The rebuild is not asked: a forwarding hop carries the op
-        // opaquely and only refuses an empty one, as on main.
+        // The op is a u8. An op two bytes wide is malformed, so neither refusal arm answers
+        // along its `src`. The rebuild is not asked: a forwarding hop carries the op opaquely
+        // and only refuses an empty one, as on main.
         std::vector<std::byte> wide_op;
         const std::array<std::byte, 2> wb{
-            std::byte{static_cast<std::uint8_t>(tr::graph::fwd_op_t::REPLY)}, std::byte{0}};
+            std::byte{static_cast<std::uint8_t>(tr::graph::fwd_op_t::WRITE)}, std::byte{0}};
         tr::wire::emit_tlv(wide_op, type_t::VALUE, opt_t{}, wb);
-        agree("2-byte-op REPLY", fwd_of({wide_op, hop, src}), fwd_of({wide_op, here, src}), false,
+        agree("2-byte op", fwd_of({wide_op, hop, src}), fwd_of({wide_op, here, src}), false,
               std::nullopt, std::nullopt);
     }
     check(bus.broadcasts == 0 && alice.received == 0, "nothing egressed the bus");
@@ -1105,8 +1071,8 @@ int main() {
     test_bus_name_hop_rejected_rope_arm();
     test_bus_name_hop_reply_bytes_are_pinned();
     test_reject_and_terminus_agree_on_trailered_routes();
-    test_reply_naming_a_bus_mount_exactly_stays_put();
-    test_empty_src_refused_one_hop_in_answers_the_prepended_route();
+    test_reply_naming_a_mount_exactly_stays_put();
+    test_empty_src_refused_one_hop_in_answers_nothing();
     test_src_parity_over_one_corpus();
 
     return tr::testing::summary("mount_routing");

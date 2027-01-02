@@ -77,7 +77,6 @@ constexpr std::string_view kOutLink = "net/uplink/b";
 /** @brief The op bytes this file drives (RFC-0004 §D). */
 constexpr std::uint8_t kRead = 0x00;
 constexpr std::uint8_t kWrite = 0x01;
-constexpr std::uint8_t kReply = 0x03;
 
 /** @brief The registered error identities these refusals carry (`tr::path::*`). */
 constexpr auto kNotFound = tr::wire::err_t::PATH_NOT_FOUND;
@@ -198,21 +197,18 @@ bool frame_is_error(std::span<const std::byte> f, tr::wire::err_t want) {
 }
 
 /**
- * @brief Everything a reply says that is NOT its `src`: the op, the route home, the kind and the
- *        answer — the VERDICT §6.4 requires to be spelling-independent.
+ * @brief Everything a reply write says that is NOT its reverse child: the op, the route home,
+ *        the empty `src` and the answer — the VERDICT §6.4 requires to be spelling-independent.
  *
- * The `src` is the request's `dst` echoed, so it differs by spelling BY CONSTRUCTION.
+ * An error's reverse child is the request's `dst` echoed (RFC-0030 §8.7), so it differs by
+ * spelling BY CONSTRUCTION.
  */
 std::optional<tr::wire::tlv_t> verdict_of(std::span<const std::byte> frame) {
     auto dec = tr::wire::decode(frame);
     if (!dec) return std::nullopt;
-    int paths = 0;
-    for (auto it = dec->children.begin(); it != dec->children.end(); ++it) {
-        if (it->type != tr::wire::type_t::PATH) continue;
-        if (++paths != 2) continue;  // the FIRST PATH is `dst`, the second is `src`
-        dec->children.erase(it);
-        break;
-    }
+    std::erase_if(dec->children, [](const tr::wire::tlv_t& c) {
+        return c.type == tr::wire::type_t::PATH_REF_REVERSE;
+    });
     return std::move(*dec);
 }
 
@@ -222,7 +218,7 @@ std::optional<tr::wire::tlv_t> verdict_of(std::span<const std::byte> frame) {
  */
 struct node_t {
     graph_t g;
-    fwd_router_t r{g};
+    fwd_router_t r{g, tr::net::boot_epoch_t{1}};
     span_sink_t cli;
     span_sink_t b;
 
@@ -351,7 +347,8 @@ void vectors() {
     node_t m;
     const path_pair_t live = m.pair_of("/sensor/temp");
     const path_pair_t stale{.index = live.index, .generation = live.generation + 1};
-    m.in(b_fwd_raw_op(kRead, b_chain({pr(stale)}), reply_ep()));
+    // The vector's request asks for its reply at a reply token (epoch 1, slot 0, generation 1).
+    m.in(b_fwd_raw_op(kRead, b_chain({pr(stale)}), b_path({"~o00000001000000000001"})));
     check(m.cli.sent.size() == 1 && frame_is_error(m.cli.sent.back(), kNotFound),
           "a stale pair is answered tr::path::not_found");
     // The vector's pair is 3:1; rebuild the node's answer with that spelling for the compare.
@@ -366,7 +363,7 @@ void vectors() {
         return b;
     }();
     const auto at = std::search(vec.begin(), vec.end(), vec_pair.begin(), vec_pair.end());
-    check(at != vec.end(), "the vector echoes pair 3:1 in its src");
+    check(at != vec.end(), "the vector echoes pair 3:1 in its reverse child");
     if (at != vec.end()) std::copy(expect_body.begin(), expect_body.end(), at);
     check(m.cli.sent.back() == vec, "fwd/pair-stale-generation-not-found is the router's answer");
 }
@@ -409,27 +406,32 @@ void learning_vectors() {
     const path_pair_t vec_target{.index = 3, .generation = 1};
     const path_pair_t vec_conn{.index = 7, .generation = 1};
 
-    // fwd/fwd-reply-result: the terminus seeds a success reply's `src` with its target PAIR.
+    // fwd/fwd-reply-result: the terminus seeds a success reply's reverse child with its target
+    // PAIR. The requester's seed is its reply path, `/reply-ep` and its token (RFC-0030 §8.2).
+    const std::string token = tr::testing::reply_token(1, 0, 1);
     {
         node_t n;
-        n.in(b_fwd_raw_op(kRead, b_path({"sensor", "temp"}),
-                          b_path({"net", "downlink", "a", "net", "downlink", "cli", "reply-ep"})));
+        n.in(b_fwd_raw_op(
+            kRead, b_path({"sensor", "temp"}),
+            b_path({"net", "downlink", "a", "net", "downlink", "cli", "reply-ep", token})));
         check(n.cli.sent.size() == 1, "the READ is answered on the inbound link");
         bytes_t f = n.cli.sent.empty() ? bytes_t{} : n.cli.sent.back();
         repair(f, n.pair_of("/sensor/temp"), vec_target);
         check_vector(f, "fwd/fwd-reply-result");
     }
 
-    // fwd/reply-src-accumulates-forward-route-*: a relaying hop prepends its element to `src`.
-    const bytes_t reply = tr::testing::b_fwd_reply(tr::graph::reply_kind_t::RESULT,
-                                                   b_path({"net", "downlink", "cli", "reply-ep"}),
-                                                   b_chain({pr(vec_target)}), b_value_u32(1234));
+    // fwd/reply-0x15-forward-chain-*: a relaying hop prepends its element to the reply write's
+    // reverse child (RFC-0030 §8.4 rule 2).
+    bytes_t seed;
+    tr::testing::emit_path_pair(seed, vec_target);
+    const bytes_t reply = tr::testing::b_fwd_reply(b_path({"net", "downlink", "cli", token}),
+                                                   b_value_u32(1234), seed);
     {
         node_t n;  // `b` has a connection vertex: the hop's element is its PAIR
         n.in_b(reply);
         bytes_t f = n.cli.sent.empty() ? bytes_t{} : n.cli.sent.back();
         repair(f, n.pair_of("/net/uplink/b"), vec_conn);
-        check_vector(f, "fwd/reply-src-accumulates-forward-route-pair");
+        check_vector(f, "fwd/reply-0x15-forward-chain-pair");
     }
     {
         // No PAIR to give: a link cannot exist without its connection vertex (#1940), so the
@@ -438,7 +440,7 @@ void learning_vectors() {
         n.retire("/net/uplink/b");
         n.in_b(reply);
         check_vector(n.cli.sent.empty() ? bytes_t{} : n.cli.sent.back(),
-                     "fwd/reply-src-accumulates-forward-route-name");
+                     "fwd/reply-0x15-forward-chain-name");
     }
 
     // fwd/subscribe-reverse-*: a relayed subscribe with no `0x15` child gets one, created with
@@ -647,10 +649,13 @@ void refusals() {
               "…and a one-element PATH_REF is never applied as a terminus either");
     }
     {
+        // The retired REPLY op (RFC-0030 §10.1) is dropped whatever its `dst`, and counted.
         const std::size_t before = n.cli.sent.size();
-        n.in(b_fwd_raw_op(kReply, b_chain({pr(conn), nm("x")}), reply_ep()));
+        const std::size_t malformed = n.r.drop_stats().malformed_rx;
+        n.in(b_fwd_raw_op(tr::graph::kRetiredReplyOp, b_chain({pr(conn), nm("x")}), reply_ep()));
         check(n.cli.sent.size() == before && n.b.sent.empty(),
-              "a PAIR-headed REPLY is dropped — a reply's dst is canonical (§6.1)");
+              "a PAIR-headed frame with the retired REPLY op is dropped, never routed");
+        check(n.r.drop_stats().malformed_rx == malformed + 1, "…and counted in malformed_rx");
     }
 }
 
@@ -682,10 +687,11 @@ void authorization() {
                   tr::wire::encode(*verdict_of(n.cli.sent[1])),
           "…verdict byte-identical, only the echoed spelling differs");
 
-    // A REPLY crossing the same hop is routed, never authorized (it answers an authorized op).
-    n.in(tr::testing::b_fwd_reply(tr::graph::reply_kind_t::RESULT, by_name, reply_ep(),
-                                  b_value_u32(1)));
-    check(n.b.sent.size() == 3, "a NAME-routed REPLY still crosses a hop the ACL gates");
+    // A reply write is a WRITE like any other (RFC-0030 §8.3): the hop gates it for WRITE, and
+    // the READ-only grant refuses it. Its `src` is empty, so the refusal answers nothing.
+    n.in(tr::testing::b_fwd_reply(by_name, b_value_u32(1)));
+    check(n.b.sent.size() == 2, "a reply write does not cross a hop that grants only READ");
+    check(n.cli.sent.size() == 2, "…and its refusal is answered to no one");
 }
 
 /**

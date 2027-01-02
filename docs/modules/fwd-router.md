@@ -13,11 +13,13 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 **`fwd_router_t`** is the node's hop-by-hop `FWD` forwarder and the whole of its remote-operation
 surface. It binds one local `graph_t` to a set of named transport children held in a
 **`child_registry_t`**, and on each inbound frame it does exactly one of three things: strip the
-first `dst` segment and forward, resolve a local terminus and reply, or hand a fully-consumed
-`REPLY` to the reply sink. It is **stateless per request** — the forward route is the shrinking
-`dst` and the return route is the growing `src`, both carried in the frame — so a hop may reboot
-mid-operation and the reply routes regardless. Connections themselves are vertices under `/net`
-(`transport_vertex_t`), created in band and addressed at `/net/<module>/<name>`.
+first `dst` segment and forward, resolve a local terminus and answer it with one reply write, or
+match a reply write to one of this node's own pending requests. Its hops are **stateless per
+request** — the forward route is the shrinking `dst` and the return route is the growing `src`,
+both carried in the frame — so a hop may reboot mid-operation and the reply routes regardless;
+only the requester holds a record, in storage its caller owns. Connections themselves are
+vertices under `/net` (`transport_vertex_t`), created in band and addressed at
+`/net/<module>/<name>`.
 ```
 
 ## What it does
@@ -38,12 +40,14 @@ Four dispositions. Three are decided by resolving the **first `dst` segment** ag
 | First `dst` segment resolves to | Disposition |
 | --- | --- |
 | a registered transport child | **forward** — strip the segment from `dst`, prepend this node's NAME for the inbound link to `src`, scatter-gather onward |
-| a local non-transport vertex | **terminus** — decode into an arena, apply the op, build `FWD{REPLY}`, send it back over the link the request arrived on |
+| a local non-transport vertex | **terminus** — decode into an arena, apply the op and, when `src` is non-empty, send one reply write back over the link the request arrived on: `FWD{WRITE}` to that `src`, an empty `src`, the outcome as its payload |
 | a `PATH_REF` `dst` with >1 element | **bound hop** — consume element 0 (bounds, generation, ACL at the dereferenced vertex), egress the residual over the link it names (§bound hop) |
-| nothing, on a `REPLY` | **terminal reply** — the accumulated return route is fully consumed, so this node is the originator; the frame goes to the reply sink |
+| a reserved `~o` token, on a `WRITE` | **reply endpoint** — the return route is consumed down to this node's own token, so this node is the requester; the pending index matches the write to its request or drops it, and it is never applied as data |
 
-A `REPLY` routes by the same step but never accumulates `src`: a reply expects no reply
-([RFC-0004 — remote operation addressing](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0004-remote-operation-addressing.md) §B).
+A reply write routes by the same step. Its `src` is empty, and an empty `src` stays empty at every
+hop, so a reply, a delivery or an unacknowledged write draws no answer anywhere
+([RFC-0030 — the reply is a remote write](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §8.5).
+Opcode 3, the retired `REPLY`, is dropped at every receiving node and counted in `malformed_rx`.
 
 The forward hop builds **no decoded tree at all**. It reads the frame's headers by offset, writes
 the shortened `dst` and grown `src` heads into small stack buffers, and hands the transport those
@@ -81,7 +85,7 @@ never an egress: a bus mount's own `send()` broadcasts.
 An opcode the build cannot name is dropped rather than forwarded: §6.2 evaluates the ACL for the
 operation's **own** right, and a hop that does not know an opcode does not know its right, so
 charging it the `READ` right that happens to be at hand is a guess a future write-like opcode
-would cross a read-only gate on. A bound `REPLY` is refused the same way.
+would cross a read-only gate on.
 
 Any validation failure is a **drop**, and never a fall-through to the local terminus: a bound frame
 this node cannot route is dropped, the origin still holds the canonical path the binding was minted
@@ -89,11 +93,11 @@ from, and re-resolving canonically and re-minting is its recovery. `src` accumul
 throughout, so the reply of a bound request routes home through the ordinary descent and every hop
 on the way back may be a peer that does not speak the bound form at all.
 
-A hop that forwards a mint reply either contributes its element or **strips** the answer. Every
-cannot-contribute case strips — no connection vertex for the inbound link, a saturated or retired
-generation, and a list already at the 255-element cap — because a relayed list that skips a hop is
-not a shorter route but a wrong one: the skipped hop would later find one element left, believe
-itself the terminus, and dereference another host's element against its own vertex map.
+A hop that relays a reply's `PATH_REF_REVERSE` child always contributes an element for the link
+the reply arrived on: its PAIR when it can issue one, else its NAME run, never nothing. A relayed
+list that skipped a hop would not be a shorter route but a wrong one: the skipped hop would later
+find one element left, believe itself the terminus, and dereference another host's element against
+its own vertex map.
 
 The origin's half lives in the graph-owned path object, which caches the learned chain beside
 the canonical bytes; the router keeps no origin-side calls of its own (#2436). The forwarder hop and
@@ -120,7 +124,9 @@ class fwd_router_t {
     //   egress     the reply-egress backend (#795);
     //   retained   a remote subscription's one life-long block (#1610, #2875); null means
     //              `link_src`.
-    explicit fwd_router_t(graph::graph_t& graph, const router_planes_t& planes = {});
+    // epoch: differs across boots (a counter in NVS or flash, the RTC, an RNG), so a reply to a
+    // request made before a reboot cannot match a record made after it (RFC-0030 §9.1).
+    fwd_router_t(graph::graph_t& graph, boot_epoch_t epoch, const router_planes_t& planes = {});
 
     // `name` is this node's mount RUN for `link`: the leading dst segments that route onward
     // through it, and the run prepended to src on the way back. ANY width (#523) -- the
@@ -144,10 +150,6 @@ class fwd_router_t {
     // graph_t::subscribe(producer, target) (#3447): every `:subscribers[]` door asks the
     // router's split_subscriber_target, the SAME strip-K descent the forward path uses
     // (ADR-0061), so a caller never hand-splits and a nested /net/A/net/B/x target works.
-
-    // The reply sink: function pointer + opaque context, never std::function (ADR-0047).
-    using reply_fn_t            = void (*)(void* ctx, const view::rope_t& reply);
-    void on_reply(reply_fn_t, void* ctx = nullptr) noexcept;
 
     void on_frame(std::string_view inbound_name, std::span<const std::byte> frame);
 
@@ -181,12 +183,11 @@ class child_registry_t {                 // the one NAME -> link demux table (AD
 ```
 
 Signature source:
-`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::fwd_router_t(graph::graph_t& graph, const router_planes_t& planes = {}`
-(constructor; its planes are the `router_planes_t` aggregate at
+`cpp/core/include/libtracer/core/fwd_router.hpp:struct boot_epoch_t` (the boot epoch; the
+constructor's planes are the `router_planes_t` aggregate at
 `cpp/core/include/libtracer/core/fwd_router.hpp:router_planes_t`),
 `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::add_child`
-(`add_child`), `cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::reply_fn_t` (the
-reply sink's function-pointer type);
+(`add_child`);
 `cpp/core/include/libtracer/core/child_registry.hpp:child_registry_t::add` (`add`),
 `cpp/core/include/libtracer/core/child_registry.hpp:resolve_peer(egress_t eg, std::string_view peer)`
 (`resolve_peer`), `cpp/core/include/libtracer/core/child_registry.hpp:child_registry_t::erase`
@@ -201,16 +202,16 @@ reply sink's function-pointer type);
 :caption: "Legend: blue = the frame and its untouched views, vermillion = the link it leaves on."
 flowchart TB
     accTitle: Routing one inbound frame
-    accDescr: An inbound frame on child NAME gets an offset peek at its first dst segment, and child_registry_t finds the longest prefix. If it resolves to a link, the router strips the dst segment, prepends the inbound NAME to src and sends stack-built heads plus the untouched frame views to the transport as one iov. With no link and an op other than REPLY, the frame is arena-decoded, resolved against the graph, and answered with a FWD REPLY over the inbound link. With no link and a REPLY, it goes to the rope-native reply sink without flattening.
+    accDescr: An inbound frame on child NAME gets an offset peek at its first dst segment, and child_registry_t finds the longest prefix. If it resolves to a link, the router strips the dst segment, prepends the inbound NAME to a non-empty src and sends stack-built heads plus the untouched frame views to the transport as one iov. With no link, a write to one of this node's reply tokens goes to the pending index, which matches it to its request or drops it. Any other request is arena-decoded, resolved against the graph, and, when its src is non-empty, answered with one reply write over the inbound link.
     IN[/"inbound frame on child NAME"/]:::frame --> PEEK["offset peek: first dst segment"]
     PEEK --> DEMUX{"child_registry_t<br/>longest_prefix"}
     DEMUX -->|"resolves to a link"| FWD["strip dst segment<br/>prepend inbound NAME to src"]
     FWD --> SG["stack-built heads<br/>+ untouched frame views"]:::frame
     SG -->|"send(iov)"| OUT[["transport_t"]]:::peer
-    DEMUX -->|"no link, op != REPLY"| TERM["arena decode<br/>(nothrow block source)"]
+    DEMUX -->|"no link, a request"| TERM["arena decode<br/>(nothrow block source)"]
     TERM --> RES["op_resolver_t against graph_t"]
-    RES --> RPL["FWD{REPLY} back over the inbound link"]
-    DEMUX -->|"no link, op == REPLY"| SINK["reply sink<br/>rope-native, no flatten"]
+    RES --> RPL["src non-empty: one FWD{WRITE}<br/>reply back over the inbound link"]
+    DEMUX -->|"no link, WRITE to a ~o token"| SINK["pending index<br/>match or drop, no flatten"]
 ```
 
 **The frame observer (#2580).** Before any of this, the router calls the build's
@@ -242,27 +243,27 @@ is:
   takes, with no inbound link. The forward hop strips the mount and grows `src` by nothing,
   because the origin is not a hop. No local vertex below the door is read, written or made.
 - **The requester owns the request.** The pending handle (`graph::pending_t`) is the caller's
-  storage. The router threads armed handles through an intrusive list and keeps nothing once one
-  leaves, so the hops stay stateless and the router allocates nothing per request. No timer and
-  no clock are involved: the caller decides how long to wait and calls `cancel` when its deadline
-  passes. A reply that arrives after that goes to the `on_reply` sink, the same place an
-  unpaired reply has always gone.
-- **Pairing by return route.** By default each request gets its own one-record `src`, a
-  reserved `~o<hex>` name that no mount begins with, so the reply's `dst` names exactly one
-  handle. A subscribe that names no target needs a chosen `src`, because the producer
-  delivers to it, so the handle's `reply_to` supplies one. Requests that share a route pair
-  oldest first. A synchronous write through a door asks for no reply: its `src` is empty, and
-  success means it was sent.
-- **Accepted only on the link, connection and peer its request used.** The handle also keeps
-  the link the request left by, the connection of it where the link has one
-  (`transport_t::link_epoch`), and on a bus link the peer or session it was sent to (RFC-0030
-  §9.2 rule 2). A reply whose route names the handle but that arrives any other way pairs with
-  nothing and reaches no sink; `router_stats_t::reply_arrival_dropped` counts it. A request
-  resolved in process is answered in process and pairs on its route alone.
+  storage. The router files an armed handle in its pending index, one word and one pointer per
+  slot, lock-free (`config_t::kPendingSlots` per chunk, `config_t::kPendingChunks` chunks), so
+  the hops stay stateless and the router allocates nothing per request. A full index refuses with
+  `BACKPRESSURE` before anything is built. No timer and no clock are involved: the caller decides
+  how long to wait and calls `cancel` when its deadline passes. A reply that arrives after that
+  matches nothing: it is dropped and counted in `router_stats_t::reply_unmatched`.
 - **Link down ends the request.** When the link the request left by goes down, or is removed,
-  the handle ends (RFC-0030 §9.4): its sink gets a `TRANSPORT_DOWN` error reply, and
-  `origin_link_downs()` counts it. A reply that arrives later, over a new connection or a new
-  link at the same address, finds no handle.
+  or the connection or session it was sent on departs, the handle ends (RFC-0030 §9.4): its sink
+  gets `TRANSPORT_DOWN`, and `origin_link_downs()` counts it.
+- **Matching by token.** Each request's `src` is seeded with a reply token, `~o` followed by the
+  boot epoch, the pending-index slot and its generation, in a segment grammar no vertex, mount or
+  name may take, so the reply's `dst` names exactly one record. A reply matches only if it
+  arrives on the link, and from the peer, its request used, with an empty `src` and a payload of
+  the recorded op's shape. A reply that names a pending request but came back another way is
+  dropped and counted in `router_stats_t::reply_arrival_dropped` (RFC-0030 §9.2 rule 2); any
+  other reply that matches nothing is counted in `reply_unmatched`. A matched reply ends its record once and teaches the request's path
+  object the chain its `PATH_REF_REVERSE` child carried. A subscribe that names no target gives
+  the handle a `reply_to`: the request's `src` is that path followed by the token, the producer
+  stores the target without the token, so deliveries go to `reply_to` and the acknowledgement
+  still matches by the token. A synchronous write through a door asks for no reply: its `src`
+  is empty, and success means it was sent.
 
 A first hop below a bus link that names the bus's own NAME, or a lasting name that no session
 holds now, is refused with `INVALID_PATH`: nothing is sent and the pending handle is not armed. A
@@ -271,12 +272,16 @@ in `router_stats_t::door_refused`.
 
 ```cpp
 got_t got;                                            // the caller's own reply state
-tr::graph::pending_t slot{&on_got, &got};             // on_got(void*, const rope_t&)
+tr::graph::pending_t slot{&on_got, &got};             // on_got(void*, const pending_outcome_t&)
 const auto temp = g.make_path("/net/ws-client/up/sensor/temp");
 if (auto r = g.read(*temp, slot); !r)
     return r.error();                                 // refused: nothing was sent
 // ... wait on the caller's own condition, with the caller's own deadline ...
-if (timed_out && slot.cancel()) { /* no reply will reach on_got for this request */ }
+if (timed_out) switch (slot.cancel()) {             // never blocks
+    case tr::graph::pending_t::cancel_t::CANCELLED: break;  // on_got will not run for it
+    case tr::graph::pending_t::cancel_t::IN_FLIGHT: break;  // a reply is ending it; poll armed()
+    case tr::graph::pending_t::cancel_t::NOT_ARMED: break;  // it had already ended
+}
 
 const tr::graph::path_t probe("/probe");              // must outlive the armed handle
 tr::graph::pending_t append{&on_got, &got, &probe};   // deliveries go to the reply route
@@ -293,13 +298,13 @@ Signature source: `cpp/core/include/libtracer/core/graph.hpp:class pending_t` (`
   memory that scales with concurrent operations. The cost is that the frame carries its own route:
   address size grows with hop count. A steady flow amortises it over the edge's PAIR chain
   (RFC-0024 §7.1), and a forwarding hop still holds no per-flow state.
-- **A reply is delivered as a rope, never flattened by the router**
-  (`cpp/core/include/libtracer/core/fwd_router.hpp:fwd_router_t::reply_fn_t`). A sink that wants
-  contiguous bytes holds
-  `const view_t m = reply.materialize()` and reads `m.bytes()`; a **single-link reply — the common
-  case — is returned zero-copy, no allocation and no copy**, and only a multi-link reply pays one
-  flatten, on demand. The escape hatch sits at the consumer, so the router never pays for a
-  consumer that did not need contiguity. `m` must stay alive while its span is read.
+- **A reply write is matched in contiguous bytes, and its payload is lent, not copied**
+  (`cpp/core/include/libtracer/core/graph.hpp:struct pending_outcome_t`). A **single-link reply —
+  the common case — is matched zero-copy, no allocation and no copy**; only a multi-link reply
+  pays one flatten, from the injected `flat` backend. The sink gets the payload as a rope that
+  borrows that view for the call: one that wants contiguous bytes holds
+  `const view_t m = out.payload.materialize()` and reads `m.bytes()`, and `m` must stay alive
+  while its span is read. A sink that keeps the payload copies it.
 - **The default delivery leg copies nothing.** A full-route `FWD{WRITE}` fan-out scatter-gathers a
   fresh stack head, the stored return-route bytes, an empty `src`, and one span per link of the
   stored value (`cpp/core/src/fwd_router.cpp:fwd_router_t::deliver_remote`). No delivery leg
@@ -308,7 +313,7 @@ Signature source: `cpp/core/include/libtracer/core/graph.hpp:class pending_t` (`
   router's own side `flat` covers the cold bus-name rejection flatten. The router passes the
   same pointer to its `op_resolver_t` (#766), which threads it through the rope-tier node reader,
   so one injection covers both paths. A refused terminus flatten is answered by value: an addressed
-  `kind=ERROR STATUS{BACKPRESSURE}` reply, or — when the refusal hit the reply's own route bytes,
+  reply write carrying `ERROR{BACKPRESSURE}`, or — when the refusal hit the reply's own route bytes,
   leaving no trustworthy address — a drop. Never a reply built on a short span. It also
   covers the rope tier's **single-link** ownership copy, so `own_wire`'s two branches allocate
   from one allocator wherever the peer's fragmentation fell. It covers the **span
@@ -325,11 +330,11 @@ Signature source: `cpp/core/include/libtracer/core/graph.hpp:class pending_t` (`
   frame build and `iovec` reserve on the writer thread are all failable: each **drops that one
   delivery** — a subscriber misses a value under exhaustion, which is valid delivery behaviour —
   instead of raising an exception that `-fno-exceptions` would turn into `abort()`.
-- **Per-frame sinks are a function pointer plus a context, not `std::function`**
+- **Seams and handle sinks are a function pointer plus a context, not `std::function`**
   ([ADR-0047 — build-time closed module sets and compile-time seams](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0047-build-time-closed-module-sets-compile-time-seams.md)).
   These fire on the per-frame receive path, where type-erasure machinery — code size, a heap
   capability, exception paths — is the largest avoidable embedded liability. It is the same call
-  shape `graph_t`'s `subscriber_fn_t` makes at L4. Passing `nullptr` clears a sink.
+  shape `graph_t`'s `subscriber_fn_t` makes at L4, and the one `graph::pending_t` takes.
 - **A per-child block source is a pointer branch, not a lookup.** Each transport owns its receive
   thread, so a source parked on that child's receiver context is touched by exactly one thread —
   the per-thread shape obtained by ownership rather than by a lock — and a bounded node giving each
@@ -495,11 +500,12 @@ Inside the process a link is addressed by its connection vertex's handle (the ro
   name's slot live, tombstoned, or absent, and the forward hop reads its mount run from that same
   slot. Only a name the registry never held takes the by-name fallback, where `src` grows by the
   bare inbound name.
-- **A sink's `ctx` must outlive every possible delivery.** Sinks fire on transport receive threads,
-  possibly several concurrently, and clearing a sink is the only thing that stops future calls.
-- **`materialize()` returns an owner, not a span.** Holding `reply.materialize().bytes()` past the
-  end of the full expression reads freed memory; bind the `view_t` to a named object first.
-- **Configure children and sinks before frames flow.** `add_child` and the sink setters are
+- **A pending handle's `ctx` must outlive every possible dispatch.** Its sink fires on a transport
+  receive thread; when `cancel` returns `false` the end is already being delivered, and the caller
+  synchronizes with its own sink.
+- **`materialize()` returns an owner, not a span.** Holding `out.payload.materialize().bytes()`
+  past the end of the full expression reads freed memory; bind the `view_t` to a named object first.
+- **Configure children and observers before frames flow.** `add_child` and the observer setters are
   control-plane calls; the forward path deliberately takes no lock, so concurrent reconfiguration
   is not part of the contract.
 - **A bus link's own connection NAME is not a routable next-hop.** A `dst` that names a
@@ -517,8 +523,9 @@ Inside the process a link is addressed by its connection vertex's handle (the ro
 - **A frame the router cannot route and answers to nobody is counted in `malformed_rx` (#3587).**
   That covers a frame holding a device-memory link or too short for a TLV header, an outer type
   that is neither `FWD`, retired nor a bare `ERROR`, and a frame from a removed child or from a
-  bus peer its link does not name. A refused hop that cannot be answered, a delivery its door
-  denies and a `REPLY` with no sink are still dropped uncounted.
+  bus peer its link does not name, and a frame carrying opcode 3, the retired `REPLY`. A reply
+  write that matches no pending request is counted in `reply_unmatched`. A refused hop that
+  cannot be answered and a delivery its door denies are still dropped uncounted.
 
 ## The rest of the plane
 
@@ -527,8 +534,8 @@ it delegates to — and each of those was extracted precisely so its rules could
 tested against hand-built frames with no live transport.
 
 - **`op_resolver_t`** is the terminus half. When a `dst` names a vertex on *this*
-  node, it applies the operation (READ / WRITE / AWAIT, plus any `:field`
-  selector) against the graph and builds the reply as a rope: one exactly-sized
+  node, it applies the operation (READ / WRITE, plus any `:field`
+  selector) against the graph and builds the reply write as a rope: one exactly-sized
   head segment prepended to refcount-clones of the vertex's stored payload, never
   a serialize into a fresh buffer. It is local-only by construction — a `dst`
   that does not resolve locally is answered `NOT_FOUND`, and hop-by-hop
@@ -543,7 +550,7 @@ tested against hand-built frames with no live transport.
   same logic serves a contiguous frame and a link-walking rope and the caller
   re-slices from its own cursor.
 - **`sink_slot_t`** (`tr::sink_slot_t` — layer-neutral; it has no `tr::net` spelling)
-  holds the router's reply-terminus sink. A sink is a
+  holds the graph's seams (the remote-delivery leg, the door, the mount split). A seam is a
   `{function pointer, context}` pair set from a control thread and read on every
   transport receive thread, so the two halves have to be published as a unit: a
   torn read hands a newly installed function the previous sink's context, and
@@ -560,6 +567,11 @@ tested against hand-built frames with no live transport.
   [frame-codec](frame-codec.md).
 
 ## API reference
+
+```{doxygenstruct} tr::net::boot_epoch_t
+:project: libtracer
+:members:
+```
 
 ```{doxygenstruct} tr::net::router_planes_t
 :project: libtracer
@@ -606,10 +618,6 @@ at the terminus, which is what makes a per-writer subject reachable at `peer_nam
 ```
 
 ```{doxygenenum} tr::graph::fwd_op_t
-:project: libtracer
-```
-
-```{doxygenenum} tr::graph::reply_kind_t
 :project: libtracer
 ```
 
@@ -672,10 +680,6 @@ at the terminus, which is what makes a per-writer subject reachable at `peer_nam
 ```
 
 ```{doxygenfunction} tr::net::peek_trailing_reverse
-:project: libtracer
-```
-
-```{doxygenfunction} tr::net::rebuild_reply_own
 :project: libtracer
 ```
 

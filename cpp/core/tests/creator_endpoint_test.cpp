@@ -110,7 +110,7 @@ void test_creator_endpoint_gates_on_write() {
     std::printf("RFC-0036: the creator endpoint gates SPEC and NAME on WRITE:\n");
     graph_t node;
     node.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {caller_is_subject, nullptr});
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_module(net);
 
@@ -148,7 +148,7 @@ void test_creator_endpoint_gates_on_write() {
 void test_catalog_envelope_is_an_empty_settings() {
     std::printf("\nAmendment 3: a catalog-less module answers POINT{NAME, SETTINGS{}}:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     declare_fake_module(net);
 
@@ -235,7 +235,7 @@ bool refused(const tr::graph::result_t<void>& r, status_t want) {
 void test_declared_catalog_is_served() {
     std::printf("\nAmendment 3: a declared catalog is the content of the SETTINGS:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     check(declare_catalog_module(net, kCatalog).has_value(), "the module declares its catalog");
 
@@ -276,7 +276,7 @@ void test_declared_catalog_is_served() {
 void test_declared_catalog_validates_the_spec() {
     std::printf("\nRFC-0014 §2: a SPEC is validated against the declared catalog:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     (void)declare_catalog_module(net, kCatalog);
     const auto endpoint = node.find(path_t::parse("/net/cat-client/conn")->key());
@@ -330,7 +330,7 @@ void test_declared_catalog_validates_the_spec() {
 void test_undeclared_catalog_validates_nothing() {
     std::printf("\nablation: a catalog-less module validates nothing:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     (void)declare_catalog_module(net, {});
     const auto endpoint = node.find(path_t::parse("/net/cat-client/conn")->key());
@@ -354,7 +354,7 @@ void test_undeclared_catalog_validates_nothing() {
 void test_catalog_is_fixed_per_endpoint() {
     std::printf("\nthe catalog is the endpoint's, fixed when it is minted:\n");
     graph_t node;
-    fwd_router_t router(node);
+    fwd_router_t router(node, tr::net::boot_epoch_t{1});
     transport_vertex_t net(node, router);
     (void)declare_catalog_module(net, kCatalog);
     const std::vector<std::byte> before = read_bytes(node, "/net/cat-client/conn:schema");

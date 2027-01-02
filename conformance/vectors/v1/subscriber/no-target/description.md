@@ -16,7 +16,7 @@ SUBSCRIBER (PL=1) { }                  ; no children: no target_path
 `FWD{ op=WRITE, dst=<producer>, FIELD :subscribers[], src=<return route>, SUBSCRIBER{} }`
 arriving over a link:
 
-- the append is admitted and answered `REPLY{kind=RESULT}`;
+- the append is admitted and answered with a reply write carrying the entry's identity;
 - the target is the producer's own name for the arrival link (the mount run, and the peer segment on
   a peer-named link), followed by the `src` as it arrived;
 - a later write at the producer is delivered as `FWD{WRITE}` over that link, with `dst` = the

@@ -1,12 +1,12 @@
 {
   "name": "fwd-write-value",
   "category": "fwd",
-  "hex": "0F402A00010001000106000C000673656E736F720474656D7006000900087265706C792D657001000400D2040000",
-  "total_bytes": 46,
+  "hex": "0F404100010001000106000C000673656E736F720474656D7006002000087265706C792D6570167E6F303030303030303130303030303030303030303101000400D2040000",
+  "total_bytes": 69,
   "decoded": {
     "type": "0x0F FWD",
     "structured": true,
-    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, src=/reply-ep, payload=VALUE u32=1234 }",
+    "meaning": "FWD{ op=WRITE, dst=/sensor/temp, src=/reply-ep/~o00000001000000000001, payload=VALUE u32=1234 }",
     "note": "RFC-0004 §B/§C canonical bytes; structured TLV, opt.PL=1, no trailers (at-rest form)"
   }
 }

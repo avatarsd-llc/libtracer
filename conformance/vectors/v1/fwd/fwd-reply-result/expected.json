@@ -1,12 +1,12 @@
 {
   "name": "fwd-reply-result",
   "category": "fwd",
-  "hex": "0F404E00010001000306002900036E657408646F776E6C696E6B0161036E657408646F776E6C696E6B03636C69087265706C792D657006000B000016080300000001000000010001000001000400D2040000",
-  "total_bytes": 82,
+  "hex": "0F406400010001000106004000036E657408646F776E6C696E6B0161036E657408646F776E6C696E6B03636C69087265706C792D6570167E6F30303030303030313030303030303030303030310600000015000B00001608030000000100000001000400D2040000",
+  "total_bytes": 104,
   "decoded": {
     "type": "0x0F FWD",
     "structured": true,
-    "meaning": "FWD{ op=REPLY, dst=/net/downlink/a/net/downlink/cli/reply-ep, src=<pair 3:1>, kind=RESULT, payload=VALUE u32=1234 } - the success reply exactly as the TERMINUS emits it: reply dst = the request's accumulated src (the return route), reply src SEEDED with the PAIR of the vertex that served it (RFC-0029 6.2), so the origin learns a PAIR chain without asking for one.",
-    "note": "Bytes CHANGED 2026-10-23 (#2245): src was the request dst /sensor/temp (12 B body); it is now the served vertex's PAIR (11 B body). dst is untouched (RFC-0029 13.4: the fwd-reply-* vectors keep their dst bytes and gain the 6.2 src)."
+    "meaning": "FWD{ op=WRITE, dst=/net/downlink/a/net/downlink/cli/reply-ep/~o00000001000000000001, src=<empty>, 0x15{<pair 3:1>}, VALUE u32=1234 } — the success reply write exactly as the terminus C puts it on its link toward B: dst = the request's src as stamped on arrival at C, with C's own door run consumed by its walk; src empty; the 0x15 child seeded with the PAIR of the served vertex (RFC-0030 §8.3, §8.4, §8.7).",
+    "note": "Re-authored 2026-12 (#1946, RFC-0030 §15.2): was FWD{op=REPLY, ..., src=<pair 3:1>, kind=RESULT, VALUE}. The route is unchanged; the originator's reply endpoint segment is now its token, the PAIR moved from src to the 0x15 child, and the kind child is gone."
   }
 }

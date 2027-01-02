@@ -19,10 +19,12 @@
  * a child is called `sensor`, and an address the moment that child is gone. Addressing and
  * routing share one namespace on purpose (`CONTEXT.md` §Path-as-route).
  *
- * The terminus arm also has a failure mode that is NOT a drop: a `dst` that resolves to no
- * local vertex answers `FWD{REPLY}` with `kind=ERROR`, source-routed home along the `src` the
- * request accumulated. A forwarder that silently swallowed unroutable frames would make every
- * addressing typo a timeout instead of an error.
+ * The terminus arm also has a failure mode that is NOT a drop: when the request asked for a
+ * reply (a non-empty `src`), a `dst` that resolves to no local vertex is answered with a reply
+ * write carrying a top-level `ERROR`, source-routed home along the `src` the request
+ * accumulated. A forwarder that silently swallowed unroutable frames would make every
+ * addressing typo a timeout instead of an error. A request with an empty `src` asked for no
+ * reply, and gets none, error or not (RFC-0030 §8).
  *
  * Runs under ctest as `example_route_terminus_or_forward`; returns non-zero on any failed check.
  */
@@ -32,7 +34,6 @@
 #include <cstdio>
 #include <initializer_list>
 #include <iterator>
-#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -46,7 +47,6 @@ namespace {
 using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::wire::opt_t;
 using tr::wire::type_t;
@@ -99,15 +99,18 @@ std::vector<std::byte> fwd_write(std::initializer_list<std::string_view> dst,
     return out;
 }
 
-/** @brief The `kind` of a `FWD{REPLY}` frame, or `std::nullopt` if @p frame is not one. */
-std::optional<reply_kind_t> reply_kind(std::span<const std::byte> frame) {
+/** @brief True when @p frame is a reply write (`FWD{ VALUE op=WRITE, PATH dst, PATH src,
+ *         PATH_REF_REVERSE, payload }`, RFC-0030 §8.3) whose payload is a top-level `ERROR`. */
+bool is_error_reply(std::span<const std::byte> frame) {
     const auto tlv = tr::wire::tlv_node_t::over(frame);
-    if (!tlv) return std::nullopt;
-    // Child order is `VALUE op, PATH dst, PATH src, VALUE kind, …` — the kind is child 3.
+    if (!tlv) return false;
     const tr::wire::tlv_children_t kids = tlv->children();
-    const auto kind = std::ranges::next(kids.begin(), 3, kids.end());
-    if (kind == kids.end() || (*kind).payload().size() != 1) return std::nullopt;
-    return static_cast<reply_kind_t>((*kind).payload()[0]);
+    const auto op = kids.begin();
+    if (op == kids.end() || (*op).payload().size() != 1 ||
+        (*op).payload()[0] != std::byte{static_cast<std::uint8_t>(fwd_op_t::WRITE)})
+        return false;
+    const auto payload = std::ranges::next(kids.begin(), 4, kids.end());
+    return payload != kids.end() && (*payload).type() == type_t::ERROR;
 }
 
 }  // namespace
@@ -115,7 +118,7 @@ std::optional<reply_kind_t> reply_kind(std::span<const std::byte> frame) {
 int main() {
     bool ok = true;
     graph_t g;
-    tr::net::fwd_router_t router(g);
+    tr::net::fwd_router_t router(g, tr::net::boot_epoch_t{1});
 
     // One child, named "b"; one local vertex, at /sensor/temp. Both spellings below are
     // ordinary paths — nothing marks one of them as "remote".
@@ -141,13 +144,18 @@ int main() {
           "this node was the terminus: the op applied to the LOCAL vertex");
 
     // Arm 3 — terminus, but the address resolves to nothing. The refusal is ADDRESSED, not
-    // dropped: a REPLY with kind=ERROR goes back down the src the request accumulated.
+    // dropped: a reply write carrying an ERROR goes back down the src the request accumulated.
     to_client.sent.clear();
     router.on_frame("cli", fwd_write({"no", "such", "vertex"}, {"app"}));
     check(ok, to_client.sent.size() == 1,
           "an unresolvable dst ANSWERS on the inbound link — it is not swallowed");
-    check(ok, !to_client.sent.empty() && reply_kind(to_client.sent[0]) == reply_kind_t::ERROR,
-          "and the answer is FWD{REPLY} kind=ERROR, so the caller sees a status, not a timeout");
+    check(ok, !to_client.sent.empty() && is_error_reply(to_client.sent[0]),
+          "and the answer is a reply write carrying an ERROR: a status, not a timeout");
+
+    // The same refusal for a request that asked for no reply (an empty src) is silent.
+    to_client.sent.clear();
+    router.on_frame("cli", fwd_write({"no", "such", "vertex"}, {}));
+    check(ok, to_client.sent.empty(), "a request with an empty src gets no answer, error or not");
 
     std::printf(
         "one test, two behaviours: \"b\" is a child (forward), \"sensor\" is not (terminus)\n");

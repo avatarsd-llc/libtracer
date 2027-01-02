@@ -12,10 +12,10 @@
  *   client ──(net/uplink/a)──▶ A ──(A: net/uplink/b)──▶ B  [/sensor/temp]
  * ```
  *
- * - the **chain is learned on the way back**, with no flag (RFC-0029 §6.2, #2245): B seeds the
- *   reply's `src` with its PAIR for the target, A prepends its own as it relays the reply
- *   ("never nothing": its NAME run when it holds no PAIR), and the origin, which selects its
- *   first hop itself (§4.1), sends that chain as the bound `dst`;
+ * - the **chain is learned on the way back**, with no flag (RFC-0030 §8.4, #2245): B seeds the
+ *   reply write's `PATH_REF_REVERSE` child with its PAIR for the target, A prepends its own as
+ *   it relays the reply ("never nothing": its NAME run when it holds no PAIR), and the origin,
+ *   which selects its first hop itself (§4.1), sends that chain as the bound `dst`;
  * - the **forwarder hop** (§3.4/§5): a bound `dst` with a residual longer than one
  *   element consumes ITS element — bounds, generation, ACL at the dereferenced vertex — and
  *   forwards the remainder, growing `src` exactly as the canonical spelling does. The route
@@ -65,7 +65,6 @@ using tr::graph::acl_right_t;
 using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::net::conn_role_t;
 using tr::net::fwd_router_t;
@@ -74,11 +73,9 @@ using tr::net::transport_vertex_t;
 using tr::view::view_t;
 using tr::wire::opt_t;
 using tr::wire::path_ref_element_t;
-using tr::wire::tlv_t;
 using tr::wire::type_t;
 
 using tr::testing::check;
-using tr::testing::mailbox_t;
 
 /** @brief A heap-owned view over @p bytes (the graph stores owning views). */
 view_t owned(std::span<const std::byte> bytes) {
@@ -127,24 +124,11 @@ std::vector<std::byte> b_path_body(std::span<const std::byte> body) {
 }
 
 /**
- * @brief A relayed `FWD{REPLY, kind=RESULT}` toward `/cli/reply-ep` whose `src` is @p src_body:
+ * @brief A relayed reply write toward `/cli/reply-ep` whose reverse child holds @p rev_body:
  *        what a hop receives back over the link its request left on.
  */
-std::vector<std::byte> b_relayed_reply(std::span<const std::byte> src_body) {
-    std::vector<std::byte> body;
-    const std::byte op_reply{static_cast<std::uint8_t>(fwd_op_t::REPLY)};
-    tr::wire::emit_tlv(body, type_t::VALUE, opt_t{}, std::span<const std::byte>(&op_reply, 1));
-    const std::vector<std::byte> rdst = b_path({"cli", "reply-ep"});
-    const std::vector<std::byte> rsrc = b_path_body(src_body);
-    body.insert(body.end(), rdst.begin(), rdst.end());
-    body.insert(body.end(), rsrc.begin(), rsrc.end());
-    const std::byte kind{static_cast<std::uint8_t>(reply_kind_t::RESULT)};
-    tr::wire::emit_tlv(body, type_t::VALUE, opt_t{}, std::span<const std::byte>(&kind, 1));
-    const std::vector<std::byte> payload = b_value_u32(5);
-    body.insert(body.end(), payload.begin(), payload.end());
-    std::vector<std::byte> out;
-    tr::wire::emit_tlv(out, type_t::FWD, opt_t{.pl = true}, body);
-    return out;
+std::vector<std::byte> b_relayed_reply(std::span<const std::byte> rev_body) {
+    return tr::testing::b_fwd_reply(b_path({"cli", "reply-ep"}), b_value_u32(5), rev_body);
 }
 
 /** @brief A connection-creation SPEC with no transport `kind` (every link is provided). */
@@ -159,11 +143,12 @@ path_t conn_endpoint(std::string_view module) {
 }
 
 /**
- * @brief Every FWD sent on one link toward a node — COUNTED, not latched.
+ * @brief Every FWD sent on one link toward a node — COUNTED, not latched, and kept.
  *
  * Counted because half the claims here are that a frame did NOT arrive: a drop at a mid-chain
  * hop is invisible at the terminus, so the assertion is "B's inbound count did not move while
- * the identical sound frame moves it by one".
+ * the identical sound frame moves it by one". Kept because the probe on the client's link is
+ * where the client reads its replies: a reply write is read off the link it came home on.
  */
 struct hop_probe_t {
     std::mutex m;
@@ -171,6 +156,7 @@ struct hop_probe_t {
     std::size_t seen = 0;
     std::vector<std::byte> dst;
     std::vector<std::byte> src;
+    std::vector<std::vector<std::byte>> frames; /**< @brief Every frame, in order. */
 
     void observe(std::span<const std::byte> frame) {
         const auto dec = tr::wire::decode(frame);
@@ -179,6 +165,7 @@ struct hop_probe_t {
             const std::lock_guard lock(m);
             dst = tr::wire::encode(dec->children[1]);
             src = tr::wire::encode(dec->children[2]);
+            frames.emplace_back(frame.begin(), frame.end());
             ++seen;
         }
         cv.notify_all();
@@ -191,6 +178,13 @@ struct hop_probe_t {
     std::size_t count() {
         const std::lock_guard lock(m);
         return seen;
+    }
+    /** @brief Frame @p i (0-based), once it has arrived within @p budget. */
+    std::optional<std::vector<std::byte>> frame_at(std::size_t i,
+                                                   std::chrono::milliseconds budget) {
+        std::unique_lock lock(m);
+        if (!cv.wait_for(lock, budget, [&] { return seen > i; })) return std::nullopt;
+        return frames[i];
     }
     std::vector<std::byte> snap_dst() {
         const std::lock_guard lock(m);
@@ -248,27 +242,19 @@ constexpr auto kBudget = 5000ms;
  *         short enough that six of them do not dominate the suite. */
 constexpr auto kDropBudget = 500ms;
 
-std::uint8_t value_u8(const tlv_t& v) { return tr::detail::load_le<std::uint8_t>(v.payload); }
-
 /**
- * @brief The `ERROR` code a `FWD{REPLY}` frame carries, or `0` when it is not an ERROR reply.
+ * @brief The `ERROR` code a reply write carries, or `0` when it is not an error reply.
  *
  * RFC-0029 §6: every refusal of a PAIR element is ANSWERED, so the refusal cases below assert
  * the code that came back rather than the silence the RFC-0024 drop used to leave.
  */
 std::uint16_t error_code_of(std::span<const std::byte> frame) {
-    const auto dec = tr::wire::decode(frame);
-    if (!dec || dec->children.size() < 5) return 0;
-    if (value_u8(dec->children[3]) != static_cast<std::uint8_t>(reply_kind_t::ERROR)) return 0;
-    const tlv_t& status = dec->children[4];
-    if (status.type != type_t::STATUS || status.children.empty()) return 0;
-    const tlv_t& err = status.children[0];
-    if (err.type != type_t::ERROR || err.children.empty()) return 0;
-    return tr::detail::load_le<std::uint16_t>(err.children[0].payload);
+    const tr::testing::reply_t r = tr::testing::read_reply(frame);
+    return r.ok ? r.error.value_or(0) : 0;
 }
 
 /** @brief `tr::path::not_found` — the one answer every PAIR refusal carries (RFC-0029 §6). */
-constexpr std::uint16_t kNotFound = 0x0020;
+constexpr std::uint16_t kNotFound = static_cast<std::uint16_t>(tr::wire::err_t::PATH_NOT_FOUND);
 
 }  // namespace
 
@@ -277,17 +263,17 @@ int main() {
 
     // ----- three nodes, production wiring ------------------------------------------------
     graph_t g_cli;
-    fwd_router_t r_cli(g_cli);
+    fwd_router_t r_cli(g_cli, tr::net::boot_epoch_t{1});
     transport_vertex_t net_cli(g_cli, r_cli);
 
     graph_t g_a;
     g_a.set_hook(&tr::graph::graph_hooks_t::subject_lookup,
                  {caller_is_subject, nullptr});  // A gates its own relays by inbound link
-    fwd_router_t r_a(g_a);
+    fwd_router_t r_a(g_a, tr::net::boot_epoch_t{1});
     transport_vertex_t net_a(g_a, r_a);
 
     graph_t g_b;
-    fwd_router_t r_b(g_b);
+    fwd_router_t r_b(g_b, tr::net::boot_epoch_t{1});
     transport_vertex_t net_b(g_b, r_b);
 
     const auto sensor = path_t::parse("/sensor");
@@ -337,17 +323,13 @@ int main() {
           "all four connections created through the /net/<module>/conn creator endpoint "
           "(production wiring)");
 
-    mailbox_t inbox;
-    r_cli.on_reply(
-        [](void* ctx, const tr::view::rope_t& reply) {
-            const view_t mat = reply.materialize();
-            const auto b = mat.bytes();
-            static_cast<mailbox_t*>(ctx)->push(std::vector<std::byte>(b.begin(), b.end()));
-        },
-        &inbox);
+    // The client's replies, read where they come home: every frame A sends on the client's
+    // link, in order. `inbox(i)` is the i-th.
+    const auto inbox = [&at_cli](std::size_t i) { return at_cli.frame_at(i, kBudget); };
+    std::size_t replies = 0;  // replies the client has read so far
 
     // ===== 1) the canonical round trip, and what each host contributed ==================
-    std::printf("The chain accumulates in the reply's src on its way back (§6.2):\n");
+    std::printf("The chain accumulates in the reply's reverse child on its way back (§8.4):\n");
     const std::vector<std::byte> canonical_dst = b_path({"net", "uplink", "b", "sensor", "temp"});
     ch_cli.a().send(b_fwd_raw_op(kRead, canonical_dst, b_path({"reply-ep"})));
 
@@ -356,18 +338,18 @@ int main() {
     check(canonical_src_at_b == b_path({"net", "downlink", "cli", "reply-ep"}),
           "B saw src grown by A's FULL mount run — the canonical route composition");
 
-    const auto minted = inbox.wait(kBudget);
+    const auto minted = inbox(replies++);
     check(minted.has_value(), "the client received the reply");
     path_ref_element_t elem_b{};
     path_ref_element_t elem_a{};
     if (minted) {
-        const auto dec = tr::wire::decode(*minted);
-        const bool two = dec.has_value() && dec->children.size() > 2 &&
-                         dec->children[2].type == type_t::PATH &&
-                         dec->children[2].payload.size() == 2 * tr::wire::kPathPairRecordBytes;
-        check(two, "the reply's src is TWO PAIRs: A's for its next hop, B's for the target");
+        const tr::testing::reply_t rep = tr::testing::read_reply(*minted);
+        check(rep.ok && rep.result(), "it is a reply write carrying the value");
+        const bool two = rep.ok && rep.reverse.size() == 2 * tr::wire::kPathPairRecordBytes;
+        check(two,
+              "the reply's reverse child is TWO PAIRs: A's for its next hop, B's for the target");
         if (two) {
-            const auto src_body = dec->children[2].payload;
+            const auto src_body = rep.reverse;
             const auto pa = tr::wire::path_pair_at(src_body, 0);
             const auto pb = tr::wire::path_pair_at(src_body, tr::wire::kPathPairRecordBytes);
             if (pa) elem_a = {.index = pa->index, .generation = pa->generation};
@@ -383,11 +365,9 @@ int main() {
                                                                    .generation = elem_b.generation},
                   "element 1 is B's own reference to the TARGET vertex");
         }
-        check(dec.has_value() && dec->children.size() == 5,
-              "and nothing trails the payload — the RFC-0024 PATH_REF list is gone");
     }
-    // The chain the client would hold is that src behind its own first hop, which selects the
-    // link out and never goes on the wire: what A receives is the two-element residual.
+    // The chain the client would hold is that reverse child behind its own first hop, which selects
+    // the link out and never goes on the wire: what A receives is the two-element residual.
     const path_ref_element_t chain_ab[2] = {elem_a, elem_b};
     const std::vector<std::byte> bound_dst = b_path_ref(chain_ab);
 
@@ -403,13 +383,12 @@ int main() {
     check(at_b.snap_src() == canonical_src_at_b,
           "and src composed BYTE-IDENTICALLY to the canonical run — the reply route is the same");
 
-    const auto wrote = inbox.wait(kBudget);
+    const auto wrote = inbox(replies++);
     check(wrote.has_value(), "the client received the reply to the bound write");
     if (wrote) {
-        const auto dec = tr::wire::decode(*wrote);
-        check(dec.has_value() && dec->children.size() >= 4 &&
-                  value_u8(dec->children[3]) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
-              "kind == RESULT — the bound spelling delivered");
+        const tr::testing::reply_t rep = tr::testing::read_reply(*wrote);
+        check(rep.result() && rep.payload_type == type_t::STATUS && rep.payload_body.empty(),
+              "the empty STATUS acknowledges it — the bound spelling delivered");
     }
     const auto stored = g_b.read(vB);
     check(stored.has_value(), "B /sensor/temp readable after the bound write");
@@ -433,7 +412,7 @@ int main() {
               "B never sees it — A refused the element it was asked to consume");
         check(at_cli.wait_for_count(before_cli + 1, kBudget),
               "the refusal comes BACK down the inbound link, as the reply");
-        const auto refused = inbox.wait(kBudget);
+        const auto refused = inbox(replies++);
         check(refused.has_value() && error_code_of(*refused) == kNotFound,
               "and it answers NOT_FOUND — never a delivery to the slot's new tenant");
     }
@@ -448,7 +427,7 @@ int main() {
               "a peer-chosen u32 maximum mid-chain is refused at A rather than faulting");
         check(at_cli.wait_for_count(before_cli + 1, kBudget),
               "and the refusal goes back down the inbound link");
-        const auto refused = inbox.wait(kBudget);
+        const auto refused = inbox(replies++);
         check(refused.has_value() && error_code_of(*refused) == kNotFound,
               "as NOT_FOUND — out of range and stale are one answer");
     }
@@ -470,7 +449,7 @@ int main() {
             "a VALID element that names no egress is refused — a pair is an address, not a route");
         check(at_cli.wait_for_count(before_cli + 1, kBudget),
               "and it is answered, not resolved to the inbound link instead");
-        const auto refused = inbox.wait(kBudget);
+        const auto refused = inbox(replies++);
         check(refused.has_value() && error_code_of(*refused) != 0,
               "as an ERROR reply (a tail below a non-connection vertex, §6 step 3)");
     }
@@ -481,7 +460,7 @@ int main() {
             b_fwd_raw_op(kWrite, bound_dst, b_path({"reply-ep"}), {}, b_value_u32(0x0BADF00Du)));
         check(at_b.wait_for_count(before + 1, kBudget),
               "the SAME frame with a sound mid-chain element lands — every drop above is real");
-        (void)inbox.wait(kBudget);
+        (void)inbox(replies++);
     }
 
     // ===== 7) a mid-chain ACL denial drops ===============================================
@@ -498,11 +477,12 @@ int main() {
             b_fwd_raw_op(kWrite, bound_dst, b_path({"reply-ep"}), {}, b_value_u32(0xFEEDFACEu)));
         check(!at_b.wait_for_count(before + 1, kDropBudget),
               "a bound WRITE through a relay that grants only READ drops at that relay");
+        (void)inbox(replies++);  // its answer (the relay's refusal), so the next is the READ's
 
         ch_cli.a().send(b_fwd_raw_op(kRead, bound_dst, b_path({"reply-ep"})));
         check(at_b.wait_for_count(before + 1, kBudget),
               "and the bound READ the SAME ACL grants goes through — the denial is the ACL's");
-        (void)inbox.wait(kBudget);
+        (void)inbox(replies++);
     }
 
     // ===== 7b) the SAME hop spelled as a NAME run gets the SAME verdict ==================
@@ -517,11 +497,11 @@ int main() {
             b_fwd_raw_op(kWrite, by_name, b_path({"reply-ep"}), {}, b_value_u32(0xFEEDFACEu)));
         check(!at_b.wait_for_count(before + 1, kDropBudget),
               "a canonical WRITE through a relay that grants only READ stops at that relay");
-        (void)inbox.wait(kBudget);  // its answer (the relay's refusal), so the next is the READ's
+        (void)inbox(replies++);  // its answer (the relay's refusal), so the next is the READ's
         ch_cli.a().send(b_fwd_raw_op(kRead, by_name, b_path({"reply-ep"})));
         check(at_b.wait_for_count(before + 1, kBudget),
               "and the canonical READ the SAME ACL grants goes through — the denial is the ACL's");
-        (void)inbox.wait(kBudget);
+        (void)inbox(replies++);
     }
 
     // ===== 8) the conformance vectors, byte-exact against what this hop emits ============
@@ -535,7 +515,7 @@ int main() {
         // graph hands out slot 1 (the structural root is slot 0) at generation 0.
         graph_t g;
         (void)g.register_vertex(path_t("/up"), role_t::STORED_VALUE);
-        fwd_router_t r(g);
+        fwd_router_t r(g, tr::net::boot_epoch_t{1});
         span_sink_t cli;
         span_sink_t up;
         (void)r.attach_link("cli", cli);
@@ -566,13 +546,14 @@ int main() {
               "and its dst is the residual — the one element this hop did not consume");
     }
 
-    // ===== 9) a hop with no PAIR grows the src by its NAME run, never nothing (§6.2) =====
+    // ===== 9) a hop with no PAIR grows the reverse child by its NAME run, never nothing =====
     //
     // A learned chain that SKIPS a hop is not a shorter route, it is a wrong one: the hop that
     // could not contribute would receive a residual issued on a DIFFERENT host and dereference
     // it against its own vertex map. So a hop that holds no PAIR for the link the reply came
-    // back on grows the `src` by its NAME run instead — the chain stays a full route, mixed.
-    std::printf("A hop with no PAIR to give grows the reply src by its NAME run:\n");
+    // back on grows the reverse child by its NAME run instead (RFC-0030 §8.4 rule 2) — the
+    // chain stays a full route, mixed.
+    std::printf("A hop with no PAIR to give grows the reply's reverse child by its NAME run:\n");
     {
         std::vector<std::byte> seed;
         tr::testing::emit_path_pair(seed, tr::wire::path_pair_t{.index = 9, .generation = 1});
@@ -585,7 +566,7 @@ int main() {
             graph_t g;
             const tr::graph::vertex_handle_t up_v =
                 g.register_vertex(path_t("/up"), role_t::STORED_VALUE);
-            fwd_router_t r(g);
+            fwd_router_t r(g, tr::net::boot_epoch_t{1});
             span_sink_t cli;
             span_sink_t up;
             (void)r.attach_link("cli", cli);
@@ -595,11 +576,9 @@ int main() {
             return std::move(cli.sent);
         };
         const auto src_of = [](const std::vector<std::byte>& frame) {
-            const auto dec = tr::wire::decode(frame);
-            return dec && dec->children.size() > 2 && dec->children[2].type == type_t::PATH
-                       ? std::vector<std::byte>(dec->children[2].payload.begin(),
-                                                dec->children[2].payload.end())
-                       : std::vector<std::byte>{};
+            const tr::testing::reply_t r = tr::testing::read_reply(frame);
+            return r.ok ? std::vector<std::byte>(r.reverse.begin(), r.reverse.end())
+                        : std::vector<std::byte>{};
         };
 
         const auto contributed = relay(true);
@@ -616,7 +595,7 @@ int main() {
         (void)tr::wire::emit_path_segment(want_name, "up");
         want_name.insert(want_name.end(), seed.begin(), seed.end());
         check(named.size() == 1 && src_of(named[0]) == want_name,
-              "and the src grows by the hop's NAME run instead — never relayed one hop short");
+              "and the reverse child grows by the hop's NAME run instead — never one hop short");
     }
 
     // ===== 11) an opcode with no known right is dropped, never charged READ =============
@@ -638,7 +617,7 @@ int main() {
             (void)g.register_vertex(path_t("/up"), role_t::STORED_VALUE);
             (void)g.write(path_t("/up:acl"),
                           owned(allow_acl("cli", static_cast<std::uint32_t>(acl_right_t::READ))));
-            fwd_router_t r(g);
+            fwd_router_t r(g, tr::net::boot_epoch_t{1});
             span_sink_t cli;
             span_sink_t up;
             (void)r.attach_link("cli", cli);
@@ -655,9 +634,9 @@ int main() {
     }
 
     // Quiesce the wire BEFORE anything a receive thread touches goes out of scope. The
-    // channels are declared above the probe and the mailbox, so scope exit would destroy
-    // those two FIRST and leave a delivery thread pushing into freed storage — a race TSan
-    // reports against `~mailbox_t` and against the endpoint's own destructor. `shutdown()`
+    // channels are declared above the probes, so scope exit would destroy those FIRST and
+    // leave a delivery thread pushing into freed storage — a race TSan reports against the
+    // probe and against the endpoint's own destructor. `shutdown()`
     // joins both receive threads, which is the contract loopback.hpp states and the reason
     // it exists: a test that only asserts on what arrived still has to say when nothing more
     // may arrive. Later cases in this file drop frames deliberately, so a reply for one of

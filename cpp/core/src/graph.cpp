@@ -1156,8 +1156,8 @@ std::optional<vertex_slot_t> graph_t::vertex_slot_at(std::uint32_t index) const 
     // A retired-but-not-yet-revived vertex is a PLACEHOLDER, and minting for one is how an
     // element outlives the tenancy it was issued against: refused on the side that ISSUES an
     // element as well as on the side that honours one — the same symmetry rule 3 needed. A
-    // hop that cannot mint STRIPS the mint answer (§7.1 erratum 1) and the origin stays
-    // canonical.
+    // hop that cannot mint contributes its NAME run to the reverse child instead (RFC-0030
+    // §8.4), and that part of the origin's chain stays canonical.
     if (!v->registered()) return std::nullopt;
     return vertex_slot_t{.index = index, .generation = gen};
 }
@@ -1475,7 +1475,7 @@ std::size_t graph_t::evict_link_edges(std::string_view link_name, link_pair_t li
     if (link_name.empty()) return 0;
     // One connection of a link whose connections follow one another under its name (its
     // epoch, `link_epoch_t`) is narrower than the name: the link's other edges stay, so the
-    // entry is COPIED, as `evict_route_edges` copies it, and stays for the link's own departure.
+    // entry is COPIED, not taken, and stays for the link's own departure.
     // Nor does one lasting name's edges end the link's others, which it shares the entry with.
     const bool whole = link.peer.index != net::link_epoch_t::kIndex && !link.named();
     const mem::block_array_t<vertex_t*> candidates = link_index_.candidates(link_name, whole);
@@ -1514,42 +1514,6 @@ std::size_t graph_t::evict_link_edges(std::string_view link_name, link_pair_t li
     // The session's teardown event (#1841), once per departure and whatever it held: the
     // embedder refunds the session's whole charge here instead of tracking each edge.
     (void)session_event(session_event_t::kind_t::END, link_name, nullptr, {});
-    return total;
-}
-
-std::size_t graph_t::evict_route_edges(std::string_view link_name, link_pair_t link,
-                                       std::span<const std::byte> route_wire) {
-    // Byte-for-byte the evict_link_edges discipline (see its comment): snapshot under one
-    // shared hold, evict per vertex under a fresh shared hold + the vertex's stripe lock,
-    // unwind the RFC-0005 bookkeeping by exactly the count each vertex reports. Only the
-    // per-vertex predicate differs — link AND stored-route equality instead of link alone.
-    if (link_name.empty() || route_wire.empty()) return 0;
-    // Same index, same saving as its whole-link sibling — but the entry is COPIED, not
-    // taken: this reclaims only the edges matching one route, so the link keeps whatever
-    // else it holds and must stay indexed for its eventual teardown.
-    // Classify the echo's form ONCE, here, where wire types are spoken: a `PATH` whose body
-    // opens with an escape record is element-spelled — a refused reverse-list delivery
-    // (RFC-0024 §7.1 amendment 1, spelled per RFC-0029 §4.2) — and matches the stored
-    // reverse chain's emitted suffix; a canonical route opens with a NAME and runs the
-    // byte-equal match. The 4-byte header is the grammar's (`PATH` is never `opt.LL`).
-    const bool bound_echo =
-        route_wire.size() > 4 &&
-        static_cast<wire::type_t>(std::to_integer<std::uint8_t>(route_wire[0])) ==
-            wire::type_t::PATH &&
-        std::to_integer<std::uint8_t>(route_wire[4]) == wire::kPackedEscapeLen;
-    const mem::block_array_t<vertex_t*> candidates =
-        link_index_.candidates(link_name, /*take=*/false);
-    std::size_t total = 0;
-    for (vertex_t* v : candidates) {
-        const std::shared_lock lock(map_mutex_);
-        std::size_t quiet = 0;
-        const std::size_t k = v->evict_route_edges(link, route_wire, bound_echo, quiet);
-        note_subscribers(v, -static_cast<std::int32_t>(k - quiet));
-        total += k;
-    }
-    // Every match was keyed on its delivery link, so every one held `link` (#1816) and was
-    // charged to `link_name` as its session (#1841): both go back, one edge at a time.
-    release_edges(link, link_name, nullptr, total);
     return total;
 }
 
@@ -3651,6 +3615,10 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     // hands back the edge it displaced.
     vertex_t::edge_match_t match;
     match.names = peer_names_.get();
+    // A node that judges no subject has no subject to keep, so any caller refreshes a live
+    // entry's way back (RFC-0021 Amendment 5): it is open access, and the refresh grants
+    // nothing a fresh create would not.
+    match.any_subject = !acl_enforced();
     // The link hold (#1816): a clone of the admitted edge's cold half, so its delivery link
     // can be named after `s` is moved into the slot.
     const remote_ptr_t admitted = s.remote;
@@ -3715,10 +3683,12 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     if (admitted && !session_event(session_event_t::kind_t::ADMIT, session, v, caller)) {
         constexpr vertex_t::same_subscription_fn_t kLookup[] = {&same_subscription, nullptr};
         const std::size_t live = v->duplicate_of(s, kLookup[slot.has_value()], match);
+        // ... unless it came back another way under another subject (RFC-0021 Amendment 5).
         const result_t<subscription_t> answer[] = {
             std::unexpected(status_t::BACKPRESSURE),
-            subscription_t{v, {static_cast<std::uint32_t>(live), match.generation}}};
-        return answer[match.same];
+            subscription_t{v, {static_cast<std::uint32_t>(live), match.generation}},
+            std::unexpected(status_t::PERMISSION_DENIED)};
+        return answer[match.same + match.refused];
     }
     hold_link(delivery_link(admitted), true);
     // A refused entry runs no slot verb: the landing below is held to the ceiling generation,
@@ -3735,10 +3705,13 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     // A duplicate swapped nothing in and added no listener, which is how a swap of a live edge
     // is counted: its speculative raise goes back. An append that replaced the entry with its
     // target is that swap (RFC-0021 Amendment 3 rule 7).
+    // A duplicate from another subject whose way back moved wrote nothing either, and is
+    // refused as a write the slot no longer agrees with (RFC-0021 Amendment 5).
     constexpr vertex_t::edge_replace_t kAppended[] = {
-        vertex_t::edge_replace_t::FILLED_EMPTY, vertex_t::edge_replace_t::REFUSED,
+        vertex_t::edge_replace_t::FILLED_EMPTY,    vertex_t::edge_replace_t::REFUSED,
         vertex_t::edge_replace_t::REPLACED_ACTIVE, vertex_t::edge_replace_t::REPLACED_SUSPENDED,
-        vertex_t::edge_replace_t::DUPLICATE};
+        vertex_t::edge_replace_t::DUPLICATE,       vertex_t::edge_replace_t::DUPLICATE,
+        vertex_t::edge_replace_t::EDGE_CHANGED};
     // What each outcome gives back of the speculative count, indexed by `edge_replace_t`. Only
     // filling a CLEARED slot is genuinely a new listener, and a displaced SUSPENDED edge was
     // never counted (#1533), so it is an add too. Swapping a live one leaves the count be, and
@@ -3779,8 +3752,10 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
             } else {
                 idx = v->add_edge(std::move(s), &latch, *tables_, &same_subscription, &match);
                 const bool refused = idx == vertex_t::kNoSlot;
-                r = kAppended[refused +
-                              !refused * (2u * (match.found + match.same) + match.was_suspended)];
+                // A duplicate from another subject whose way back moved wrote nothing, and is
+                // refused as a write the slot no longer agrees with (RFC-0021 Amendment 5).
+                r = kAppended[refused + !refused * (2u * (match.found + match.same) +
+                                                    match.was_suspended + 2u * match.refused)];
             }
             refusal = std::to_underlying(r);
             note_subscribers(v, -kGiveBack[refusal]);
@@ -3794,7 +3769,7 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
         const result_t<subscription_t> answer[] = {
             std::unexpected(kRefusal[refusal]),
             subscription_t{v, {static_cast<std::uint32_t>(idx), match.generation}}};
-        return answer[match.same];
+        return answer[match.same & !match.refused];
     }
     // The displaced edge's record goes back next, right behind the slot verb as a clear's does,
     // so a replace is net zero on every charge before the observer's two calls or the latched
@@ -3823,9 +3798,13 @@ result_t<subscription_t> graph_t::admit_subscriber(vertex_t* v, std::uint32_t ge
     // landed. No graph lock is held here — the slot verb released the vertex stripe lock and
     // its block released the map hold — and the durability latch has already been
     // dispatched, so the observer never runs interleaved with this subscription's own replay.
+    // The identity the edge landed with: minted, or the entry's own, kept by a refresh (RFC-0021
+    // Amendment 5), which is counted.
+    subscription_refreshes_.fetch_add(match.refreshed, std::memory_order_relaxed);
+    const std::uint32_t landed[] = {minted, match.generation};
     notify_subscription(sub_event_t::kind_t::ADDED, v, caller, link, admitted, admitted_record, idx,
-                        minted);
-    return subscription_t{v, {static_cast<std::uint32_t>(idx), minted}};
+                        landed[match.refreshed]);
+    return subscription_t{v, {static_cast<std::uint32_t>(idx), landed[match.refreshed]}};
 }
 
 std::string_view graph_t::edge_session(const remote_ptr_t& remote, std::span<char> scratch) const {
@@ -3936,8 +3915,8 @@ result_t<subscriber_entry_t> graph_t::subscribe(const path_t& src, const path_t&
                                                 delivery_policy_t policy) {
     vertex_t* v = find_ptr(src.key());
     if (!v) return std::unexpected(status_t::NOT_FOUND);
-    // A field has no notification surface (reference/02 §#585): refuse a `:field` source as
-    // the wire AWAIT does, rather than binding the whole vertex (#2113). A delivery lands on a
+    // A field has no notification surface (reference/02 §#585): refuse a `:field` source, as
+    // the field door does, rather than binding the whole vertex (#2113). A delivery lands on a
     // vertex, never in a field, so a `:field` target is refused alike instead of being dropped.
     if (!src.field().empty() || !target.field().empty())
         return std::unexpected(status_t::SCHEMA_NOT_FOUND);
@@ -4787,8 +4766,8 @@ result_t<value_ref_t> graph_t::await(const path_t& path, std::uint64_t now,
                                      std::uint64_t deadline) {
     vertex_t* v = find_ptr(path.key());
     if (!v) return std::unexpected(status_t::NOT_FOUND);
-    // Nothing can ever wake a wait on a field (RFC-0010 §C), so answer it as the wire AWAIT
-    // does instead of waiting on the whole vertex until the timeout (#2113).
+    // Nothing can ever wake a wait on a field (RFC-0010 §C), so refuse it, as the field door
+    // refuses an unserved field, instead of waiting on the whole vertex until the timeout (#2113).
     if (!path.field().empty()) return std::unexpected(status_t::SCHEMA_NOT_FOUND);
     return await(handle_of(v), now, deadline);
 }

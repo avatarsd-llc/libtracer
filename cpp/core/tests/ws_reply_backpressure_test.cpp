@@ -23,9 +23,8 @@
  * unbounded writer: the bytes a stalled session leaves in the kernel are bounded by the
  * advertised window, not by anything the server holds.
  *
- * With a real router the same holds for its READ replies, and for the replies to a session's
- * parked AWAITs, which a write answers from the writer's thread while that session's
- * replies are stalled.
+ * With a real router the same holds for its READ replies, with PINGs behind each READ whose
+ * PONGs wait in the same control lane.
  */
 
 #include <arpa/inet.h>
@@ -634,39 +633,24 @@ struct big_counter_t {
 };
 
 /**
- * @brief With a real router: a client that does not read while its READs are answered, and
- *        while @p awaits parked AWAITs of its own are answered from a writer's thread, gets
+ * @brief With a real router: a client that does not read while its READs are answered gets
  *        every reply once it reads, and none is shed.
  *
  * With @p pings, each READ goes out with that many empty PINGs behind it, which the same read
- * completes, so its PONGs wait in the control lane behind the reply the socket holds when the
- * AWAITs are answered into it (#3197).
+ * completes, so its PONGs wait in the control lane behind the reply the socket holds (#3197).
  */
-void router_replies_case(std::size_t reads, std::size_t awaits, std::size_t pings = 0) {
-    std::printf(
-        "-- router: %zu READs (%zu PINGs each) and %zu AWAITs answered off the driving "
-        "thread, unread\n",
-        reads, pings, awaits);
+void router_replies_case(std::size_t reads, std::size_t pings = 0) {
+    std::printf("-- router: %zu READs (%zu PINGs each), unread\n", reads, pings);
     tr::graph::graph_t graph;
     const tr::graph::vertex_handle_t sink =
         graph.register_vertex(*tr::graph::path_t::parse("/sink"), tr::graph::role_t::STORED_VALUE);
     (void)graph.write(sink, tr::testing::make_value(big_value(0x11)));
-    tr::net::fwd_router_t router(graph);
+    tr::net::fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     tr::net::wait_module_t io;
     tr::net::ws_server_transport_t server{0, {.wait = &io}};
     check(router.attach_link("cli", server), "the router attached");
     const int fd = tcp_connect(server.local_port());
     check(fd >= 0 && handshake(io, fd), "the client is upgraded");
-
-    std::vector<std::byte> await_timeout(8);
-    tr::detail::store_le<std::uint64_t>(await_timeout, 10'000'000'000ULL);
-    std::vector<std::byte> timeout;
-    tr::wire::emit_tlv(timeout, tr::wire::type_t::VALUE, tr::wire::opt_t{}, await_timeout);
-    const auto await =
-        masked(tr::testing::b_fwd(tr::graph::fwd_op_t::AWAIT, tr::testing::b_path({"sink"}),
-                                  tr::testing::b_path({"cli"}), {}, timeout));
-    for (std::size_t i = 0; i < awaits; ++i) (void)write_all(fd, await.data(), await.size());
-    check(pump(io, [&] { return router.pending_awaits() == awaits; }), "every AWAIT parked");
 
     auto read = masked(tr::testing::b_fwd(tr::graph::fwd_op_t::READ, tr::testing::b_path({"sink"}),
                                           tr::testing::b_path({"cli"})));
@@ -690,13 +674,10 @@ void router_replies_case(std::size_t reads, std::size_t awaits, std::size_t ping
         stalled = sent() == at && at < reads * (1 + pings);
     }
     check(stalled, "the replies stalled on the unread socket");
-    // Wakes every AWAIT, answered from the writer's thread. The passes stand still meanwhile,
-    // so the write is the graph's one executor, as `reclaim_strict_t` requires.
-    std::thread([&] { (void)graph.write(sink, tr::testing::make_value(big_value(0x22))); }).join();
 
     big_counter_t count;
     std::array<std::byte, 16384> chunk{};
-    const auto want = reads + awaits;
+    const auto want = reads;
     const auto deadline = std::chrono::steady_clock::now() + 10s;
     while (count.big < want) {
         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -709,7 +690,7 @@ void router_replies_case(std::size_t reads, std::size_t awaits, std::size_t ping
     writer.join();
     std::printf("   replies %zu of %zu, dropped_tx %llu\n", count.big, want,
                 static_cast<unsigned long long>(server.drop_stats().dropped_tx));
-    check(count.big == want, "every READ and every AWAIT got its reply");
+    check(count.big == want, "every READ got its reply");
     check(server.drop_stats().dropped_tx == 0, "and no reply was shed");
     ::close(fd);
 }
@@ -727,9 +708,8 @@ int main() {
     cut_frame_close_case();
     reset_with_nothing_held_case();
     concurrent_broadcaster_case();
-    router_replies_case(2000, 0);
-    router_replies_case(2000, 8);
-    router_replies_case(2000, tr::graph::config_t::kMaxAwaitsPerLink, 2);
+    router_replies_case(2000);
+    router_replies_case(2000, 2);
     if constexpr (tr::graph::config_t::kFaultInjection) {
         paused_read_does_not_spin_case();
         dead_between_frames_case();

@@ -43,11 +43,11 @@
  *   - a refusal on the reply's OWN route bytes ⇒ `BACKPRESSURE` by value: the walk cannot
  *     build a reply on a short `src`, so the router counts it in `assemble_dropped` and answers
  *     `STATUS{BACKPRESSURE}` from the request's own bytes (#2256), never a truncated route;
- *   - a refusal anywhere else before dispatch ⇒ an ADDRESSED `kind=ERROR STATUS{BACKPRESSURE}`
+ *   - a refusal anywhere else before dispatch ⇒ an ADDRESSED `ERROR{BACKPRESSURE}`
  *     reply, the same answer an OOM'd reply assembly gives (the client falls back on the same
  *     link rather than presuming the node dead).
  *
- * Never a `kind=RESULT`, never a truncated frame, never a mutation — which is what the
+ * Never a result, never a truncated frame, never a mutation — which is what the
  * refusal SWEEP below asserts: it walks the refusal point across every flatten the request
  * makes and requires each outcome to be one of those two.
  */
@@ -184,7 +184,6 @@ namespace {
 using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::graph::vertex_handle_t;
 using tr::net::fwd_router_t;
@@ -375,36 +374,21 @@ tr::view::rope_t as_split_rope(std::span<const std::byte> bytes, std::size_t at)
 
 /** @brief What one reply frame IS — the three facts every case below asserts on. */
 struct reply_facts_t {
-    bool is_fwd_reply = false;   /**< @brief An `FWD` whose op child is `REPLY`. */
-    bool kind_error = false;     /**< @brief Its `kind` child is `ERROR` (vs `RESULT`). */
-    std::uint16_t code = 0;      /**< @brief The `STATUS{ERROR{VALUE u16}}` registered code. */
+    bool is_fwd_reply = false;   /**< @brief A reply write (RFC-0030 §8.3). */
+    bool kind_error = false;     /**< @brief Its payload is a top-level `ERROR` (vs a result). */
+    std::uint16_t code = 0;      /**< @brief The `ERROR{VALUE u16}` registered code. */
     std::size_t route_bytes = 0; /**< @brief Bytes in the reply's `dst` PATH — 0 ⇒ truncated. */
 };
 
-/** @brief Read @p frame as an `FWD{REPLY}` — an unparseable frame answers all-false. */
+/** @brief Read @p frame as a reply write — an unparseable frame answers all-false. */
 reply_facts_t read_reply(std::span<const std::byte> frame) {
     reply_facts_t f;
-    const auto dec = tr::wire::decode(frame);
-    if (!dec || dec->type != type_t::FWD || dec->children.size() < 4) return f;
-    const tlv_t& op = dec->children[0];
-    if (op.type != type_t::VALUE || op.payload.size() != 1) return f;
-    if (static_cast<fwd_op_t>(std::to_integer<std::uint8_t>(op.payload[0])) != fwd_op_t::REPLY)
-        return f;
+    const tr::testing::reply_t r = tr::testing::read_reply(frame);
+    if (!r.ok) return f;
     f.is_fwd_reply = true;
-    if (dec->children[1].type == type_t::PATH)
-        f.route_bytes = dec->children[1].payload.size();  // packed body (RFC-0018)
-    const tlv_t& kind = dec->children[3];
-    if (kind.type != type_t::VALUE || kind.payload.size() != 1) return f;
-    f.kind_error = static_cast<reply_kind_t>(std::to_integer<std::uint8_t>(kind.payload[0])) ==
-                   reply_kind_t::ERROR;
-    if (!f.kind_error || dec->children.size() < 5) return f;
-    const tlv_t& status = dec->children[4];
-    if (status.type != type_t::STATUS || status.children.size() != 1) return f;
-    const tlv_t& err = status.children[0];
-    if (err.type != type_t::ERROR || err.children.empty()) return f;
-    const tlv_t& id = err.children[0];
-    if (id.type == type_t::VALUE && id.payload.size() == 2)
-        f.code = tr::detail::load_le<std::uint16_t>(id.payload);
+    f.route_bytes = r.dst.size();  // packed body (RFC-0018)
+    f.kind_error = r.error.has_value();
+    f.code = r.error.value_or(0);
     return f;
 }
 
@@ -495,7 +479,7 @@ void test_terminus_read_draws_from_the_injected_seam() {
     {
         node_t n;
         (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(0x2A2A2A2Au))));
-        fwd_router_t router(n.g, raw_planes(&seam));
+        fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes(&seam));
         (void)router.attach_link("in", n.in);
         tr::view::rope_t rope = as_rope(frame, 4);  // built OUTSIDE the window
         g_allocs = 0;
@@ -509,7 +493,7 @@ void test_terminus_read_draws_from_the_injected_seam() {
         check(n.in.sent.size() == 1, "and the request was answered");
         if (n.in.sent.size() == 1) {
             const reply_facts_t f = read_reply(n.in.sent[0]);
-            check(f.is_fwd_reply && !f.kind_error, "with a kind=RESULT reply (nothing degraded)");
+            check(f.is_fwd_reply && !f.kind_error, "with a result reply (nothing degraded)");
         }
     }
 
@@ -518,7 +502,7 @@ void test_terminus_read_draws_from_the_injected_seam() {
     {
         node_t n;
         (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(0x2A2A2A2Au))));
-        fwd_router_t router(n.g, raw_planes());  // flat on the raw heap
+        fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes());  // flat on the raw heap
         (void)router.attach_link("in", n.in);
         tr::view::rope_t rope = as_rope(frame, 4);
         g_allocs = 0;
@@ -540,7 +524,7 @@ void test_terminus_read_draws_from_the_injected_seam() {
 
 /**
  * @brief A refusing seam under a fragmented terminus READ answers the refusal — no reply
- *        built on a short span, and no `kind=RESULT`.
+ *        built on a short span, and no result.
  *
  * With the sites on the global heap this injection cannot fail at all: the refusal count is
  * zero and a full RESULT reply goes out, so both checks below redden on the ablation.
@@ -550,7 +534,7 @@ void test_terminus_read_refusal_is_answered() {
     node_t n;
     (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(0x33333333u))));
     arming_backend_t seam;
-    fwd_router_t router(n.g, raw_planes(&seam));
+    fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes(&seam));
     (void)router.attach_link("in", n.in);
 
     seam.arm();
@@ -563,7 +547,7 @@ void test_terminus_read_refusal_is_answered() {
     } else {
         const reply_facts_t f = read_reply(n.in.sent[0]);
         check(f.is_fwd_reply && f.kind_error && f.code == backpressure_code(),
-              "the refusal is answered as an addressed kind=ERROR STATUS{BACKPRESSURE}");
+              "the refusal is answered as an addressed ERROR{BACKPRESSURE}");
         check(f.route_bytes > 0, "and its return route is INTACT — never a truncated reply");
     }
 
@@ -575,7 +559,7 @@ void test_terminus_read_refusal_is_answered() {
     check(n.in.sent.size() == 1, "the same request is answered once memory returns");
     if (n.in.sent.size() == 1) {
         const reply_facts_t f = read_reply(n.in.sent[0]);
-        check(f.is_fwd_reply && !f.kind_error, "with the kind=RESULT reply it always gave");
+        check(f.is_fwd_reply && !f.kind_error, "with the result reply it always gave");
     }
 }
 
@@ -594,7 +578,7 @@ void test_terminus_write_refusal_stores_nothing() {
     constexpr std::uint32_t kSecond = 0x55555555u;
     (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(kFirst))));
     arming_backend_t seam;
-    fwd_router_t router(n.g, raw_planes(&seam));
+    fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes(&seam));
     (void)router.attach_link("in", n.in);
 
     const std::vector<std::byte> write = b_fwd(fwd_op_t::WRITE, b_path({"sensor", "temp"}),
@@ -626,8 +610,8 @@ void test_terminus_write_refusal_stores_nothing() {
  * several points — the reply's own route bytes, the op discriminant, the dst lookup key —
  * and each is a separate opportunity to read a short span and answer wrongly. The sweep
  * refuses at k = 0, 1, 2, … flattens and asserts the invariant that has to hold at every k:
- * the answer is either nothing (a drop) or an addressed `kind=ERROR BACKPRESSURE` with an
- * intact return route. A `kind=RESULT` at any k means a span was read short and believed;
+ * the answer is either nothing (a drop) or an addressed `ERROR{BACKPRESSURE}` with an
+ * intact return route. A result at any k means a span was read short and believed;
  * a truncated route means the reply was built on one.
  */
 void test_terminus_refusal_sweep() {
@@ -640,7 +624,7 @@ void test_terminus_refusal_sweep() {
     {
         node_t n;
         arming_backend_t seam;
-        fwd_router_t router(n.g, raw_planes(&seam));
+        fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes(&seam));
         (void)router.attach_link("in", n.in);
         (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(0x66666666u))));
         n.in.inject(as_rope(frame, 4));
@@ -654,7 +638,7 @@ void test_terminus_refusal_sweep() {
     for (int k = 0; k < total; ++k) {
         node_t n;
         arming_backend_t seam;
-        fwd_router_t router(n.g, raw_planes(&seam));
+        fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes(&seam));
         (void)router.attach_link("in", n.in);
         (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(0x66666666u))));
         seam.refuse_after(k);
@@ -696,7 +680,7 @@ void test_unflattenable_src_is_answered() {
     std::printf("a src the terminus cannot flatten is answered BACKPRESSURE:\n");
     node_t n;
     arming_backend_t seam;
-    fwd_router_t router(n.g, raw_planes(&seam));
+    fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes(&seam));
     (void)router.attach_link("in", n.in);
     const std::vector<std::byte> src = b_path({"origin", "way", "home"});
     const std::vector<std::byte> frame = b_fwd(fwd_op_t::READ, b_path({"sensor", "temp"}), src);
@@ -711,7 +695,7 @@ void test_unflattenable_src_is_answered() {
     if (n.in.sent.size() != 1) return;
     const reply_facts_t f = read_reply(n.in.sent[0]);
     check(f.is_fwd_reply && f.kind_error && f.code == backpressure_code(),
-          "the answer is kind=ERROR STATUS{BACKPRESSURE}");
+          "the answer is ERROR{BACKPRESSURE}");
     const auto reply = tr::wire::decode(n.in.sent[0]);
     const auto want = tr::wire::decode(src);
     check(reply && want && reply->children.size() > 1 &&
@@ -884,7 +868,7 @@ void test_ownership_copy_draws_from_the_graph_source(tier_t t) {
         tr::mem::bump_source_t bump(slab, tr::mem::null_source());
         arming_source_t src(bump);
         src_node_t n(src);
-        fwd_router_t router(n.g, raw_planes());
+        fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes());
         (void)router.attach_link("in", n.in);
         src.reset_counts();
         g_allocs = 0;
@@ -905,7 +889,7 @@ void test_ownership_copy_draws_from_the_graph_source(tier_t t) {
     {
         arming_source_t src;  // upstream: the heap source
         src_node_t n(src);
-        fwd_router_t router(n.g, raw_planes());
+        fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes());
         (void)router.attach_link("in", n.in);
         g_allocs = 0;
         g_arm = true;
@@ -932,7 +916,7 @@ void test_ownership_copy_refusal_is_answered(tier_t t) {
     arming_source_t src;
     src_node_t n(src);
     (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_filled(4, kPriorFill))));
-    fwd_router_t router(n.g, raw_planes());
+    fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes());
     (void)router.attach_link("in", n.in);
 
     // Serve everything up to (but not including) the inline block, then refuse: the refusal
@@ -941,7 +925,8 @@ void test_ownership_copy_refusal_is_answered(tier_t t) {
     {
         arming_source_t probe_src;
         src_node_t probe(probe_src);
-        fwd_router_t probe_router(probe.g, raw_planes());  // the router under test's planes
+        fwd_router_t probe_router(probe.g, tr::net::boot_epoch_t{1},
+                                  raw_planes());  // the router under test's planes
         (void)probe_router.attach_link("in", probe.in);
         probe_src.reset_counts();
         deliver(t, probe, probe_router);
@@ -980,7 +965,7 @@ void test_ownership_copy_refusal_is_answered(tier_t t) {
 /**
  * @brief The refusal SWEEP: move the exhaustion point across every draw the WRITE makes on the
  *        graph's source and require each outcome to be sound — a drop or an addressed
- *        BACKPRESSURE, never a `kind=RESULT`, and the vertex holding its previous value or the
+ *        BACKPRESSURE, never a result, and the vertex holding its previous value or the
  *        intended one, never a third thing derived from a refused draw.
  */
 void test_ownership_copy_sweep(tier_t t) {
@@ -989,7 +974,7 @@ void test_ownership_copy_sweep(tier_t t) {
     {
         arming_source_t src;
         src_node_t n(src);
-        fwd_router_t router(n.g, raw_planes());
+        fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes());
         (void)router.attach_link("in", n.in);
         src.reset_counts();
         deliver(t, n, router);
@@ -1003,7 +988,7 @@ void test_ownership_copy_sweep(tier_t t) {
     for (int k = 0; k < total; ++k) {
         arming_source_t src;
         src_node_t n(src);
-        fwd_router_t router(n.g, raw_planes());
+        fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes());
         (void)router.attach_link("in", n.in);
         (void)n.g.write(n.temp,
                         tr::view::rope_t(*tr::view::over_bytes(b_value_filled(4, kPriorFill))));
@@ -1052,7 +1037,7 @@ void test_span_tier_asks_flat_for_nothing() {
     std::printf("the span tier asks the router's flat seam for nothing, READ or WRITE:\n");
     arming_backend_t seam;
     node_t n;
-    fwd_router_t router(n.g, raw_planes(&seam));
+    fwd_router_t router(n.g, tr::net::boot_epoch_t{1}, raw_planes(&seam));
     (void)router.attach_link("in", n.in);
     (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(0x88888888u))));
     router.on_frame("in", read_frame());
@@ -1077,7 +1062,7 @@ void test_default_backend_unchanged() {
     std::printf("an un-injected node answers both tiers exactly as before:\n");
     node_t n;
     (void)n.g.write(n.temp, tr::view::rope_t(*tr::view::over_bytes(b_value_u32(0x77777777u))));
-    fwd_router_t router(n.g);  // no backend argument at all
+    fwd_router_t router(n.g, tr::net::boot_epoch_t{1});  // no backend argument at all
     (void)router.attach_link("in", n.in);
 
     const std::vector<std::byte> frame = read_frame();

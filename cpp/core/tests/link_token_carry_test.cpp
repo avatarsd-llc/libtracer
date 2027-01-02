@@ -495,7 +495,7 @@ void test_the_token_seam_is_asked_only_at_a_subscribe() {
 void test_a_census_bus_peer_is_indexed_and_evicts() {
     std::printf("census bus (no arrival notifier) — lazy mint, indexed, evictable:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     census_bus_t bus;
     check(router.attach_link("can", bus), "the census bus mounts");
     vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
@@ -555,7 +555,7 @@ void test_a_census_bus_peer_is_indexed_and_evicts() {
 void test_a_subscribe_for_a_session_the_bus_let_go_lands_nothing() {
     std::printf("a subscribe for a session the bus no longer resolves lands nothing:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     census_bus_t bus;
     check(router.attach_link("can", bus), "the census bus mounts");
     vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
@@ -644,7 +644,7 @@ void test_a_session_leaving_during_its_admission_leaves_no_edge() {
     refund_ledger_t ledger;  // outlives the graph
     graph_t g;
     ledger.install(g);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     census_bus_t bus;
     check(router.attach_link("can", bus), "the census bus mounts");
     vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
@@ -688,7 +688,7 @@ void test_a_slot_write_for_a_session_the_bus_let_go_stores_nothing() {
     std::printf(
         "a :subscribers[N] write for a session the bus no longer resolves stores nothing:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     census_bus_t bus;
     check(router.attach_link("can", bus), "the census bus mounts");
     (void)g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
@@ -730,7 +730,7 @@ void test_a_session_leaving_during_its_slot_write_leaves_no_edge() {
     refund_ledger_t ledger;  // outlives the graph
     graph_t g;
     ledger.install(g);
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     census_bus_t bus;
     bus.shared_subject = "id";  // n7 and n8 are one identity, so n7 may replace n8's slot
     check(router.attach_link("can", bus), "the census bus mounts");
@@ -777,7 +777,7 @@ void test_a_session_leaving_during_its_slot_write_leaves_no_edge() {
 void test_a_delivery_with_no_session_left_is_counted() {
     std::printf("a delivery over an edge whose session is gone is counted:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     census_bus_t bus;
     check(router.attach_link("can", bus), "the census bus mounts");
     vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
@@ -808,7 +808,7 @@ void test_a_delivery_with_no_session_left_is_counted() {
 void test_a_field_writing_peer_releases_its_slot_at_departure() {
     std::printf("a bus peer's field write interns a slot, and its departure releases it:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     census_bus_t bus;
     check(router.attach_link("can", bus), "the census bus mounts");
     vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
@@ -915,7 +915,7 @@ class tenancy_bus_t : public transport_t, public bus_link_t {
 void test_an_arrival_evicts_its_predecessor_by_pair() {
     std::printf("an arrival evicts its slot's unannounced predecessor by {conn, prev}:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     tenancy_bus_t bus;
     check(router.attach_link("tcp", bus), "the tenancy bus mounts");
     vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
@@ -951,7 +951,7 @@ void test_an_arrival_evicts_its_predecessor_by_pair() {
 void test_an_arrival_after_a_skipped_generation_evicts_its_predecessor() {
     std::printf("an arrival after a skipped generation evicts the real predecessor:\n");
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     tenancy_bus_t bus;
     check(router.attach_link("tcp", bus), "the tenancy bus mounts");
     (void)g.register_vertex(path_t("/s"), role_t::STORED_VALUE);
@@ -990,7 +990,7 @@ void test_a_flat_child_carries_its_token() {
         void die() { notify_down(); }
     };
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     flat_link_t cli;
     check(router.attach_link("cli", cli), "the child registers");
     vertex_handle_t s = g.register_vertex(path_t("/s"), role_t::STORED_VALUE);

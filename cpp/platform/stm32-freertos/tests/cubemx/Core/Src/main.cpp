@@ -39,7 +39,7 @@ constexpr std::uint16_t kPort = 47301;
 /** @brief The node, on a task of its own that then drives its sockets. */
 void node_task(void*) {
     static tr::graph::graph_t graph;
-    static tr::net::fwd_router_t router(graph);
+    static tr::net::fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     static tr::net::wait_module_t wait;
     (void)graph.register_vertex(tr::graph::path_t("/sensor/temp"), tr::graph::role_t::STORED_VALUE);
 

@@ -277,7 +277,7 @@ sweep_t sweep_teardown() {
         {
             graph_t g{src};
             {
-                fwd_router_t router(g);
+                fwd_router_t router(g, tr::net::boot_epoch_t{1});
                 transport_vertex_t net(g, router);
                 Link link;
                 if (!create_conn(g, net, link, "c")) return s;
@@ -328,7 +328,7 @@ void sweep_creation(const char* what, Create create, Exists exists) {
         gate_source_t src;
         {
             graph_t g{src};
-            fwd_router_t router(g);
+            fwd_router_t router(g, tr::net::boot_epoch_t{1});
             transport_vertex_t net(g, router);
             p2p_link_t link;
             const auto r = create(g, net, link, src, allow);
@@ -426,7 +426,7 @@ void sweep_refused_creation(const creation_arm_t& arm) {
         gate_source_t src;
         {
             graph_t g{src};
-            fwd_router_t router(g);
+            fwd_router_t router(g, tr::net::boot_epoch_t{1});
             transport_vertex_t net(g, router, "/net", &tr::mem::net_backend(),
                                    arm.own_table ? &src : &tr::mem::net_source());
             Link first, link;
@@ -499,7 +499,7 @@ void test_refused_receive_start_rolls_back_whole() {
         gate_source_t src;
         {
             graph_t g{src};
-            fwd_router_t router(g);
+            fwd_router_t router(g, tr::net::boot_epoch_t{1});
             transport_vertex_t net(g, router, "/net", &tr::mem::net_backend(), &src);
             rx_refusing_link_t link, again;
             again.refuse = false;

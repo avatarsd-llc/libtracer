@@ -63,7 +63,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <initializer_list>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -292,35 +291,6 @@ bytes_t b_value_u32(std::uint32_t v) {
     return finish(std::move(out), ok);
 }
 
-bytes_t b_value_u8(std::uint8_t v) {
-    bytes_t out(tr::mem::heap_source());
-    const bool ok = tr::wire::emit_value_le(out, v);
-    return finish(std::move(out), ok);
-}
-
-bytes_t b_path(std::initializer_list<std::string_view> segs) {
-    bytes_t body(tr::mem::heap_source());
-    bool ok = true;
-    for (std::string_view s : segs) ok &= tr::wire::emit_path_segment(body, s);
-    bytes_t out(tr::mem::heap_source());
-    ok &= tr::wire::emit_tlv(out, type_t::PATH, opt_t{}, tr::mem::as_span(body));
-    return finish(std::move(out), ok);
-}
-
-[[nodiscard]] bool append(bytes_t& dst, std::span<const std::byte> src) {
-    return dst.append(src.data(), src.size());
-}
-
-/** @brief FIELD{ NAME "subscribers", VALUE u8 index_mode=ELEMENT } — ":subscribers[]" append. */
-bytes_t b_field_subscribers_append() {
-    bytes_t body(tr::mem::heap_source());
-    bool ok = tr::wire::emit_name(body, "subscribers");
-    ok &= append(body, tr::mem::as_span(b_value_u8(1)));  // index_mode = ELEMENT (append)
-    bytes_t out(tr::mem::heap_source());
-    ok &= tr::wire::emit_tlv(out, type_t::FIELD, opt_t{.pl = true}, tr::mem::as_span(body));
-    return finish(std::move(out), ok);
-}
-
 /**
  * @brief SUBSCRIBER{ SETTINGS{ NAME "delivery_policy" VALUE u16 }? } — the record a subscribe
  *        appends. It names no target, so its target is the writer.
@@ -348,34 +318,11 @@ bytes_t b_subscriber(std::uint16_t delivery_policy = 0) {
     return finish(std::move(out), ok);
 }
 
-bytes_t b_fwd(tr::graph::fwd_op_t op, std::span<const std::byte> dst,
-              std::span<const std::byte> src, std::span<const std::byte> field = {},
-              std::span<const std::byte> payload = {}) {
-    bytes_t body(tr::mem::heap_source());
-    bool ok = append(body, tr::mem::as_span(b_value_u8(static_cast<std::uint8_t>(op))));
-    ok &= append(body, dst);
-    ok &= append(body, field);  // an empty field or payload appends nothing
-    ok &= append(body, src);
-    ok &= append(body, payload);
-    bytes_t out(tr::mem::heap_source());
-    ok &= tr::wire::emit_tlv(out, type_t::FWD, opt_t{.pl = true}, tr::mem::as_span(body));
-    return finish(std::move(out), ok);
-}
-
 /** @brief Read the u32 out of a stored VALUE TLV (a vertex's last-known value), in place. */
 std::uint32_t value_u32_of(const view_t& lkv) {
     const auto p = tr::wire::plain_value_payload(lkv.bytes());
     if (!p || p->size() != 4) return 0;
     return tr::detail::load_le<std::uint32_t>(*p);
-}
-
-/** @brief The trailing 4-byte VALUE of a FWD reply (the read's result), read in place. */
-std::uint32_t reply_value_u32(const tr::wire::tlv_node_t& f) {
-    std::uint32_t last = 0;
-    for (const tr::wire::tlv_node_t c : f.children())
-        if (c.type() == type_t::VALUE && c.payload().size() == 4)
-            last = tr::detail::load_le<std::uint32_t>(c.payload());
-    return last;
 }
 
 /** @name the device node (the origin-firmware shape) */
@@ -470,7 +417,7 @@ struct device_node_t {
         std::span<std::byte>(g_slab + kRxRegion, kLinkRegion), link_classes};
 
     graph_t graph;
-    fwd_router_t router{graph, {.link_src = &link_src}};
+    fwd_router_t router{graph, tr::net::boot_epoch_t{1}, {.link_src = &link_src}};
     /** @brief The node's wait module (#2148): the application's task below runs it, and every
      *         socket link the node has, the config-created UDP links and every WebSocket
      *         session, is read, answered and written on that task. On a chip no link has a
@@ -565,7 +512,7 @@ int run_host_probe(device_node_t& dev) {
     // A plain heap-backed peer — this side plays the workstation/UI host. Its dial link waits on
     // the device's module, the one this image's application task drives.
     graph_t graph;
-    fwd_router_t router(graph);
+    fwd_router_t router(graph, tr::net::boot_epoch_t{1});
     transport_vertex_t net(graph, router, "/net", &tr::mem::net_backend(), &tr::mem::net_source(),
                            nullptr, &dev.wait);
     // ADR-0073 §4 (declared-only): this host-peer application mints the module its
@@ -573,32 +520,35 @@ int run_host_probe(device_node_t& dev) {
     (void)net.register_module(std::string(tr::net::kUdpClientSuggestedModule), "udp",
                               conn_role_t::DIAL);
 
-    // Fan-out deliveries land here: the device's return route for our subscribe
-    // is `src` as the device saw it ({host, self, probe}); the device forwards
-    // through its "host" link, we receive {self, probe} and resolve it locally.
+    // Fan-out deliveries land here: the subscribe below names it as its delivery target, so
+    // the device's return route for the subscription is the target as the device saw it
+    // ({host, self, probe}); the device forwards through its "host" link, we receive
+    // {self, probe} and resolve it locally.
     const auto probe_path = path_t("/self/probe");
     (void)graph.register_vertex(probe_path, role_t::STORED_VALUE);  // infallible (ADR-0056)
 
-    // The reply sink is installed BEFORE the socket exists (frames may flow the
-    // moment the SPEC write returns). No <future>: the example runs under the
-    // ESP-IDF default -fno-exceptions, so the capture is a mutex + flag.
+    // A request's end reaches its record's sink on the link's receive thread. No <future>: the
+    // example runs under the ESP-IDF default -fno-exceptions, so the capture is a mutex + flag.
     struct reply_box_t {
         std::mutex m;
-        std::vector<std::byte> bytes;
+        std::optional<tr::graph::status_t> error;
+        std::vector<std::byte> bytes; /**< @brief The first answer's payload TLV. */
         std::atomic<bool> ready{false};
-    } reply_box;
-    router.on_reply(
-        [](void* ctx, const tr::view::rope_t& r) {
-            auto* box = static_cast<reply_box_t*>(ctx);
-            const std::lock_guard lock(box->m);
-            if (!box->ready.load(std::memory_order_relaxed)) {
-                const tr::view::view_t mat = r.materialize();
-                const auto b = mat.bytes();
-                box->bytes.assign(b.begin(), b.end());
-                box->ready.store(true, std::memory_order_release);
-            }
-        },
-        &reply_box);
+    };
+    const auto on_end = [](void* ctx, const tr::graph::pending_outcome_t& out) {
+        auto* box = static_cast<reply_box_t*>(ctx);
+        // A request ended by its link going down (the dial not up yet) is simply sent again.
+        if (out.error == tr::graph::status_t::TRANSPORT_DOWN) return;
+        const std::lock_guard lock(box->m);
+        if (box->ready.load(std::memory_order_relaxed)) return;
+        const tr::view::view_t mat = out.payload.materialize();
+        const auto b = mat.bytes();
+        box->bytes.assign(b.begin(), b.end());
+        box->error = out.error;
+        box->ready.store(true, std::memory_order_release);
+    };
+    reply_box_t read_box;
+    reply_box_t ack_box;
 
     // Dial the device: a config-created udp client connection at /net/udp-client/dev.
     // Since the RFC-0014 §4 S5 flip (#1548) the built-in DIAL kinds are engine-managed on a
@@ -610,43 +560,63 @@ int run_host_probe(device_node_t& dev) {
     check(wa.has_value(),
           "SPEC{name=dev, kind=udp, 127.0.0.1} at /net/udp-client/conn creates the dialing "
           "connection");
+    const auto temp_on_dev = graph.make_path("/net/udp-client/dev/sensor/temp");
+    check(temp_on_dev.has_value(), "a path object names the device's /sensor/temp");
+    if (!temp_on_dev) return g_failures;
 
-    // 1) FWD{READ /dev/sensor/temp} — crosses the wire, resolves at the device
-    //    terminus, and the REPLY source-routes back to our reply sink.
+    // 1) An asynchronous read through the door /net/udp-client/dev: the request crosses the
+    //    wire, resolves at the device terminus, and its reply write comes back over the same
+    //    link to the pending record's sink.
     //
     //    A send on a link that is not `up` is a counted drop that kicks the dial and never
     //    waits (RFC-0014 Amendment 5), so the first READ into the DORMANT link only starts
     //    it. The READ is re-sent every 250 ms until a reply lands; the box keeps the first.
+    tr::graph::pending_t read_slot{on_end, &read_box};
     bool read_ok = false;
     for (int i = 0; i < 60 && !read_ok; ++i) {
-        if (i % 5 == 0)
-            router.on_frame("self", b_fwd(tr::graph::fwd_op_t::READ,
-                                          b_path({"net", "udp-client", "dev", "sensor", "temp"}),
-                                          b_path({"probe"})));
-        read_ok = reply_box.ready.load(std::memory_order_acquire);
+        if (i % 5 == 0) {
+            (void)read_slot.cancel();  // this app's own deadline for the previous attempt
+            (void)graph.read(*temp_on_dev, read_slot);
+        }
+        read_ok = read_box.ready.load(std::memory_order_acquire);
         if (!read_ok) std::this_thread::sleep_for(50ms);
     }
+    (void)read_slot.cancel();
     std::uint32_t got = 0;
     if (read_ok) {
-        const std::lock_guard lock(reply_box.m);
-        const auto dec = tr::wire::tlv_node_t::over(reply_box.bytes);
-        got = dec ? reply_value_u32(*dec) : 0;
+        const std::lock_guard lock(read_box.m);
+        const auto p = tr::wire::plain_value_payload(read_box.bytes);
+        if (!read_box.error && p && p->size() == 4) got = tr::detail::load_le<std::uint32_t>(*p);
     }
-    check(read_ok && got == 21, "FWD{READ} round-trip: /dev/sensor/temp == 21");
+    check(read_ok && got == 21, "READ through the door round-trip: /dev/sensor/temp == 21");
 
-    // 2) Subscribe: a `:subscribers[]` append WRITE binds a REMOTE subscriber at the
-    //    device. This subscription REQUESTS durability (RFC-0022 §3.A bit 5), so the
-    //    producer latches its current value to it immediately — the producer carries no
-    //    durability flag of its own, and a sibling subscriber that does not ask gets no
-    //    replay.
+    // 2) Subscribe: a `:subscribers[]` append WRITE through the door binds a REMOTE subscriber
+    //    at the device, delivering to /self/probe (the record's delivery target; the append's
+    //    acknowledgement still comes back to the record). This subscription REQUESTS
+    //    durability (RFC-0022 §3.A bit 5), so the producer latches its current value to it
+    //    immediately — the producer carries no durability flag of its own, and a sibling
+    //    subscriber that does not ask gets no replay.
     //
     //    Every delivery is a full-route `FWD{WRITE}`; the router's long-lived link state
     //    (receive contexts and the like) is drawn from the bounded `link_src` region of
     //    the one slab, which the census printed at the end reports.
-    router.on_frame("self", b_fwd(tr::graph::fwd_op_t::WRITE,
-                                  b_path({"net", "udp-client", "dev", "sensor", "temp"}),
-                                  b_path({"probe"}), b_field_subscribers_append(),
-                                  b_subscriber(tr::graph::delivery_policy_t::kDurabilityRequest)));
+    tr::graph::pending_t sub_slot{on_end, &ack_box, &probe_path};
+    const path_t append("/x:subscribers[]");  // the field tail; `[]` makes it an append
+    const auto sent = graph.write(
+        *temp_on_dev, append.field(),
+        owned(tr::mem::as_span(b_subscriber(tr::graph::delivery_policy_t::kDurabilityRequest))),
+        sub_slot);
+    check(sent.has_value() && *sent, "the :subscribers[] append went through the door");
+    bool acked = false;
+    for (int i = 0; i < 60 && !acked; ++i) {
+        acked = ack_box.ready.load(std::memory_order_acquire);
+        if (!acked) std::this_thread::sleep_for(50ms);
+    }
+    if (acked) {
+        const std::lock_guard lock(ack_box.m);
+        acked = !ack_box.error;
+    }
+    check(acked, "the device acknowledged the subscription");
 
     // The latch delivery races our next call, so poll-read until it lands.
     bool latched = false;

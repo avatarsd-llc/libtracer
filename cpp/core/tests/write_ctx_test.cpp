@@ -246,7 +246,7 @@ void test_two_links_are_distinguishable() {
     std::vector<seen_t> log;
     (void)register_recorder(g, "/sink", log);
 
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     sink_link_t a;
     sink_link_t b;
     (void)router.attach_link("peer-a", a);
@@ -281,7 +281,7 @@ void test_two_bus_peers_on_one_link_are_distinguishable() {
     std::vector<seen_t> log;
     (void)register_recorder(g, "/sink", log);
 
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     bus_link_impl_t bus;
     (void)router.attach_link("net/ws-server/srv", bus);
 
@@ -321,7 +321,7 @@ void test_flat_link_peers_are_distinguishable_at_peer_named_false() {
     std::vector<seen_t> log;
     (void)register_recorder(g, "/sink", log);
 
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     flat_link_impl_t flat;
     (void)router.attach_link("net/ws-server/srv", flat);
     check(flat.bus() == nullptr, "the link really is FLAT — no bus facet to fall back on");
@@ -359,7 +359,7 @@ void test_a_link_with_no_per_peer_subject_keeps_the_link_name() {
     std::vector<seen_t> log;
     (void)register_recorder(g, "/sink", log);
 
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     sink_link_t plain;  // neither door overridden — the transport_t defaults
     (void)router.attach_link("up", plain);
     router.on_frame("up",
@@ -389,7 +389,7 @@ void test_subscription_delivery_presents_the_edge_subject() {
     check(g.subscribe(*path_t::parse("/src"), *path_t::parse("/dst")).has_value(),
           "the local edge is wired");
 
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     sink_link_t a;
     (void)router.attach_link("peer-a", a);
     router.on_frame("peer-a",

@@ -42,7 +42,8 @@ int example_main() {
 
     // 1. Two nodes, each with its router. Node B owns the vertex A will deliver to.
     graph_t node_a, node_b;
-    fwd_router_t router_a(node_a), router_b(node_b);
+    fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1}),
+        router_b(node_b, tr::net::boot_epoch_t{1});
     const auto temp = node_a.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
     (void)node_b.register_vertex(path_t("/mirror/temp"), role_t::STORED_VALUE);
 

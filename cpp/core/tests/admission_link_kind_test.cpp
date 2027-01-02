@@ -56,7 +56,6 @@ using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::handlers_t;
 using tr::graph::path_t;
-using tr::graph::reply_kind_t;
 using tr::graph::role_t;
 using tr::graph::status_t;
 using tr::graph::vertex_handle_t;
@@ -121,13 +120,14 @@ struct seen_t {
     return path_t(text);
 }
 
-/** @brief The reply `kind` of a FWD{REPLY}, or nullopt when @p frame is not one. */
-[[nodiscard]] std::optional<reply_kind_t> reply_kind(const std::vector<std::byte>& frame) {
-    const auto dec = tr::wire::decode(frame);
-    if (!dec || dec->type != type_t::FWD || dec->children.size() < 4) return std::nullopt;
-    const auto& k = dec->children[3].payload;
-    if (k.size() != 1) return std::nullopt;
-    return static_cast<reply_kind_t>(std::to_integer<std::uint8_t>(k[0]));
+/** @brief How a reply write answered: a result, or a top-level `ERROR` (RFC-0030 §8.6). */
+enum class outcome_t : std::uint8_t { RESULT, ERROR };
+
+/** @brief The outcome of a reply write, or nullopt when @p frame is not one. */
+[[nodiscard]] std::optional<outcome_t> reply_kind(const std::vector<std::byte>& frame) {
+    const tr::testing::reply_t r = tr::testing::read_reply(frame);
+    if (!r.ok) return std::nullopt;
+    return r.error ? outcome_t::ERROR : outcome_t::RESULT;
 }
 
 /** @brief A `FIELD` selector naming `:settings.app.<name>` — the wire spelling of the
@@ -153,7 +153,7 @@ int main() {
     std::printf("Admission link kind (#1650): the filter sees the arrival link's (kind, role)\n");
 
     graph_t g;
-    fwd_router_t router(g);
+    fwd_router_t router(g, tr::net::boot_epoch_t{1});
     transport_vertex_t net(g, router);
 
     // The filtered vertex: a peer link may write it, a session a `ws` listener accepted may
@@ -227,7 +227,7 @@ int main() {
     const std::vector<std::byte> v22 = b_value_u8(0x22);
     ch_peer.a().send(b_fwd(fwd_op_t::WRITE, cfg_dst, reply_ep, {}, v22));
     const auto r1 = peer_inbox.wait(kBudget);
-    check(r1.has_value() && reply_kind(*r1) == reply_kind_t::RESULT,
+    check(r1.has_value() && reply_kind(*r1) == outcome_t::RESULT,
           "the peer's write is answered RESULT");
     check(stored_bytes(g, path_t("/cfg")) == v22, "and its value is retained");
     {
@@ -243,7 +243,7 @@ int main() {
     const std::vector<std::byte> v33 = b_value_u8(0x33);
     ch_browser.a().send(b_fwd(fwd_op_t::WRITE, cfg_dst, reply_ep, {}, v33));
     const auto r2 = browser_inbox.wait(kBudget);
-    check(r2.has_value() && reply_kind(*r2) == reply_kind_t::ERROR,
+    check(r2.has_value() && reply_kind(*r2) == outcome_t::ERROR,
           "the browser session's write is answered ERROR");
     check(stored_bytes(g, path_t("/cfg")) == v22, "and the prior value stands");
     {
@@ -268,7 +268,7 @@ int main() {
     std::printf("vector 4 — a HANDLER's on_write:\n");
     ch_browser.a().send(b_fwd(fwd_op_t::WRITE, b_path({"cmd"}), reply_ep, {}, v33));
     const auto r4 = browser_inbox.wait(kBudget);
-    check(r4.has_value() && reply_kind(*r4) == reply_kind_t::RESULT, "the handler write answers");
+    check(r4.has_value() && reply_kind(*r4) == outcome_t::RESULT, "the handler write answers");
     {
         const std::lock_guard lock(write_seen.m);
         check(write_seen.calls == 1 && write_seen.had_link && write_seen.kind == "ws" &&
@@ -282,7 +282,7 @@ int main() {
     const path_t mode_path("/dev:settings.app.mode");
     ch_peer.a().send(b_fwd(fwd_op_t::WRITE, b_path({"dev"}), reply_ep, mode_field, v22));
     const auto r5 = peer_inbox.wait(kBudget);
-    check(r5.has_value() && reply_kind(*r5) == reply_kind_t::RESULT,
+    check(r5.has_value() && reply_kind(*r5) == outcome_t::RESULT,
           "the peer's field write is answered RESULT");
     check(stored_bytes(g, mode_path) == v22, "and its bytes are stored");
     {
@@ -294,7 +294,7 @@ int main() {
     }
     ch_browser.a().send(b_fwd(fwd_op_t::WRITE, b_path({"dev"}), reply_ep, mode_field, v33));
     const auto r6 = browser_inbox.wait(kBudget);
-    check(r6.has_value() && reply_kind(*r6) == reply_kind_t::ERROR,
+    check(r6.has_value() && reply_kind(*r6) == outcome_t::ERROR,
           "the browser session's field write is answered ERROR");
     check(stored_bytes(g, mode_path) == v22, "and the field's prior bytes stand");
     {

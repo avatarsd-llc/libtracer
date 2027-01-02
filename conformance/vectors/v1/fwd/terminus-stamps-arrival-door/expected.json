@@ -1,0 +1,12 @@
+{
+  "name": "terminus-stamps-arrival-door",
+  "category": "fwd",
+  "hex": "0F407300010001000106004F00036E657408646F776E6C696E6B0162036E657408646F776E6C696E6B0161036E657408646F776E6C696E6B03636C69087265706C792D6570167E6F30303030303030313030303030303030303030310600000015000B00001608030000000100000001000400D2040000",
+  "total_bytes": 119,
+  "decoded": {
+    "type": "0x0F FWD",
+    "structured": true,
+    "meaning": "FWD{ op=WRITE, dst=/net/downlink/b/net/downlink/a/net/downlink/cli/reply-ep/~o00000001000000000001, src=<empty>, 0x15{<pair 3:1>}, VALUE u32=1234 } — the reply write as the terminus C addresses it from its own root: dst = the request's src after C stamped its own arrival door (net/downlink/b) like any receiver. C's walk consumes that run and egresses there, and the frame on the wire is fwd-reply-result byte for byte (RFC-0030 §8.3, §8.4).",
+    "note": "Not a frame on any link: the address the terminus's walk starts from. Strip the first three records and the frame is fwd/fwd-reply-result."
+  }
+}

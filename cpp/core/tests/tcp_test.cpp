@@ -764,21 +764,14 @@ std::vector<std::byte> fwd_write(std::initializer_list<std::string_view> dst,
                               payload_value_tlv);
 }
 
-/** @brief FWD{ op=READ, dst, src } — a remote read whose REPLY source-routes back. */
-std::vector<std::byte> fwd_read(std::initializer_list<std::string_view> dst,
-                                std::initializer_list<std::string_view> src) {
-    return tr::testing::b_fwd(tr::graph::fwd_op_t::READ, tr::testing::b_path(dst),
-                              tr::testing::b_path(src));
-}
-
 void test_two_nodes_over_tcp() {
     std::printf("Two nodes over TCP — FWD delivery through fwd_router_t (ADR-0040):\n");
     // Declaration order matters: the transports are declared AFTER the routers so
     // they destruct FIRST — ~tcp_transport_t joins its recv thread, so no inbound
     // frame can reach a router's child_registry_t after the router is gone.
     graph_t node_a, node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
     tcp_transport_t tb(std::uint16_t{0});  // B listens
     tcp_transport_t ta("127.0.0.1", tb.local_port());
     ta.start_receiving();
@@ -833,17 +826,30 @@ void test_config_constructed_tcp() {
     // is declared AFTER the router it feeds, so it destructs FIRST.
     graph_t node_a;
     graph_t node_b;
-    tr::net::fwd_router_t router_a(node_a);
-    tr::net::fwd_router_t router_b(node_b);
+    tr::net::fwd_router_t router_a(node_a, tr::net::boot_epoch_t{1});
+    tr::net::fwd_router_t router_b(node_b, tr::net::boot_epoch_t{1});
 
-    // A's reply sink, declared BEFORE the sockets exist and therefore destroyed AFTER
-    // them (#1489). A's recv thread lives inside `net_a`; it is the thread that fulfils
-    // this promise, and only `~transport_vertex_t` joins it. Declared the other way
-    // round — the ordinary "just above first use" spelling — the promise's shared state
-    // would be freed while a recv thread could still be mid-`set_value`, which is the
-    // stack-lifetime shape #1484 hit under TSan.
+    // A's reply record and its promise, declared BEFORE the sockets exist and therefore
+    // destroyed AFTER them (#1489). A's recv thread lives inside `net_a`; it is the thread that
+    // runs the record's sink and fulfils this promise, and only `~transport_vertex_t` joins it.
+    // Declared the other way round — the ordinary "just above first use" spelling — the
+    // promise's shared state would be freed while a recv thread could still be mid-`set_value`,
+    // which is the stack-lifetime shape #1484 hit under TSan.
     std::promise<std::vector<std::byte>> got;
     auto fut = got.get_future();
+    tr::graph::pending_t slot{
+        [](void* ctx, const tr::graph::pending_outcome_t& out) {
+            // A request ended by the dial not being up yet is sent again.
+            if (out.error) return;
+            try {
+                const tr::view::view_t mat = out.payload.materialize();
+                const auto b = mat.bytes();
+                static_cast<std::promise<std::vector<std::byte>>*>(ctx)->set_value(
+                    std::vector<std::byte>(b.begin(), b.end()));
+            } catch (...) {
+            }
+        },
+        &got};
 
     tr::net::transport_vertex_t net_a(node_a, router_a);
     tr::net::transport_vertex_t net_b(node_b, router_b);
@@ -853,19 +859,6 @@ void test_config_constructed_tcp() {
                                 tr::net::conn_role_t::DIAL);
     (void)net_b.register_module(std::string(tr::net::kTcpServerSuggestedModule), "tcp",
                                 tr::net::conn_role_t::LISTEN);
-
-    // The sink is bound BEFORE the sockets carry frames (configure before frames flow).
-    router_a.on_reply(
-        [](void* ctx, const tr::view::rope_t& reply) {
-            try {
-                const tr::view::view_t mat = reply.materialize();
-                const auto b = mat.bytes();
-                static_cast<std::promise<std::vector<std::byte>>*>(ctx)->set_value(
-                    std::vector<std::byte>(b.begin(), b.end()));
-            } catch (...) {
-            }
-        },
-        &got);
 
     // Pick a fresh OS-assigned free localhost port for B's listener. A hardcoded port
     // races leftover sockets across parallel/repeated runs and flakes (#440); a
@@ -900,27 +893,27 @@ void test_config_constructed_tcp() {
     check(s.has_value() && s->kind == "tcp" && s->addr == "127.0.0.1" && s->port == port,
           "A: the parsed :settings carry kind/addr/port");
 
-    // End-to-end: FWD{READ dst=/b/temp} from A crosses A's config-created stream to
-    // B's terminus, and the REPLY source-routes back over the same connection. An
-    // engine-managed dial is dormant at creation, and a READ into it only kicks the dial
-    // and is dropped (RFC-0014 Amendment 5), so the READ is re-sent until one is answered;
-    // the sink keeps the first reply and ignores the rest.
+    // End-to-end: an asynchronous read of /net/tcp-client/b/temp from A crosses the door, A's
+    // config-created stream, to B's terminus, and the reply write comes back over the same
+    // connection to A's pending record. An engine-managed dial is dormant at creation, and a
+    // READ into it only kicks the dial and is dropped (RFC-0014 Amendment 5), so the READ is
+    // re-sent until one is answered; the promise keeps the first answer.
+    const auto temp_b = node_a.make_path("/net/tcp-client/b/temp");
+    check(temp_b.has_value(), "A: a path object names B's /temp through the door");
     bool replied = false;
-    for (int i = 0; i < 15 && !replied; ++i) {
-        router_a.on_frame("self", fwd_read({"net", "tcp-client", "b", "temp"}, {"reply-ep"}));
+    for (int i = 0; i < 15 && !replied && temp_b; ++i) {
+        if (!slot.armed() || slot.cancel() == tr::graph::pending_t::cancel_t::CANCELLED)
+            (void)node_a.read(*temp_b, slot);
         replied = fut.wait_for(200ms) == std::future_status::ready;
     }
-    check(replied, "the READ reached B and the REPLY returned over the accepted peer");
+    (void)slot.cancel();
+    check(replied, "the READ reached B and the reply returned over the accepted peer");
     if (replied) {
-        const std::vector<std::byte> reply_bytes = fut.get();  // owns; decode borrows
-        const auto dec = tr::wire::decode(reply_bytes);
-        bool has_value = false;
-        if (dec && dec->type == type_t::FWD)
-            for (const auto& c : dec->children)
-                if (c.type == type_t::VALUE && c.payload.size() == 1 &&
-                    c.payload[0] == std::byte{0x2A})
-                    has_value = true;
-        check(has_value, "the REPLY carries B's stored /temp value");
+        const std::vector<std::byte> payload = fut.get();  // owns; decode borrows
+        const auto dec = tr::wire::decode(payload);
+        check(dec && dec->type == type_t::VALUE && dec->payload.size() == 1 &&
+                  dec->payload[0] == std::byte{0x2A},
+              "the reply carries B's stored /temp value");
     }
 }
 
