@@ -887,7 +887,9 @@ bool slot_server_t::close_peer(std::string_view peer) {
 
 std::uint64_t slot_server_t::sweep(std::uint64_t now, std::uint64_t deadline) {
     // Under peers_m_, the close_peer discipline: teardown un-names a slot under this lock
-    // before it closes the fd, so a named slot's fd is still its own here.
+    // before it closes the fd, so a named slot's fd is still its own here. A shut link closes
+    // none and keeps the names, and its torn-down sessions stay condemned: none is told or
+    // counted here.
     sweep_t sw{.now = now, .deadline = deadline};
     // A pending session is judged against its kind's own window (#2152): one that has not
     // completed its opening request (its egress opens with the reply to it) against the
@@ -1207,12 +1209,17 @@ void slot_server_t::teardown_slot(session_base_t& s, bool error) {
         // slot by name. Keep the handle: spelled out, it names the departed session to the
         // eviction seam below.
         const std::lock_guard lock(peers_m_);
-        s.condemned.store(false, std::memory_order_relaxed);  // the next tenancy starts listed
+        // The next tenancy starts listed. A shut link has none: its sessions stay condemned,
+        // so the liveness check neither tells nor counts one again.
+        s.condemned.store(shut(), std::memory_order_relaxed);
         // RETIRE the handle, and with it the name (#1294): the seam's contract is "valid until
         // depart", so nothing this slot delivers after this point may carry the departed
-        // session's identity. `gen_seq` survives, so the next accept mints a fresh one.
+        // session's identity. `gen_seq` survives, so the next accept mints a fresh one. A shut
+        // link keeps it, as it keeps the session's buffers: this may be the shut-down's walk,
+        // off the driving thread, beside a callback still reading it there (#3742). A shut
+        // link delivers nothing and takes no next tenancy, and `open` alone resolves a name.
         departed_handle = s.handle;
-        s.handle = peer_handle_t{};
+        if (!shut()) s.handle = peer_handle_t{};
         // Clear `open` and ask whether any session is still open in ONE critical section, so
         // of concurrent teardowns (a shut-down walk and a peer's own departure) exactly one
         // closes the last open session; the departing slot is already closed, so it never
