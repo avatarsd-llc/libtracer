@@ -50,13 +50,14 @@ pub use field::{
     MAX_FIELD_INDEX,
 };
 pub use fwd::{
-    decode_fwd, encode_fwd, encode_fwd_bytes, parse_fwd_tlv, reply_error_code, reply_error_path,
-    FieldSel, FwdRequest, ParsedFwd,
+    decode_fwd, encode_fwd, encode_fwd_bytes, encode_reply, parse_fwd_tlv, reply_error_code,
+    reply_error_path, reply_token, FieldSel, FwdRequest, ParsedFwd,
 };
 pub use tlv_builders::{
-    name, path_ref_element, subscriber, text_name, validate_segment, value, value_opts, value_u16,
-    value_u32, value_u64, value_u8, BuildError, PathRefElement, ValueOptions, MAX_PATH_BYTES,
-    MAX_SEGMENTS, MAX_SEGMENT_BYTES,
+    empty_path, name, path_ref_element, reply_path, subscriber, text_name, validate_reply_token,
+    validate_segment, value, value_opts, value_u16, value_u32, value_u64, value_u8, BuildError,
+    PathRefElement, ValueOptions, MAX_PATH_BYTES, MAX_SEGMENTS, MAX_SEGMENT_BYTES,
+    REPLY_TOKEN_PREFIX,
 };
 
 /**
@@ -103,8 +104,9 @@ pub mod type_code {
      */
     pub const PATH_REF: u8 = 0x14;
     /**
-     * @brief The reverse-direction list every forwarding hop of a subscribe grows
-     * (RFC-0029 §7.1): a `PATH` body of PAIR and NAME records, one per hop.
+     * @brief The chain back to the sender, on a subscribe request and on every reply write,
+     * stamped by every receiving node (RFC-0029 §7.1, RFC-0030 §8.4, §8.7): a `PATH` body of
+     * PAIR and NAME records, one per node.
      *
      * A distinct code rather than "the only trailing child": every other element of this
      * grammar self-describes by type.

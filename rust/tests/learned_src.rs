@@ -4,13 +4,16 @@
  * @brief #2245 — the codec parses a learned chain (RFC-0029 §6.2 / §7.1).
  *
  * A PAIR is an escape record inside a `PATH` body: `00 16 08` + u32 index + u32 generation,
- * 11 bytes. A reply's `src` and a forwarded subscribe's `0x15` reverse list both carry them,
- * so neither body is a multiple of 8 any more and neither may be refused by the retired
- * RFC-0024 fixed-stride rule, which now applies to `0x14` alone.
+ * 11 bytes. A reply write's `0x15` chain and a forwarded subscribe's `0x15` reverse list carry
+ * them (RFC-0030 §8.7), so no body is a multiple of 8 any more and none may be refused by the
+ * retired RFC-0024 fixed-stride rule, which now applies to `0x14` alone.
  */
-use libtracer::fwd::{fwd_kind, fwd_op};
+use libtracer::fwd::fwd_op;
 use libtracer::path::path_to_tlv;
-use libtracer::{decode, decode_fwd, encode, is_path_ref_type, type_code, value_u8, Opt, Tlv};
+use libtracer::{
+    decode, decode_fwd, empty_path, encode, is_path_ref_type, reply_path, reply_token, type_code,
+    value_u32, value_u8, Opt, Tlv,
+};
 
 /** @brief One PAIR record: escape kind 0x16, 8-byte body (u32 index, u32 generation) LE. */
 fn pair(index: u32, gen: u32) -> Vec<u8> {
@@ -47,20 +50,62 @@ fn only_0x14_keeps_the_fixed_stride_rule() {
     assert!(!is_path_ref_type(type_code::PATH_REF_REVERSE));
 }
 
+/**
+ * @brief A reply write carries its learned chain in `0x15`, and a reader takes the child on
+ * either side of the payload (reference/05 §`0x0F` §the reply): told by type, not position.
+ */
 #[test]
-fn a_reply_whose_src_is_a_learned_chain_parses() {
+fn a_reply_write_carries_its_learned_chain_on_either_side_of_the_payload() {
     let mut chain = pair(7, 1);
-    chain.extend(pair(3, 2)); // the target's PAIR, then one relaying hop's
-    let bytes = fwd(vec![
-        value_u8(fwd_op::REPLY),
-        path_to_tlv("/client/q1").unwrap(),
-        opaque(type_code::PATH, chain.clone()),
-        value_u8(fwd_kind::RESULT),
-    ]);
-    assert!(!bytes.is_empty());
-    let parsed = decode_fwd(&bytes).expect("a PAIR src is a PATH like any other");
-    assert_eq!(parsed.op, fwd_op::REPLY);
-    assert_eq!(parsed.src.payload, chain);
+    chain.extend(pair(3, 2)); // one relaying hop's PAIR, then the responder's seed
+    let head = vec![
+        value_u8(fwd_op::WRITE),
+        reply_path(&["client"], "~oq1").unwrap(),
+        empty_path(),
+    ];
+    let reverse = opaque(type_code::PATH_REF_REVERSE, chain.clone());
+    for tail in [
+        vec![reverse.clone(), value_u32(9)],
+        vec![value_u32(9), reverse.clone()],
+    ] {
+        let mut children = head.clone();
+        children.extend(tail);
+        let bytes = fwd(children);
+        assert!(!bytes.is_empty());
+        let parsed = decode_fwd(&bytes).expect("a PAIR chain is a PATH body like any other");
+        assert_eq!(parsed.op, fwd_op::WRITE);
+        assert_eq!(reply_token(&parsed), Some("~oq1"));
+        assert!(parsed.src.payload.is_empty());
+        assert_eq!(parsed.reverse.map(|r| r.payload), Some(chain.clone()));
+        assert_eq!(parsed.payload.map(|p| p.payload_uint()), Some(9));
+    }
+}
+
+/** @brief The token is the LAST record only: a PAIR after it, or a `~o` earlier, is no token. */
+#[test]
+fn the_reply_token_is_the_last_literal_record() {
+    let parse = |dst: Vec<u8>| {
+        decode_fwd(&fwd(vec![
+            value_u8(fwd_op::WRITE),
+            opaque(type_code::PATH, dst),
+            empty_path(),
+        ]))
+        .unwrap()
+    };
+    let token = reply_path(&[], "~oq1").unwrap().payload;
+    let mut pair_then_token = pair(7, 1);
+    pair_then_token.extend(&token);
+    assert_eq!(
+        reply_token(&parse(pair_then_token)).map(String::from),
+        Some("~oq1".into())
+    );
+    let mut token_then_pair = token.clone();
+    token_then_pair.extend(pair(7, 1));
+    assert_eq!(reply_token(&parse(token_then_pair)), None);
+    let mut token_then_name = token;
+    token_then_name.extend([1, b'x']);
+    assert_eq!(reply_token(&parse(token_then_name)), None);
+    assert_eq!(reply_token(&parse(vec![2, b'~', b'x'])), None);
 }
 
 #[test]

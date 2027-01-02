@@ -4,17 +4,19 @@
 /*!
  * @brief FWD remote-operation envelope — FWD TLV (`0x0F`) build/parse (Unit 4).
  *
- * The source-routed remote-operation frame (RFC-0004 §B/§D, ADR-0035). Mirrors
+ * The source-routed remote-operation frame (RFC-0004 §B, RFC-0030 §8). Mirrors
  * `typescript/packages/client/src/fwd.ts` and the terminus resolver of
- * `cpp/core/src/op_resolve.cpp`. Child order (RFC-0004 §B): `op`, `dst` (PATH),
- * `FIELD?` selector, `src` (PATH), then per-op:
- *   - REPLY: `kind` (VALUE u8), optional payload
- *   - WRITE: optional payload
- *   - AWAIT: optional `await_timeout` (VALUE u64 ns), a hint the terminus MAY ignore; the
- *     deadline is the requester's own (RFC-0004 Amendment 3)
- *   - READ : nothing
+ * `cpp/core/src/op_resolve.cpp`. A request is
+ * `FWD{ op, dst, FIELD?, src, payload?, PATH_REF_REVERSE? }` with `op` `READ` or `WRITE`.
+ * Its `src` is the requester's reply path (its reply endpoint's route and one `~o` token) when
+ * it wants a reply, and the empty `PATH` when it does not.
  *
- * Vector-pinned: all nine vectors under `fwd/`.
+ * The reply is an ordinary `WRITE` (RFC-0030 §8.3):
+ * `FWD{ op=WRITE, dst=<request src>, src=<empty>, PATH_REF_REVERSE, <payload> }`, built by
+ * [`encode_reply`]. The requester correlates it by the token that ends its `dst`
+ * ([`reply_token`]) and reads the outcome from its payload: a top-level `ERROR`, or the result.
+ *
+ * Vector-pinned: every vector under `fwd/`.
  */
 
 use alloc::string::String;
@@ -23,19 +25,29 @@ use alloc::vec::Vec;
 use crate::error_registry::ErrCode;
 use crate::field::{field_tlv, parse_field, FieldLevel};
 use crate::path::path_to_tlv;
-use crate::tlv_builders::{path as build_path, value_u64, value_u8, BuildError};
+use crate::tlv_builders::{
+    empty_path, path as build_path, reply_path, segment_spelling, value_u8, BuildError,
+    REPLY_TOKEN_PREFIX,
+};
 use crate::{type_code, Opt, Tlv};
 
-/** @brief FWD `op` discriminant (RFC-0004 §B — the first child, a VALUE u8). */
+/**
+ * @brief FWD `op` discriminant (RFC-0004 §B — the first child, a VALUE u8).
+ *
+ * `2` (was `AWAIT`) and `3` (was `REPLY`) are retired (RFC-0030 §10.1) and have no constant.
+ * [`parse_fwd_tlv`] still reads them, because a hop carries a frame whatever its `op`. A
+ * terminus answers `op = 2` with a non-empty `src` by a reply write carrying
+ * `ERROR{tr::schema::type_mismatch}` ([`encode_reply`]), and drops it with an empty `src`; any
+ * node drops `op = 3`.
+ */
 pub mod fwd_op {
     /** @brief Read a vertex's last-known value. */
     pub const READ: u8 = 0;
-    /** @brief Write a value / field (subscribe is a `:subscribers[]` field-write). */
+    /**
+     * @brief Write a value / field (subscribe is a `:subscribers[]` field-write). A reply is a
+     * write too (RFC-0030 §8.3).
+     */
     pub const WRITE: u8 = 1;
-    /** @brief Await the next write, up to an optional timeout. */
-    pub const AWAIT: u8 = 2;
-    /** @brief A reply routed back along the accumulated `src`. */
-    pub const REPLY: u8 = 3;
 
     /**
      * @brief The opcode field of the `op` byte — bits 5-0.
@@ -44,14 +56,6 @@ pub mod fwd_op {
      * and the terminus refuses a set bit (#2245).
      */
     pub const OPCODE_MASK: u8 = 0x3F;
-}
-
-/** @brief FWD{REPLY} `kind` discriminant (RFC-0004 §D — a VALUE u8 after `src`). */
-pub mod fwd_kind {
-    /** @brief A successful result (payload is the RESULT value). */
-    pub const RESULT: u8 = 0;
-    /** @brief A failure (payload is `STATUS{ ERROR }`). */
-    pub const ERROR: u8 = 1;
 }
 
 /**
@@ -77,30 +81,29 @@ pub enum FieldSel<'a> {
     Levels(Vec<FieldLevel>),
 }
 
-/** @brief A request to build a FWD frame. `op` selects the trailing-child layout. */
+/** @brief A request to build a FWD frame. */
 pub struct FwdRequest<'a> {
     /** @brief The operation (a [`fwd_op`] value). */
     pub op: u8,
     /** @brief Forward route: the unresolved destination path segments (the PATH `dst`). */
     pub dst: &'a [&'a str],
-    /** @brief Accumulated return route: the originator's reply-endpoint segments (`src`). */
+    /**
+     * @brief The `src` seed's route: the reply endpoint's segments, followed by [`Self::token`]
+     * when one is set. Empty with no token, `src` is the empty `PATH`: no reply (RFC-0030 §8.5).
+     */
     pub src: &'a [&'a str],
+    /**
+     * @brief The reply token the requester minted for this request, appended as the last `src`
+     * segment ([`reply_path`]). It must begin `~o` (RFC-0030 §9.1).
+     */
+    pub token: Option<&'a str>,
     /** @brief Optional `:field` selector. */
     pub field: Option<FieldSel<'a>>,
     /**
-     * @brief Optional payload node (a VALUE to WRITE, a SUBSCRIBER to subscribe, the
-     * RESULT/STATUS of a REPLY). Embedded verbatim.
+     * @brief Optional payload node (a VALUE to WRITE, a SUBSCRIBER to subscribe). Embedded
+     * verbatim.
      */
     pub payload: Option<Tlv>,
-    /** @brief REPLY only — the reply [`fwd_kind`] (defaults to RESULT). */
-    pub kind: Option<u8>,
-    /**
-     * @brief AWAIT only — the `await_timeout` in ns, a hint the terminus MAY ignore.
-     *
-     * The deadline is the requester's own (RFC-0004 Amendment 3): the caller ends its wait on
-     * its own clock, and a core responder never answers `TIMEOUT`. Absent, no hint is sent.
-     */
-    pub await_timeout_ns: Option<u64>,
 }
 
 impl<'a> FwdRequest<'a> {
@@ -110,10 +113,9 @@ impl<'a> FwdRequest<'a> {
             op,
             dst,
             src,
+            token: None,
             field: None,
             payload: None,
-            kind: None,
-            await_timeout_ns: None,
         }
     }
 }
@@ -125,47 +127,82 @@ fn field_node(sel: &FieldSel) -> Result<Tlv, BuildError> {
     }
 }
 
+fn fwd_node(children: Vec<Tlv>) -> Tlv {
+    Tlv {
+        type_code: type_code::FWD,
+        opt: Opt::structured(),
+        payload: Vec::new(),
+        children,
+        trailer: None,
+    }
+}
+
 /**
- * @brief Build a FWD TLV node (`type=0x0F`, `PL=1`) — the remote-operation envelope.
- * Children are assembled in the normative order for the request's `op`.
- * Vector-pinned: `fwd-read`, `fwd-write-value`, `fwd-await-timeout`,
- * `fwd-write-subscriber-field`, `fwd-reply-result`, `fwd-reply-error`,
+ * @brief Build a FWD TLV node (`type=0x0F`, `PL=1`) — the remote-operation request.
+ * Children in the normative order: `op`, `dst`, `FIELD?`, `src`, `payload?`.
+ * Vector-pinned: `fwd-read`, `fwd-write-value`, `fwd-write-subscriber-field`,
  * `fwd-routed-mount-residual`, `fwd-routed-two-mount`, `fwd-src-accumulated`,
- * `fwd-wildcard-reject`.
+ * `fwd-wildcard-reject`, `write-error-value-refused`, `empty-src-preserved-across-hop`.
  *
  * # Errors
- * Any error from building the `dst`/`src` PATHs, the FIELD selector, or an
- * invalid `op`.
+ * Any error from building the `dst`/`src` PATHs or the FIELD selector.
  */
 pub fn encode_fwd(req: &FwdRequest) -> Result<Tlv, BuildError> {
     let mut children = alloc::vec![value_u8(req.op), build_path(req.dst)?];
     if let Some(sel) = &req.field {
         children.push(field_node(sel)?);
     }
-    children.push(build_path(req.src)?);
+    children.push(match req.token {
+        Some(token) => reply_path(req.src, token)?,
+        None if req.src.is_empty() => empty_path(),
+        None => build_path(req.src)?,
+    });
+    children.extend(req.payload.clone());
+    Ok(fwd_node(children))
+}
 
-    if req.op == fwd_op::REPLY {
-        children.push(value_u8(req.kind.unwrap_or(fwd_kind::RESULT)));
-        if let Some(p) = &req.payload {
-            children.push(p.clone());
-        }
-    } else if req.op == fwd_op::WRITE {
-        if let Some(p) = &req.payload {
-            children.push(p.clone());
-        }
-    } else if req.op == fwd_op::AWAIT {
-        if let Some(ns) = req.await_timeout_ns {
-            children.push(value_u64(ns));
-        }
+/**
+ * @brief Build a reply write (RFC-0030 §8.3): `FWD{ op=WRITE, dst, src=<empty>,
+ * PATH_REF_REVERSE{seed}, payload }`.
+ *
+ * - @p dst is the request's `src` as the responder received it, stamped with its arrival door
+ *   (§8.4). It ends in the requester's token.
+ * - @p seed is a `PATH` holding the responder's element for the vertex it applied the request
+ *   to: its PAIR, or the residual `dst` NAMEs when it issues none (§8.7). It becomes the body of
+ *   the `0x15` child, which every node on the way back grows at its front.
+ * - @p payload is the outcome (§8.6): a top-level `ERROR`, the value a `READ` read, the empty
+ *   `STATUS` a `WRITE` answers, or a `:subscribers[]` entry identity.
+ *
+ * The `0x15` child rides before the payload, as the reference terminus puts it; a reader accepts
+ * it on either side (reference/05 §`0x0F` §the reply). Vector-pinned: `fwd-reply-result`,
+ * `fwd-reply-error`, `subscriber/append-returns-identity` and the `answer` of
+ * `fwd/op-await-retired` (the retired-`AWAIT` answer).
+ *
+ * # Errors
+ * [`BuildError::TypeMismatch`] if @p dst or @p seed is not a `PATH`, and
+ * [`BuildError::EmptyPath`] if @p dst is empty: a request with an empty `src` gets no reply.
+ */
+pub fn encode_reply(dst: &Tlv, seed: &Tlv, payload: Tlv) -> Result<Tlv, BuildError> {
+    if dst.type_code != type_code::PATH || seed.type_code != type_code::PATH {
+        return Err(BuildError::TypeMismatch);
     }
-
-    Ok(Tlv {
-        type_code: type_code::FWD,
-        opt: Opt::structured(),
-        payload: Vec::new(),
-        children,
+    if dst.payload.is_empty() {
+        return Err(BuildError::EmptyPath);
+    }
+    let reverse = Tlv {
+        type_code: type_code::PATH_REF_REVERSE,
+        opt: Opt::default(),
+        payload: seed.payload.clone(),
+        children: Vec::new(),
         trailer: None,
-    })
+    };
+    Ok(fwd_node(alloc::vec![
+        value_u8(fwd_op::WRITE),
+        dst.clone(),
+        empty_path(),
+        reverse,
+        payload,
+    ]))
 }
 
 /**
@@ -188,35 +225,30 @@ pub fn encode_fwd_bytes(req: &FwdRequest) -> Result<Vec<u8>, BuildError> {
 
 /* --------------------------------------------------------------- FWD parse --- */
 
-/** @brief A parsed FWD frame, its children read positionally (RFC-0004 §B order). */
+/** @brief A parsed FWD frame (RFC-0004 §B head, then the payload and `0x15` by type). */
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedFwd {
-    /** @brief The operation (a [`fwd_op`] value). */
+    /** @brief The operation, `op & 0x3F` (a [`fwd_op`] value, or a retired or unknown one). */
     pub op: u8,
     /** @brief The `dst` route child — a `PATH` (a `0x14 PATH_REF` is refused, RFC-0029 S1). */
     pub dst: Tlv,
     /** @brief The optional FIELD selector child. */
     pub field: Option<Tlv>,
     /**
-     * @brief The `src` route child — a `PATH`. On a REPLY it is the learned chain: the
-     * target's PAIR plus one element per relaying hop (RFC-0029 §6.2), PAIRs being escape
-     * records the codec carries without interpreting.
+     * @brief The `src` route child — a `PATH`: a request's reply path, or empty when it wants no
+     * reply. A reply write's `src` is always empty (RFC-0030 §8.3).
      */
     pub src: Tlv,
-    /** @brief The reply [`fwd_kind`] (REPLY frames only). */
-    pub kind: Option<u8>,
-    /** @brief The payload TLV child (WRITE payload / REPLY result), if present. */
+    /** @brief The payload: the first child after `src` that is not the `0x15` chain. */
     pub payload: Option<Tlv>,
-    /** @brief The AWAIT `await_timeout` ns, if present. */
-    pub await_timeout_ns: Option<u64>,
     /**
-     * @brief The reverse-direction list a FORWARDED subscribe carries — a `PATH_REF_REVERSE`
-     * (`0x15`) whose body is a `PATH` body of PAIR and NAME records, one per hop, grown by
-     * every forwarder with no flag (RFC-0029 §7.1).
+     * @brief The `PATH_REF_REVERSE` (`0x15`) chain back to the sender, a `PATH` body of PAIR and
+     * NAME records, one per receiving node (RFC-0029 §7.1, RFC-0030 §8.4). A forwarded subscribe
+     * carries it after its payload; a reply write carries it, seeded by the responder, with the
+     * forward chain the requester learns from (§8.7).
      *
-     * Identified by its TYPE, never by its position: a `WRITE`'s payload is whatever stands
-     * in the payload slot as long as it is not this code. The origin never emits the child,
-     * so this is `None` on every frame a client builds.
+     * Identified by its TYPE, never by its position: a receiver accepts it before or after the
+     * payload. A client never attaches one to a request it builds.
      */
     pub reverse: Option<Tlv>,
 }
@@ -226,7 +258,11 @@ fn u8_of(t: &Tlv) -> u8 {
 }
 
 /**
- * @brief Parse an already-decoded FWD [`Tlv`] positionally (RFC-0004 §B).
+ * @brief Parse an already-decoded FWD [`Tlv`] (RFC-0004 §B).
+ *
+ * The head is positional: `op`, `dst`, `FIELD?`, `src`. What follows is read by type and
+ * never by `op`, as every node stamps without reading `op` (RFC-0030 §8.4): the first
+ * `0x15` child is [`ParsedFwd::reverse`], and the first other child is the payload.
  *
  * # Errors
  * [`BuildError::TypeMismatch`] if the TLV is not a FWD or is missing a required
@@ -260,52 +296,15 @@ pub fn parse_fwd_tlv(fwd: &Tlv) -> Result<ParsedFwd, BuildError> {
         return Err(BuildError::TypeMismatch);
     }
     let src = ch[i].clone();
-    i += 1;
-
-    let mut kind = None;
-    let mut payload = None;
-    let mut await_timeout_ns = None;
-    if op == fwd_op::REPLY {
-        if ch.get(i).map(|c| c.type_code) == Some(type_code::VALUE) {
-            kind = Some(u8_of(&ch[i]));
-            i += 1;
-        }
-        if i < ch.len() {
-            payload = Some(ch[i].clone());
-        }
-    } else if op == fwd_op::WRITE {
-        // The reverse list is told from the payload by its TYPE: only `0x15` is the list.
-        if ch
-            .get(i)
-            .is_some_and(|c| c.type_code != type_code::PATH_REF_REVERSE)
-        {
-            payload = Some(ch[i].clone());
-            i += 1;
-        }
-    } else if op == fwd_op::AWAIT {
-        if let Some(c) = ch.get(i) {
-            if c.type_code == type_code::VALUE && c.payload.len() >= 8 {
-                await_timeout_ns = Some(c.payload_uint());
-                i += 1;
-            }
-        }
-    }
-
-    // Every forwarded subscribe carries it, with no flag (RFC-0029 §7.1).
-    let reverse = ch
-        .get(i)
-        .filter(|c| c.type_code == type_code::PATH_REF_REVERSE)
-        .cloned();
-
+    let rest = &ch[i + 1..];
+    let is_reverse = |c: &&Tlv| c.type_code == type_code::PATH_REF_REVERSE;
     Ok(ParsedFwd {
         op,
         dst,
         field,
         src,
-        kind,
-        payload,
-        await_timeout_ns,
-        reverse,
+        payload: rest.iter().find(|c| !is_reverse(c)).cloned(),
+        reverse: rest.iter().find(is_reverse).cloned(),
     })
 }
 
@@ -342,37 +341,55 @@ pub fn fwd_src_path(fwd: &ParsedFwd) -> Result<String, BuildError> {
     crate::path::tlv_to_path(&fwd.src)
 }
 
-/* ------------------------------------------------------------- reply errors --- */
+/* -------------------------------------------------------------- reply reads --- */
 
 /**
- * @brief The ERROR TLV of a `kind=ERROR` reply's `STATUS{ ERROR }` payload, or `None`.
+ * @brief The reply token that ends a FWD's `dst`, or `None` (RFC-0030 §9.1, §9.2 condition 1).
  *
- * The **first ERROR child of the STATUS, at whatever position** — never `children[0]`.
- * reference/05 §`0x09` gives a STATUS "one or more ERROR TLVs and optional DESCRIPTION
- * text" and pins no order over them; RFC-0002 §C pins position only one level down,
- * INSIDE the ERROR ("its first child is the identity"). A reader that demands position 0
- * refuses a documented STATUS shape and answers code 0, which is what it also answers for
- * a STATUS carrying no ERROR at all.
- *
- * Vector-pinned by `fwd/fwd-reply-error-after-description` (the DESCRIPTION written
- * first), which the TypeScript binding pins against the same bytes so the two cores
- * cannot drift apart on it again (#878).
- *
- * A bare ERROR payload, with no STATUS wrapper, answers `None`: `STATUS{ ERROR }` is the one
- * error-reply spelling (RFC-0004 erratum 2026-10-08, vector `fwd/reply-error-bare-ignored`).
+ * The last record of `dst`, when it is a literal segment that begins `~o`; PAIR records before
+ * it are stepped over. A requester correlates a reply write by this token alone, never by the
+ * rest of the route: it names at most one pending request. Matching is the requester's (the
+ * token, the egress the reply arrived through, the payload's shape, an empty `src`); this
+ * codec only reads the bytes. Vector-pinned: `fwd-reply-result`, `reply-0x15-forward-chain`.
  */
-fn reply_error_tlv(reply: &ParsedFwd) -> Option<&Tlv> {
-    let status = reply.payload.as_ref()?;
-    if status.type_code == type_code::STATUS {
-        return status.first_child(type_code::ERROR);
+pub fn reply_token(fwd: &ParsedFwd) -> Option<&str> {
+    let body = &fwd.dst.payload;
+    let (mut at, mut last) = (0usize, None);
+    while at < body.len() {
+        // A literal record is `len, bytes`; an escape is `00, kind, len, bytes` (RFC-0018 §8).
+        let (start, len) = match body[at] {
+            0 => (at + 3, *body.get(at + 2)? as usize),
+            n => (at + 1, n as usize),
+        };
+        last = (body[at] != 0).then_some(start..start + len);
+        at = start + len;
     }
-    None
+    let token = core::str::from_utf8(body.get(last?)?).ok()?;
+    (token.as_bytes().starts_with(REPLY_TOKEN_PREFIX) && segment_spelling(token).is_ok())
+        .then_some(token)
 }
 
 /**
- * @brief The registered wire ERROR code of a `kind=ERROR` reply's
- * `STATUS{ ERROR{ VALUE u16 } }` payload (RFC-0002), or 0 when absent or when
- * the ERROR carries the string-form identity (see [`reply_error_path`]).
+ * @brief The ERROR a reply write carries as its top-level payload, or `None` (RFC-0030 §8.6).
+ *
+ * Only a top-level `ERROR` is an error. A `STATUS{ ERROR }`, the pre-RFC-0030 spelling, is not:
+ * to a recorded `WRITE` it is no well-formed result, and to a recorded `READ` it is the value
+ * read (vector `fwd/reply-error-wrapped-not-an-error`).
+ */
+fn reply_error_tlv(reply: &ParsedFwd) -> Option<&Tlv> {
+    reply
+        .payload
+        .as_ref()
+        .filter(|p| p.type_code == type_code::ERROR)
+}
+
+/**
+ * @brief The registered wire ERROR code of a reply write's top-level `ERROR{ VALUE u16 }`
+ * payload (RFC-0002), or 0 when the payload is no ERROR or carries the string-form identity
+ * (see [`reply_error_path`]).
+ *
+ * The identity is the ERROR's first child (RFC-0002 §C); detail after it, such as a
+ * `DESCRIPTION`, changes nothing (vector `fwd/fwd-reply-error-with-description`).
  */
 pub fn reply_error_code(reply: &ParsedFwd) -> u16 {
     if let Some(err) = reply_error_tlv(reply) {
@@ -386,9 +403,9 @@ pub fn reply_error_code(reply: &ParsedFwd) -> u16 {
 }
 
 /**
- * @brief The string-form `tr::…` identity of a `kind=ERROR` reply's
- * `STATUS{ ERROR{ NAME } }` payload (RFC-0002), or `None` when the reply carries
- * no ERROR or a registered-code identity (see [`reply_error_code`]).
+ * @brief The string-form `tr::…` identity of a reply write's top-level `ERROR{ NAME }`
+ * payload (RFC-0002), or `None` when the payload is no ERROR or carries a registered-code
+ * identity (see [`reply_error_code`]).
  *
  * # Errors
  * [`BuildError::InvalidUtf8`] if the NAME identity is not valid UTF-8.

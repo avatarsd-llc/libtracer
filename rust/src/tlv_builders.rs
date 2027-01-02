@@ -51,6 +51,12 @@ pub enum BuildError {
     SegmentLength,
     /** @brief A segment held a reserved character `/ : . [ ] * ?` (`tr::path::invalid`). */
     ReservedChar,
+    /**
+     * @brief The reply-token prefix `~o` was misplaced (`tr::path::invalid`): a name to be minted
+     * begins with it, which reference/03 §Reserved segment prefix refuses, or a reply token does
+     * not (RFC-0030 §9.1).
+     */
+    ReplyToken,
     /** @brief A path had zero segments where at least one is required (`tr::path::invalid`). */
     EmptyPath,
     /** @brief A path exceeded [`MAX_SEGMENTS`] segments (`tr::path::invalid`). */
@@ -92,19 +98,57 @@ pub enum BuildError {
 const RESERVED_CHARS: &[u8] = b"/:.[]*?";
 
 /**
- * @brief Validate a single path/name segment against the addressing rules: 1..64 UTF-8
- * bytes, no reserved character `/ : . [ ] * ?`.
- *
- * # Errors
- * [`BuildError::SegmentLength`] or [`BuildError::ReservedChar`] on violation.
+ * @brief The reserved reply-token prefix `~o` (`7E 6F`): a segment that begins with it is a
+ * requester's reply token, never a name (RFC-0030 §9.1, reference/03 §Reserved segment prefix).
  */
-pub fn validate_segment(segment: &str) -> Result<(), BuildError> {
+pub const REPLY_TOKEN_PREFIX: &[u8] = b"~o";
+
+/**
+ * @brief The spelling rules a segment record obeys on the wire: 1..64 UTF-8 bytes, no reserved
+ * character. A reply token obeys them too, so a reply path renders ([`crate::path::tlv_to_path`]).
+ */
+pub(crate) fn segment_spelling(segment: &str) -> Result<(), BuildError> {
     let bytes = segment.as_bytes();
     if bytes.is_empty() || bytes.len() > MAX_SEGMENT_BYTES {
         return Err(BuildError::SegmentLength);
     }
     if bytes.iter().any(|b| RESERVED_CHARS.contains(b)) {
         return Err(BuildError::ReservedChar);
+    }
+    Ok(())
+}
+
+/**
+ * @brief Validate a single path/name segment against the addressing rules: 1..64 UTF-8
+ * bytes, no reserved character `/ : . [ ] * ?`, and no leading reply-token prefix `~o`
+ * (reference/03 §Reserved segment prefix). `~` alone, or `~o` after the first byte, is an
+ * ordinary name. Vector-pinned: `path/segment-reserved-reply-token`.
+ *
+ * # Errors
+ * [`BuildError::SegmentLength`], [`BuildError::ReservedChar`] or [`BuildError::ReplyToken`]
+ * on violation.
+ */
+pub fn validate_segment(segment: &str) -> Result<(), BuildError> {
+    segment_spelling(segment)?;
+    if segment.as_bytes().starts_with(REPLY_TOKEN_PREFIX) {
+        return Err(BuildError::ReplyToken);
+    }
+    Ok(())
+}
+
+/**
+ * @brief Validate a reply token: one segment that begins with [`REPLY_TOKEN_PREFIX`] and
+ * otherwise obeys the segment spelling rules (RFC-0030 §9.1). Its bytes after the prefix are
+ * the requester's own; nothing else reads them.
+ *
+ * # Errors
+ * [`BuildError::SegmentLength`], [`BuildError::ReservedChar`], or [`BuildError::ReplyToken`]
+ * when the prefix is missing.
+ */
+pub fn validate_reply_token(token: &str) -> Result<(), BuildError> {
+    segment_spelling(token)?;
+    if !token.as_bytes().starts_with(REPLY_TOKEN_PREFIX) {
+        return Err(BuildError::ReplyToken);
     }
     Ok(())
 }
@@ -224,7 +268,7 @@ pub fn value_opts(payload: &[u8], opts: &ValueOptions) -> Tlv {
     }
 }
 
-/** @brief A 1-byte VALUE TLV node (e.g. a FWD `op`/`kind` discriminant, an ACE flag). */
+/** @brief A 1-byte VALUE TLV node (e.g. the FWD `op` discriminant, an ACE flag). */
 pub fn value_u8(v: u8) -> Tlv {
     value(&[v])
 }
@@ -239,7 +283,7 @@ pub fn value_u32(v: u32) -> Tlv {
     value(&v.to_le_bytes())
 }
 
-/** @brief A little-endian u64 VALUE TLV node (e.g. an AWAIT timeout, an ACE `expires_ns`). */
+/** @brief A little-endian u64 VALUE TLV node (e.g. an ACE `expires_ns`). */
 pub fn value_u64(v: u64) -> Tlv {
     value(&v.to_le_bytes())
 }
@@ -332,6 +376,48 @@ pub fn path(segments: &[&str]) -> Result<Tlv, BuildError> {
         children: Vec::new(),
         trailer: None,
     })
+}
+
+/**
+ * @brief The empty PATH (`06 00 00 00`): the `src` of a request that wants no reply and of
+ * every reply write (RFC-0030 §8.3, §8.5). A hop never grows it.
+ */
+pub fn empty_path() -> Tlv {
+    Tlv {
+        type_code: type_code::PATH,
+        opt: Opt::default(),
+        payload: Vec::new(),
+        children: Vec::new(),
+        trailer: None,
+    }
+}
+
+/**
+ * @brief Build a reply path: the reply endpoint's @p route followed by one reply @p token
+ * (RFC-0030 §8.2). It is the `src` a request seeds when it wants a reply; @p route may be
+ * empty, and the token alone is then the reply path. The requester mints the token and
+ * matches a reply by it ([`crate::fwd::reply_token`]).
+ *
+ * # Errors
+ * Any error from [`path`] over @p route, from [`validate_reply_token`], or
+ * [`BuildError::TooManySegments`] / [`BuildError::PathTooLong`] once the token is added.
+ */
+pub fn reply_path(route: &[&str], token: &str) -> Result<Tlv, BuildError> {
+    validate_reply_token(token)?;
+    if route.len() >= MAX_SEGMENTS {
+        return Err(BuildError::TooManySegments);
+    }
+    let mut out = if route.is_empty() {
+        empty_path()
+    } else {
+        path(route)?
+    };
+    out.payload.push(token.len() as u8);
+    out.payload.extend_from_slice(token.as_bytes());
+    if out.payload.len() > MAX_PATH_BYTES {
+        return Err(BuildError::PathTooLong);
+    }
+    Ok(out)
 }
 
 /**

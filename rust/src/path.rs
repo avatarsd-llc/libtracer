@@ -26,7 +26,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::tlv_builders::{
-    packed_segments, path as build_path, validate_segment, BuildError, MAX_PATH_BYTES, MAX_SEGMENTS,
+    packed_segments, path as build_path, segment_spelling, validate_segment, BuildError,
+    MAX_PATH_BYTES, MAX_SEGMENTS,
 };
 use crate::{type_code, Tlv};
 
@@ -118,10 +119,13 @@ pub fn tlv_to_path(tlv: &Tlv) -> Result<String, BuildError> {
     // satisfies them segment-by-segment, so accumulation can never push a route past them),
     // and they are what makes the rendered string re-splittable — a segment holding `/`, or an
     // empty one, would render an address that does not round-trip through `split_path`.
+    //
+    // A reply token obeys the spelling rules and renders: a request's `src` and a reply's `dst`
+    // end in one (reference/03 §Reserved segment prefix). [`split_path`] refuses it as a name.
     let mut out = String::new();
     for record in packed_segments(&tlv.payload)? {
         let seg = core::str::from_utf8(record).map_err(|_| BuildError::InvalidUtf8)?;
-        validate_segment(seg)?;
+        segment_spelling(seg)?;
         out.push('/');
         out.push_str(seg);
     }
