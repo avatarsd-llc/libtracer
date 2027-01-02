@@ -97,12 +97,14 @@ std::size_t path_object_t::chain(std::span<std::byte> out) const noexcept {
         if ((s & 1U) != 0) continue;
         const std::uint32_t len = b_->chain_len.load(std::memory_order_relaxed);
         if (len == 0 || len > out.size()) return 0;
-        for (std::size_t w = 0; w * 4 < len; ++w) {
-            const std::uint32_t word = b_->chain[w].load(std::memory_order_relaxed);
-            std::memcpy(out.data() + w * 4, &word, std::min<std::size_t>(4, len - w * 4));
-        }
+        // Whole words into a local copy, then one copy of the bytes out once the read held.
+        std::array<std::uint32_t, kChainWords> words;
+        for (std::size_t w = 0; w * 4 < len; ++w)
+            words[w] = b_->chain[w].load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_acquire);
-        if (b_->seq.load(std::memory_order_relaxed) == s) return len;
+        if (b_->seq.load(std::memory_order_relaxed) != s) continue;
+        std::memcpy(out.data(), words.data(), len);
+        return len;
     }
     return 0;
 }
