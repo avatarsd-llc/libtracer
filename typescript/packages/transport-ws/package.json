@@ -16,7 +16,7 @@
   "keywords": ["protocol", "iot", "graph", "tlv", "websocket", "transport", "rfc6455", "noise"],
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=20.19"
   },
   "sideEffects": false,
   "main": "dist/index.js",
