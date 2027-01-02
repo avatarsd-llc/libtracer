@@ -32,6 +32,22 @@
   "store-lat-wide-graph-write/32/1/1": {
    "ratio": 1.034,
    "reason": "#3563: a borrowed view is lent, so the retaining store copies it once into one block of its own; main stored it by reference. Soft count 1,180 -> 1,220 (+3.39 %)."
+  },
+  "store-lat-narrow-graph-read/32/1/1": {
+   "ratio": 1.015,
+   "reason": "#3563: a subtree read of values the lent copy stored; the pool's shape-list scan from the accepted lent copy (~+24, tracked by #3731), plus the settled-bit mask (~+13). Soft count 3,013 -> 3,057 (+1.46 %)."
+  },
+  "store-lat-wide-graph-read/32/1/1": {
+   "ratio": 1.01,
+   "reason": "#3563: a subtree read of values the lent copy stored; the pool's shape-list scan from the accepted lent copy (~+24, tracked by #3731), plus the settled-bit mask (~+13). Soft count 4,405 -> 4,449 (+1.00 %)."
+  },
+  "store-lat-narrow-full/32/1/1": {
+   "ratio": 1.019,
+   "reason": "#3563: net + write + read, the write being the accepted lent copy; the pool's shape-list scan from the accepted lent copy (~+24, tracked by #3731), plus the settled-bit mask (~+13). Soft count 7,945 -> 8,094 (+1.88 %)."
+  },
+  "store-lat-wide-full/32/1/1": {
+   "ratio": 1.016,
+   "reason": "#3563: net + write + read, the write being the accepted lent copy; the pool's shape-list scan from the accepted lent copy (~+24, tracked by #3731), plus the settled-bit mask (~+13). Soft count 9,934 -> 10,089 (+1.56 %)."
   }
  }
 }
