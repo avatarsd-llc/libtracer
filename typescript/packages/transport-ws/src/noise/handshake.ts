@@ -118,13 +118,29 @@ export function hmacSha256(key: Uint8Array, data: Uint8Array): Uint8Array {
   return hmac(sha256, key, data);
 }
 
-/** @brief Noise's `HKDF(chaining_key, input_key_material, num_outputs)` of Noise §4.3. */
+/** @brief Overwrite secret bytes this code owns with zeros (reference/23 §9: wipe released key material). */
+export function wipe(...bytes: (Uint8Array | null | undefined)[]): void {
+  for (const b of bytes) b?.fill(0);
+}
+
+/**
+ * @brief Noise's `HKDF(chaining_key, input_key_material, num_outputs)` of Noise §4.3. Its
+ * temporaries are wiped; the outputs are the caller's.
+ */
 function hkdf(ck: Uint8Array, ikm: Uint8Array, outputs: 2 | 3): Uint8Array[] {
   const temp = hmacSha256(ck, ikm);
   const o1 = hmacSha256(temp, Uint8Array.of(1));
-  const o2 = hmacSha256(temp, concat(o1, Uint8Array.of(2)));
-  if (outputs === 2) return [o1, o2];
-  return [o1, o2, hmacSha256(temp, concat(o2, Uint8Array.of(3)))];
+  const in2 = concat(o1, Uint8Array.of(2));
+  const o2 = hmacSha256(temp, in2);
+  wipe(in2);
+  if (outputs === 2) {
+    wipe(temp);
+    return [o1, o2];
+  }
+  const in3 = concat(o2, Uint8Array.of(3));
+  const o3 = hmacSha256(temp, in3);
+  wipe(temp, in3);
+  return [o1, o2, o3];
 }
 
 /** @brief The public key of an X25519 private key (RFC 7748 §5). */
@@ -179,7 +195,7 @@ export class HandshakeState {
   private e: KeyPair | null = null;
   private rs: Uint8Array | null;
   private re: Uint8Array | null = null;
-  private readonly psk: Uint8Array | null;
+  private psk: Uint8Array | null;
   private readonly drawEphemeral: () => Uint8Array;
   private index = 0;
   /** @brief X25519 operations this handshake has run, Diffie-Hellman and key generation alike. */
@@ -219,14 +235,30 @@ export class HandshakeState {
     return this.pattern !== 'IK';
   }
 
-  /** @brief A copy that shares no mutable state with this one. */
+  /** @brief A copy that shares no mutable state with this one, so either can be wiped alone. */
   clone(): HandshakeState {
     const c = Object.create(HandshakeState.prototype) as HandshakeState;
     Object.assign(c, this);
     c.ck = this.ck.slice();
     c.h = this.h.slice();
     c.k = this.k ? this.k.slice() : null;
+    c.e = this.e ? { privateKey: this.e.privateKey.slice(), publicKey: this.e.publicKey.slice() } : null;
+    c.rs = this.rs ? this.rs.slice() : null;
+    c.re = this.re ? this.re.slice() : null;
+    c.psk = this.psk ? this.psk.slice() : null;
     return c;
+  }
+
+  /**
+   * @brief Wipe every secret this state owns: the chaining key, the cipher key, the ephemeral
+   * private key and its copy of the PSK. The static key pair is the caller's and is not touched.
+   * The state is unusable afterwards.
+   */
+  wipe(): void {
+    wipe(this.ck, this.k, this.e?.privateKey, this.psk);
+    this.k = null;
+    this.e = null;
+    this.index = MESSAGES[this.pattern].length + 1;
   }
 
   /** @brief True once every message of the pattern has been written or read. */
@@ -250,6 +282,7 @@ export class HandshakeState {
 
   private mixKey(ikm: Uint8Array): void {
     const [ck, k] = hkdf(this.ck, ikm, 2);
+    wipe(this.ck, this.k);
     this.ck = ck;
     this.k = k;
     this.n = 0n;
@@ -257,10 +290,19 @@ export class HandshakeState {
 
   private mixKeyAndHash(ikm: Uint8Array): void {
     const [ck, th, k] = hkdf(this.ck, ikm, 3);
+    wipe(this.ck, this.k);
     this.ck = ck;
     this.mixHash(th);
+    wipe(th);
     this.k = k;
     this.n = 0n;
+  }
+
+  /** @brief `MixKey(DH(...))`, wiping the Diffie-Hellman output once it is mixed. */
+  private mixDh(t: 'ee' | 'es' | 'se' | 'ss'): void {
+    const shared = this.token(t);
+    this.mixKey(shared);
+    wipe(shared);
   }
 
   private encryptAndHash(pt: Uint8Array): Uint8Array {
@@ -326,7 +368,7 @@ export class HandshakeState {
     const parts: Uint8Array[] = [];
     for (const t of this.next(true)) {
       if (t === 'e') {
-        const privateKey = this.drawEphemeral();
+        const privateKey = this.drawEphemeral().slice(); // a copy: the caller's array is not kept
         this.x25519Ops++;
         this.e = { privateKey, publicKey: x25519.getPublicKey(privateKey) };
         parts.push(this.e.publicKey);
@@ -337,7 +379,7 @@ export class HandshakeState {
       } else if (t === 'psk') {
         this.mixKeyAndHash(this.psk!);
       } else {
-        this.mixKey(this.token(t));
+        this.mixDh(t);
       }
     }
     parts.push(this.encryptAndHash(payload));
@@ -370,7 +412,7 @@ export class HandshakeState {
       } else if (t === 'psk') {
         this.mixKeyAndHash(this.psk!);
       } else {
-        this.mixKey(this.token(t));
+        this.mixDh(t);
       }
     }
     if (this.k && msg.length - o < TAG_LEN) throw new HandshakeError('short');
@@ -380,11 +422,12 @@ export class HandshakeState {
   }
 
   /**
-   * @brief `Split()` of Noise §5.2, once the handshake is complete.
+   * @brief `Split()` of Noise §5.2, once the handshake is complete. The caller owns, and wipes,
+   * the two keys.
    * @returns The initiator-to-responder key, then the responder-to-initiator key.
    */
   split(): [Uint8Array, Uint8Array] {
-    if (!this.complete) throw new Error('the handshake is not complete');
+    if (this.index !== MESSAGES[this.pattern].length) throw new Error('the handshake is not complete');
     const [k1, k2] = hkdf(this.ck, new Uint8Array(0), 2);
     return [k1, k2];
   }

@@ -16,19 +16,21 @@
  * - asks the application's verifier once per handshake, where the responder's key is proven (§4);
  * - confirms at once, sends on the unacknowledged session, and reports `up` on the
  *   acknowledgement (§4, RFC-0038 Amendment 1);
- * - rekeys with the family's IK pattern on the same static keys (§6, §13.7);
+ * - rekeys with the family's IK pattern on the verified static key of the session it replaces
+ *   (§6, §13.7);
  * - reads no clock and arms no timer: every deadline runs on the `now` the application passes
  *   to {@link NoiseWsClient.poll} (§7).
  *
  * It implements the client package's `ClientTransport` seam, so a `LibtracerClient` runs over it
  * unchanged. The binding sits below the TLV layer: each frame travels as one transport message.
  *
- * Secrets stay inside: no key, PSK, plaintext or MAC appears in an error, a counter or an event.
+ * Secrets stay inside: no key, PSK, plaintext or MAC appears in an error, a counter or an event,
+ * and every secret array the client owns is overwritten with zeros once it is dead (§9).
  */
 
 import { decode } from '@avatarsd-llc/libtracer';
 import { equalBytes } from '@noble/ciphers/utils.js';
-import { concat, HandshakeError, HandshakeState, KEY_LEN, PROLOGUE, u64le, x25519Public } from './handshake.js';
+import { concat, HandshakeError, HandshakeState, KEY_LEN, PROLOGUE, u64le, wipe, x25519Public } from './handshake.js';
 import type { KeyPair, NoisePattern } from './handshake.js';
 import {
   CHALLENGE_BYTES,
@@ -40,7 +42,6 @@ import {
   macKey,
   NOISE_WS_SUBPROTOCOL,
   REKEY_NONCE,
-  TRAILER_BYTES,
   TRANSPORT_MIN,
   TRANSPORT_OVERHEAD,
   TransportSession,
@@ -49,24 +50,39 @@ import {
 /** @brief The largest u64, the last counter value a first message can carry. */
 const U64_MAX = (1n << 64n) - 1n;
 
+/** @brief The default {@link NoiseWsClientOptions.maxBufferedAmount}: 1 MiB. */
+export const DEFAULT_MAX_BUFFERED = 1 << 20;
+
 /** @brief The two families of the binding (reference/23 §Terms). */
 export type NoiseFamily = 'client' | 'device';
+
+/** @brief A subject type a verifier may return: anything but a promise or other thenable. */
+export type NoiseSubject<S> = S extends PromiseLike<unknown> ? never : S;
 
 /**
  * @brief The application's verifier policy (reference/23 §4): maps the responder's proven
  * static key (X25519 form) and its credential to a subject, or refuses.
  *
+ * **Synchronous.** The verdict is needed before the handshake's next step, so the verifier
+ * returns it at once. An `async` verifier does not type-check, and a returned promise or other
+ * thenable is a refusal at run time. A policy that must look something up does it before
+ * `connect()` and answers from what it holds.
+ *
  * Called once per handshake that is not a rekey. Both arguments are copies the callee may keep.
- * Return the subject to accept; return `null`, `undefined` or `false` to refuse.
+ * Return the subject to accept; return `null`, `undefined` or `false` to refuse. A verifier that
+ * throws refuses.
  */
-export type NoiseVerifier<S> = (remoteStatic: Uint8Array, credential: Uint8Array) => S | null | undefined | false;
+export type NoiseVerifier<S> = (remoteStatic: Uint8Array, credential: Uint8Array) => NoiseSubject<S> | null | undefined | false;
 
 /** @brief The WHATWG WebSocket surface the client relies on. */
 export interface NoiseWebSocketLike {
   binaryType: string;
   /** @brief The subprotocol the server selected (`''` when none). */
   readonly protocol: string;
-  /** @brief The negotiated extensions (`''` when none). */
+  /**
+   * @brief The negotiated extensions (`''` when none). A socket that does not report them is
+   * closed: the client cannot tell that none was negotiated (reference/23 §13.2).
+   */
   readonly extensions?: string;
   /** @brief Bytes queued by `send` and not yet on the wire. */
   readonly bufferedAmount?: number;
@@ -78,8 +94,24 @@ export interface NoiseWebSocketLike {
   onerror: ((ev: unknown) => void) | null;
 }
 
+/**
+ * @brief What the client passes as a WebSocket constructor's third argument. A browser's
+ * `WebSocket` ignores it. The Node `ws` package reads both fields, so the socket refuses an
+ * inbound message above the client's bound before buffering it, and offers no compression.
+ */
+export interface NoiseWebSocketOptions {
+  /** @brief The largest inbound message: `maxFrame + 25` (reference/23 §13.2). */
+  maxPayload: number;
+  /** @brief Always `false`: a Noise endpoint accepts no `permessage-deflate` (reference/23 §13.2). */
+  perMessageDeflate: false;
+}
+
 /** @brief Constructs a {@link NoiseWebSocketLike} for a URL, offering the given subprotocol. */
-export type NoiseWebSocketCtor = new (url: string, protocols: string | string[]) => NoiseWebSocketLike;
+export type NoiseWebSocketCtor = new (
+  url: string,
+  protocols: string | string[],
+  options: NoiseWebSocketOptions,
+) => NoiseWebSocketLike;
 
 /**
  * @brief The host-provided deadlines of reference/23 §7, in the units of the `now` passed to
@@ -96,15 +128,16 @@ export interface NoiseDeadlines {
 
 /** @brief Options for {@link NoiseWsClient}. */
 export interface NoiseWsClientOptions<S = unknown> {
-  /** @brief This side's 32-byte X25519 static private key (a generated or stored browser key). */
+  /** @brief This side's 32-byte X25519 static private key (a generated or stored browser key). Copied. */
   staticPrivateKey: Uint8Array;
-  /** @brief The verifier policy. Required: no frame is delivered under an unverified identity. */
+  /** @brief The verifier policy, synchronous. Required: no frame is delivered under an unverified identity. */
   verify: NoiseVerifier<S>;
   /** @brief `'client'` (the default: XXpsk3 claim, then IK) or `'device'` (XXpsk3 and IKpsk2). */
   family?: NoiseFamily;
   /**
    * @brief The 32-byte PSK: the claim PSK of a client's first contact, or the fleet PSK of the
-   * device family. Required for every pattern but the client family's IK.
+   * device family. Required for every pattern but the client family's IK. A browser holds a
+   * claim PSK only, never a fleet PSK (reference/23 §13.9). Copied.
    */
   psk?: Uint8Array;
   /**
@@ -114,7 +147,11 @@ export interface NoiseWsClientOptions<S = unknown> {
   remoteStatic?: Uint8Array;
   /** @brief The opaque credential to present beside the static key, at most 512 bytes. */
   credential?: Uint8Array;
-  /** @brief The WebSocket implementation; defaults to the runtime's global `WebSocket`. */
+  /**
+   * @brief The WebSocket implementation; defaults to the runtime's global `WebSocket`. It is
+   * called with a third argument, {@link NoiseWebSocketOptions}, which the Node `ws` package
+   * honours. Another Node implementation must cap inbound messages at `maxFrame + 25` itself.
+   */
   WebSocket?: NoiseWebSocketCtor;
   /** @brief The largest Tracer frame, at most 65519 (reference/23 §13.2). Default 65519. */
   maxFrame?: number;
@@ -126,12 +163,14 @@ export interface NoiseWsClientOptions<S = unknown> {
   deadlines?: NoiseDeadlines;
   /**
    * @brief A frame is refused, and counted in `dropped_tx`, while the socket's `bufferedAmount`
-   * is above this many bytes (reference/23 §13.9). Unset: no limit.
+   * is above this many bytes (reference/23 §13.9). Default {@link DEFAULT_MAX_BUFFERED}; pass
+   * `Infinity` for no limit.
    */
   maxBufferedAmount?: number;
   /**
    * @brief The cryptographic random source for ephemeral keys; defaults to
-   * `crypto.getRandomValues`. It must never repeat an output.
+   * `crypto.getRandomValues`. It must never repeat an output: a repeated ephemeral key on both
+   * sides repeats the session keys (reference/23 §2). The client copies what it returns.
    */
   randomBytes?: (n: number) => Uint8Array;
 }
@@ -146,6 +185,8 @@ export interface NoiseWsStats {
   noise_decrypt_failed: number;
   noise_handshake_failed: number;
   noise_identity_refused: number;
+  /** @brief Attempts ended by the attempt deadline (reference/23 §7). */
+  noise_expired: number;
 }
 
 /** @brief The link's state, as the DIAL rows of reference/23 §13.4 report it. */
@@ -155,13 +196,17 @@ export type NoiseWsState = 'dormant' | 'dialing' | 'up';
 interface Attempt<S> {
   readonly rekey: boolean;
   readonly pattern: NoisePattern;
-  /** @brief The `now` the attempt started at; taken from the first `poll` when none was known. */
+  /** @brief For an IK pattern, the responder key the attempt was started with, fixed for its life. */
+  readonly peer: Uint8Array | undefined;
+  /** @brief The `now` the attempt started at; stamped by the first `poll` when it started elsewhere. */
   startedAt: number | undefined;
   hs: HandshakeState | null;
   /** @brief The session the handshake made, unacknowledged until the responder's first message on it. */
   session: TransportSession | null;
+  /** @brief The responder's proven static key, verified (or equal to the session's on a rekey). */
   remoteStatic: Uint8Array | null;
-  subject: S | undefined;
+  subject: NoiseSubject<S> | undefined;
+  handshakeHash: Uint8Array | null;
 }
 
 /** @brief The default random source: the runtime's WebCrypto `getRandomValues`. */
@@ -171,13 +216,27 @@ function webCryptoRandom(n: number): Uint8Array {
   return c.getRandomValues(new Uint8Array(n));
 }
 
-/** @brief Copy an inbound binary message payload; `null` for a text message. */
-function binary(data: unknown): Uint8Array | null {
-  if (data instanceof ArrayBuffer) return new Uint8Array(data.slice(0));
-  if (ArrayBuffer.isView(data)) {
-    return new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+/**
+ * @brief An inbound message's bytes, copied only when it is binary and within `bound`.
+ * @returns The copy; `'text'` for a text message; `'oversize'` above the bound, checked before
+ *          anything is copied (reference/23 §13.2).
+ */
+function binary(data: unknown, bound: number): Uint8Array | 'text' | 'oversize' {
+  let buf: ArrayBufferLike;
+  let off = 0;
+  let len: number;
+  if (data instanceof ArrayBuffer) {
+    buf = data;
+    len = data.byteLength;
+  } else if (ArrayBuffer.isView(data)) {
+    buf = data.buffer;
+    off = data.byteOffset;
+    len = data.byteLength;
+  } else {
+    return 'text';
   }
-  return null;
+  if (len > bound) return 'oversize';
+  return new Uint8Array(buf.slice(off, off + len));
 }
 
 /** @brief Check a key or PSK argument's length without echoing its bytes. */
@@ -187,13 +246,41 @@ function key32(v: Uint8Array | undefined, what: string): Uint8Array | undefined 
   return v.slice();
 }
 
+/** @brief True for a promise or any other thenable. */
+function isThenable(v: unknown): boolean {
+  return (
+    (typeof v === 'object' || typeof v === 'function') &&
+    v !== null &&
+    typeof (v as { then?: unknown }).then === 'function'
+  );
+}
+
+/**
+ * @brief The largest handshake datagram a configuration sends or accepts, so the link's bound
+ * `max_frame + 25` can carry its handshake (reference/23 §3, §13.2).
+ * @param patterns The patterns the configuration can run.
+ * @param ownCredential `L`, the credential this side presents.
+ * @param cap `C`, the receive cap on the peer's credential.
+ */
+export function largestHandshake(patterns: readonly NoisePattern[], ownCredential: number, cap: number): number {
+  let largest = CHALLENGE_BYTES;
+  for (const p of patterns) {
+    const [first, second, third] = HANDSHAKE_LAYOUT[p];
+    const own = p === 'XXpsk3' ? 0 : ownCredential; // an XXpsk3 first message carries no credential
+    largest = Math.max(largest, first.fixed + own, second.fixed + cap);
+    if (third) largest = Math.max(largest, third.fixed + ownCredential);
+  }
+  return largest;
+}
+
 /**
  * @brief The initiator of one Noise link over one WebSocket connection at a time.
  *
- * Lifecycle: construct, `await connect()` (it resolves when the session is acknowledged,
+ * Lifecycle: construct, `await connect(now)` (it resolves when the session is acknowledged,
  * `up`), then `send()` frames and receive them through {@link onFrame}. Pass the application's
  * clock to {@link poll} for the deadlines. A close, from either side, discards every session;
  * `connect()` again makes a new connection, a new challenge and a fresh handshake.
+ * {@link destroy} wipes the long-lived secrets and ends the object.
  */
 export class NoiseWsClient<S = unknown> {
   private readonly url: string;
@@ -210,7 +297,8 @@ export class NoiseWsClient<S = unknown> {
   private readonly deadlines: Required<NoiseDeadlines>;
   private readonly maxBufferedAmount: number;
   private readonly randomBytes: (n: number) => Uint8Array;
-  private remoteStaticKey: Uint8Array | undefined;
+  /** @brief The responder key the next connection's first handshake uses; not the session's. */
+  private nextPeer: Uint8Array | undefined;
   private readonly counters: NoiseWsStats = {
     malformed_rx: 0,
     dropped_tx: 0,
@@ -220,21 +308,24 @@ export class NoiseWsClient<S = unknown> {
     noise_decrypt_failed: 0,
     noise_handshake_failed: 0,
     noise_identity_refused: 0,
+    noise_expired: 0,
   };
 
   private ws: NoiseWebSocketLike | null = null;
   private open = false;
+  private destroyed = false;
   private challenge: Uint8Array | null = null;
   private lastCounter = 0n;
   private attempt: Attempt<S> | null = null;
   private current: TransportSession | null = null;
   private currentSince: number | undefined;
-  private subjectValue: S | undefined;
-  private heldRefused = false;
-  private now: number | undefined;
+  /** @brief The verified static key bound to the current session: the only key a rekey uses (reference/23 §6). */
+  private sessionPeer: Uint8Array | null = null;
+  private subjectValue: NoiseSubject<S> | undefined;
   private handshakeHashValue: Uint8Array | null = null;
-  /** @brief The handshake hash of the unacknowledged session, until it is promoted. */
-  private handshakePending: Uint8Array | null = null;
+  private heldRefused = false;
+  /** @brief The `now` of the `poll` in progress; outside a poll nothing is stamped. */
+  private polling: number | undefined;
   private settle: { resolve: () => void; reject: (e: Error) => void } | null = null;
   private receiver: ((frame: Uint8Array) => void) | null = null;
   private closeHandler: ((cause?: Error) => void) | null = null;
@@ -255,7 +346,7 @@ export class NoiseWsClient<S = unknown> {
     this.staticKey = { privateKey: priv, publicKey: x25519Public(priv) };
     this.psk = key32(options.psk, 'psk');
     this.kMac = this.psk ? macKey(this.psk) : undefined;
-    this.remoteStaticKey = key32(options.remoteStatic, 'remoteStatic');
+    this.nextPeer = key32(options.remoteStatic, 'remoteStatic');
     this.credential = (options.credential ?? new Uint8Array(0)).slice();
     if (this.credential.length > CREDENTIAL_WIRE_MAX) throw new RangeError('credential above 512 bytes');
     this.verify = options.verify;
@@ -267,10 +358,15 @@ export class NoiseWsClient<S = unknown> {
     if (!Number.isInteger(this.credentialCap) || this.credentialCap < 0 || this.credentialCap > CREDENTIAL_WIRE_MAX) {
       throw new RangeError('credentialCap must be 0..512');
     }
-    // The largest handshake datagram this side accepts is an XXpsk3 second message with a
-    // credential at the cap; a bound below it cannot carry the handshake (reference/23 §3).
-    if (this.maxFrame + TRANSPORT_OVERHEAD < HANDSHAKE_LAYOUT.XXpsk3[1].fixed + this.credentialCap) {
-      throw new RangeError('maxFrame too small to carry the handshake at this credentialCap');
+    if (!this.psk && (this.family === 'device' || !this.nextPeer)) {
+      throw new TypeError('this family and pattern need a 32-byte psk');
+    }
+    // The link's bound max_frame + 25 must carry every handshake datagram this configuration
+    // sends or accepts (reference/23 §3, §13.2): with a PSK it can make a first contact.
+    const ik: NoisePattern = this.family === 'device' ? 'IKpsk2' : 'IK';
+    const patterns: NoisePattern[] = this.psk ? ['XXpsk3', ik] : [ik];
+    if (this.maxFrame + TRANSPORT_OVERHEAD < largestHandshake(patterns, this.credential.length, this.credentialCap)) {
+      throw new RangeError('maxFrame too small to carry the handshake of this configuration');
     }
     this.firstCounter = options.firstCounter ?? 1n;
     if (this.firstCounter < 1n || this.firstCounter > U64_MAX) throw new RangeError('firstCounter must be 1..2^64-1');
@@ -279,11 +375,8 @@ export class NoiseWsClient<S = unknown> {
       rekeyAfter: options.deadlines?.rekeyAfter ?? 0,
       rejectAfter: options.deadlines?.rejectAfter ?? 0,
     };
-    this.maxBufferedAmount = options.maxBufferedAmount ?? Infinity;
+    this.maxBufferedAmount = options.maxBufferedAmount ?? DEFAULT_MAX_BUFFERED;
     this.randomBytes = options.randomBytes ?? webCryptoRandom;
-    if (!this.psk && (this.family === 'device' || !this.remoteStaticKey)) {
-      throw new TypeError('this family and pattern need a 32-byte psk');
-    }
   }
 
   /** @brief This side's static public key, the key a responder's verifier sees. */
@@ -292,15 +385,16 @@ export class NoiseWsClient<S = unknown> {
   }
 
   /**
-   * @brief The responder's static key: the one supplied, or the one a first contact proved and
-   * the verifier accepted. Keep it to make later sessions with IK.
+   * @brief While `up`, the verified static key of the current session. Otherwise the key the
+   * next connection's first handshake uses: the one supplied, or the one the last session
+   * verified. After a claim, keep it: later sessions use IK with it and no PSK.
    */
   get remoteStatic(): Uint8Array | undefined {
-    return this.remoteStaticKey?.slice();
+    return (this.current ? this.sessionPeer : this.nextPeer)?.slice();
   }
 
   /** @brief The verifier's subject for the current session, once `up`. */
-  get subject(): S | undefined {
+  get subject(): NoiseSubject<S> | undefined {
     return this.current ? this.subjectValue : undefined;
   }
 
@@ -341,36 +435,43 @@ export class NoiseWsClient<S = unknown> {
   }
 
   /**
-   * @brief Release a link held refused. It starts no attempt; the next {@link connect} does
-   * (reference/23 §4). A different `remoteStatic` may be supplied, or `null` to make a first contact.
+   * @brief Release a link held refused (reference/23 §4). It starts no attempt; the next
+   * {@link connect} does. A different `remoteStatic` may be supplied for that connection, or
+   * `null` to make a first contact. A link that is not held is left as it is.
+   * @returns True when the link was held and is now released.
    */
-  release(remoteStatic?: Uint8Array | null): void {
+  release(remoteStatic?: Uint8Array | null): boolean {
+    if (!this.heldRefused) return false;
+    if (remoteStatic === null && !this.psk) throw new TypeError('a first contact needs a psk');
+    const next = remoteStatic === undefined ? this.nextPeer : remoteStatic === null ? undefined : key32(remoteStatic, 'remoteStatic');
     this.heldRefused = false;
-    if (remoteStatic === null) {
-      if (!this.psk) throw new TypeError('a first contact needs a psk');
-      this.remoteStaticKey = undefined;
-    } else if (remoteStatic !== undefined) {
-      this.remoteStaticKey = key32(remoteStatic, 'remoteStatic');
-    }
+    this.nextPeer = next;
+    return true;
   }
 
   /**
    * @brief Open a connection and run a handshake on it.
+   * @param now The application's `now`, which starts the attempt deadline; without it the
+   *            attempt is stamped by its first {@link poll}.
    * @returns A promise that resolves when the session is acknowledged (`up`), and rejects when
    *          the attempt ends without one: the connection closed, the subprotocol was not agreed,
    *          an extension was negotiated, the verifier refused, or the attempt deadline passed.
    *          Nothing waits on a timer; without {@link poll} an unanswered attempt ends only
    *          when the connection closes (reference/23 §13.5).
    */
-  connect(): Promise<void> {
+  connect(now?: number): Promise<void> {
+    if (this.destroyed) return Promise.reject(new Error('the link is destroyed'));
     if (this.ws) return Promise.reject(new Error('the link already has a connection'));
     if (this.heldRefused) return Promise.reject(new Error('the link is held refused'));
     return new Promise<void>((resolve, reject) => {
       this.settle = { resolve, reject };
       this.challenge = null;
       this.lastCounter = this.firstCounter - 1n;
-      this.attempt = this.newAttempt(false);
-      const ws = new this.ctor(this.url, NOISE_WS_SUBPROTOCOL);
+      this.attempt = this.newAttempt(false, now);
+      const ws = new this.ctor(this.url, NOISE_WS_SUBPROTOCOL, {
+        maxPayload: this.maxFrame + TRANSPORT_OVERHEAD,
+        perMessageDeflate: false,
+      });
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
       ws.onopen = () => this.onOpen(ws);
@@ -408,12 +509,13 @@ export class NoiseWsClient<S = unknown> {
   }
 
   /**
-   * @brief Start a rekey now (reference/23 §6): a new IK-pattern handshake on the same static
-   * keys and the same connection. Does nothing unless the link is `up` with no handshake in flight.
+   * @brief Start a rekey now (reference/23 §6): a new IK-pattern handshake on the same connection,
+   * to the verified static key of the current session. Does nothing unless the link is `up`
+   * with no handshake in flight.
    */
   rekey(): void {
-    if (!this.current || this.attempt || !this.challenge || !this.ws) return;
-    this.attempt = this.newAttempt(true);
+    if (!this.current || !this.sessionPeer || this.attempt || !this.challenge || !this.ws) return;
+    this.attempt = this.newAttempt(true, this.polling);
     this.sendFirstMessage();
   }
 
@@ -422,22 +524,39 @@ export class NoiseWsClient<S = unknown> {
    * @returns The next deadline in the same units, or `undefined` when none is armed.
    */
   poll(now: number): number | undefined {
-    this.now = now;
-    const a = this.attempt;
-    if (a && a.startedAt === undefined) a.startedAt = now;
-    if (this.current && this.currentSince === undefined) this.currentSince = now;
-    const { attempt, rekeyAfter, rejectAfter } = this.deadlines;
-    if (a && attempt > 0 && now >= a.startedAt! + attempt) this.abandon(a);
-    if (this.current && rejectAfter > 0 && now >= this.currentSince! + rejectAfter) {
-      this.teardown(new Error('the session reached reject_after'));
+    this.polling = now;
+    try {
+      const a = this.attempt;
+      if (a && a.startedAt === undefined) a.startedAt = now;
+      if (this.current && this.currentSince === undefined) this.currentSince = now;
+      const { attempt, rekeyAfter, rejectAfter } = this.deadlines;
+      if (a && attempt > 0 && now >= a.startedAt! + attempt) {
+        this.counters.noise_expired++;
+        this.endAttempt(a, new Error('the handshake attempt reached its deadline'));
+      }
+      if (this.current && rejectAfter > 0 && now >= this.currentSince! + rejectAfter) {
+        this.teardown(new Error('the session reached reject_after'));
+      }
+      if (this.current && !this.attempt && rekeyAfter > 0 && now >= this.currentSince! + rekeyAfter) this.rekey();
+      return this.nextDeadline();
+    } finally {
+      this.polling = undefined;
     }
-    if (this.current && !this.attempt && rekeyAfter > 0 && now >= this.currentSince! + rekeyAfter) this.rekey();
-    return this.nextDeadline();
   }
 
-  /** @brief Close the connection; every session and handshake on it is discarded (reference/23 §13.6). */
+  /** @brief Close the connection; every session and handshake on it is discarded and wiped (reference/23 §13.6). */
   close(): void {
     this.teardown(new Error('closed by the application'));
+  }
+
+  /**
+   * @brief Close, then wipe the long-lived secrets (the static private key, the PSK and its MAC
+   * key). The object is unusable afterwards: `connect()` rejects.
+   */
+  destroy(): void {
+    this.teardown(new Error('destroyed by the application'));
+    this.destroyed = true;
+    wipe(this.staticKey.privateKey, this.psk, this.kMac);
   }
 
   /** @brief The earliest armed deadline. */
@@ -457,10 +576,20 @@ export class NoiseWsClient<S = unknown> {
     return this.attempt?.session ?? this.current;
   }
 
-  private newAttempt(rekey: boolean): Attempt<S> {
+  private newAttempt(rekey: boolean, now: number | undefined): Attempt<S> {
     const ik: NoisePattern = this.family === 'device' ? 'IKpsk2' : 'IK';
-    const pattern = rekey || this.remoteStaticKey ? ik : 'XXpsk3';
-    return { rekey, pattern, startedAt: this.now, hs: null, session: null, remoteStatic: null, subject: undefined };
+    const peer = rekey ? this.sessionPeer! : this.nextPeer;
+    return {
+      rekey,
+      pattern: peer ? ik : 'XXpsk3',
+      peer: peer?.slice(),
+      startedAt: now,
+      hs: null,
+      session: null,
+      remoteStatic: null,
+      subject: undefined,
+      handshakeHash: null,
+    };
   }
 
   private onOpen(ws: NoiseWebSocketLike): void {
@@ -469,8 +598,8 @@ export class NoiseWsClient<S = unknown> {
       this.teardown(new Error(`the server did not select ${NOISE_WS_SUBPROTOCOL}`));
       return;
     }
-    if (ws.extensions) {
-      this.teardown(new Error('the server negotiated a WebSocket extension'));
+    if (typeof ws.extensions !== 'string' || ws.extensions !== '') {
+      this.teardown(new Error('the socket negotiated, or does not report, WebSocket extensions'));
       return;
     }
     this.open = true;
@@ -478,8 +607,8 @@ export class NoiseWsClient<S = unknown> {
 
   /** @brief Handle one inbound message in the order of reference/23 §3, §5 and §13.2. */
   private receive(data: unknown): void {
-    const d = binary(data);
-    if (!d || d.length === 0 || d.length > this.maxFrame + TRANSPORT_OVERHEAD) {
+    const d = binary(data, this.maxFrame + TRANSPORT_OVERHEAD);
+    if (typeof d === 'string' || d.length === 0) {
       this.counters.malformed_rx++;
       return;
     }
@@ -493,11 +622,7 @@ export class NoiseWsClient<S = unknown> {
       return;
     }
     const layout = this.layoutOf(type);
-    if (!layout) {
-      this.counters.malformed_rx++;
-      return;
-    }
-    if (d.length < layout.fixed || d.length > layout.fixed + this.credentialCap) {
+    if (!layout || d.length < layout.fixed || d.length > layout.fixed + this.credentialCap) {
       this.counters.malformed_rx++;
       return;
     }
@@ -514,11 +639,7 @@ export class NoiseWsClient<S = unknown> {
     const patterns: NoisePattern[] = this.family === 'device' ? ['XXpsk3', 'IKpsk2'] : ['XXpsk3', 'IK'];
     for (const p of patterns) {
       const i = HANDSHAKE_LAYOUT[p].findIndex((m) => m.type === type);
-      if (i >= 0) {
-        // A first message's trailer and a third message are not bounded by C here: only the
-        // second message is ever accepted by an initiator, the rest are stale.
-        return { fixed: HANDSHAKE_LAYOUT[p][i].fixed, second: i === 1 };
-      }
+      if (i >= 0) return { fixed: HANDSHAKE_LAYOUT[p][i].fixed, second: i === 1 };
     }
     return null;
   }
@@ -540,29 +661,27 @@ export class NoiseWsClient<S = unknown> {
   private sendFirstMessage(): void {
     const a = this.attempt!;
     const challenge = this.challenge!;
-    const rekey = a.rekey;
-    const remoteStatic = rekey ? this.remoteStaticKey : a.pattern === 'XXpsk3' ? undefined : this.remoteStaticKey;
+    if (a.pattern !== 'IK' && this.lastCounter >= U64_MAX) {
+      this.teardown(new Error('the connection has used every counter value'));
+      return;
+    }
     a.hs = new HandshakeState({
       pattern: a.pattern,
       initiator: true,
       prologue: concat(PROLOGUE, challenge),
       staticKey: this.staticKey,
-      remoteStatic,
+      remoteStatic: a.peer,
       psk: a.pattern === 'IK' ? undefined : this.psk,
       ephemeral: () => this.drawEphemeral(),
     });
     // An IK-pattern first payload: `fresh` (no session as the attempt began), then the credential;
     // a rekey has `fresh` clear and no credential (reference/23 §2, §6). XXpsk3's is empty.
     const payload =
-      a.pattern === 'XXpsk3' ? new Uint8Array(0) : rekey ? Uint8Array.of(0) : concat(Uint8Array.of(1), this.credential);
+      a.pattern === 'XXpsk3' ? new Uint8Array(0) : a.rekey ? Uint8Array.of(0) : concat(Uint8Array.of(1), this.credential);
     const type = HANDSHAKE_LAYOUT[a.pattern][0].type;
     const datagram = concat(Uint8Array.of(type), a.hs.writeMessage(payload));
     if (a.pattern === 'IK') {
       this.ws!.send(datagram);
-      return;
-    }
-    if (this.lastCounter >= U64_MAX) {
-      this.teardown(new Error('the connection has used every counter value'));
       return;
     }
     const counter = u64le(++this.lastCounter);
@@ -572,7 +691,25 @@ export class NoiseWsClient<S = unknown> {
   private drawEphemeral(): Uint8Array {
     const e = this.randomBytes(KEY_LEN);
     if (!(e instanceof Uint8Array) || e.length !== KEY_LEN) throw new Error('randomBytes returned the wrong length');
-    return e;
+    return e.slice();
+  }
+
+  /** @brief Ask the verifier; anything but a plain subject is a refusal (a thenable, a throw). */
+  private askVerifier(remoteStatic: Uint8Array, credential: Uint8Array): NoiseSubject<S> | undefined {
+    let subject: unknown;
+    try {
+      subject = this.verify(remoteStatic.slice(), credential.slice());
+    } catch {
+      return undefined;
+    }
+    if (subject === null || subject === undefined || subject === false) return undefined;
+    if (isThenable(subject)) {
+      // An async verifier: its verdict is not known now, so it is a refusal. Keep its rejection
+      // from surfacing as an unhandled one.
+      (subject as PromiseLike<unknown>).then(undefined, () => {});
+      return undefined;
+    }
+    return subject as NoiseSubject<S>;
   }
 
   /** @brief A second message: reference/23 §4 initiator steps 3 and 8, and §6 for a rekey. */
@@ -582,36 +719,35 @@ export class NoiseWsClient<S = unknown> {
     try {
       payload = hs.readMessage(d.subarray(1));
     } catch (e) {
+      hs.wipe();
       if (!(e instanceof HandshakeError)) throw e;
       this.counters.noise_handshake_failed++; // a failed tag or a low-order key: the attempt goes on
       return;
     }
+    const fail = (counter: 'noise_handshake_failed' | 'noise_identity_refused', cause: string): void => {
+      hs.wipe();
+      this.counters[counter]++;
+      if (counter === 'noise_identity_refused') this.heldRefused = true;
+      this.endAttempt(a, new Error(cause));
+    };
     if (payload.length < 1 || (payload[0] & 0xfc) !== 0) {
-      this.counters.noise_handshake_failed++;
-      this.endAttempt(a, new Error('the responder sent an invalid flags byte'));
+      fail('noise_handshake_failed', 'the responder sent an invalid flags byte');
       return;
     }
     const phase = (payload[0] & 1) as 0 | 1;
     const credential = payload.slice(1);
     const remoteStatic = hs.remoteStatic!;
     if (a.rekey) {
-      if (credential.length !== 0 || !this.remoteStaticKey || !equalBytes(remoteStatic, this.remoteStaticKey)) {
-        this.counters.noise_handshake_failed++;
-        this.endAttempt(a, new Error('the rekey did not present the same static key'));
+      // Only the verified key of the session being replaced; the verifier is not asked (§6).
+      if (credential.length !== 0 || !this.sessionPeer || !equalBytes(remoteStatic, this.sessionPeer)) {
+        fail('noise_handshake_failed', 'the rekey did not present the same static key');
         return;
       }
       a.subject = this.subjectValue;
     } else {
-      let subject: S | null | undefined | false;
-      try {
-        subject = this.verify(remoteStatic.slice(), credential.slice());
-      } catch {
-        subject = null; // a verifier that throws refuses
-      }
-      if (subject === null || subject === undefined || subject === false) {
-        this.counters.noise_identity_refused++;
-        this.heldRefused = true;
-        this.endAttempt(a, new Error('the verifier refused the responder'));
+      const subject = this.askVerifier(remoteStatic, credential);
+      if (subject === undefined) {
+        fail('noise_identity_refused', 'the verifier refused the responder');
         return;
       }
       a.subject = subject;
@@ -623,18 +759,20 @@ export class NoiseWsClient<S = unknown> {
         third = hs.writeMessage(concat(Uint8Array.of(this.current ? 0 : 1), this.credential));
       } catch (e) {
         if (!(e instanceof HandshakeError)) throw e;
-        this.counters.noise_handshake_failed++;
-        this.endAttempt(a, new Error('the handshake failed'));
+        fail('noise_handshake_failed', 'the handshake failed');
         return;
       }
       this.ws!.send(concat(Uint8Array.of(DATAGRAM.XXPSK3_3), third));
     }
     const [i2r, r2i] = hs.split();
-    this.handshakePending = hs.handshakeHash;
+    a.handshakeHash = hs.handshakeHash;
+    hs.wipe(); // the handshake is done: its chaining key and ephemeral key are dead
+    a.hs!.wipe();
     a.hs = hs;
     // The same phase as the current session: the responder lost it (its `fresh` bit says so).
-    if (this.current && this.current.phase === phase) this.current = null;
+    if (this.current && this.current.phase === phase) this.dropCurrent();
     a.session = new TransportSession(phase, i2r, r2i);
+    wipe(i2r, r2i);
     this.sealAndSend(a.session, new Uint8Array(0)); // the confirmation, at once (reference/23 §4)
   }
 
@@ -668,18 +806,34 @@ export class NoiseWsClient<S = unknown> {
     this.receiver?.(r.plaintext);
   }
 
-  /** @brief The acknowledgement: the unacknowledged session becomes current (reference/23 §4 step 7). */
+  /**
+   * @brief The acknowledgement: the unacknowledged session becomes current, and the verified key
+   * and subject are bound to it (reference/23 §4 step 7). The replaced session is wiped.
+   */
   private promote(a: Attempt<S>): void {
+    this.dropCurrent();
     this.current = a.session;
-    this.currentSince = this.now;
-    this.remoteStaticKey = a.remoteStatic!;
+    this.currentSince = this.polling;
+    this.sessionPeer = a.remoteStatic!;
+    this.nextPeer = a.remoteStatic!.slice(); // a later connection uses IK with the verified key
     this.subjectValue = a.subject;
-    this.handshakeHashValue = this.handshakePending;
-    this.handshakePending = null;
+    this.handshakeHashValue = a.handshakeHash;
     this.attempt = null;
     const s = this.settle;
     this.settle = null;
     s?.resolve();
+  }
+
+  /** @brief Discard and wipe the current session. */
+  private dropCurrent(): void {
+    this.current?.wipe();
+    this.current = null;
+  }
+
+  /** @brief Wipe an attempt's handshake state and any unpromoted session. */
+  private wipeAttempt(a: Attempt<S>): void {
+    a.hs?.wipe();
+    a.session?.wipe();
   }
 
   /**
@@ -693,12 +847,8 @@ export class NoiseWsClient<S = unknown> {
       this.teardown(cause);
       return;
     }
+    this.wipeAttempt(a);
     this.attempt = null;
-  }
-
-  /** @brief The attempt deadline passed (reference/23 §7). */
-  private abandon(a: Attempt<S>): void {
-    this.endAttempt(a, new Error('the handshake attempt reached its deadline'));
   }
 
   private sealAndSend(session: TransportSession, plaintext: Uint8Array): void {
@@ -709,7 +859,7 @@ export class NoiseWsClient<S = unknown> {
     this.ws!.send(session.seal(plaintext));
   }
 
-  /** @brief The session boundary: discard every session and handshake, close, and report once (reference/23 §13.6). */
+  /** @brief The session boundary: discard and wipe every session and handshake, close, and report once (reference/23 §13.6). */
   private teardown(cause: Error): void {
     const ws = this.ws;
     if (!ws) return;
@@ -717,12 +867,13 @@ export class NoiseWsClient<S = unknown> {
     this.ws = null;
     this.open = false;
     this.challenge = null;
+    if (this.attempt) this.wipeAttempt(this.attempt);
     this.attempt = null;
-    this.current = null;
+    this.dropCurrent();
     this.currentSince = undefined;
+    this.sessionPeer = null;
     this.subjectValue = undefined;
     this.handshakeHashValue = null;
-    this.handshakePending = null;
     ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
     try {
       ws.close();

@@ -39,6 +39,7 @@
     <h1>A Noise link through a relay</h1>
     <label>Relay URL <input id="url" value="ws://localhost:9001/tracer-noise" /></label>
     <label>Claim PSK, 64 hex digits (first visit only) <input id="psk" autocomplete="off" /></label>
+    <label>Board key from its label, the first 16 hex digits (first visit only) <input id="label" autocomplete="off" /></label>
     <label>Path to read <input id="path" value="/sensor/temp" /></label>
     <p>
       <button id="go">Connect and read</button>
@@ -70,20 +71,23 @@
       $('go').onclick = async () => {
         const stored = localStorage.getItem('tracer.board-key');
         const psk = $('psk').value.trim();
-        if (!stored && psk.length !== 64) return log('first visit: paste the 32-byte claim PSK');
+        const label = $('label').value.trim().toLowerCase();
+        if (!stored && (psk.length !== 64 || label.length !== 16)) {
+          return log('first visit: paste the 32-byte claim PSK and the board key from its label');
+        }
         const link = new NoiseWsClient($('url').value, {
           staticPrivateKey: fromHex(tabKey),
           ...(stored ? { remoteStatic: fromHex(stored) } : { psk: fromHex(psk) }),
-          // The verifier: on a claim, ask the person to compare the board's key with its label;
-          // on IK the key is the stored one, so the handshake itself proves it.
-          verify: (boardKey) =>
-            stored || confirm(`Board key ${toHex(boardKey).slice(0, 16)}…: does it match the label?`) ? 'board' : null,
+          // The verifier is synchronous, so it answers from what the page already holds: on a
+          // claim, the key printed on the board's label, typed in before connecting; on IK the
+          // key is the stored one, so the handshake itself proves it.
+          verify: (boardKey) => (stored || toHex(boardKey).startsWith(label) ? 'board' : null),
           deadlines: { attempt: 5000 },
         });
         const clock = setInterval(() => link.poll(performance.now()), 250);
         try {
           log(stored ? 'IK with the stored board key' : 'claim (XXpsk3)');
-          await link.connect();
+          await link.connect(performance.now());
           if (!stored) localStorage.setItem('tracer.board-key', toHex(link.remoteStatic));
           const client = new LibtracerClient(link);
           const value = await client.read($('path').value);
