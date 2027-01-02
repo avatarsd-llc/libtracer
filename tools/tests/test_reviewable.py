@@ -110,7 +110,7 @@ class ReviewableTest(unittest.TestCase):
                  {"seq": [[{"check_runs": [c]} for c in poll]
                           for poll in (checks if checks and isinstance(checks[0], list)
                                        else [checks])]}),
-                ("actions/runs?", None if runs_fail else
+                ("actions/runs?", None if runs_fail else runs if isinstance(runs, dict) else
                  {"seq": [[{"workflow_runs": [r]} for r in poll]
                           for poll in (runs if runs and isinstance(runs[0], list) else [runs])]}),
             ]))
@@ -120,7 +120,8 @@ class ReviewableTest(unittest.TestCase):
                      "REPO": "o/r", "LABEL": "reviewable", "RUNFILE": str(root / "runs.json"),
                      "EVENT": "workflow_run", "ACTION": "completed", "WR_SHA": SHA,
                      "PR_NUM": "", "PR_SHA": "", "GITHUB_RUN_ID": str(SELF_RUN),
-                     "WAIT_POLLS": str(polls), "POLL_SECONDS": "0"})
+                     "WAIT_POLLS": str(polls), "FAST_POLLS": "1", "POLL_SECONDS": "0",
+                     "LATE_POLL_SECONDS": "0", "RETRY_SECONDS": "0"})
             edits = root / "edits"
             return proc, edits.read_text().splitlines() if edits.exists() else []
 
@@ -234,12 +235,30 @@ class ReviewableTest(unittest.TestCase):
             body = re.search(rf"^  {job}:\n((?:    .*\n|\s*\n)*)", docs, re.M).group(1)
             chain += int(re.search(r"^    timeout-minutes: (\d+)", body, re.M).group(1))
         text = WORKFLOW.read_text(encoding="utf-8")
-        polls = int(re.search(r'WAIT_POLLS: "(\d+)"', text).group(1))
-        every = int(re.search(r'POLL_SECONDS: "(\d+)"', text).group(1))
+        env = {k: int(re.search(rf'^\s+{k}: "(\d+)"', text, re.M).group(1))
+               for k in ("WAIT_POLLS", "FAST_POLLS", "POLL_SECONDS", "LATE_POLL_SECONDS")}
         timeout = int(re.search(r"^    timeout-minutes: (\d+)", text, re.M).group(1))
-        self.assertGreaterEqual(polls, 54)
-        self.assertGreaterEqual(polls * every, chain * 60, f"docs chain is {chain} min")
-        self.assertGreaterEqual(timeout * 60, polls * every + 600)
+        # A sleep follows every poll but the last; poll n sleeps POLL_SECONDS up to
+        # FAST_POLLS, LATE_POLL_SECONDS after.
+        waited = sum(env["POLL_SECONDS"] if n <= env["FAST_POLLS"] else env["LATE_POLL_SECONDS"]
+                     for n in range(1, env["WAIT_POLLS"]))
+        self.assertGreaterEqual(waited, chain * 60, f"docs chain is {chain} min")
+        self.assertGreaterEqual(timeout * 60, waited + 600)
+
+    def test_a_path_that_only_starts_like_this_workflow_is_not_ours(self):
+        """@brief The path is compared whole, after its `@ref` suffix is stripped."""
+        self.assert_labelled(False, [wf_run(1), wf_run(903, path=".github/workflows/reviewable.yml.evil")],
+                             [check("build", 1, "success"), check("evil", 903, "failure")])
+        self.assert_labelled(True, [wf_run(1), wf_run(904, path=".github/workflows/reviewable.yml@refs/pull/5/merge",
+                                                      conclusion=None)],
+                             [check("build", 1, "success")])
+
+    def test_a_failed_call_is_retried_once(self):
+        proc, edits = self.evaluate({"seq": [None, [{"workflow_runs": [wf_run(1)]}]]},
+                                    [check("build", 1, "success")])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(edits, ["--add-label reviewable"], proc.stdout)
+        self.assertIn("retrying once", proc.stderr)
 
     def test_a_cancelled_check_its_replacement_never_ran_is_red(self):
         self.assert_labelled(False, [wf_run(2), wf_run(1, conclusion="cancelled")],

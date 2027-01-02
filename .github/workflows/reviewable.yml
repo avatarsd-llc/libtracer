@@ -58,11 +58,13 @@
 # `build-test`, and is the longest of them, so when it completes most of the rest
 # has too. Its `requested` run clears a stale label, its `completed` run evaluates.
 # What is still in flight then is waited for inside that one run: it polls the head's
-# workflow runs and check runs every POLL_SECONDS, at most WAIT_POLLS times, and exits
+# workflow runs and check runs, at most WAIT_POLLS times, and exits
 # unlabelled, saying so, if something is still going after that. The budget is docs.yml's
 # ceilings on its `changes` -> `docs-build` -> `build` chain (10 + 75 + 10 = 95 min): on a
 # docs-only pull request core-ci finishes in about a minute and docs is then all of the
-# wait. 64 polls of 90 s = 96 min; the job's timeout-minutes sits above that.
+# wait. The first FAST_POLLS polls come POLL_SECONDS apart, the rest LATE_POLL_SECONDS,
+# so a wait that is short stays prompt and a long one costs fewer API calls: 38 polls,
+# 10 x 90 s + 27 x 180 s between them = 96 min; the job's timeout-minutes sits above that.
 # tools/tests/test_reviewable.py reads docs.yml and fails if either falls short. The wait
 # costs one hosted job, usually a few minutes (`docs` finished up to ~6 min after core-ci
 # in that window), where the old fan-out paid a runner allocation per finishing workflow.
@@ -150,7 +152,7 @@ jobs:
       group: reviewable-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
-    # WAIT_POLLS x POLL_SECONDS (96 min) plus the API calls around them; pinned by
+    # The 96-min wait (header) plus the API calls around it; pinned by
     # tools/tests/test_reviewable.py against docs.yml's job ceilings (header).
     timeout-minutes: 110
     steps:
@@ -165,10 +167,29 @@ jobs:
           WR_SHA: ${{ github.event.workflow_run.head_sha }}
           PR_NUM: ${{ github.event.pull_request.number }}
           PR_SHA: ${{ github.event.pull_request.head.sha }}
-          WAIT_POLLS: "64"
+          WAIT_POLLS: "38"
+          FAST_POLLS: "10"
           POLL_SECONDS: "90"
+          LATE_POLL_SECONDS: "180"
+          RETRY_SECONDS: "15"
         run: |
           set -euo pipefail
+
+          # Every `gh` call gets ONE retry after RETRY_SECONDS: a transient 5xx or a blip
+          # should not end a wait of up to an hour and a half. A second failure returns
+          # its status, which kills the job under `set -e` as before, so a failure is
+          # still never read as an answer. The output of a failed attempt is dropped,
+          # never mixed into the retry's. Label edits are idempotent, so they retry too.
+          gh() {
+            local out
+            if out=$(command gh "$@"); then
+              [ -z "$out" ] || printf '%s\n' "$out"
+            else
+              echo "::warning::gh $1 $2 failed; retrying once in ${RETRY_SECONDS}s" >&2
+              sleep "$RETRY_SECONDS"
+              command gh "$@"
+            fi
+          }
 
           if [ "$EVENT" = "pull_request" ]; then
             PR="$PR_NUM"
@@ -229,7 +250,7 @@ jobs:
           if printf '%s\n' "$HAVE" | grep -qx "$LABEL"; then
             PUSHED=$(gh api "repos/$REPO/actions/workflows/core-ci.yml/runs?head_sha=$SHA&event=pull_request&per_page=100" \
                        --jq '[.workflow_runs[].created_at] | max // ""')
-            SINCE=$(gh api --paginate "repos/$REPO/issues/$PR/events" \
+            SINCE=$(gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" \
                       --jq ".[] | select(.event == \"labeled\" and .label.name == \"$LABEL\") | .created_at" \
                       | sort | tail -n 1)
             # ISO 8601 UTC timestamps order as strings.
@@ -277,7 +298,7 @@ jobs:
           #
           # ONE trigger per head: `core-ci` completing (header, ONE RUN PER PUSH). Other
           # workflows can still be going when it does, so this run waits for them: it polls
-          # every POLL_SECONDS, at most WAIT_POLLS times (header: the budget is docs.yml's
+          # at most WAIT_POLLS times, backing off after FAST_POLLS (header: the budget is docs.yml's
           # job ceilings), and re-reads the head each time, so that a push makes a waiting
           # run exit instead of labelling a replaced head.
           #
@@ -296,14 +317,14 @@ jobs:
             WFRUNS=$(gh api --paginate "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
                        | jq -s --arg self "$GITHUB_RUN_ID" '[.[].workflow_runs[]
                            | . + {ours: ((.id | tostring) == $self
-                                         or ((.path // "") | startswith(".github/workflows/reviewable.yml")))}]')
+                                         or ((.path // "") | sub("@.*$"; "")) == ".github/workflows/reviewable.yml")}]')
             OURS=$(printf '%s' "$WFRUNS" | jq -r '.[] | select(.ours) | .id')
             # $GITHUB_RUN_ID is always set, so the pattern is never empty — an
             # empty pattern would match every URL and exclude all of CI.
             PAT=$(printf '%s\n%s\n' "$OURS" "$GITHUB_RUN_ID" \
                     | sed '/^$/d' | sort -u \
                     | sed 's#^#/actions/runs/#; s#$#/#' | paste -sd'|' -)
-            gh api --paginate "repos/$REPO/commits/$SHA/check-runs" > "$RUNFILE"
+            gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" > "$RUNFILE"
             ALL=$(jq -s --arg pat "$PAT" \
                     '[.[].check_runs[] | select((.details_url // "") | test($pat) | not)]' \
                     "$RUNFILE")
@@ -312,6 +333,8 @@ jobs:
             if [ "$PENDING" -eq 0 ] && [ "$INFLIGHT" -eq 0 ]; then
               break
             fi
+            pause=$POLL_SECONDS
+            [ "$poll" -le "$FAST_POLLS" ] || pause=$LATE_POLL_SECONDS
             if [ "$poll" -ge "$WAIT_POLLS" ]; then
               echo "$PENDING check run(s) and $INFLIGHT workflow run(s) still in flight after $poll poll(s)" \
                    "— not labelling. Push again, or add the label by hand once CI is done."
@@ -320,8 +343,8 @@ jobs:
               exit 0
             fi
             echo "$PENDING check run(s) and $INFLIGHT workflow run(s) still in flight" \
-                 "— poll $poll of $WAIT_POLLS, next in ${POLL_SECONDS}s."
-            sleep "$POLL_SECONDS"
+                 "— poll $poll of $WAIT_POLLS, next in ${pause}s."
+            sleep "$pause"
             NOW=$(gh pr view "$PR" --repo "$REPO" --json headRefOid -q .headRefOid)
             if [ "$NOW" != "$SHA" ]; then
               echo "#$PR moved to ${NOW:0:8} while waiting; this run is about ${SHA:0:8}. Not labelling."
