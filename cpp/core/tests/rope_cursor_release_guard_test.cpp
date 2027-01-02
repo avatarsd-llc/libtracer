@@ -30,11 +30,13 @@
 #define NDEBUG 1
 #endif
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "libtracer/core/grammar.hpp"
@@ -229,6 +231,88 @@ void test_parse_header_maps_latch_to_truncated() {
     check(!rope_head.has_value(), "and rejects the clipped window exactly as the span source does");
 }
 
+/**
+ * @brief Reads at the end of the anchor's own link give the chain walk's bytes (#3748).
+ *
+ * With `config_t::kRopeAnchorReads` a read wholly inside the anchor's link is served from
+ * the bytes cached at the anchor and only a read past them walks; without it every read
+ * walks. The cases sit on that edge: a `load_le` and a `for_each_span` that start inside
+ * the anchor's link and end past it, a `byte_at` exactly at its end and one byte before,
+ * and reads that exactly fill what is left of it. The expected bytes are the flat copy of
+ * the chain, so the same checks pass with the policy on (the WIDE preset) and off.
+ */
+void test_anchor_link_edge_reads() {
+    std::printf(
+        "release build: reads at the anchor link's end match the chain walk (#3748, "
+        "kRopeAnchorReads=%d):\n",
+        tr::graph::config_t::kRopeAnchorReads ? 1 : 0);
+    std::array<std::byte, 5> a{std::byte{0x10}, std::byte{0x11}, std::byte{0x12}, std::byte{0x13},
+                               std::byte{0x14}};
+    std::array<std::byte, 4> b{std::byte{0x20}, std::byte{0x21}, std::byte{0x22}, std::byte{0x23}};
+    std::array<std::byte, 3> c{std::byte{0x30}, std::byte{0x31}, std::byte{0x32}};
+    rope_t r(borrowed_view(a));
+    r.append(borrowed_view(b));
+    r.append(borrowed_view(c));
+    std::vector<std::byte> flat(a.begin(), a.end());
+    flat.insert(flat.end(), b.begin(), b.end());
+    flat.insert(flat.end(), c.begin(), c.end());
+
+    // Anchored at byte 2 of the first link: three bytes of it are left.
+    constexpr std::size_t kAnchor = 2;
+    constexpr std::size_t kRoom = 3;
+    const rope_cursor_t cur = rope_cursor_t{r}.region(kAnchor, flat.size() - kAnchor);
+    const auto at = [&](std::size_t off) {
+        return std::to_integer<std::uint8_t>(flat[kAnchor + off]);
+    };
+    const auto le = [&](std::size_t off, std::size_t n) {
+        std::uint64_t v = 0;
+        for (std::size_t k = 0; k < n; ++k) v |= static_cast<std::uint64_t>(at(off + k)) << (8 * k);
+        return v;
+    };
+    const auto fed = [&](std::size_t off, std::size_t n) {
+        std::vector<std::byte> out;
+        std::size_t spans = 0;
+        cur.for_each_span(off, n, [&](std::span<const std::byte> s) {
+            out.insert(out.end(), s.begin(), s.end());
+            ++spans;
+        });
+        const bool same = out.size() == n &&
+                          std::equal(out.begin(), out.end(),
+                                     flat.begin() + static_cast<std::ptrdiff_t>(kAnchor + off));
+        return std::pair{same, spans};
+    };
+
+    check(cur.byte_at(kRoom - 1) == at(kRoom - 1), "byte_at on the anchor link's last byte");
+    check(cur.byte_at(kRoom) == at(kRoom),
+          "byte_at exactly at the anchor link's end reads the next link");
+    check(cur.load_le(0, kRoom) == le(0, kRoom), "a load_le that exactly fills the anchor link");
+    check(cur.load_le(1, 4) == le(1, 4),
+          "a load_le that starts in the anchor link and ends past it");
+    check(cur.load_le(kRoom - 1, 8) == le(kRoom - 1, 8),
+          "an 8-byte load_le from the anchor link's last byte across two links");
+    const auto [fill_same, fill_spans] = fed(0, kRoom);
+    check(fill_same && fill_spans == 1, "a feed that exactly fills the anchor link is one span");
+    const auto [cross_same, cross_spans] = fed(1, 5);
+    check(cross_same && cross_spans == 2,
+          "a feed that starts in the anchor link and ends past it is one span per link");
+    const auto [far_same, far_spans] = fed(kRoom - 1, 8);
+    check(far_same && far_spans == 3,
+          "a feed from the anchor link's last byte to the window's end");
+    check(!cur.poisoned(), "and none of them latches");
+
+    // A region opening exactly at the anchor link's end moves the anchor to the next link.
+    const rope_cursor_t next = cur.region(kRoom, 4);
+    check(next.anchor() == std::pair<std::size_t, std::size_t>{1, 0},
+          "a region at the anchor link's end anchors at the next link's first byte");
+    check(next.byte_at(0) == at(kRoom) && next.load_le(0, 4) == le(kRoom, 4),
+          "and reads the same bytes there");
+    // One inside it keeps the anchor's link and moves its offset.
+    const rope_cursor_t inner = cur.region(kRoom - 1, 2);
+    check(inner.anchor() == std::pair<std::size_t, std::size_t>{0, 4},
+          "a region on the anchor link's last byte stays in that link");
+    check(inner.load_le(0, 2) == le(kRoom - 1, 2), "and its straddling load_le reads both links");
+}
+
 }  // namespace
 
 int main() {
@@ -236,5 +320,6 @@ int main() {
     test_overshoot_is_clamped_not_served();
     test_span_cursor_is_constexpr_clean();
     test_parse_header_maps_latch_to_truncated();
+    test_anchor_link_edge_reads();
     return tr::testing::summary("rope_cursor_release_guard");
 }
