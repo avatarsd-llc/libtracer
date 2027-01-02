@@ -10,16 +10,6 @@
 
 namespace tr::net {
 
-namespace {
-
-constexpr std::size_t kFrameAlign = alignof(std::max_align_t);
-
-}  // namespace
-
-void loopback_endpoint_t::release(frame_t* f) noexcept {
-    src_.release(f, sizeof(frame_t) + f->len, kFrameAlign);
-}
-
 void loopback_endpoint_t::send(std::span<const std::byte> frame) {
     const std::span<const std::byte> one[1] = {frame};
     send(std::span<const std::span<const std::byte>>(one));
@@ -29,20 +19,19 @@ void loopback_endpoint_t::send(std::span<const std::span<const std::byte>> iov) 
     if (peer_ == nullptr) return;
     std::size_t total = 0;
     for (const std::span<const std::byte>& s : iov) total += s.size();
-    // The block comes from the RECEIVING endpoint's source, which releases it after delivery.
-    // The spans are gathered straight into it (#2679): the base gather's block from this
-    // link's egress store, and the second copy out of it, are gone.
-    mem::block_source_t& src = peer_->src_;
-    void* const p = src.try_alloc(sizeof(frame_t) + total, kFrameAlign);
-    if (p == nullptr) {
+    // The segment comes from the RECEIVING endpoint's source, and is handed up owning (#3563).
+    // The spans are gathered straight into it (#2679): the one copy a frame crossing the
+    // loopback makes. The FIFO header sits ahead of the frame in the same segment.
+    view::segment_t* const seg = peer_->backend_.alloc(sizeof(frame_t) + total);
+    if (seg == nullptr) {
         drops_.count_dropped_tx();
         return;
     }
-    auto* const f = ::new (p) frame_t{nullptr, total};
-    std::byte* out = reinterpret_cast<std::byte*>(f + 1);
+    auto* const f = ::new (seg->bytes.data()) frame_t{nullptr, seg, total};
+    std::byte* out = seg->bytes.data() + sizeof(frame_t);
     for (const std::span<const std::byte>& s : iov) out = std::copy(s.begin(), s.end(), out);
     if (!peer_->enqueue(f)) {
-        peer_->release(f);
+        view::segment_ptr_t::adopt(seg).reset();
         drops_.count_dropped_tx();
     }
 }
@@ -95,10 +84,10 @@ void loopback_endpoint_t::run() {
             if (head_ == nullptr) tail_ = nullptr;
         }
         // The slot snapshots its {fn, ctx} pair under its own lock and dispatches
-        // outside it (TSan-safe vs a concurrent set_receiver).
-        rx_.deliver_borrowed(
-            std::span<const std::byte>(reinterpret_cast<std::byte*>(f + 1), f->len));
-        release(f);
+        // outside it (TSan-safe vs a concurrent set_receiver). The frame goes up owning: the
+        // queue's reference moves into the view, and the segment is released when the last
+        // holder lets it go.
+        rx_.deliver(view::view_t{view::segment_ptr_t::adopt(f->seg), sizeof(frame_t), f->len});
     }
 }
 

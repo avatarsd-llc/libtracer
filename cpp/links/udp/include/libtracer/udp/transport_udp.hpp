@@ -26,20 +26,6 @@
 #include "libtracer/platform/posix_endpoint.hpp"
 #include "libtracer/platform/sync.hpp"
 
-/** @brief 1 in a sanitized build (ASan, TSan or MSan), whose stack frames are larger; 0 otherwise.
- *         Sizes `udp_transport_t::kRecvStackHeadroom` (#2142). */
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define LIBTRACER_UDP_SANITIZED 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || \
-    __has_feature(memory_sanitizer)
-#define LIBTRACER_UDP_SANITIZED 1
-#endif
-#endif
-#ifndef LIBTRACER_UDP_SANITIZED
-#define LIBTRACER_UDP_SANITIZED 0
-#endif
-
 namespace tr::net {
 
 /**
@@ -77,10 +63,7 @@ struct udp_config_t {
      *        (#2132); a link holds none at rest (#2209).
      */
     std::size_t max_frame = 0;
-    /** @brief Fallback-thread stack size in bytes, 0 = platform default. The receive loop keeps
-     *         `%graph::kUdpStackScratchBytes + 1` bytes on it (#2142), so a nonzero value
-     *         below `udp_transport_t::kMinRecvStack` is refused at construction
-     *         (`udp_transport_t::recv_stack_refused`), never clamped. */
+    /** @brief Fallback-thread stack size in bytes, 0 = platform default. */
     std::size_t recv_stack = 0;
     /** @brief The node's wait module (#2147): the link puts its sockets on it and owns no
      *         thread, and the application drives it (`wait_module_t::run`). Null: a thread of
@@ -107,19 +90,14 @@ struct udp_config_t {
  * and `webtransport` accept. A datagram longer than the configured cap is refused and
  * counted in `drop_stats().malformed_rx` instead of being delivered, and the RX segment is drawn at
  * the cap rather than at @ref kMaxDatagram. Unset, the cap is @ref kDefaultMaxFrame. That refusal
- * is unconditional on the borrowed-span path; on the owning path it holds while the injected
- * backend can furnish `max_frame + 1` bytes — a backend bounded tighter than the cap truncates the
- * datagram before the cap is ever consulted (#1074). On the borrowed-span path a datagram
- * longer than the smaller of the cap and the backend's `max_segment_size()` is refused whole
- * (#1783). That path receives on the receive thread's stack when the cap fits
- * `%graph::kUdpStackScratchBytes` (#2142); otherwise, and on the owning path, each datagram is
- * received into a segment of `max_frame + 1` bytes drawn from `memory.rx` once the wait reports
- * the socket readable. Either way the link holds no receive memory at rest (#2209).
+ * holds while the injected backend can furnish `max_frame + 1` bytes; a datagram longer than the
+ * smaller of the cap and the backend's `max_segment_size()` is refused whole (#1074, #1783).
+ * Each datagram is received into a segment of `max_frame + 1` bytes drawn from `memory.rx` once
+ * the wait reports the socket readable, so the link holds no receive memory at rest (#2209).
  *
- * The span a borrowed-span sink is handed is that receive buffer: the receive thread's stack
- * array or the datagram's own segment, writable for the duration of the call. An owner that
- * decrypts in place, as the Noise link does (RFC-0033 §5.8), may write it; nothing else reads it
- * after the callback returns.
+ * Every datagram is handed up OWNING, whatever sink is installed (#3563): a span sink reads the
+ * same segment for the call. The handed-up segment has no other reference, so an owner that
+ * decrypts in place, as the Noise link does (RFC-0033 §5.8), may write it.
  */
 class udp_transport_t final : public transport_t, private posix_endpoint_t {
    public:
@@ -137,24 +115,6 @@ class udp_transport_t final : public transport_t, private posix_endpoint_t {
      *         The RX segment is drawn one byte past it. A link that carries
      *         wider datagrams sets `max_frame`, up to @ref kMaxDatagram. */
     static constexpr std::size_t kDefaultMaxFrame = 1472;
-
-    /** @brief The stack the receive thread keeps beside its stack scratch, bytes (#2142): its
-     *         own frames, the thread's TLS (glibc carves it from the same stack) and the
-     *         borrowed sink's dispatch, which runs on that thread. A margin this check
-     *         requires, not a measured bound of any one sink's depth.
-     *
-     * 8 KiB in an ordinary build. A sanitized build (ASan, TSan or MSan) inflates every frame
-     * and the TLS block, so it keeps 64 KiB: an ASan+UBSan Debug build of the receive loop
-     * was measured to need about 28 KiB in all, where 8 KiB of headroom overflowed. */
-    static constexpr std::size_t kRecvStackHeadroom = LIBTRACER_UDP_SANITIZED ? 65536 : 8192;
-
-    /** @brief The smallest nonzero `udp_config_t::recv_stack` this build accepts (#2142): the
-     *         stack scratch, one byte past it and @ref kRecvStackHeadroom. `0` in a build
-     *         with no stack scratch (`%graph::kUdpStackScratchBytes` 0), where any size is
-     *         accepted. */
-    static constexpr std::size_t kMinRecvStack =
-        graph::kUdpStackScratchBytes == 0 ? 0
-                                          : graph::kUdpStackScratchBytes + 1 + kRecvStackHeadroom;
 
     /**
      * @brief Bind a local UDP socket on @p bind_port and target @p peer_host : @p peer_port.
@@ -218,15 +178,11 @@ class udp_transport_t final : public transport_t, private posix_endpoint_t {
 
     /** @brief True — this transport honors @ref set_rope_receiver (ADR-0042 §2):
      *         one datagram = one frame = one refcounted segment from the injected
-     *         backend, handed up owning; span-only sinks keep the borrowed path. */
+     *         backend, handed up owning, to a span-only sink too (#3563). */
     [[nodiscard]] bool delivers_ropes() const override { return true; }
 
-    /** @brief True iff the socket bound successfully. False too when @ref recv_stack_refused. */
+    /** @brief True iff the socket bound successfully. */
     [[nodiscard]] bool ok() const noexcept { return fd_ >= 0; }
-    /** @brief True iff the constructor refused `udp_config_t::recv_stack` (#2142): nonzero and
-     *         below @ref kMinRecvStack, so the receive loop's stack scratch would not fit.
-     *         No socket is opened and no thread started; @ref ok is false. */
-    [[nodiscard]] bool recv_stack_refused() const noexcept { return recv_stack_refused_; }
     /** @brief The bound local port (resolves an ephemeral @c bind_port of 0). */
     [[nodiscard]] std::uint16_t local_port() const noexcept { return bound_port_; }
     /**
@@ -265,8 +221,7 @@ class udp_transport_t final : public transport_t, private posix_endpoint_t {
     // RMW. On rv32 each access is an `__atomic_*_8` call, so send() pays one per datagram
     // there (#1697).
     std::atomic<std::uint64_t> peer_{0};
-    bool learn_peer_ = false;          // constructed peer-less => adopt each datagram's source
-    bool recv_stack_refused_ = false;  // recv_stack below kMinRecvStack (#2142)
+    bool learn_peer_ = false;  // constructed peer-less => adopt each datagram's source
     /** @brief The in-flight datagram's source (@ref inbound_source). Written and read on the
      *         receive thread only, so it needs no atomic. */
     std::uint64_t source_ = 0;

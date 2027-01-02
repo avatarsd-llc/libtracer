@@ -51,6 +51,7 @@
 #include "graph_sinks.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/noise/transport_noise.hpp"
@@ -279,7 +280,10 @@ class mem_carrier_t final : public tr::net::transport_t {
             q.pop_front();
         }
         source_ = d.first;
-        rx_.deliver_borrowed(std::span<std::byte>(d.second));
+        // Owning, as a real carrier's receive segment is: the link decrypts in place in it.
+        tr::view::segment_ptr_t seg = tr::view::heap_alloc(d.second.size());
+        if (!d.second.empty()) std::memcpy(seg->bytes.data(), d.second.data(), d.second.size());
+        rx_.deliver(tr::view::view_t::over(std::move(seg)));
         return true;
     }
 

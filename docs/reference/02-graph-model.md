@@ -653,20 +653,33 @@ with ~10⁶ dropped datagrams the moment the live vertex count crossed the slot 
 never-pin arm held a floor of 28 and zero drops across the same sweep
 ([`cpp/bench/README.md` §"RFC-0022 §6 — receive-pool occupancy"](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/bench/README.md)).
 
-What the default does, by the block source the build composes (RFC-0022 Amendment 3, a
-compile-time trait, `tr::mem::share_fits`; #2143 resolved the heap root):
+What the default does is one rule, the same on every build and for a local write and a
+received frame alike (RFC-0022 Amendment 3, `value_t::copies`; #2143, #3563). Each link takes the
+class test, `tr::mem::share_fits`: it passes when a copy of its bytes would draw a block no smaller
+than the one it already sits in (a class no smaller inside `kSizeClasses`; above the last row,
+where blocks are exact, no fewer bytes). `DEFAULT` shares the value when every link passes, one
+link or many, and otherwise copies it once into one block of the graph's value source.
 
-| block source | default | why |
+| bytes | default | why |
 | ---- | ---- | ---- |
-| **static arena** (`kSlabPool = false`, the ESP-IDF component) | share always | frame ingress draws each receive block at the frame's exact length from the link's own source (ADR-0087 §1), so a shared value holds no more than a copy would, and a copy would be a second block from the same fixed arena |
-| **heap root** (`kArenaBytes = 0`) | share always | the heap draws every block at its exact size, so a copy never draws a smaller block than the one already held |
-| **slab pool** (the host default) | share on a class fit | it shares when a copy would draw a block no smaller than the one the value already sits in (a class no smaller inside the table; above the last row, where blocks are exact, no fewer bytes), and copies otherwise — a small value inside a large receive block is copied out so the block goes back |
+| a block drawn at the value's own size (a local write's exact segment, for one) | share | a copy would draw no smaller a block, so sharing holds no more than a copy would |
+| a received value in its receive block, on any build | share only within the class ceiling of a copy of its own bytes, otherwise copy once | the block also holds the frame's envelope (ADR-0087 §1), and a UDP receive block is `max_frame` plus one, so a small or mid-sized value is usually copied; declare `SHARE` on the vertex to keep it zero-copy |
+| a small value inside a large receive block | copy | the copy draws a smaller block, and the receive block goes back |
+| a rope of small windows, each in a larger block (8-byte pieces each left in its own 1 KiB receive slot, for one) | copy, once, into one block | every link fails the test, so the value never holds one large block per piece; a CAN group is not this case, since the CAN link reassembles it into one segment of its own size ([reference/14](14-can-transport.md)) |
+| several links, each filling its block | share, as a multi-link subrope | every link passes |
 
-A vertex declares `COPY` to override the default where the value is long-held, and `SHARE`
-where it knows the borrow is worth it. Bytes the receive path does not own (a borrowed span) and
-a trailered TLV are copied whatever the hint. On every block source, a value whose bytes span more than one
-receive link (a reassembled CAN group, for one) is copied by default, so a default value is one link;
-`SHARE` keeps such a value as a multi-link subrope.
+`COPY` and `SHARE` are the owner's overrides of the test. A vertex declares `COPY` where the value
+is long-held, whatever the class. `SHARE` is the **zero-copy override**, and its cost is RAM at
+rest: a shared value keeps its whole receive block (on UDP a `max_frame` plus one, 1 473 B
+segment, a 1 505 B block on rv32) for as long as it is stored. The test applies only where the
+value is retained. A relay, a handler or a delivery that keeps nothing passes the receive block's
+bytes on with zero copies and zero draws, whatever the block size, and the block is free when the
+write returns. A delivery that waits (an app's `value_ref_t::keep`, a frame a TCP or WebSocket
+link queues for a stalled peer) retains the value too, so its keep takes the class test: one
+right-sized copy, drawn only when something keeps or queues the value,
+never the receive block. On a vertex that declares `SHARE` its keeps keep the links themselves,
+as its store does. Owned DEVICE bytes are shared whatever the hint. Lent
+bytes (a borrowed span or a lent view) and a trailered TLV are copied whatever the hint.
 
 Copied, the value costs **one** allocation: the bytes land inline in the value's own
 block, after its header ([RFC-0028](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0028-lean-value-path.md) §5.1 — 80 B of header, link and embedded
