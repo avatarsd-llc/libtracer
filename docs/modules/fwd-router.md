@@ -237,13 +237,18 @@ offered to the door seam, `graph_hooks_t::door`, which the router installs: when
 a mount, the remainder goes to that link. Three things make it the same operation a peer's frame
 is:
 
-- **One ingress.** The router builds `FWD{ op, dst, FIELD?, src, payload? }` into one
-  exactly-sized segment from the `egress` plane and routes it through the path an inbound frame
-  takes, with no inbound link. The forward hop strips the mount and grows `src` by nothing,
-  because the origin is not a hop. No local vertex below the door is read, written or made.
+- **One ingress, no copy.** The router builds the head of `FWD{ op, dst, FIELD?, src,
+  payload? }` on the stack and routes it, with the caller's payload links behind it, through the
+  path an inbound frame takes, with no inbound link. The forward hop strips the mount, grows
+  `src` by nothing, because the origin is not a hop, and gathers the head and the payload into
+  the send: the payload's bytes are never copied (#3441). Every draw is from the `egress` plane,
+  none from `rx`, and all are made before the handle is armed: a head too long for the stack
+  buffer (160 bytes) takes one head-sized segment, and a payload of more than one link takes the
+  frame's link table and the forward hop's gather table. A refusal is `BACKPRESSURE` with
+  nothing armed or sent. No local vertex below the door is read, written or made.
 - **The requester owns the request.** The pending handle (`graph::pending_t`) is the caller's
   storage. The router threads armed handles through an intrusive list and keeps nothing once one
-  leaves, so the hops stay stateless and the router allocates nothing per request. No timer and
+  leaves, so the hops stay stateless and the router keeps no state per request. No timer and
   no clock are involved: the caller decides how long to wait and calls `cancel` when its deadline
   passes. A reply that arrives after that goes to the `on_reply` sink, the same place an
   unpaired reply has always gone.

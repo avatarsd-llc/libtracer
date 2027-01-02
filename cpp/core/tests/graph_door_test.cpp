@@ -28,6 +28,7 @@
  *   - the refusals.
  */
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -43,7 +44,9 @@
 #include "graph_sinks.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
 #include "libtracer/core/mem_heap.hpp"
+#include "libtracer/core/mem_source_backend.hpp"
 #include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/tracer.hpp"
@@ -98,13 +101,44 @@ class queue_link_t : public transport_t {
     tr::net::peer_handle_t epoch{}; /**< @brief Not valid: a link with no epoch, by default. */
     void send(std::span<const std::byte> frame) override {
         q_.emplace_back(frame.begin(), frame.end());
+        spans_.clear();
     }
     void send(std::span<const std::span<const std::byte>> iov) override {
         std::vector<std::byte> flat;
+        spans_.assign(iov.begin(), iov.end());
         for (const auto& s : iov) flat.insert(flat.end(), s.begin(), s.end());
         q_.push_back(std::move(flat));
     }
     std::deque<std::vector<std::byte>> q_; /**< @brief Frames sent and not yet delivered. */
+    /** @brief The spans the last gathered send was handed, as handed (their addresses). */
+    std::vector<std::span<const std::byte>> spans_;
+};
+
+/** @brief An opaque `VALUE` TLV whose body is @p n bytes of a counting pattern. */
+std::vector<std::byte> b_value_n(std::size_t n) {
+    std::vector<std::byte> raw(n);
+    for (std::size_t i = 0; i < n; ++i) raw[i] = static_cast<std::byte>(i * 7u);
+    std::vector<std::byte> out;
+    tr::wire::emit_tlv(out, type_t::VALUE, opt_t{}, raw);
+    return out;
+}
+
+/** @brief A heap-backed source that counts the draws it serves and their bytes. */
+class counting_source_t final : public tr::mem::block_source_t {
+   public:
+    counting_source_t() noexcept : block_source_t("test_counting") {}
+    [[nodiscard]] void* try_alloc(std::size_t bytes, std::size_t align) noexcept override {
+        if (refuse) return nullptr;
+        ++draws;
+        drawn += bytes;
+        return tr::mem::heap_source().try_alloc(bytes, align);
+    }
+    void release(void* p, std::size_t bytes, std::size_t align) noexcept override {
+        tr::mem::heap_source().release(p, bytes, align);
+    }
+    bool refuse = false;   /**< @brief Refuse every draw (exhaustion). */
+    int draws = 0;         /**< @brief Draws served. */
+    std::size_t drawn = 0; /**< @brief Bytes those draws asked for. */
 };
 
 /** @brief What a record's sink saw: how many replies, and the last one's bytes and tree. */
@@ -162,9 +196,12 @@ std::optional<std::uint32_t> stored_u32(const graph_t& g, vertex_handle_t v) {
 
 /** @brief A and B, each with one stored vertex, joined by two queues. */
 struct pair_t {
+    counting_source_t a_egress_src;                   /**< @brief Counts A's egress draws. */
+    tr::mem::source_backend_t a_egress{a_egress_src}; /**< @brief A's egress plane. */
+    counting_source_t a_rx;                           /**< @brief Counts A's rx draws. */
     graph_t ga;
     graph_t gb;
-    fwd_router_t a{ga};
+    fwd_router_t a{ga, {.rx = &a_rx, .egress = &a_egress}};
     fwd_router_t b{gb};
     queue_link_t a_to_b;  // A's child: what A sends toward B
     queue_link_t b_to_a;  // B's child: what B sends toward A
@@ -573,7 +610,7 @@ void bus_peer_leaves_unanswered() {
     got_t got;
     pending_t slot{&on_got, &got};
     const path_object_t p = path_of(g, "/net/ws/srv/alice/sensor/temp");
-    egress.left = 1;  // the request's segment, and nothing for the refusal's answer
+    egress.left = 0;  // the request's head is on the stack (#3441): nothing for the answer
     check(g.read(p, slot).has_value(), "  the door saw the peer and sent the read");
     check(bus.alice.q_.empty() && bus.broadcasts == 0, "  ... which the forward hop refused");
     check(got.calls == 0, "  no answer could be built");
@@ -854,6 +891,122 @@ void remove_child_ends_the_record() {
     check(got.calls == 1 && stray == 1, "  the late reply pairs nothing");
 }
 
+/** @brief Does @p v hold exactly @p bytes, in any number of links? */
+bool holds(const graph_t& g, vertex_handle_t v, std::span<const std::byte> bytes) {
+    const auto ref = g.read(v);
+    if (!ref || !*ref) return false;
+    const tr::view::view_t m = (*ref)->materialize();
+    return std::ranges::equal(m.bytes(), bytes);
+}
+
+/** @brief @p whole cut into @p n links of about equal length, each a view of its block. */
+tr::view::rope_t cut(const tr::view::view_t& whole, std::size_t n) {
+    tr::view::rope_t r;
+    const std::size_t step = whole.length / n;
+    for (std::size_t i = 0; i < n; ++i)
+        r.append(whole.subview(i * step, i + 1 == n ? whole.length - i * step : step));
+    return r;
+}
+
+/** @brief Do the last spans of @p link's gathered send hand over @p payload's links, in order? */
+bool sent_by_reference(const queue_link_t& link, const tr::view::rope_t& payload) {
+    const std::vector<std::span<const std::byte>>& spans = link.spans_;
+    const std::size_t links = payload.link_count();
+    bool same = spans.size() > links;
+    for (std::size_t i = 0; same && i < links; ++i) {
+        const std::span<const std::byte> s = spans[spans.size() - links + i];
+        same =
+            s.data() == payload.links()[i].bytes().data() && s.size() == payload.links()[i].length;
+    }
+    return same;
+}
+
+void write_value_not_copied() {
+    std::printf("#3441: a write through a door sends its value by reference\n");
+    // 1, 4 and 16 KiB, and one past the u16 length, whose FWD header takes the u32 form.
+    for (const std::size_t n :
+         {std::size_t{1024}, std::size_t{4096}, std::size_t{16384}, std::size_t{70000}}) {
+        pair_t n2;
+        const tr::view::rope_t v(make_value(b_value_n(n)));
+        got_t got;
+        pending_t slot{&on_got, &got};
+        check(n2.ga.write(path_of(n2.ga, "/net/mem/b/sensor/temp"), v, slot).has_value(),
+              "  the write went through the door");
+        check(n2.a_egress_src.draws == 0 && n2.a_rx.draws == 0,
+              "  nothing drawn: the head is on the stack, the value is not copied");
+        check(sent_by_reference(n2.a_to_b, v), "  the link gathers the caller's own block");
+        n2.to_b();
+        n2.to_a();
+        check(got.calls == 1 && kind_of(got) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
+              "  RESULT into the record");
+        check(holds(n2.gb, n2.temp, v.only().bytes()), "  B stored the whole value");
+    }
+    // A value in several links: the frame's link table and the forward hop's gather table are
+    // two small egress draws made before the handle is armed, and nothing comes from rx. Three
+    // links fit the hop's stack gather; seven take the reserved table.
+    for (const std::size_t links : {std::size_t{3}, std::size_t{7}}) {
+        pair_t n2;
+        const tr::view::view_t whole = make_value(b_value_n(4096));
+        const tr::view::rope_t payload = cut(whole, links);
+        got_t got;
+        pending_t slot{&on_got, &got};
+        check(n2.ga.write(path_of(n2.ga, "/net/mem/b/sensor/temp"), payload, slot).has_value(),
+              "  a multi-link write went through the door");
+        check(n2.a_egress_src.draws == 2 && n2.a_egress_src.drawn < 1024,
+              "  two small egress draws: the frame's link table and the gather table");
+        check(n2.a_rx.draws == 0, "  nothing drawn from rx");
+        check(sent_by_reference(n2.a_to_b, payload),
+              "  the link gathers each of the caller's links, in order");
+        n2.to_b();
+        n2.to_a();
+        check(got.calls == 1 && kind_of(got) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
+              "  RESULT into the record");
+        check(holds(n2.gb, n2.temp, whole.bytes()), "  B stored the whole value");
+    }
+    {
+        // Egress refuses the tables of a three-link value, then a long head: BACKPRESSURE each
+        // time, with nothing armed and nothing sent; the handle arms once egress serves.
+        pair_t n2;
+        n2.a_egress_src.refuse = true;
+        const tr::view::view_t whole = make_value(b_value_n(4096));
+        got_t got;
+        pending_t slot{&on_got, &got};
+        check(n2.ga.write(path_of(n2.ga, "/net/mem/b/sensor/temp"), cut(whole, 3), slot).error() ==
+                  status_t::BACKPRESSURE,
+              "  tables refused: BACKPRESSURE");
+        check(!slot.armed() && n2.a_to_b.q_.empty(), "  nothing armed, nothing sent");
+        const std::string seg =
+            "/" + std::string(60, 'x') + "/" + std::string(60, 'y') + "/" + std::string(60, 'z');
+        check(n2.ga.write(path_of(n2.ga, "/net/mem/b" + seg), whole, slot).error() ==
+                  status_t::BACKPRESSURE,
+              "  long head refused: BACKPRESSURE");
+        check(!slot.armed() && n2.a_to_b.q_.empty(), "  nothing armed, nothing sent");
+        n2.a_egress_src.refuse = false;
+        check(n2.ga.write(path_of(n2.ga, "/net/mem/b/sensor/temp"), whole, slot).has_value(),
+              "  the same handle arms once egress serves");
+    }
+    {
+        // A head too long for the stack buffer: one head-sized draw, never the value's.
+        pair_t n2;
+        // Three 60-byte segments: a `dst` key past the 160-byte stack head on its own.
+        const std::string seg =
+            "/" + std::string(60, 'x') + "/" + std::string(60, 'y') + "/" + std::string(60, 'z');
+        (void)n2.gb.register_vertex(*path_t::parse(seg), role_t::STORED_VALUE);
+        const tr::view::rope_t v(make_value(b_value_n(16384)));
+        got_t got;
+        pending_t slot{&on_got, &got};
+        check(n2.ga.write(path_of(n2.ga, "/net/mem/b" + seg), v, slot).has_value(),
+              "  a long-dst write went through the door");
+        check(n2.a_egress_src.draws == 1 && n2.a_egress_src.drawn < 1024,
+              "  one head-sized draw, not a value-sized one");
+        check(sent_by_reference(n2.a_to_b, v), "  the value is still the caller's block");
+        n2.to_b();
+        n2.to_a();
+        check(got.calls == 1 && kind_of(got) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
+              "  RESULT into the record");
+    }
+}
+
 void refusals() {
     std::printf("refusals\n");
     pair_t n;
@@ -862,6 +1015,17 @@ void refusals() {
     const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
     check(n.ga.write(p, tr::view::rope_t{}, slot).error() == status_t::TYPE_MISMATCH,
           "  a WRITE with no value");
+    {
+        // A value in device memory: the CPU cannot read it, so it is refused before anything is
+        // armed rather than armed and then dropped unrouted (#3441).
+        tr::mem::borrowed_backend_t device(tr::mem::heap_source(), tr::mem::mem_space_t::DEVICE);
+        std::vector<std::byte> bytes = b_value_u32(1);
+        tr::view::segment_t* const seg = device.wrap(bytes);
+        check(seg != nullptr, "  device segment wrapped");
+        const tr::view::view_t dv{tr::view::segment_ptr_t::adopt(seg), 0, bytes.size()};
+        check(n.ga.write(p, dv, slot).error() == status_t::TYPE_MISMATCH,
+              "  a WRITE with a device value");
+    }
     const path_t via_mount("/net/mem/b/x");
     got_t g2;
     pending_t bad{&on_got, &g2, &via_mount};
@@ -901,6 +1065,7 @@ int main() {
     reply_only_in_its_request_connection();
     remove_child_ends_the_record();
     refusals();
+    write_value_not_copied();
     sync_read_interim();
     // A build with the bus module closed has no bus link to address by its own NAME.
     if constexpr (tr::net::kBusLinks) {

@@ -1615,6 +1615,8 @@ class fwd_router_t {
     [[nodiscard]] peer_names_t* names_at(graph::link_pair_t link) const noexcept;
     /** @brief Storage for a session's lasting name; no bytes in a build without them. */
     using name_scratch_t = std::array<char, kNames ? kPeerNameChars : 0>;
+    /** @brief A forward hop's growable gather table, for a gather its stack table cannot hold. */
+    using gather_spill_t = mem::block_array_t<std::span<const std::byte>>;
     /** @brief The name of session @p peer in effect: its lasting one, spelled in @p scratch, or
      *         @p own, the one its listener made for it. */
     static std::string_view name_in_effect(const child_registry_t::child_t& door,
@@ -1646,9 +1648,13 @@ class fwd_router_t {
      *         frame arrived through one (nullptr on the `on_frame_rope` door). A link's receiver
      *         hands it only a rope of several links, or one with a device link (#2342): a
      *         one-link host rope goes to `on_frame_impl`, so this frame is never on its
-     *         stack. */
-    void on_frame_rope_impl(std::string_view inbound_name, view::rope_t frame,
-                            const child_rx_ctx_t* inbound_ctx, peer_handle_t peer = {});
+     *         stack. @ref door is the one caller that hands it every frame (#3441): its head
+     *         and the caller's payload links, gathered into the send with no copy. @p spill is
+     *         the forward hop's gather table when the caller reserved it (the door, before
+     *         arming); null draws one from `rx_for` when a gather overflows the stack table. */
+    void on_frame_rope_impl(std::string_view inbound_name, view::rope_t&& frame,
+                            const child_rx_ctx_t* inbound_ctx, peer_handle_t peer = {},
+                            gather_spill_t* spill = nullptr);
     /** @brief Send a hop's refusal @p reply back where its request came from: the inbound
      *         link, or, for a request this node's own door sent (empty @p inbound_name), the
      *         pending record its return route names (#1944). An empty @p reply is dropped. */
@@ -1763,6 +1769,8 @@ class fwd_router_t {
      * `if constexpr` of its own:
      *
      * @tparam Cursor   A grammar byte-source cursor (span or rope).
+     * @param  spill    Handed to the forward hop: the gather table the caller reserved, or
+     *                  null (see `route_fwd_forward`).
      * @param  reject   Reply to a bus NAME + residual hop (ADR-0073 §3 / RFC-0020), called
      *                  with the refusal status and the frame's `fwd_pre_t`, whose offsets
      *                  locate the routes the refusal swaps. Needs contiguous bytes, which the
@@ -1782,8 +1790,9 @@ class fwd_router_t {
      */
     template <class Cursor, class Reject, class Terminus, class Reply>
     bool route_fwd_ingress(std::string_view inbound_name, const Cursor& cur,
-                           const child_rx_ctx_t* inbound_ctx, peer_handle_t peer, Reject&& reject,
-                           Terminus&& terminus, Reply&& reply);
+                           const child_rx_ctx_t* inbound_ctx, peer_handle_t peer,
+                           gather_spill_t* spill, Reject&& reject, Terminus&& terminus,
+                           Reply&& reply);
     /**
      * @brief The forward hop, read entirely by OFFSET — no decoded tree (ADR-0038 inv. #1).
      *
@@ -1806,11 +1815,14 @@ class fwd_router_t {
      * @param child   The egress the hop resolved, and the session it is for if it named one.
      * @param pre     The routing peek's offsets, with the strip and the outgoing `dst` type
      *                set by the arm that routed the frame.
+     * @param spill   The gather table the caller reserved (the door, #3441); null draws one
+     *                from `rx_for` when the gather overflows the stack table.
      */
     template <class Cursor>
     void route_fwd_forward(std::string_view inbound_name, const child_rx_ctx_t* inbound_ctx,
                            const child_registry_t::child_t* door, peer_handle_t peer,
-                           const Cursor& cur, const peer_route_t& child, const fwd_pre_t& pre);
+                           const Cursor& cur, const peer_route_t& child, const fwd_pre_t& pre,
+                           gather_spill_t* spill);
     /**
      * @brief What an escape-headed `dst`'s head arm — RFC-0029's PAIR (`route_pair_forward`)
      *        — decided about one inbound frame.
@@ -1852,6 +1864,7 @@ class fwd_router_t {
      * because the pair replaced the name bytes. Zero heap, nothing held across frames.
      *
      * @param op_byte    The frame's op byte as the ingress read it (63 for an empty op).
+     * @param spill      Handed to the forward hop (see `route_fwd_forward`).
      * @param out_target Written only on `head_dst_t::TERMINUS`: the pair, for the resolver.
      */
     template <class Cursor, class Reject>
@@ -1860,7 +1873,8 @@ class fwd_router_t {
                                                 const child_registry_t::child_t* door,
                                                 peer_handle_t peer, const Cursor& cur,
                                                 const fwd_pre_t& pre, std::uint8_t op_byte,
-                                                Reject&& reject, wire::path_pair_t& out_target);
+                                                gather_spill_t* spill, Reject&& reject,
+                                                wire::path_pair_t& out_target);
     /**
      * @brief The right a `FWD` op byte carries at a hop's gate — READ for READ/AWAIT, WRITE
      *        for WRITE, `nullopt` for a REPLY or an opcode this build cannot name (masked,

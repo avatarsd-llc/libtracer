@@ -1565,7 +1565,8 @@ template <class Cursor, class Reject>
 fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(
     std::string_view inbound_name, const child_rx_ctx_t* inbound_ctx,
     const child_registry_t::child_t* door, peer_handle_t peer, const Cursor& cur,
-    const fwd_pre_t& pre, std::uint8_t op_byte, Reject&& reject, wire::path_pair_t& out_target) {
+    const fwd_pre_t& pre, std::uint8_t op_byte, gather_spill_t* spill, Reject&& reject,
+    wire::path_pair_t& out_target) {
     // The head element, read off the window the peek already opened. Only the HEAD can be this
     // hop's (RFC-0029 §4.2: element k is read by node k and by no other), so nothing past it is
     // looked at. The peek answered `PATH_ESCAPE`, so the head IS an escape record (`00` first)
@@ -1672,7 +1673,7 @@ fwd_router_t::head_dst_t fwd_router_t::route_pair_forward(
     // always got — and otherwise the origin's own `src` residual.
     fwd_pre_t hop = pre;
     hop.strip_at = head_end;
-    route_fwd_forward(inbound_name, inbound_ctx, door, peer, cur, egress, hop);
+    route_fwd_forward(inbound_name, inbound_ctx, door, peer, cur, egress, hop, spill);
     return head_dst_t::HANDLED;
 }
 
@@ -2067,7 +2068,8 @@ inline void fwd_router_t::reach_terminus(const Cursor& cur, const fwd_pre_t& pre
 template <class Cursor, class Reject, class Terminus, class Reply>
 [[gnu::always_inline]] inline bool fwd_router_t::route_fwd_ingress(
     std::string_view inbound_name, const Cursor& cur, const child_rx_ctx_t* inbound_ctx,
-    peer_handle_t peer, Reject&& reject, Terminus&& terminus, Reply&& reply) {
+    peer_handle_t peer, gather_spill_t* spill, Reject&& reject, Terminus&& terminus,
+    Reply&& reply) {
     // The classification gate is the frame's own TYPE byte, and that is the whole of it: a
     // FWD frame is data-plane, and no peek failure below can turn it back into a control
     // frame: a FWD the peek refuses (an EMPTY op VALUE among them) reaches the terminus on both
@@ -2125,7 +2127,7 @@ template <class Cursor, class Reject, class Terminus, class Reply>
     if (kind == fwd_dst_kind_t::PATH_ESCAPE) {
         wire::path_pair_t head_target{};
         const head_dst_t d = route_pair_forward(inbound_name, inbound_ctx, door, peer, cur, pre,
-                                                op_byte, reject, head_target);
+                                                op_byte, spill, reject, head_target);
         // TERMINUS: the head element dereferenced to a LOCAL vertex and was the last one, so
         // this node is the terminus and the frame stops here. It does NOT pass through the
         // REPLY test at the bottom of this driver, and must not: the arm already refused a
@@ -2158,7 +2160,7 @@ template <class Cursor, class Reject, class Terminus, class Reply>
                 door_allows(hit.mount, inbound_name, inbound_ctx, peer, fwd_op_right(op_byte)));
         if (hit.link != nullptr) {
             route_fwd_forward(inbound_name, inbound_ctx, door, peer, cur,
-                              {.link = hit.link, .session = hit.session}, pre);
+                              {.link = hit.link, .session = hit.session}, pre, spill);
             return true;
         }
         // A bus NAME + residual (never broadcast, never terminus), or a hop its mount refuses.
@@ -2181,13 +2183,15 @@ template <class Cursor, class Reject, class Terminus, class Reply>
     return true;
 }
 
-void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_t frame,
-                                      const child_rx_ctx_t* inbound_ctx, peer_handle_t peer) {
+void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_t&& frame,
+                                      const child_rx_ctx_t* inbound_ctx, peer_handle_t peer,
+                                      gather_spill_t* spill) {
     // The rope tier. Its entries count the frame (#2580) and hand a one-link host rope to
     // `on_frame_impl` themselves (#2342): this frame holds the rope cursor's routing state, and
     // a single-piece frame, which is nearly every frame, must not pay for it on the receive
-    // stack beneath the span tier's own. What reaches here is a rope of several links, or one
-    // a device link makes unreadable to the CPU.
+    // stack beneath the span tier's own. What reaches here from a link is a rope of several
+    // links, or one a device link makes unreadable to the CPU; the door hands it every frame it
+    // builds, so the caller's payload is never copied behind the head (#3441).
     //
     // Route a FORWARD hop directly over the rope — NO flatten
     // (ADR-0053 ④b). The forward-vs-terminus split is read through the link-walking
@@ -2202,7 +2206,7 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
         // A frame that is not a FWD is a type this router does not serve; a retired one is
         // counted and answered (`refuse_unrouted`), never dropped in silence (#1951).
         if (!route_fwd_ingress(
-                inbound_name, cur, inbound_ctx, peer,
+                inbound_name, cur, inbound_ctx, peer, spill,
                 /* reject */
                 [&](graph::status_t status, const fwd_pre_t& pre) {
                     // The rejection reply needs a contiguous decode; this is a COLD error
@@ -2292,7 +2296,7 @@ void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const 
     // the pmr arena; a refused hop reads the frame in place (`wire::tlv_node_t`, #1648).
     const wire::grammar::span_cursor_t cur{frame};
     const bool routed = route_fwd_ingress(
-        inbound_name, cur, inbound_ctx, peer,
+        inbound_name, cur, inbound_ctx, peer, nullptr,
         /* reject */
         // Always inlined (#1859): out of line, this by-reference closure forces `frame` onto
         // the stack and the cursor's 16-byte copy of it stalls store-to-load forwarding on
@@ -2359,7 +2363,7 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
                                      const child_rx_ctx_t* inbound_ctx,
                                      const child_registry_t::child_t* door, peer_handle_t peer,
                                      const Cursor& cur_src, const peer_route_t& child,
-                                     const fwd_pre_t& pre) {
+                                     const fwd_pre_t& pre, gather_spill_t* spill) {
     // Who this frame is for: the session the hop named, or on a flat link the connection present
     // here. Read before anything below can wait on a draw; at most one of the two is valid (a
     // per-session endpoint has no epoch).
@@ -2489,14 +2493,18 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
     //
     // Out of line (`noinline`): the span instantiation reaches it only on the cold overflow, and
     // inlined there it was a second copy of the whole gather in the hot hop (+2.6 KB).
+    //
+    // The table is the one the caller reserved when there is one: the door draws it from
+    // egress before it arms, so a door request's hop has nothing left to refuse (#3441).
     const auto send_spilled = [&]() __attribute__((noinline)) {
-        mem::block_array_t<std::span<const std::byte>> iov{rx_for(inbound_ctx)};
+        gather_spill_t own{rx_for(inbound_ctx)};
+        gather_spill_t& iov = spill != nullptr ? *spill : own;
         // One block twice the stack array's size up front, so a frame a few links too wide for
-        // the array draws once rather than growing 8 -> 16 -> 32 (#2471).
+        // the array draws once rather than growing 8 -> 16 -> 32 (#2471). A reserved table
+        // already holds it.
         bool ok = iov.reserve(2 * kFwdMaxIov);
-        rebuilt->gather(cur_src, [&](std::span<const std::byte> s) {
-            if (ok && !iov.push_back(s)) ok = false;
-        });
+        rebuilt->gather(cur_src,
+                        [&](std::span<const std::byte> s) { ok = ok && iov.push_back(s); });
         // The #986 window-overshoot drop and the resource drop, split into two counters (#1503
         // step 3): the iov exhaustion is a RESOURCE drop an operator sizes against, while a
         // poisoned cursor is a frame whose regions left the source window — malformed.
