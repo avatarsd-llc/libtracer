@@ -201,6 +201,17 @@ struct token_t {
     return token_t{.epoch = epoch, .slot = *slot, .gen = *gen};
 }
 
+/** @brief True iff @p req is a subscribe request: a WRITE with a selector whose value is a
+ *         `SUBSCRIBER` TLV, as the forward hop tells one (`is_subscribe_request`). */
+[[nodiscard]] bool subscribe_request(const graph::door_request_t& req,
+                                     std::size_t field_body) noexcept {
+    const std::span<const view_t> links = req.payload.links();
+    return req.op == fwd_op_t::WRITE && field_body != 0 && !links.empty() &&
+           !links[0].bytes().empty() &&
+           links[0].bytes()[0] ==
+               static_cast<std::byte>(std::to_underlying(wire::type_t::SUBSCRIBER));
+}
+
 /** @brief The payload shape a record's op is answered with (RFC-0030 §8.6, §9.2 condition 3). */
 constexpr std::uint8_t kShapeRead = 0;
 constexpr std::uint8_t kShapeWrite = 1;
@@ -395,19 +406,26 @@ graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
     const std::size_t field_body = put_field_body(nullptr, req.field);
     const std::size_t field_tlv =
         field_body + static_cast<std::size_t>(field_body != 0) * tlv_head_bytes(field_body);
+    // A subscribe request carries the way back to its subscriber as a trailing
+    // `PATH_REF_REVERSE` child, which the first hop creates seeded with the origin's own `src`
+    // (RFC-0029 §7.1, RFC-0030 §8.4): the origin is that first hop, and adds no element of its
+    // own. Its three entries are written always and sent only for a subscribe request.
+    const std::size_t rev = static_cast<std::size_t>(subscribe_request(req, field_body));
     const std::size_t body = 5 + tlv_head_bytes(hop.dst.size()) + hop.dst.size() + field_tlv +
-                             tlv_head_bytes(route_len) + route_len + payload_len;
+                             tlv_head_bytes(route_len) + route_len + payload_len +
+                             rev * (4 + route_len);
     const std::size_t lead = tlv_head_bytes(body) + 5 + tlv_head_bytes(hop.dst.size());
     const std::size_t mid = field_tlv + tlv_head_bytes(route_len);
     alignas(view::segment_t) std::array<std::byte, sizeof(view::segment_t) + kDoorHeadBytes> buf;
     graph::reply_store_t store(buf, *egress_);
-    const view_t head = view_t::over(view::segment_alloc(store, lead + mid));
-    // The link's table: the two head runs, `dst`, the reply path in two pieces, then one entry
-    // per payload link. On the stack while it fits; a wider payload draws it from egress.
+    const view_t head = view_t::over(view::segment_alloc(store, lead + mid + 4));
+    // The link's table: the two head runs, `dst`, the reply path in two pieces, one entry per
+    // payload link, then a subscribe's reverse child (its header and the reply path again). On
+    // the stack while it fits; a wider payload draws it from egress.
     std::array<std::span<const std::byte>, kFwdMaxIov> inline_iov;
     iov_table_t<std::span<const std::byte>> table(inline_iov, *egress_);
-    const std::size_t entries = 5 + req.payload.link_count();
-    std::span<const std::byte>* const iov = head.empty() ? nullptr : table.acquire(entries);
+    const std::size_t links = req.payload.link_count();
+    std::span<const std::byte>* const iov = head.empty() ? nullptr : table.acquire(8 + links);
     if (iov == nullptr) {
         unreserve(rec, *slot);
         return std::unexpected(graph::status_t::BACKPRESSURE);
@@ -420,13 +438,18 @@ graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
         p = put_head(p, wire::type_t::FIELD, true, field_body);
         p += put_field_body(p, req.field);
     }
-    (void)put_head(p, wire::type_t::PATH, false, route_len);
+    p = put_head(p, wire::type_t::PATH, false, route_len);
+    (void)put_head(p, wire::type_t::PATH_REF_REVERSE, false, route_len);
     iov[0] = {h, lead};
     iov[1] = hop.dst;
     iov[2] = {h + lead, mid};
     iov[3] = back;
     iov[4] = token;
     std::ranges::transform(req.payload.links(), iov + 5, [](const view_t& l) { return l.bytes(); });
+    iov[5 + links] = {p, 4};
+    iov[6 + links] = back;
+    iov[7 + links] = token;
+    const std::size_t entries = 5 + links + 3 * rev;
     // Armed before the send: the reply can arrive before the send returns (a synchronous link),
     // and it must find the record. The send names the session or connection the record keeps,
     // read once by the hop (RFC-0030 §9.2). A request whose link left while it was armed has
