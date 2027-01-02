@@ -4,6 +4,7 @@
   "entryPoints": [
     "packages/core",
     "packages/client",
+    "packages/mcp",
     "packages/transport-ws",
     "packages/transport-webtransport"
   ],

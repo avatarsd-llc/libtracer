@@ -65,9 +65,28 @@ def write(path, text):
 
 
 def changed_lines(before, after):
-    """How many lines differ between two texts, counted on both sides like `diff`."""
+    """How many lines differ between two texts, counted on both sides like `diff`.
+
+    `autojunk` is off: with it on, difflib treats a line repeated in over 1% of a long file as
+    junk, and the stamped lines (one range spelled in several entries) are exactly such lines,
+    so the diff stops being minimal and over-counts.
+    """
     old, new = before.split("\n"), after.split("\n")
-    return sum(1 for line in difflib.unified_diff(old, new, n=0) if line[:1] in "+-" and line[:3] not in ("+++", "---"))
+    ops = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+    return sum((i2 - i1) + (j2 - j1) for tag, i1, i2, j1, j2 in ops if tag != "equal")
+
+
+def internal_ranges(entry):
+    """The concrete `@avatarsd-llc/*` ranges a lockfile entry carries: peer and runtime deps.
+
+    Workspace links (`*`) are not published-facing and the stamper leaves them alone.
+    """
+    return [
+        (dep, rng)
+        for kind in ("peerDependencies", "dependencies")
+        for dep, rng in entry.get(kind, {}).items()
+        if dep.startswith("@avatarsd-llc/") and rng != "*"
+    ]
 
 
 class SandboxTest(unittest.TestCase):
@@ -100,6 +119,10 @@ class SandboxTest(unittest.TestCase):
         """The `packages/<dir>` objects of the sandbox lockfile, keyed by directory."""
         packages = json.loads(read(self.lock))["packages"]
         return {key: value for key, value in packages.items() if key.startswith("packages/")}
+
+    def stamped_fields(self):
+        """Fields the stamper moves in the lockfile: each workspace version and internal range."""
+        return sum(1 + len(internal_ranges(entry)) for entry in self.lock_entries().values())
 
     def set_lock_version(self, old_version, stale):
         """Hand-revert the lockfile to `stale` — the drift the gate must see.
@@ -137,11 +160,11 @@ class CheckModeTest(SandboxTest):
         self.assertIn(stale, result.stdout)
 
     def test_check_names_every_drifted_lockfile_field(self):
-        """All four workspace versions and all four internal ranges are reported."""
+        """Every workspace version and every concrete internal range is reported."""
         self.set_lock_version(self.version, "0.0.1")
         result = self.stamp("--check")
         reported = [line for line in result.stdout.split("\n") if "ts lockfile" in line]
-        self.assertEqual(len(reported), 8, "\n".join(reported))
+        self.assertEqual(len(reported), self.stamped_fields(), "\n".join(reported))
         for key in self.lock_entries():
             self.assertTrue(any(key in line for line in reported), f"{key} unreported")
 
@@ -179,7 +202,7 @@ class StampModeTest(SandboxTest):
         self.assertEqual(len(entries), len(sv.TS_PACKAGES))
         for key, entry in entries.items():
             self.assertEqual(entry["version"], target, key)
-            for dep, rng in entry.get("peerDependencies", {}).items():
+            for dep, rng in internal_ranges(entry):
                 if dep.startswith("@avatarsd-llc/"):
                     self.assertEqual(rng, sv.dep_range(target), f"{key} -> {dep}")
 
@@ -198,12 +221,8 @@ class StampModeTest(SandboxTest):
         """Two diff lines per changed field and no more — npm's layout is preserved."""
         before = read(self.lock)
         self.stamp("9.9.9")
-        # 4 workspace versions + 4 concrete internal ranges, counted from the tree.
-        fields = sum(
-            1 + sum(1 for d in entry.get("peerDependencies", {}) if d.startswith("@avatarsd-llc/"))
-            for entry in self.lock_entries().values()
-        )
-        self.assertEqual(changed_lines(before, read(self.lock)), 2 * fields)
+        # Each workspace version + each concrete internal range, counted from the tree.
+        self.assertEqual(changed_lines(before, read(self.lock)), 2 * self.stamped_fields())
 
     def test_the_lockfile_mirrors_each_package_json(self):
         """npm's own invariant, asserted without a registry round-trip.
