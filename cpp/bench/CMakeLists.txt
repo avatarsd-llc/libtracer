@@ -354,6 +354,12 @@ add_executable(bench_plain_value bench_plain_value.cpp)
 target_link_libraries(bench_plain_value PRIVATE libtracer)
 target_compile_options(bench_plain_value PRIVATE -Wall -Wextra)
 
+# #3441 — one host-API WRITE through a door, `graph_t::write` to the link's gathered send,
+# 64 B to 70 KiB.
+add_executable(bench_door bench_door.cpp)
+target_link_libraries(bench_door PRIVATE libtracer)
+target_compile_options(bench_door PRIVATE -Wall -Wextra)
+
 # #3284 — one acknowledged field write, request in and ack out; run_resolve_profile.sh splits
 # its terminus cost by phase under callgrind.
 add_executable(bench_field_write bench_field_write.cpp)

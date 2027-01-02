@@ -362,6 +362,12 @@ INSTRUMENTS: tuple[instrument_t, ...] = (
         "16 KiB, no trailer, so both arms should be flat across sizes. A diagnostic, not a gate.",
         "ns per read · instructions per read"),
     instrument_t(
+        "bench_door.cpp", "inproc", (),
+        "One host-API WRITE through a door (`graph_t::write` on a path below a mounted link's "
+        "connection vertex), from the call to the link's gathered send, over a link that keeps "
+        "nothing; no reply is asked for. Payload 64 B to 70 KiB. A diagnostic, not a gate.",
+        "ns per write · instructions per write"),
+    instrument_t(
         "bench_field_write.cpp", "framed", (),
         "Times one acknowledged field write (`:settings.app.kp`), request in and acknowledgement "
         "out, through a `fwd_router_t` with one link, beside the same write with no selector, with "
