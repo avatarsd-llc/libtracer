@@ -245,7 +245,6 @@ constexpr std::uint8_t kShapeEntry = 2;  // a `:subscribers` write: the entry id
  */
 struct fwd_router_t::reply_write_t {
     std::span<const std::byte> route;     /**< @brief The `dst` body: the reply path, token last. */
-    std::uint32_t slot = 0;               /**< @brief The pending-index slot the token names. */
     wire::type_t type{};                  /**< @brief The one payload TLV's type. */
     std::span<const std::byte> payload;   /**< @brief That TLV, whole. */
     std::size_t body = 0;                 /**< @brief Its body's length. */
@@ -267,13 +266,6 @@ std::optional<fwd_router_t::reply_write_t> fwd_router_t::read_reply_write(
     constexpr std::array<std::byte, 1> kWrite{std::byte{std::to_underlying(fwd_op_t::WRITE)}};
     const std::span<const std::byte> route =
         frame.subspan(pre.dst_body_off, pre.dst_end - pre.dst_body_off);
-    // Only the slot is read here (one no slot answers to when it is not a token). The ingress
-    // found the token record last in the route; the record compares the whole token, epoch and
-    // generation included, and the route before it, once it is claimed.
-    const std::uint32_t slot =
-        route.size() >= kTokenRecord
-            ? get_hex<4>(route.data() + route.size() - kTokenRecord + 11).value_or(~0u)
-            : ~0u;
     // The child after `dst` is the `src`, with no selector before it; a missing one reads as a
     // selector, which a reply never has.
     const fwd_hdr_t src =
@@ -301,7 +293,6 @@ std::optional<fwd_router_t::reply_write_t> fwd_router_t::read_reply_write(
     const std::optional<graph::status_t> error = is_error ? error_of(payload, spill) : std::nullopt;
     if (is_error != error.has_value()) return std::nullopt;
     return reply_write_t{.route = route,
-                         .slot = slot,
                          .type = ph.type,
                          .payload = payload,
                          .body = ph.body_len,
@@ -630,7 +621,10 @@ void fwd_router_t::take_reply(std::span<const std::byte> frame, const view::view
     // The whole token, epoch and generation with the slot, before anything is touched: only a
     // reply naming the request its slot holds now goes on. One that names a slot alone, or an
     // earlier request in it, changes nothing.
-    const std::optional<token_t> t = parse_token(r->route, epoch_);
+    // The ingress found the token record last in the route, so the route's last record is read
+    // alone.
+    const std::optional<token_t> t =
+        parse_token(r->route.last(std::min(r->route.size(), kTokenRecord)), epoch_);
     pending_slot_t* const slot = t ? pending_at(t->slot) : nullptr;
     if (slot == nullptr || slot->word.load(std::memory_order_acquire) != word_of(t->gen, kPending))
         return count_drop(reply_unmatched_);
