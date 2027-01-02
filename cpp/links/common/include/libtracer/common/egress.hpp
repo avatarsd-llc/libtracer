@@ -297,7 +297,11 @@ class egress_frame_t {
      * @param head_bytes Room for the copied part of the frame.
      * @param fill       Writes the copied part into the span it is given and returns the
      *                   byte count it wrote; `0` refuses (nothing could be encoded).
-     * @param value      A payload to keep by reference after the copied part, or null.
+     * @param value      A payload to keep after the copied part, or null: kept through
+     *                   `value_ref_t::keep`, so a relayed value takes the class test, and a copy
+     *                   is drawn from @p src (receiver pays). A relay's stack storage is the
+     *                   exception: it promotes once, from the graph's source, and every keep
+     *                   shares that block.
      * @param stage      With @p value : the value does not go out as it is but through this,
      *                   a piece at a time, in the room @p fill left of @p head_bytes (#3505).
      *                   The published block, which its vertex and the other subscribers share,
@@ -319,7 +323,7 @@ class egress_frame_t {
         if (mem == nullptr) return nullptr;
         auto* const f = new (mem) egress_frame_t(src, bytes);
         f->head_len_ = fill(std::span<std::byte>(f->head_data(), head_bytes));
-        if (value != nullptr) f->value_ = graph::value_ref_t::keep(*value);
+        if (value != nullptr) f->value_ = graph::value_ref_t::keep(*value, src);
         if ((f->head_len_ == 0 && value == nullptr) || (value != nullptr && !f->value_)) {
             release(f);
             return nullptr;

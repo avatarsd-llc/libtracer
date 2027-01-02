@@ -42,4 +42,10 @@ void exhausted_at_init(const block_source_t& src, const char* what) noexcept {
     std::abort();
 }
 
+void lent_outlived(std::size_t refs) noexcept {
+    graph::config_t::fault_sink_t::report(init_fault_t{
+        .kind = init_fault_kind_t::LENT_OUTLIVED, .call = "~lent_segment_t", .in_use = refs});
+    std::abort();
+}
+
 }  // namespace tr::mem

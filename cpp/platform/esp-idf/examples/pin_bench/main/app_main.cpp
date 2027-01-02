@@ -2,7 +2,7 @@
  * @file
  * @brief pin_bench — RFC-0022 §6's MCU half, ON SILICON: what sharing an RX segment instead of
  *        copying the payload costs an ESP32-C6 in store latency, receive-pool occupancy and
- *        free heap, swept over the RFC-0022 Amendment 3 copy-or-share hints.
+ *        free heap, swept over the RFC-0022 Amendment 3/4 copy-or-share hints.
  *
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
@@ -36,8 +36,10 @@
  * — a reflash changes heap layout, and heap layout is half of what this app measures.
  *
  * **The control arm is `A-copy`, the `COPY` hint on this same image** — the one-copy store
- * branch. `D-default` follows this build's block source (the static arena shares), and
- * `C-share` declares `SHARE`. Every arm's figure is read as a paired per-round delta against
+ * branch. `D-default` takes the class test (RFC-0022 Amendment 4): a received value whose
+ * receive block also holds the envelope, or is a `max_frame` UDP block, fails it and is copied
+ * once, so this arm now reads as a copy, like `A-copy`. `C-share` declares `SHARE`, the
+ * zero-copy override. Every arm's figure is read as a paired per-round delta against
  * `A-copy` on the same boot. Rows report the hint as its value: 0 `DEFAULT`, 1 `SHARE`,
  * 2 `COPY`.
  *

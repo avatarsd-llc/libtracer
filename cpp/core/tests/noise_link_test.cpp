@@ -63,6 +63,8 @@
 #include "libtracer/common/transport_vertex.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/mem_borrowed.hpp"
+#include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/noise/transport_noise.hpp"
@@ -568,15 +570,20 @@ class mem_carrier_t final : public tr::net::transport_t {
         inject(d.bytes, d.from == 0 ? kAddrA : kAddrB);
         return 1;
     }
-    /** @brief Deliver @p bytes as a datagram from @p source (a copy: the link decrypts in
-     *         place). */
-    void inject(std::vector<std::byte> bytes, std::uint64_t source) {
-        inject_in_place(bytes, source);
+    /** @brief Deliver @p bytes as a datagram from @p source, owning, in a segment of its own
+     *         as a real carrier's receive segment is (the link decrypts in place in it). */
+    void inject(std::span<const std::byte> bytes, std::uint64_t source) {
+        tr::view::segment_ptr_t seg = tr::view::heap_alloc(bytes.size());
+        if (!bytes.empty()) std::memcpy(seg->bytes.data(), bytes.data(), bytes.size());
+        source_ = source;
+        rx_.deliver(tr::view::view_t::over(std::move(seg)));
     }
-    /** @brief Deliver @p bytes as they are, with no copy (the link may decrypt them in place). */
+    /** @brief Deliver @p bytes as they are, with no copy and no draw (the link may decrypt them
+     *         in place): lent to the link for the call, so nothing it hands up is retained. */
     void inject_in_place(std::span<std::byte> bytes, std::uint64_t source) {
         source_ = source;
-        rx_.deliver_borrowed(bytes);
+        tr::view::lent_segment_t lent(bytes);
+        rx_.deliver(lent.view());
     }
 
    private:

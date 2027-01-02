@@ -13,6 +13,42 @@
    "ratio": 1.002,
    "reason": "Arrival-link and peer check on the reply path (#3698, RFC-0030 §9.2 rule 2): the origin-egress note the forward hop now carries (soft-count run 53222542313, against the base before #3683 and #3698: fwd-demux-fixed 1,752 -> 1,755). Accepted by maintainer decision, 2027-01-01."
   },
+  "chain-terminus/64/1/1": {
+   "ratio": 1.009,
+   "reason": "#3563: the terminus hands a received value to the store rule, which decides copy-or-share where the vertex retains it. Soft-count run 53250708983: 3,597 -> 3,626 (+0.81 %)."
+  },
+  "inproc-borrow/64/1/1": {
+   "ratio": 1.027,
+   "reason": "#3563: a borrowed view is lent, so a retaining vertex copies it once into one block of its own (the honest cost the row now measures; inproc-reused is the owned twin). Soft-count run 53250708983: 1,298 -> 1,333 (+2.70 %)."
+  },
+  "inproc-borrow/16384/1/1": {
+   "ratio": 13.875,
+   "reason": "#3563: a borrowed view is lent, so a retaining vertex copies its 16 KiB once into one block of its own (the honest cost the row now measures; inproc-reused is the owned twin). Soft-count run 53250708983: 1,298 -> 18,009.5 (+1287.48 %)."
+  },
+  "store-lat-narrow-graph-write/32/1/1": {
+   "ratio": 1.051,
+   "reason": "#3563: a borrowed view is lent, so the retaining store copies it once into one block of its own; main stored it by reference. Soft-count run 53250708983: 833 -> 875 (+5.04 %)."
+  },
+  "store-lat-wide-graph-write/32/1/1": {
+   "ratio": 1.036,
+   "reason": "#3563: a borrowed view is lent, so the retaining store copies it once into one block of its own; main stored it by reference. Soft-count run 53250708983: 1,175 -> 1,217 (+3.57 %)."
+  },
+  "store-lat-narrow-graph-read/32/1/1": {
+   "ratio": 1.012,
+   "reason": "#3563: a subtree read of values the lent copy stored; the pool's shape-list scan from the accepted lent copy (tracked by #3731), plus the settled-bit mask. Soft-count run 53250708983: 3,014 -> 3,050 (+1.19 %)."
+  },
+  "store-lat-wide-graph-read/32/1/1": {
+   "ratio": 1.009,
+   "reason": "#3563: a subtree read of values the lent copy stored; the pool's shape-list scan from the accepted lent copy (tracked by #3731), plus the settled-bit mask. Soft-count run 53250708983: 4,406 -> 4,442 (+0.82 %)."
+  },
+  "store-lat-narrow-full/32/1/1": {
+   "ratio": 1.016,
+   "reason": "#3563: net + write + read, the write being the accepted lent copy. The legs add +78 (net +0, write +42, read +36) of the row's +126; callgrind per window (measured on 9a89f394e) puts the remaining +48 on the same shape-list step (#3731) in the pool's release of the net leg's blocks between writes, with a smaller part unattributed code layout (step_net inlined differently). Soft-count run 53250708983: 7,958 -> 8,084 (+1.58 %)."
+  },
+  "store-lat-wide-full/32/1/1": {
+   "ratio": 1.014,
+   "reason": "#3563: net + write + read, the write being the accepted lent copy. The legs add +78 (net +0, write +42, read +36) of the row's +132; callgrind per window (measured on 9a89f394e) puts the remaining +54 on the same shape-list step (#3731) in the pool's release between writes, with a smaller part unattributed code layout (step_net inlined differently). Soft-count run 53250708983: 9,947 -> 10,079 (+1.33 %)."
+  },
   "inproc-path/64/1/8192": {
    "ratio": 1.012,
    "reason": "#1944 (the host-API door): a path write that misses now asks the door before it creates. The miss is out of line and cold (graph_t::write_miss), and the hit's body is the lookup and the write it was; what remains on the hit is +21 instructions per write-by-path (soft-count run 53261083630: inproc-path/64/1/8192 1,873.8 -> 1,894.8, +1.12 %), the out-of-line call's setup and the graph's one more hook slot. Measured before review."

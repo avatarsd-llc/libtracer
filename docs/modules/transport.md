@@ -71,8 +71,12 @@ Every socket transport in the tree declares the owning tier: UDP
 (`transport_udp.hpp:udp_transport_t::delivers_ropes`), TCP client and server (`transport_tcp.hpp:tcp_transport_t::delivers_ropes`, `transport_tcp.hpp:tcp_server_transport_t::delivers_ropes`),
 WebSocket server and client (`transport_ws.hpp:ws_server_transport_t::delivers_ropes`, `transport_ws.hpp:ws_client_transport_t::delivers_ropes`), CAN
 (`transport_can.hpp:can_transport_t::delivers_ropes`), QUIC (`transport_quic.hpp:quic_transport_t::delivers_ropes`) and WebTransport
-(`transport_webtransport.hpp:webtransport_transport_t::delivers_ropes`). The borrowed-span path is the base-class default
-and the tier an out-of-tree transport gets for free.
+(`transport_webtransport.hpp:webtransport_transport_t::delivers_ropes`), and so do the Noise link
+(`transport_noise.hpp:noise_link_t::delivers_ropes`), which decrypts in place in its carrier's
+receive segment, and the loopback (`loopback.hpp:loopback_endpoint_t::delivers_ropes`). An
+in-tree link hands every frame up owning, so a vertex declared `SHARE` can keep a received
+value without a copy. The borrowed-span path is the base-class default and the tier an
+out-of-tree transport gets for free.
 
 A scattered frame crosses the owning seam as the rope it already is; trailing transport padding is trimmed by shortening the last link, never by flattening.
 

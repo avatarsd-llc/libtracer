@@ -852,6 +852,9 @@ REPORT_ONLY_MODES = {
     r"topics-(bound|addr)": "the Zenoh topic-count chart's libtracer arm (#1809)",
     r"path-parse": "charted; no ruling gates it",
     r"inproc-pool(-borrow)?": "charted; no ruling gates it",
+    r"inproc-reused": "the owned twin of the gated inproc-borrow rows (#3563): one owning segment "
+                      "written again and again, no copy at any size; charted beside them, and main "
+                      "carries no baseline arm for it yet",
     r"lkv-alloc-pool": "charted; the pool/heap ratio it feeds is report-only",
     r"lkv-(alloc|store)-heap-aged": "the aged-heap variant of the gated lkv-*-heap rows (#1803)",
     r"stream-(spill|defer|w[0-9]+)": "charted (#1808); no ruling gates it",
