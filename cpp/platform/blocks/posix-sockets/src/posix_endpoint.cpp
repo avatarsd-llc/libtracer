@@ -1154,6 +1154,19 @@ bool slot_server_t::open_session(session_base_t& s, std::span<const std::byte> f
 }
 
 void slot_server_t::publish_peer_up(const session_base_t& s, bool first_open) {
+    peer_handle_t handle;
+    {
+        // The handle is peers_m_-guarded state (enumerate_peers / peer_link read it off this
+        // thread), so COPY it out under the lock and notify outside: the notifier re-enters
+        // the routing plane, and holding a transport lock across that inverts the documented
+        // order (`transport_vertex_t::ctl_m_` → router → `graph_t::map_mutex_`). A session a
+        // teardown closed since it opened, a shut-down's walk on another thread among them
+        // (#3742), has had its departure: it announces no arrival after it. An open session's
+        // handle is valid.
+        const std::lock_guard lock(peers_m_);
+        if (!s.open.load(std::memory_order_relaxed)) return;
+        handle = s.handle;
+    }
     // `bus_mode()`, not `peer_named_`: a build with no bus module has no per-session identity
     // to anchor, so the arrival seam folds away entirely there (#375 deliverable 3). A flat
     // server's link comes up with its first open session instead (#2835).
@@ -1161,21 +1174,12 @@ void slot_server_t::publish_peer_up(const session_base_t& s, bool first_open) {
         if (first_open) notify_up();
         return;
     }
-    peer_handle_t handle;
-    {
-        // The handle is peers_m_-guarded state (enumerate_peers / peer_link read it off this
-        // thread), so COPY it out under the lock and notify outside: the notifier re-enters
-        // the routing plane, and holding a transport lock across that inverts the documented
-        // order (`transport_vertex_t::ctl_m_` → router → `graph_t::map_mutex_`).
-        const std::lock_guard lock(peers_m_);
-        handle = s.handle;
-    }
     char name[kPeerNameChars];
     // Through the arrival HOOK, not `notify_peer_up` directly (#1438): the notifier is the
     // bus facet's, and this tier is no longer a `bus_link_t`. `bus_slot_server_t` overrides
     // the hook to fire it; the flat arm's inherited no-op is unreachable behind the
     // `bus_mode()` guard above.
-    if (handle.valid()) announce_peer_up(handle, peer_name(handle, name));
+    announce_peer_up(handle, peer_name(handle, name));
 }
 
 void slot_server_t::service_peer(session_base_t& s) {
