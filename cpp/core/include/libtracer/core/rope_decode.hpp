@@ -76,7 +76,9 @@ class rope_cursor_t {
 
     /** @brief A cursor over the whole of rope @p r. */
     explicit rope_cursor_t(const view::rope_t& r) noexcept
-        : links_(r.links()), size_(r.total_length()) {}
+        : links_(r.links()), size_(r.total_length()) {
+        anchor_bytes(0);
+    }
 
     /**
      * @brief A cursor over @p len bytes of @p links starting at link @p li, byte
@@ -92,9 +94,10 @@ class rope_cursor_t {
                                           std::size_t intra, std::size_t len) noexcept {
         rope_cursor_t c;
         c.links_ = links;
-        c.li_ = li;
-        c.intra_ = intra;
+        assert(li <= kMaxLinkIndex);
+        c.li_ = static_cast<std::uint32_t>(li);
         c.size_ = len;
+        c.anchor_bytes(intra);
         return c;
     }
 
@@ -126,11 +129,11 @@ class rope_cursor_t {
      *       read is one byte where a wrong feed is an unbounded run. Closing them for
      *       release is a separate signature question (they return values, not void).
      */
-    [[nodiscard]] bool poisoned() const noexcept { return poisoned_; }
+    [[nodiscard]] bool poisoned() const noexcept { return poisoned_ != 0; }
 
     /** @brief This cursor's origin as a `(link index, intra-link offset)` anchor. */
     [[nodiscard]] std::pair<std::size_t, std::size_t> anchor() const noexcept {
-        return {li_, intra_};
+        return {li_, anchor_offset()};
     }
 
     /**
@@ -157,18 +160,23 @@ class rope_cursor_t {
         // even a short walk to every descent cost the 2-link hop ~3% before this branch
         // existed. Not merely an optimisation of the loop below — it is the case the loop
         // is amortised over.
-        if (c.li_ < c.links_.size() && off < c.links_[c.li_].length - c.intra_) {
-            c.intra_ += off;
+        if (off < c.room_) {
+            c.base_ += off;
+            c.room_ -= off;
             return c;
         }
         // Advancing the anchor is the only walk the whole descent pays. `off` may land
         // exactly on the chain's end (an empty region at the tail), which leaves
         // `li_ == links_.size()` — a legal empty cursor, not a violation.
-        c.intra_ += off;
-        while (c.li_ < c.links_.size() && c.intra_ >= c.links_[c.li_].length) {
-            c.intra_ -= c.links_[c.li_].length;
-            ++c.li_;
+        std::size_t li = li_;
+        std::size_t intra = anchor_offset() + off;
+        while (li < links_.size() && intra >= links_[li].length) {
+            intra -= links_[li].length;
+            ++li;
         }
+        assert(li <= kMaxLinkIndex);
+        c.li_ = static_cast<std::uint32_t>(li);
+        c.anchor_bytes(intra);
         return c;
     }
 
@@ -182,6 +190,9 @@ class rope_cursor_t {
         // Precondition, enforced in debug builds (zero release cost; fuzz + sanitizer CI
         // catches a violation): the byte must lie inside this cursor's window.
         assert(off < size());
+        // A byte in the anchor's own link (every head byte of a frame whose head sits in its
+        // first link) is one load; only a byte past it walks the chain.
+        if (off < room_) return std::to_integer<std::uint8_t>(base_[off]);
         const auto [li, intra] = seek(off);
         return std::to_integer<std::uint8_t>(links_[li].bytes()[intra]);
     }
@@ -200,6 +211,12 @@ class rope_cursor_t {
         if (n == 0) return 0;
         std::uint64_t v = 0;
         unsigned shift = 0;
+        if (n <= room_ && off <= room_ - n) {
+            for (std::size_t k = 0; k < n; ++k, shift += 8u)
+                v |= static_cast<std::uint64_t>(std::to_integer<std::uint8_t>(base_[off + k]))
+                     << shift;
+            return v;
+        }
         std::size_t remaining = n;
         auto [li, intra] = seek(off);
         while (remaining > 0 && li < links_.size()) {
@@ -242,7 +259,7 @@ class rope_cursor_t {
         // Taken by subtracting FROM size_ so no sum can wrap (`off + n` can).
         const std::size_t avail = size_ - (off < size_ ? off : size_);
         if (n > avail) [[unlikely]] {
-            poisoned_ = true;
+            poisoned_ = 1;
             n = avail;
         }
         assert(!poisoned_ && "rope_cursor_t: feed overshoots the cursor's window");
@@ -250,6 +267,10 @@ class rope_cursor_t {
         // feed calls this with n == 0 for an absent payload or trailer, at an offset
         // that is legitimately the end of the window.
         if (n == 0) return;
+        if (n <= room_ && off <= room_ - n) {
+            fn(std::span<const std::byte>(base_ + off, n));
+            return;
+        }
         std::size_t remaining = n;
         auto [li, intra] = seek(off);
         while (remaining > 0 && li < links_.size()) {
@@ -265,13 +286,34 @@ class rope_cursor_t {
     }
 
    private:
+    /** @brief The anchor's offset within its link, derived from `base_` (0 past the
+     *         chain). */
+    [[nodiscard]] std::size_t anchor_offset() const noexcept {
+        return li_ < links_.size() ? static_cast<std::size_t>(base_ - links_[li_].bytes().data())
+                                   : 0;
+    }
+
+    /** @brief Point `base_` and `room_` at the anchor's own link: the bytes the reads
+     *         above serve with no chain walk. */
+    void anchor_bytes(std::size_t offset) noexcept {
+        if (li_ < links_.size()) {
+            const std::span<const std::byte> b = links_[li_].bytes();
+            assert(offset <= b.size() && "rope_cursor_t: anchor past its link's end");
+            base_ = b.data() + offset;
+            room_ = b.size() - offset;
+        } else {
+            base_ = nullptr;
+            room_ = 0;
+        }
+    }
+
     // Window offset -> (link index, intra-link offset), walking FORWARD from this
     // cursor's own anchor. The reads that use it (header/trailer stitching) sit at
     // small offsets, so this is about one step; bulk payload goes through
     // for_each_span, which seeks once then walks forward.
     [[nodiscard]] std::pair<std::size_t, std::size_t> seek(std::size_t off) const noexcept {
         std::size_t li = li_;
-        std::size_t intra = intra_ + off;
+        std::size_t intra = anchor_offset() + off;
         while (li < links_.size() && intra >= links_[li].length) {
             intra -= links_[li].length;
             ++li;
@@ -286,16 +328,33 @@ class rope_cursor_t {
         return {li, intra};
     }
 
+    /** @brief The highest link index the cursor's 31-bit field holds. */
+    static constexpr std::size_t kMaxLinkIndex = (std::size_t{1} << 31) - 1;
+
     std::span<const view::view_t> links_;
-    std::size_t li_ = 0;     // link holding the cursor's first byte
-    std::size_t intra_ = 0;  // offset of that byte within link li_
-    std::size_t size_ = 0;   // bytes available from the anchor
+    std::size_t size_ = 0;  // bytes available from the anchor
+    // The anchor's first byte and the bytes from it to its link's end: what byte_at, load_le,
+    // for_each_span and region serve with no walk.
+    const std::byte* base_ = nullptr;
+    std::size_t room_ = 0;
+    // The link holding the cursor's first byte, in 31 bits, and the latch in the 32nd: one
+    // word, so caching the anchor's bytes above costs the cursor no size on any target (its
+    // offset in that link is not stored either; `anchor_offset` derives it from `base_` on
+    // the slow paths, the only ones that need it). 2^31 links would be a link table of
+    // tens of gigabytes, so the index never needs the bit.
+    std::uint32_t li_ : 31 = 0;
     // Sticky window-truncation latch (#986). `mutable` because the reads that set it are
     // const and take the cursor by const&, which is exactly what lets a boundary holding
     // only a `const Cursor&` — parse_header — see its own feed's violation. Keeps the
     // cursor trivially copyable, as the walk stack's relocation memcpy needs.
-    mutable bool poisoned_ = false;
+    mutable std::uint32_t poisoned_ : 1 = 0;
 };
+
+// The walk stack holds eight of these inline (`rope_decode.cpp`), so the cursor's size is stack
+// on every rope decode: caching the anchor's bytes must not grow it. Six words on LP64 and on
+// ILP32, as before the cache.
+static_assert(sizeof(rope_cursor_t) <= 6 * sizeof(std::size_t),
+              "rope_cursor_t grew: the rope walk stack carries eight of them");
 
 }  // namespace tr::wire::grammar
 

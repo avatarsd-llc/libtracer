@@ -26,6 +26,7 @@
 
 #include "fwd_reply.hpp"
 #include "libtracer/core/byteorder.hpp"
+#include "libtracer/core/fwd_frame_view.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/key_view.hpp"
 #include "libtracer/core/mem_heap.hpp"
@@ -42,6 +43,16 @@ namespace {
 
 /** @brief A minted return route's packed bytes: one record of `~o` and nine hex digits. */
 constexpr std::size_t kTokenBytes = 12;
+
+/**
+ * @brief The stack bytes the door builds a request's head in: the FWD header, the op, `dst`,
+ *        the optional `FIELD` and `src` (#3441).
+ *
+ * A `dst` of about 120 bytes with a minted `src` fits. A strategy selector, not a limit: a head
+ * that does not fit is built in one head-sized segment from `egress`. The payload is never in
+ * it.
+ */
+constexpr std::size_t kDoorHeadBytes = 160;
 
 /** @brief A TLV header's size for a @p body-byte body: the u16 form, or u32 past it. */
 [[nodiscard]] constexpr std::size_t tlv_head_bytes(std::size_t body) noexcept {
@@ -150,7 +161,8 @@ graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
     if (split.link.empty() != split.unroutable) return false;
     // Only a WRITE carries a value, so "READ or WRITE" and "the value matches the opcode" are
     // one compare; a value the CPU cannot read is not one this door can copy.
-    if ((req.op == fwd_op_t::WRITE) == (req.payload.total_length() == 0) || !req.payload.all_host())
+    const std::size_t payload_len = req.payload.total_length();  // one walk of the links
+    if ((req.op == fwd_op_t::WRITE) == (payload_len == 0) || !req.payload.all_host())
         return std::unexpected(graph::status_t::TYPE_MISMATCH);
     // The caller's return route, which must TERMINATE here: one whose head names a mount would
     // be forwarded on by this node's own ingress instead of reaching the record. Any mount at all
@@ -169,15 +181,34 @@ graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
     const std::span<const std::byte> route =
         mint ? std::span<const std::byte>(slot->token_.data(), kTokenBytes) : back;
 
-    // FWD{ VALUE op, PATH dst, FIELD?, PATH src, payload? } — sized exactly and drawn before
-    // the record is armed, so a refused segment leaves nothing to disarm.
+    // The head of FWD{ VALUE op, PATH dst, FIELD?, PATH src, payload? }, its length covering
+    // the payload, sized exactly: on the stack while it fits, else in one head-sized egress
+    // segment. The payload's bytes are never copied: its links follow the head's in the frame
+    // rope, and the forward hop gathers them into the send (#3441).
+    //
+    // A payload of more than one link needs two tables, both drawn from egress here: the
+    // frame's own link table (past the rope's inline links), and the forward hop's gather
+    // table, which for a frame with no inbound link comes from this reservation and not from
+    // `rx`. The gather emits at most 2 * kFwdMaxIov regions plus one per link boundary. A
+    // payload of one link reserves neither: the frame stays inline, and its gather fits the
+    // hop's stack table. Everything is drawn before the record is armed, in one exit, so a
+    // refusal leaves nothing to disarm and the forward hop has nothing left to draw.
     const std::size_t field_body = put_field_body(nullptr, req.field);
-    const std::size_t body = 5 + tlv_head_bytes(req.key.size()) + req.key.size() +
-                             (field_body != 0) * tlv_head_bytes(field_body) + field_body +
-                             tlv_head_bytes(route.size()) + route.size() +
-                             req.payload.total_length();
-    view::segment_ptr_t seg = view::segment_alloc(*egress_, tlv_head_bytes(body) + body);
-    if (!seg) return std::unexpected(graph::status_t::BACKPRESSURE);
+    const std::size_t head_body = 5 + tlv_head_bytes(req.key.size()) + req.key.size() +
+                                  (field_body != 0) * tlv_head_bytes(field_body) + field_body +
+                                  tlv_head_bytes(route.size()) + route.size();
+    const std::size_t body = head_body + payload_len;
+    // The stack buffer holds the segment header too; a head that does not fit draws from egress.
+    alignas(view::segment_t) std::array<std::byte, sizeof(view::segment_t) + kDoorHeadBytes> buf;
+    graph::reply_store_t store(buf, *egress_);
+    view_t head = view_t::over(view::segment_alloc(store, tlv_head_bytes(body) + head_body));
+    const std::size_t links = 1 + req.payload.link_count();
+    view::rope_t frame(*egress_);
+    gather_spill_t spill(*egress_);
+    bool reserved = !head.empty();
+    reserved &= frame.try_reserve(links);
+    reserved &= spill.reserve(static_cast<std::size_t>(links > 2) * (2 * kFwdMaxIov + links));
+    if (!reserved) return std::unexpected(graph::status_t::BACKPRESSURE);
 
     // Arm before the send: the reply can arrive before the send returns (a synchronous link),
     // and it must find the record.
@@ -209,25 +240,26 @@ graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
         slot->owner_.store(this, std::memory_order_release);
         origins_.store(slot, std::memory_order_release);
     }
-    std::byte* p = put_head(seg->bytes.data(), wire::type_t::FWD, true, body);
+    std::byte* p = put_head(head.owner->bytes.data(), wire::type_t::FWD, true, body);
     p = put_value<1>(p, std::to_underlying(req.op));
     p = put_leaf(p, wire::type_t::PATH, req.key);
     if (field_body != 0) {
         p = put_head(p, wire::type_t::FIELD, true, field_body);
         p += put_field_body(p, req.field);
     }
-    p = put_leaf(p, wire::type_t::PATH, route);
-    req.payload.walk([&p](std::span<const std::byte> b) { p = std::copy(b.begin(), b.end(), p); });
+    (void)put_leaf(p, wire::type_t::PATH, route);
 
     // The ONE ingress every frame takes, with no inbound link: an empty name is the node's own
-    // origin, so the forward hop grows `src` by nothing. The view lets the egress send it by
-    // reference. The hop records its egress on the handle before it sends
-    // (`note_origin_egress`), so a reply is paired only if it comes back that way (RFC-0030 §9.2
+    // origin, so the forward hop grows `src` by nothing. The rope tier, so the hop gathers the
+    // head and the caller's payload links into the send with no copy (#3441); the span tier
+    // would need them contiguous. The hop records its egress on the handle before it sends
+    // (`arm_origin_egress`), so a reply is paired only if it comes back that way (RFC-0030 §9.2
     // rule 2). Saved and restored: a reply sink may make another request on this thread, inside
     // the send.
-    const view_t frame = view_t::over(std::move(seg));
+    frame.append(std::move(head));
+    frame.concat(req.payload);
     graph::pending_t* const outer = std::exchange(arming_, slot);
-    on_frame_impl({}, frame.bytes(), &frame, nullptr, peer_handle_t{});
+    on_frame_rope_impl({}, std::move(frame), nullptr, {}, &spill);
     arming_ = outer;
     return true;
 }
