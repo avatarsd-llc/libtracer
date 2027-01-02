@@ -107,9 +107,14 @@ inline constexpr std::size_t kReplyTokenChars = 22;
 
 /**
  * @brief True iff any NAME record of @p body is a reply token: a chain that holds one names a
- *        reply endpoint, never a hop, so no path object learns it (RFC-0030 §8.7). A ragged
- *        body holds no record to judge past the point it frays, and answers for what came
- *        before it.
+ *        reply endpoint, never a hop, so no path object learns it (RFC-0030 §8.7).
+ *
+ * A ragged body frays at a record whose declared length runs past the body's end, so there is no
+ * record after the fray point to judge: every byte past it lies inside that one record's claim.
+ * It answers for the whole records before the fray. A receiver that reads such a body as a `dst`
+ * meets the same overrun in its own record walk (`packed_record_span`) and refuses the address
+ * as malformed; it never reads the tail as a token, so a ragged chain cannot end a request in
+ * one, and a chain the peer refuses is cleared by that refusal (§5.2).
  */
 [[nodiscard]] inline bool holds_reply_token(std::span<const std::byte> body) noexcept {
     for (std::size_t at = 0; at < body.size();) {
