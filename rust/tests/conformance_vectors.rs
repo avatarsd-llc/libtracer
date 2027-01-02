@@ -19,13 +19,14 @@ use std::path::PathBuf;
 
 use libtracer::error_registry::ErrorId;
 use libtracer::field::{FieldLevel, FieldMode, SubscriberEntry};
-use libtracer::fwd::{fwd_kind, fwd_op, FieldSel};
+use libtracer::fwd::{fwd_op, FieldSel};
 use libtracer::structured::{self, Ace, DeliveryPolicy, SettingValue};
 use libtracer::{
-    decode, decode_fwd, encode, encode_field, encode_fwd, error_code, field_tlv, parse_error,
-    parse_field_tlv, path_ref_element, reply_error_code, status_ok, status_with_errors, subscriber,
-    subscriber_entry, subscriber_entry_value, type_code, value, value_opts, value_u32, BuildError,
-    ErrCode, FwdRequest, Opt, PathRefElement, Tlv, ValueOptions,
+    decode, decode_fwd, empty_path, encode, encode_field, encode_fwd, encode_reply, error_code,
+    field_tlv, parse_error, parse_field_tlv, path_ref_element, reply_error_code, reply_error_path,
+    reply_path, reply_token, status_ok, status_with_errors, subscriber, subscriber_entry,
+    subscriber_entry_value, type_code, value, value_opts, value_u32, BuildError, ErrCode,
+    FwdRequest, Opt, PathRefElement, Tlv, ValueOptions,
 };
 
 /* ----------------------------------------------------------------- helpers --- */
@@ -109,22 +110,6 @@ fn assert_vector_consistent(name: &str) -> Vec<u8> {
     let tlv = decode(&bin).unwrap_or_else(|e| panic!("{name}: decode failed: {:?}", e));
     assert_eq!(encode(&tlv), bin, "{name}: round-trip differs");
     bin
-}
-
-/**
- * @brief A bare DESCRIPTION (`0x03`) node carrying opaque UTF-8 — the optional human detail a
- * STATUS or an ERROR may carry (reference/05 §`0x03`). The crate exposes it only as the
- * `description` argument of `error_code`/`error_string`, so a STATUS-level DESCRIPTION is
- * spelled out here.
- */
-fn description_tlv(text: &str) -> Tlv {
-    Tlv {
-        type_code: libtracer::type_code::DESCRIPTION,
-        opt: Opt::default(),
-        payload: text.as_bytes().to_vec(),
-        children: Vec::new(),
-        trailer: None,
-    }
 }
 
 /**
@@ -911,17 +896,69 @@ fn empty_status_ok() {
 
 #[test]
 fn error_registry_is_complete_and_bidirectional() {
-    // All 15 registered codes resolve both ways.
-    let codes = [
-        0x0001u16, 0x0002, 0x0003, 0x0010, 0x0020, 0x0021, 0x0022, 0x0030, 0x0031, 0x0040, 0x0041,
-        0x0042, 0x0050, 0x0060, 0x0070,
+    use libtracer::{Disposition as D, Severity as S};
+    // reference/05 §`0x08` registry table, row for row: code, path, severity, disposition.
+    let table = [
+        (0x0001u16, "tr::frame::truncated", S::Error, D::Transient),
+        (0x0002, "tr::frame::invalid", S::Error, D::Permanent),
+        (0x0003, "tr::frame::crc_fail", S::Error, D::Transient),
+        (0x0010, "tr::tlv::nesting_too_deep", S::Error, D::Permanent),
+        (0x0020, "tr::path::not_found", S::Warn, D::Permanent),
+        (0x0021, "tr::path::invalid", S::Warn, D::Permanent),
+        (0x0022, "tr::path::in_use", S::Warn, D::Permanent),
+        (0x0030, "tr::schema::type_mismatch", S::Error, D::Permanent),
+        (0x0031, "tr::schema::not_found", S::Warn, D::Permanent),
+        (0x0040, "tr::flow::backpressure", S::Warn, D::Transient),
+        (0x0041, "tr::flow::timeout", S::Warn, D::Transient),
+        (
+            0x0042,
+            "tr::flow::address_shift_gap",
+            S::Error,
+            D::Permanent,
+        ),
+        (0x0043, "tr::flow::not_supported", S::Warn, D::Permanent),
+        (0x0050, "tr::access::denied", S::Error, D::Permanent),
+        (0x0060, "tr::transport::down", S::Error, D::Transient),
+        (0x0070, "tr::version::mismatch", S::Critical, D::Fatal),
     ];
-    for c in codes {
+    for (c, path, severity, disposition) in table {
         let e = ErrCode::from_code(c).unwrap_or_else(|| panic!("no ErrCode for {c:#06x}"));
         assert_eq!(e.code(), c);
-        assert_eq!(ErrCode::from_path(e.path()), Some(e));
-        assert!(e.path().starts_with("tr::"));
+        assert_eq!(e.path(), path);
+        assert_eq!(ErrCode::from_path(path), Some(e));
+        assert_eq!(
+            (e.severity(), e.disposition()),
+            (severity, disposition),
+            "{path}"
+        );
     }
+    // Nothing is registered outside the table.
+    let registered = (0..=u16::MAX)
+        .filter(|c| ErrCode::from_code(*c).is_some())
+        .count();
+    assert_eq!(registered, table.len());
+}
+
+/**
+ * @brief RFC-0030 Amendment 3 rule 6: `tr::flow::not_supported` is `0x0043`, and its
+ * ERROR TLV carries the code as a u16 LE `VALUE` that reads back both ways.
+ */
+#[test]
+fn error_flow_not_supported() {
+    let err = error_code(ErrCode::FlowNotSupported, None);
+    assert_eq!(hex(&encode(&err)), "08400600010002004300");
+    assert_eq!(
+        parse_error(&err).unwrap().err_code(),
+        Some(ErrCode::FlowNotSupported)
+    );
+    assert_eq!(
+        libtracer::fwd::fwd_error_code_for_path("tr::flow::not_supported"),
+        0x0043
+    );
+    assert_eq!(
+        libtracer::fwd::fwd_error_path(0x0043),
+        Some("tr::flow::not_supported")
+    );
 }
 
 /* --------------------------------------------------------------- Unit 5 — FIELD --- */
@@ -1069,7 +1106,19 @@ fn field_generation_and_index_rules() {
 fn subscriber_append_returns_identity() {
     let bin = assert_vector_consistent("subscriber/append-returns-identity");
     let reply = decode_fwd(&bin).unwrap();
-    assert_eq!(reply.op, fwd_op::REPLY);
+    assert_eq!(reply.op, fwd_op::WRITE, "the answer is a reply write");
+    assert_eq!(reply_token(&reply.dst), Some(TOKEN));
+    assert_eq!(
+        encode(
+            &encode_reply(
+                &token_path(),
+                &pair_path(2, 0),
+                reply.payload.clone().unwrap()
+            )
+            .unwrap()
+        ),
+        bin
+    );
     let payload = reply.payload.unwrap();
     let entry = subscriber_entry(&payload).unwrap();
     assert_eq!(
@@ -1091,6 +1140,16 @@ fn subscriber_append_idempotent() {
     let bin = assert_vector_consistent("subscriber/append-idempotent");
     let append = decode_fwd(&bin).unwrap();
     assert_eq!(append.op, fwd_op::WRITE);
+    assert_eq!(
+        append.src,
+        token_path(),
+        "the request seeds its reply path, the token alone"
+    );
+    let mut req = FwdRequest::new(fwd_op::WRITE, &["sensor", "temp"], &[]);
+    req.token = Some(TOKEN);
+    req.field = Some(FieldSel::Str(":subscribers[]"));
+    req.payload = append.payload.clone();
+    assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
     let levels = parse_field_tlv(append.field.as_ref().unwrap()).unwrap();
     assert_eq!(levels, vec![FieldLevel::append("subscribers")]);
     let target = structured::subscriber_target_path(append.payload.as_ref().unwrap()).unwrap();
@@ -1345,12 +1404,16 @@ fn conn_create_via_spec() {
 #[test]
 fn fwd_read() {
     let bin = assert_vector_consistent("fwd/fwd-read");
-    let req = FwdRequest::new(fwd_op::READ, &["sensor", "temp"], &["reply-ep"]);
+    let mut req = FwdRequest::new(fwd_op::READ, &["sensor", "temp"], &["reply-ep"]);
+    req.token = Some(TOKEN);
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
     let f = decode_fwd(&bin).unwrap();
     assert_eq!(f.op, fwd_op::READ);
     assert_eq!(libtracer::fwd::fwd_dst_path(&f).unwrap(), "/sensor/temp");
-    assert_eq!(libtracer::fwd::fwd_src_path(&f).unwrap(), "/reply-ep");
+    assert_eq!(
+        libtracer::fwd::fwd_src_path(&f).unwrap(),
+        format!("/reply-ep/{TOKEN}")
+    );
     assert!(f.field.is_none());
     assert!(f.payload.is_none());
 }
@@ -1359,6 +1422,7 @@ fn fwd_read() {
 fn fwd_write_value() {
     let bin = assert_vector_consistent("fwd/fwd-write-value");
     let mut req = FwdRequest::new(fwd_op::WRITE, &["sensor", "temp"], &["reply-ep"]);
+    req.token = Some(TOKEN);
     req.payload = Some(value_u32(1234));
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
     let f = decode_fwd(&bin).unwrap();
@@ -1369,20 +1433,10 @@ fn fwd_write_value() {
 }
 
 #[test]
-fn fwd_await_timeout() {
-    let bin = assert_vector_consistent("fwd/fwd-await-timeout");
-    let mut req = FwdRequest::new(fwd_op::AWAIT, &["sensor", "temp"], &["reply-ep"]);
-    req.await_timeout_ns = Some(1_000_000_000);
-    assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
-    let f = decode_fwd(&bin).unwrap();
-    assert_eq!(f.op, fwd_op::AWAIT);
-    assert_eq!(f.await_timeout_ns, Some(1_000_000_000));
-}
-
-#[test]
 fn fwd_write_subscriber_field() {
     let bin = assert_vector_consistent("fwd/fwd-write-subscriber-field");
     let mut req = FwdRequest::new(fwd_op::WRITE, &["sensor", "temp"], &["reply-ep"]);
+    req.token = Some(TOKEN);
     req.field = Some(FieldSel::Str(":subscribers[]"));
     req.payload = Some(subscriber(&["reply-ep"]).unwrap());
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
@@ -1395,159 +1449,469 @@ fn fwd_write_subscriber_field() {
     );
 }
 
+/* ------------------------------------------- RFC-0030 — the reply write --- */
+
+/** @brief The reply token every re-authored vector carries: epoch 1, slot 0, generation 1. */
+const TOKEN: &str = "~o00000001000000000001";
+
+/** @brief The route of `fwd-src-accumulated`, which every reply vector's `dst` ends on. */
+const REPLY_ROUTE: &[&str] = &["net", "downlink", "a", "net", "downlink", "cli", "reply-ep"];
+
+/** @brief The reply path that is the token alone, `PATH{ ~o… }`. */
+fn token_path() -> Tlv {
+    reply_path(&[], TOKEN).unwrap()
+}
+
+/** @brief One PAIR record: escape kind 0x16, 8-byte body (u32 index, u32 generation) LE. */
+fn pair(index: u32, generation: u32) -> Vec<u8> {
+    let mut out = vec![0x00, 0x16, 0x08];
+    out.extend_from_slice(&index.to_le_bytes());
+    out.extend_from_slice(&generation.to_le_bytes());
+    out
+}
+
+/** @brief A `PATH` whose body is one PAIR record, the seed a responder that issues a PAIR uses. */
+fn pair_path(index: u32, generation: u32) -> Tlv {
+    let mut p = empty_path();
+    p.payload = pair(index, generation);
+    p
+}
+
 /**
- * @brief The terminus's RESULT reply (#419 ruling (c)): its `dst` is the request's `src`, the
- * accumulated return route `fwd/fwd-src-accumulated` carries, and its `src` is the target's
- * PAIR (RFC-0029 §6.2), `PATH{ 0x16 escape, index 3, generation 1 }`.
+ * @brief The success reply write (RFC-0030 §8.3): `op = WRITE`, `dst` = the request's `src`
+ * with the terminus's own door run consumed, the token last; `src` empty; the `0x15` child
+ * seeded with the served vertex's PAIR (3:1), ahead of the value. No `kind` child.
  */
 #[test]
 fn fwd_reply_result() {
     let bin = assert_vector_consistent("fwd/fwd-reply-result");
+    let dst = reply_path(REPLY_ROUTE, TOKEN).unwrap();
+    let reply = encode_reply(&dst, &pair_path(3, 1), value_u32(1234)).unwrap();
+    assert_eq!(encode(&reply), bin);
+
     let f = decode_fwd(&bin).unwrap();
-    assert_eq!(f.op, fwd_op::REPLY);
-    assert_eq!(f.kind, Some(fwd_kind::RESULT));
+    assert_eq!(f.op, fwd_op::WRITE);
+    assert_eq!(f.dst, dst);
     assert_eq!(
         libtracer::fwd::fwd_dst_path(&f).unwrap(),
-        "/net/downlink/a/net/downlink/cli/reply-ep"
+        format!("/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}")
     );
-    assert_eq!(f.src.type_code, libtracer::type_code::PATH);
+    assert_eq!(reply_token(&f.dst), Some(TOKEN));
+    assert!(f.src.payload.is_empty(), "a reply requests no reply");
+    assert_eq!(f.src, empty_path());
+    assert_eq!(f.reverse.as_ref().unwrap().payload, pair(3, 1));
+    assert_eq!(f.payload.as_ref().unwrap().payload_uint(), 1234);
+    assert_eq!(reply_error_code(&f), 0, "a value is not an error");
+    // A reply write carries exactly the five children, the 0x15 one before the payload.
+    let tlv = decode(&bin).unwrap();
+    let types: Vec<u8> = tlv.children.iter().map(|c| c.type_code).collect();
     assert_eq!(
-        f.src.payload,
-        vec![0x00, 0x16, 0x08, 3, 0, 0, 0, 1, 0, 0, 0],
-        "the src is one PAIR record: the target, index 3 generation 1"
+        types,
+        [
+            type_code::VALUE,
+            type_code::PATH,
+            type_code::PATH,
+            type_code::PATH_REF_REVERSE,
+            type_code::VALUE
+        ]
     );
-    assert_eq!(f.payload.unwrap().payload_uint(), 1234);
 }
 
 /**
- * @brief The same terminus and the same swapped routes as `fwd_reply_result`, on the error
- * side: the reply `src` is the refused spelling (#419 ruling (c)).
+ * @brief The error side of the same route: one top-level `ERROR{ VALUE u16=0x0020 }`, not
+ * wrapped in STATUS, and the `0x15` child seeded with the residual `dst` NAMEs (RFC-0030 §8.6).
  */
 #[test]
 fn fwd_reply_error() {
     let bin = assert_vector_consistent("fwd/fwd-reply-error");
-    let mut req = FwdRequest::new(
-        fwd_op::REPLY,
-        &["net", "downlink", "a", "net", "downlink", "cli", "reply-ep"],
-        &["sensor", "temp"],
-    );
-    req.kind = Some(fwd_kind::ERROR);
-    req.payload = Some(status_with_errors(&[error_code(
-        ErrCode::PathNotFound,
-        None,
-    )]));
-    assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
-    let f = decode_fwd(&bin).unwrap();
-    assert_eq!(f.kind, Some(fwd_kind::ERROR));
-    assert_eq!(
-        libtracer::fwd::fwd_dst_path(&f).unwrap(),
-        "/net/downlink/a/net/downlink/cli/reply-ep"
-    );
-    assert_eq!(libtracer::fwd::fwd_src_path(&f).unwrap(), "/sensor/temp");
-    assert_eq!(reply_error_code(&f), 0x0020);
-    assert_eq!(
-        ErrCode::from_code(reply_error_code(&f)),
-        Some(ErrCode::PathNotFound)
-    );
-}
-
-/**
- * @brief The cross-core acceptance rule (#878): a reply's ERROR is the FIRST ERROR child of
- * the STATUS, at whatever position — reference/05 §`0x09` pins no order over a STATUS's
- * children, and RFC-0002 §C pins position only INSIDE the ERROR. Same frame as
- * `fwd_reply_error` with the STATUS's optional DESCRIPTION written first.
- *
- * The TypeScript binding pins these same bytes in `vectors.test.mjs`; before #878 it demanded
- * `children[0]` and read this frame as code 0.
- */
-#[test]
-fn fwd_reply_error_after_description() {
-    let bin = assert_vector_consistent("fwd/fwd-reply-error-after-description");
-    let mut req = FwdRequest::new(
-        fwd_op::REPLY,
-        &["net", "downlink", "a", "net", "downlink", "cli", "reply-ep"],
-        &["sensor", "temp"],
-    );
-    req.kind = Some(fwd_kind::ERROR);
-    // The offending shape is built with this crate's OWN builder: `status_with_errors` takes an
-    // arbitrary `&[Tlv]` and copies it verbatim, so a caller appending the STATUS's optional
-    // DESCRIPTION ahead of the ERROR needs nothing exotic.
-    req.payload = Some(status_with_errors(&[
-        description_tlv("no such vertex"),
+    let seed = libtracer::tlv_builders::path(&["sensor", "temp"]).unwrap();
+    let reply = encode_reply(
+        &reply_path(REPLY_ROUTE, TOKEN).unwrap(),
+        &seed,
         error_code(ErrCode::PathNotFound, None),
-    ]));
-    assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
+    )
+    .unwrap();
+    assert_eq!(encode(&reply), bin);
 
     let f = decode_fwd(&bin).unwrap();
-    assert_eq!(f.kind, Some(fwd_kind::ERROR));
-
-    // The vector is only a gate while its ERROR is genuinely NOT the first child: assert the
-    // shape before asserting the read, so a future re-blessing that reorders it cannot leave
-    // this test silently passing on the easy case.
-    let status = f.payload.as_ref().expect("kind=ERROR carries a STATUS");
-    assert_eq!(status.type_code, libtracer::type_code::STATUS);
-    assert_eq!(status.children.len(), 2);
-    assert_eq!(
-        status.children[0].type_code,
-        libtracer::type_code::DESCRIPTION,
-        "the ERROR must not be child 0 or this vector gates nothing"
-    );
-    assert_eq!(status.children[1].type_code, libtracer::type_code::ERROR);
-
+    assert_eq!(f.op, fwd_op::WRITE);
+    assert_eq!(reply_token(&f.dst), Some(TOKEN));
+    assert_eq!(f.reverse.as_ref().unwrap().payload, seed.payload);
+    assert_eq!(f.payload.as_ref().unwrap().type_code, type_code::ERROR);
     assert_eq!(reply_error_code(&f), 0x0020);
     assert_eq!(
         ErrCode::from_code(reply_error_code(&f)),
         Some(ErrCode::PathNotFound)
     );
-    assert_eq!(libtracer::fwd::reply_error_path(&f).unwrap(), None);
+    assert_eq!(reply_error_path(&f).unwrap(), None);
 }
 
 /**
- * @brief One error-reply spelling (RFC-0004 erratum 2026-10-08, #1983): a `kind=ERROR` reply
- * whose payload is a bare ERROR, with no STATUS wrapper, is not surfaced as an error. Same
- * frame as `fwd_reply_error` minus the STATUS header.
- *
- * The TypeScript binding (`vectors.test.mjs`) pins the same bytes.
+ * @brief The reader's half (RFC-0002 §C): the code is the ERROR's FIRST child, and a
+ * DESCRIPTION after it changes nothing. The shape is asserted before the read, so a re-blessing
+ * into the easy case cannot leave this passing.
  */
 #[test]
-fn reply_error_bare_ignored() {
-    let bin = assert_vector_consistent("fwd/reply-error-bare-ignored");
-    let mut req = FwdRequest::new(
-        fwd_op::REPLY,
-        &["net", "downlink", "a", "net", "downlink", "cli", "reply-ep"],
-        &["sensor", "temp"],
+fn fwd_reply_error_with_description() {
+    let bin = assert_vector_consistent("fwd/fwd-reply-error-with-description");
+    let reply = encode_reply(
+        &reply_path(REPLY_ROUTE, TOKEN).unwrap(),
+        &libtracer::tlv_builders::path(&["sensor", "temp"]).unwrap(),
+        error_code(ErrCode::PathNotFound, Some("no such vertex")),
+    )
+    .unwrap();
+    assert_eq!(encode(&reply), bin);
+
+    let f = decode_fwd(&bin).unwrap();
+    let err = f.payload.as_ref().expect("the reply carries its ERROR");
+    assert_eq!(err.type_code, type_code::ERROR);
+    assert_eq!(err.children.len(), 2);
+    assert_eq!(err.children[0].type_code, type_code::VALUE);
+    assert_eq!(
+        err.children[1].type_code,
+        type_code::DESCRIPTION,
+        "the detail must follow the identity or this vector gates nothing"
     );
-    req.kind = Some(fwd_kind::ERROR);
+    assert_eq!(reply_error_code(&f), 0x0020);
+}
+
+/**
+ * @brief The pre-RFC-0030 spelling, `STATUS{ ERROR }`, is not a reply error (RFC-0030 §8.6,
+ * §9.2 condition 3): the reader surfaces no code and no path.
+ */
+#[test]
+fn reply_error_wrapped_not_an_error() {
+    let bin = assert_vector_consistent("fwd/reply-error-wrapped-not-an-error");
+    let reply = encode_reply(
+        &reply_path(REPLY_ROUTE, TOKEN).unwrap(),
+        &libtracer::tlv_builders::path(&["sensor", "temp"]).unwrap(),
+        status_with_errors(&[error_code(ErrCode::PathNotFound, None)]),
+    )
+    .unwrap();
+    assert_eq!(encode(&reply), bin);
+
+    let f = decode_fwd(&bin).unwrap();
+    assert_eq!(
+        f.payload.as_ref().unwrap().type_code,
+        type_code::STATUS,
+        "the payload is the wrapped spelling"
+    );
+    assert_eq!(reply_error_code(&f), 0, "a wrapped ERROR reads no code");
+    assert_eq!(reply_error_path(&f).unwrap(), None);
+}
+
+/**
+ * @brief Learning rides the reply's `0x15` child (RFC-0030 §8.7): home over two hops it holds
+ * one element per receiving node, then the responder's seed, head-first; `dst` is the token.
+ */
+#[test]
+fn reply_0x15_forward_chain() {
+    let bin = assert_vector_consistent("fwd/reply-0x15-forward-chain");
+    let mut chain = pair(5, 1);
+    chain.extend(pair(7, 1));
+    chain.extend(pair(3, 1));
+    let mut seed = empty_path();
+    seed.payload = chain.clone();
+    let dst = reply_path(&["reply-ep"], TOKEN).unwrap();
+    let reply = encode_reply(&dst, &seed, value_u32(1234)).unwrap();
+    assert_eq!(encode(&reply), bin);
+
+    let f = decode_fwd(&bin).unwrap();
+    assert_eq!(reply_token(&f.dst), Some(TOKEN));
+    assert_eq!(f.dst, dst);
+    assert_eq!(f.reverse.unwrap().payload, chain);
+}
+
+/**
+ * @brief A relaying hop grows the reply's `0x15` child at its front (RFC-0030 §8.4 rule 2):
+ * by the PAIR of the connection vertex it arrived on, or by its NAME run when it issues none.
+ * `src` stays empty.
+ */
+#[test]
+fn reply_0x15_forward_chain_hop_element() {
+    let mut name_arm = libtracer::tlv_builders::path(&["net", "uplink", "b"])
+        .unwrap()
+        .payload;
+    name_arm.extend(pair(3, 1));
+    let mut pair_arm = pair(7, 1);
+    pair_arm.extend(pair(3, 1));
+    for (name, chain) in [
+        ("fwd/reply-0x15-forward-chain-name", name_arm),
+        ("fwd/reply-0x15-forward-chain-pair", pair_arm),
+    ] {
+        let bin = assert_vector_consistent(name);
+        let mut seed = empty_path();
+        seed.payload = chain.clone();
+        let reply = encode_reply(&token_path(), &seed, value_u32(1234)).unwrap();
+        assert_eq!(encode(&reply), bin, "{name}");
+        let f = decode_fwd(&bin).unwrap();
+        assert_eq!(reply_token(&f.dst), Some(TOKEN), "{name}");
+        assert!(f.src.payload.is_empty(), "{name}: src stays empty");
+        assert_eq!(f.reverse.as_ref().unwrap().payload, chain, "{name}");
+        assert_eq!(f.payload.unwrap().payload_uint(), 1234, "{name}");
+    }
+}
+
+/**
+ * @brief The terminus stamps its own arrival door like any receiver (RFC-0030 §8.4): the
+ * address it walks is `fwd-reply-result` with `net/downlink/b` ahead of `dst`, and stripping
+ * that run gives the frame on the wire, byte for byte.
+ */
+#[test]
+fn terminus_stamps_arrival_door() {
+    let bin = assert_vector_consistent("fwd/terminus-stamps-arrival-door");
+    let stamped: Vec<&str> = ["net", "downlink", "b"]
+        .into_iter()
+        .chain(REPLY_ROUTE.iter().copied())
+        .collect();
+    let reply = encode_reply(
+        &reply_path(&stamped, TOKEN).unwrap(),
+        &pair_path(3, 1),
+        value_u32(1234),
+    )
+    .unwrap();
+    assert_eq!(encode(&reply), bin);
+
+    let mut f = decode_fwd(&bin).unwrap();
+    let run = libtracer::tlv_builders::path(&["net", "downlink", "b"])
+        .unwrap()
+        .payload;
+    assert!(f.dst.payload.starts_with(&run));
+    f.dst.payload.drain(..run.len());
+    let wire = encode_reply(&f.dst, &pair_path(3, 1), f.payload.unwrap()).unwrap();
+    assert_eq!(encode(&wire), load("fwd/fwd-reply-result").0);
+}
+
+/**
+ * @brief An empty `src` is never grown (RFC-0030 §8.5): the unacknowledged write as a hop
+ * forwards it keeps the empty `PATH`, which a request with no route and no token builds.
+ */
+#[test]
+fn empty_src_preserved_across_hop() {
+    let bin = assert_vector_consistent("fwd/empty-src-preserved-across-hop");
+    let mut req = FwdRequest::new(
+        fwd_op::WRITE,
+        &["net", "uplink", "c", "sensor", "temp"],
+        &[],
+    );
+    req.payload = Some(value_u32(1234));
+    assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
+    let f = decode_fwd(&bin).unwrap();
+    assert_eq!(f.src, empty_path());
+    assert_eq!(
+        reply_token(&f.dst),
+        None,
+        "a request's dst ends in no token"
+    );
+    assert!(f.reverse.is_none());
+}
+
+/**
+ * @brief An ERROR is never a value (RFC-0030 §8.6): the data write builds as any other write,
+ * seeding the token-only reply path, and its `answer` is the reply write carrying
+ * `ERROR{tr::schema::type_mismatch}` with the residual `dst` as the seed.
+ */
+#[test]
+fn write_error_value_refused() {
+    let (bin, json) = load("fwd/write-error-value-refused");
+    assert_vector_consistent("fwd/write-error-value-refused");
+    let mut req = FwdRequest::new(fwd_op::WRITE, &["sensor", "temp"], &[]);
+    req.token = Some(TOKEN);
     req.payload = Some(error_code(ErrCode::PathNotFound, None));
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
 
     let f = decode_fwd(&bin).unwrap();
-    assert_eq!(f.kind, Some(fwd_kind::ERROR));
-    // Assert the shape first, so a re-blessing that wraps it cannot leave this test passing
-    // on the canonical case.
-    let payload = f.payload.as_ref().expect("the reply carries a payload");
-    assert_eq!(
-        payload.type_code,
-        libtracer::type_code::ERROR,
-        "the payload is a bare ERROR"
+    let answer = encode_reply(
+        &f.src,
+        &f.dst,
+        error_code(ErrCode::SchemaTypeMismatch, None),
     );
+    assert_eq!(hex(&encode(&answer.unwrap())), answer_hex(&json));
+}
 
-    assert_eq!(
-        reply_error_code(&f),
-        0,
-        "a bare ERROR payload reads no code"
+/**
+ * @brief The retired `AWAIT` (RFC-0030 §10.1): op 2 has no constant, yet the frame decodes
+ * (a hop carries it on). The answer a terminus owes it, with its non-empty `src`, is a reply
+ * write carrying `ERROR{tr::schema::type_mismatch}`: the vector's `answer`, built here.
+ */
+#[test]
+fn op_await_retired() {
+    let (bin, json) = load("fwd/op-await-retired");
+    assert_vector_consistent("fwd/op-await-retired");
+    let f = decode_fwd(&bin).unwrap();
+    assert_eq!(f.op, 2);
+    assert!(f.op != fwd_op::READ && f.op != fwd_op::WRITE);
+    assert!(
+        f.payload.is_none(),
+        "the retired await_timeout hint is gone from the vector"
     );
-    assert_eq!(libtracer::fwd::reply_error_path(&f).unwrap(), None);
+    let answer = encode_reply(
+        &f.src,
+        &f.dst,
+        error_code(ErrCode::SchemaTypeMismatch, None),
+    );
+    assert_eq!(hex(&encode(&answer.unwrap())), answer_hex(&json));
+}
+
+/**
+ * @brief The retired `REPLY` (RFC-0030 §10.1): op 3, the former `fwd-reply-result` bytes,
+ * rebuilt here from raw children since no builder spells a `kind` child any more. The codec
+ * round-trips it, so a node can count it (`malformed_rx`), but [`decode_fwd`] refuses it: its
+ * `kind` child and its value are two payloads after `src`. It draws no answer
+ * (`"frames": 0`), and no reply token ends its `dst`.
+ */
+#[test]
+fn op_reply_retired() {
+    let (bin, json) = load("fwd/op-reply-retired");
+    assert_vector_consistent("fwd/op-reply-retired");
+    let frame = Tlv {
+        type_code: type_code::FWD,
+        opt: Opt::structured(),
+        children: vec![
+            libtracer::value_u8(3),
+            libtracer::tlv_builders::path(REPLY_ROUTE).unwrap(),
+            pair_path(3, 1),
+            libtracer::value_u8(0),
+            value_u32(1234),
+        ],
+        ..Tlv::default()
+    };
+    assert_eq!(encode(&frame), bin);
+    let tlv = decode(&bin).unwrap();
+    assert_eq!(
+        tlv.children[0].payload,
+        [3],
+        "the op byte is the retired REPLY"
+    );
+    assert_eq!(reply_token(&tlv.children[1]), None);
+    assert_eq!(decode_fwd(&bin), Err(BuildError::TypeMismatch));
+    assert_eq!(json_uint(&json, "frames"), 0);
+}
+
+/** @brief The `answer.hex` of a vector's manifest, lowercased (the second `hex` key). */
+fn answer_hex(json: &str) -> String {
+    json_str(&json[json.find("\"answer\"").expect("an answer")..], "hex").to_lowercase()
+}
+
+/**
+ * @brief A PAIR the node cannot validate is refused by a reply write: a top-level
+ * `ERROR{tr::path::not_found}` with the refused PAIR echoed as the `0x15` seed (RFC-0029 §6.3).
+ */
+#[test]
+fn pair_stale_generation_not_found() {
+    let bin = assert_vector_consistent("fwd/pair-stale-generation-not-found");
+    let reply = encode_reply(
+        &token_path(),
+        &pair_path(3, 1),
+        error_code(ErrCode::PathNotFound, None),
+    )
+    .unwrap();
+    assert_eq!(encode(&reply), bin);
+    assert_eq!(reply_error_code(&decode_fwd(&bin).unwrap()), 0x0020);
+}
+
+/**
+ * @brief The composed target drops only the token (RFC-0021 Amendment 4); the ack is a reply
+ * write to the full `src`, token included, with the 8-byte identity.
+ */
+#[test]
+fn append_composed_target_drops_token() {
+    let (bin, json) = load("subscriber/append-composed-target-drops-token");
+    assert_vector_consistent("subscriber/append-composed-target-drops-token");
+    let f = decode_fwd(&bin).unwrap();
+    assert_eq!(f.src, reply_path(&["display", "temp"], TOKEN).unwrap());
+    let identity = subscriber_entry_value(SubscriberEntry {
+        slot: 0,
+        generation: 1,
+    });
+    let answer = encode_reply(&f.src, &pair_path(2, 0), identity).unwrap();
+    assert_eq!(hex(&encode(&answer)), answer_hex(&json));
+}
+
+/**
+ * @brief A duplicate append arriving with a new `0x15` chain after its payload (RFC-0021
+ * Amendment 5): the parser reads the chain by type, and the `answer` is the entry's identity.
+ */
+#[test]
+fn duplicate_refreshes_way_back() {
+    let (bin, json) = load("subscriber/duplicate-refreshes-way-back");
+    assert_vector_consistent("subscriber/duplicate-refreshes-way-back");
+    let f = decode_fwd(&bin).unwrap();
+    assert_eq!(f.payload.as_ref().unwrap().type_code, type_code::SUBSCRIBER);
+    let mut chain = pair(4, 2);
+    chain.extend(f.src.payload.clone());
+    assert_eq!(f.reverse.unwrap().payload, chain);
+    let identity = subscriber_entry_value(SubscriberEntry {
+        slot: 0,
+        generation: 1,
+    });
+    let answer = encode_reply(&f.src, &pair_path(2, 0), identity).unwrap();
+    assert_eq!(hex(&encode(&answer)), answer_hex(&json));
+}
+
+/**
+ * @brief `~o` is the reserved reply-token prefix (reference/03 §Reserved segment prefix): the
+ * one segment predicate refuses the vector's token and accepts its `display` control, while the
+ * token builders take it. `~` alone, and `~o` after the first byte, stay ordinary names.
+ */
+#[test]
+fn path_segment_reserved_reply_token() {
+    let bin = assert_vector_consistent("path/segment-reserved-reply-token");
+    let tlv = decode(&bin).unwrap();
+    let records = libtracer::tlv_builders::packed_segments(&tlv.payload).unwrap();
+    let seg = |i: usize| core::str::from_utf8(records[i]).unwrap();
+    assert_eq!(seg(1), TOKEN);
+    assert_eq!(libtracer::validate_segment(seg(0)), Ok(()), "control");
+    assert_eq!(
+        libtracer::validate_segment(seg(1)),
+        Err(BuildError::ReplyToken)
+    );
+    assert_eq!(libtracer::validate_reply_token(seg(1)), Ok(()));
+    assert_eq!(
+        libtracer::validate_reply_token("display"),
+        Err(BuildError::ReplyToken)
+    );
+    assert_eq!(reply_path(&["display"], TOKEN).unwrap(), tlv);
+    for ok in ["~x", "a~o", "~"] {
+        assert_eq!(libtracer::validate_segment(ok), Ok(()), "{ok:?}");
+    }
+    // Minting through it is refused at every string door too.
+    assert_eq!(
+        libtracer::path::path_to_tlv(&format!("/display/{TOKEN}")),
+        Err(BuildError::ReplyToken)
+    );
+    assert_eq!(libtracer::name(TOKEN), Err(BuildError::ReplyToken));
+    // A token is no address: admission refuses it, wherever it stands.
+    assert_eq!(
+        libtracer::path::admit_path_tlv(&tlv),
+        Err(BuildError::ReplyToken)
+    );
+    assert_eq!(
+        libtracer::path::admit_path_tlv(&reply_path(&[], TOKEN).unwrap()),
+        Err(BuildError::ReplyToken)
+    );
+    // Rendering takes it as the last segment only, where a frame path carries it.
+    assert_eq!(
+        libtracer::path::tlv_to_path(&tlv).unwrap(),
+        format!("/display/{TOKEN}")
+    );
+    let mut inner = reply_path(&["display"], TOKEN).unwrap();
+    inner.payload.extend([4, b't', b'e', b'm', b'p']);
+    assert_eq!(
+        libtracer::path::tlv_to_path(&inner),
+        Err(BuildError::ReplyToken)
+    );
 }
 
 #[test]
 fn fwd_routed_mount_residual() {
     let bin = assert_vector_consistent("fwd/fwd-routed-mount-residual");
-    let req = FwdRequest::new(
+    let mut req = FwdRequest::new(
         fwd_op::READ,
         &["net", "board", "can0", "ow", "sensor"],
         &["reply-ep"],
     );
+    req.token = Some(TOKEN);
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
     let f = decode_fwd(&bin).unwrap();
     assert_eq!(
@@ -1563,18 +1927,22 @@ fn fwd_routed_mount_residual() {
 #[test]
 fn fwd_routed_two_mount() {
     let bin = assert_vector_consistent("fwd/fwd-routed-two-mount");
-    let req = FwdRequest::new(
+    let mut req = FwdRequest::new(
         fwd_op::READ,
         &["net", "uplink", "b", "net", "uplink", "c", "sensor", "temp"],
         &["reply-ep"],
     );
+    req.token = Some(TOKEN);
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
     let f = decode_fwd(&bin).unwrap();
     assert_eq!(
         libtracer::fwd::fwd_dst_path(&f).unwrap(),
         "/net/uplink/b/net/uplink/c/sensor/temp"
     );
-    assert_eq!(libtracer::fwd::fwd_src_path(&f).unwrap(), "/reply-ep");
+    assert_eq!(
+        libtracer::fwd::fwd_src_path(&f).unwrap(),
+        format!("/reply-ep/{TOKEN}")
+    );
 }
 
 #[test]
@@ -1584,11 +1952,12 @@ fn fwd_src_accumulated() {
     // the residual. Bytes changed 2026-08-02 by maintainer ruling on #419 — the previous
     // frame was pre-S2a and did not compose under mount routing.
     let bin = assert_vector_consistent("fwd/fwd-src-accumulated");
-    let req = FwdRequest::new(
+    let mut req = FwdRequest::new(
         fwd_op::READ,
         &["net", "uplink", "d", "sensor", "temp"],
         &["net", "downlink", "a", "net", "downlink", "cli", "reply-ep"],
     );
+    req.token = Some(TOKEN);
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
     let f = decode_fwd(&bin).unwrap();
     assert_eq!(
@@ -1597,7 +1966,7 @@ fn fwd_src_accumulated() {
     );
     assert_eq!(
         libtracer::fwd::fwd_src_path(&f).unwrap(),
-        "/net/downlink/a/net/downlink/cli/reply-ep"
+        format!("/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}")
     );
 }
 
@@ -2161,7 +2530,7 @@ fn ace_reject_family_structural_refusals() {
 
 /* RFC-0024 §5-§7 (the mint exchange, the 0x14-dst forwarder hop and the 0x14-dst §6.3 pair)
  * retired with the flagless chain (#2245): their vectors are gone, and a learned chain now rides
- * every success reply's `src` (RFC-0029 §6.2). */
+ * every reply write's `0x15` child (RFC-0030 §8.7). */
 
 /**
  * @brief `path/path-reserved-brackets` (#996) — the reserved-character set is

@@ -26,7 +26,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::tlv_builders::{
-    packed_segments, path as build_path, validate_segment, BuildError, MAX_PATH_BYTES, MAX_SEGMENTS,
+    packed_segments, path as build_path, segment_spelling, validate_segment, BuildError,
+    MAX_PATH_BYTES, MAX_SEGMENTS, REPLY_TOKEN_PREFIX,
 };
 use crate::{type_code, Tlv};
 
@@ -39,7 +40,7 @@ use crate::{type_code, Tlv};
  *
  * # Errors
  * [`BuildError::NotRooted`] if not `/`-rooted, [`BuildError::SegmentLength`] /
- * [`BuildError::ReservedChar`] on an invalid segment, or
+ * [`BuildError::ReservedChar`] / [`BuildError::ReplyToken`] on an invalid segment, or
  * [`BuildError::TooManySegments`] beyond [`MAX_SEGMENTS`].
  */
 pub fn split_path(text: &str) -> Result<Vec<&str>, BuildError> {
@@ -74,8 +75,9 @@ pub fn split_path(text: &str) -> Result<Vec<&str>, BuildError> {
  * Vector-pinned: `path-sensor-temp` (`"/sensor/temp"`).
  *
  * # Errors
- * Any error from [`split_path`] or from building the [`Tlv`] (including
- * [`BuildError::EmptyPath`] for the root, or [`BuildError::PathTooLong`]).
+ * Any error from [`split_path`] (including [`BuildError::ReplyToken`] on a `~o` segment) or
+ * from building the [`Tlv`] (including [`BuildError::EmptyPath`] for the root, or
+ * [`BuildError::PathTooLong`]).
  */
 pub fn path_to_tlv(text: &str) -> Result<Tlv, BuildError> {
     let segments = split_path(text)?;
@@ -97,7 +99,8 @@ pub fn path_to_tlv(text: &str) -> Result<Tlv, BuildError> {
  * [`BuildError::TypeMismatch`] if the TLV is not a PATH or carries a structured body,
  * [`BuildError::InvalidUtf8`] on a non-UTF-8 segment, or
  * [`BuildError::SegmentLength`] / [`BuildError::ReservedChar`] on ragged framing, an escape
- * record, or a segment that could not be rendered back into a re-splittable rooted string.
+ * record, or a segment that could not be rendered back into a re-splittable rooted string, or
+ * [`BuildError::ReplyToken`] on a `~o` segment that is not the last.
  */
 pub fn tlv_to_path(tlv: &Tlv) -> Result<String, BuildError> {
     if tlv.type_code != type_code::PATH || tlv.opt.pl || !tlv.children.is_empty() {
@@ -118,10 +121,19 @@ pub fn tlv_to_path(tlv: &Tlv) -> Result<String, BuildError> {
     // satisfies them segment-by-segment, so accumulation can never push a route past them),
     // and they are what makes the rendered string re-splittable — a segment holding `/`, or an
     // empty one, would render an address that does not round-trip through `split_path`.
+    //
+    // A reply token renders as the LAST segment only, the one place reference/03 §Reserved
+    // segment prefix lets a frame path carry it (a request's `src`, a reply's `dst`).
+    // [`split_path`] refuses it anywhere, as a name.
     let mut out = String::new();
-    for record in packed_segments(&tlv.payload)? {
+    let records = packed_segments(&tlv.payload)?;
+    let last = records.len().saturating_sub(1);
+    for (n, record) in records.into_iter().enumerate() {
         let seg = core::str::from_utf8(record).map_err(|_| BuildError::InvalidUtf8)?;
-        validate_segment(seg)?;
+        segment_spelling(seg)?;
+        if n != last && seg.as_bytes().starts_with(REPLY_TOKEN_PREFIX) {
+            return Err(BuildError::ReplyToken);
+        }
         out.push('/');
         out.push_str(seg);
     }
@@ -149,8 +161,9 @@ pub fn tlv_to_path(tlv: &Tlv) -> Result<String, BuildError> {
  * [`BuildError::TypeMismatch`] if the TLV is not a PATH or carries a structured body,
  * [`BuildError::TooManySegments`] beyond [`MAX_SEGMENTS`], [`BuildError::PathTooLong`]
  * beyond [`MAX_PATH_BYTES`], [`BuildError::InvalidUtf8`] on a non-UTF-8 segment, or
- * [`BuildError::SegmentLength`] / [`BuildError::ReservedChar`] on ragged framing, an escape
- * record, or an invalid segment.
+ * [`BuildError::SegmentLength`] / [`BuildError::ReservedChar`] / [`BuildError::ReplyToken`]
+ * on ragged framing, an escape record, or an invalid segment: a reply token is no address, so a
+ * reply's `dst` is read with [`crate::fwd::reply_token`] before the rest of it is admitted.
  */
 pub fn admit_path_tlv(tlv: &Tlv) -> Result<(), BuildError> {
     if tlv.type_code != type_code::PATH || tlv.opt.pl || !tlv.children.is_empty() {

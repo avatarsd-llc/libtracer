@@ -4,7 +4,7 @@
 /*!
  * @brief Protocol ERROR registry + STATUS (Unit 3).
  *
- * The frozen RFC-0002 `tr::<concept>::<error>` registry — the 15-entry
+ * The RFC-0002 `tr::<concept>::<error>` registry — the 16-entry
  * code ⇄ path table mirrored from `cpp/core/include/libtracer/core/error.hpp` — plus
  * ERROR-TLV (`0x08`) parse/encode in both identity forms (registered u16 code /
  * string `tr::…` path) and STATUS-TLV (`0x09`) helpers.
@@ -53,6 +53,11 @@ pub enum ErrCode {
     FlowTimeout = 0x0041,
     /** @brief `tr::flow::address_shift_gap` */
     FlowAddressShiftGap = 0x0042,
+    /**
+     * @brief `tr::flow::not_supported`: the node does not implement what the request asks
+     * (RFC-0030 Amendment 3 rule 6).
+     */
+    FlowNotSupported = 0x0043,
     /** @brief `tr::access::denied` */
     AccessDenied = 0x0050,
     /** @brief `tr::transport::down` */
@@ -90,10 +95,11 @@ pub enum Disposition {
 }
 
 /**
- * @brief The 15-entry registry table: `(code enum, u16 code, tr:: path, severity,
- * disposition)`, in code order. Single source of truth for the lookups below.
+ * @brief The 16-entry registry table (reference/05 §`0x08`; `0x0043` by RFC-0030 Am.3):
+ * `(code enum, u16 code, tr:: path, severity, disposition)`, in code order. Single source of
+ * truth for the lookups below.
  */
-const REGISTRY: [(ErrCode, u16, &str, Severity, Disposition); 15] = [
+const REGISTRY: [(ErrCode, u16, &str, Severity, Disposition); 16] = [
     (
         ErrCode::FrameTruncated,
         0x0001,
@@ -179,6 +185,13 @@ const REGISTRY: [(ErrCode, u16, &str, Severity, Disposition); 15] = [
         Disposition::Permanent,
     ),
     (
+        ErrCode::FlowNotSupported,
+        0x0043,
+        "tr::flow::not_supported",
+        Severity::Warn,
+        Disposition::Permanent,
+    ),
+    (
         ErrCode::AccessDenied,
         0x0050,
         "tr::access::denied",
@@ -233,7 +246,7 @@ impl ErrCode {
     }
 
     fn index(self) -> usize {
-        // Small linear scan (15 entries) — the registry is order-stable.
+        // Small linear scan (16 entries) — the registry is order-stable.
         REGISTRY.iter().position(|e| e.0 == self).unwrap_or(0)
     }
 }
