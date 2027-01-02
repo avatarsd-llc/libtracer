@@ -24,8 +24,9 @@
 #     etc. still does NOT run perf.
 #  2. PR gate (`gate-pr`) — main's bench_libtracer and the PR's bench_libtracer are BOTH
 #     built on the SAME runner and then timed INTERLEAVED, family by family (A B / B A / …,
-#     8 ABBA pairs each), in one job, so a drift window in the machine is shared by the two
-#     arms instead of landing on whichever one happened to be running (#763). Each row is
+#     8 ABBA pairs each), within one bench job per thread set (gate-pr-st, gate-pr-mt; the
+#     `gate-pr` job merges them, #3712), so a drift window in the machine is shared by the
+#     two arms instead of landing on whichever one happened to be running (#763). Each row is
 #     DECIDED on user-mode instructions per operation (#3559), counted by perf_event_open in
 #     the bench: a fail needs the median per-pair instruction ratio past the row's threshold
 #     (3x its spread in an A/A run of main against main, floor 0.5%, cpp/bench/instr_null.json)
@@ -127,8 +128,27 @@ env:
   BENCH_CXX_FLAGS: -falign-functions=64
 
 jobs:
-  # --- PR gate: same-runner baseline against main --------------------------------
-  gate-pr:
+  # --- PR gate: same-runner baseline against main, as two bench jobs and a verdict (#3712) ---
+  # The bench host reserves CPUs per job (GITHUB_JOB), so the gate is split by what each part
+  # occupies, and the check named `gate-pr` is the merged verdict:
+  #   gate-pr-st  single-threaded: every SINGLE family, the sibling binaries, the lkv report and
+  #               the memory ratchet, pinned to CPU 3; the runner's own processes on CPU 2.
+  #               Needs CPUs {2,3}. Also runs the gate's unit tests and hard allocation gates.
+  #   gate-pr-mt  multi-threaded: every MULTI family on CPUs 3-6 (T = 1, 2, 4 from that mask);
+  #               the runner's own processes on CPU 2. Needs CPUs 2-6.
+  #   gate-pr     the verdict: `perf_gate.py merge` over both jobs' parts, on a hosted runner
+  #               (it times nothing and holds no bench CPU). Same rows, thresholds, A/A
+  #               spreads, INCONCLUSIVE rules and timer line as one job measuring both.
+  # SERIAL, NEVER TOGETHER. Both bench jobs run on the one `bench-local` runner, which runs one
+  # job at a time, and gate-pr-mt `needs` gate-pr-st besides, so the two never overlap on
+  # CPU 3 even if a second bench-local runner appears, and the multi-threaded families still
+  # run after every pressure-scored single-threaded step (perf_gate.py, HOW THE GATE TIMES THE
+  # FAMILIES). The workflow's concurrency group above is unchanged: one run per PR head, and
+  # a newer push cancels all three jobs together.
+  # RE-RUNS. Each bench job judges its own part and exits with that verdict's code (0 PASS,
+  # 1 FAIL, 3 INCONCLUSIVE on the blocking tier), so re-running the failed jobs re-measures
+  # the part that made the verdict red; gate-pr-mt re-runs with gate-pr-st, its dependency.
+  gate-pr-st:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) &&
       (github.event_name == 'pull_request')
@@ -137,25 +157,22 @@ jobs:
     # INCONCLUSIVE (host psi 8–17 > 5), and each one cost a full rerun. The `bench-local`
     # runner lives in `bench.slice`, whose CPUs no other job, runner or container can use,
     # and it runs one job at a time. So the gate, perf-local and nothing else take turns on
-    # those CPUs. The gate times family by family (#1807), and the CPU set it uses is
-    # (#1906):
+    # those CPUs. The gate times family by family (#1807), and this job's CPUs are (#1906):
     #   - CPU 2: the runner's own processes (Runner.Listener, Runner.Worker, which streams
     #     the log), moved there by the step before the gate. They were the remaining foreign
     #     load, about 2% against a 2% limit. bench.slice is 2-6 (five CPUs).
-    #   - CPU 3 (the first of BENCH_CPU): every single-threaded family and every sibling
-    #     binary, one invocation each, pinned to that ONE logical CPU, like perf-local's
-    #     one pinned CPU.
-    #   - CPUs 3-6 (all of BENCH_CPU): every multi-threaded family, as its own invocation.
-    #     It sizes T from that affinity mask (`bench::usable_cpus`), so T runs 1, 2 and 4
-    #     and no T=8 row is emitted, and it is judged on foreign time only, since its own
-    #     threads raise its own cgroup's pressure (#1803). The set is four CPUs because the
-    #     gated multi-threaded rows run T=4.
+    #   - CPU 3 (BENCH_CPU): every single-threaded family and every sibling binary, one
+    #     invocation each, pinned to that ONE logical CPU, like perf-local's one pinned CPU.
+    # gate-pr-mt, below, times the multi-threaded families on CPUs 3-6.
     # Same guard as core-ci's self-hosted jobs: a fork PR never reaches this host (a
     # non-ephemeral machine on the maintainer's network); it skips the job (core-ci.yml's
     # header, FORK PULL REQUESTS RUN NOTHING).
     runs-on: ${{ (github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","bench-local"]') || 'ubuntu-24.04' }}
     env:
-      BENCH_CPU: "3-6" # bench.slice minus CPU 2 (the runner's own processes); single-threaded families pin to 3, multi-threaded ones get 3-6
+      BENCH_CPU: "3" # the single-threaded families and siblings; the runner's own processes go to CPU 2
+    outputs:
+      tier: ${{ steps.gate.outputs.tier }}
+      part: ${{ steps.part.outputs.part }}
     # Measured healthy max 8.27 min, p50 8.12, min 7.15 (9.37 on the incident day), of
     # which the blocking interleaved A/B step alone was 5.7 min of TIMED measurement at 4
     # pairs. At 8 ABBA pairs per family (#1807) that step measured 12.5 min, so the job is
@@ -195,8 +212,11 @@ jobs:
       # #3562: the shared arm sets, the control set included, on the bench host, where PMU
       # cycles:u is readable. It judges only the limits the rows ship with (zero-alloc,
       # zero-copy, no-heap, no refused row); the cycle figures are printed, never gated here.
+      # Pinned to this job's bench CPU (#3712): unpinned, it ran wherever the job's CPUs let it,
+      # beside the runner's own processes, and its bracket could be measured on one CPU and the
+      # arms timed on another.
       - name: "Shared arm limits and the control set (bench_arms) — #3562"
-        run: ./cpp/bench/build/bench_arms
+        run: taskset -c "$BENCH_CPU" ./cpp/bench/build/bench_arms
       # A hard, absolute gate (no baseline needed): the FWD forward hop MUST allocate
       # zero heap (ADR-0038 §16KB-RAM), measured by a global operator-new counter.
       - name: Zero-heap forward gate (ADR-0038 §16KB-RAM)
@@ -262,6 +282,10 @@ jobs:
       # batch member, and the once-per-batch wiring of both perf workflows.
       - name: Ratchet-baseline rule tests
         run: python3 cpp/bench/test_ratchet_baseline.py
+      # Which of perf-local's two A/B bench jobs times which command (#3712): only a
+      # provably single-threaded one goes to the one-CPU job.
+      - name: A/B bench command-split tests
+        run: python3 cpp/bench/test_ab_split.py
       # The pinned host's quiescence rules (#1236), tested here because the guard decides
       # whether a sample is banked AT ALL, and because its verdicts are what the BLOCKING
       # tier consumes: `perf_gate.py --sample-note` refuses to render a blocking verdict
@@ -383,28 +407,37 @@ jobs:
               taskset -a -p -c 2 "$pid"
             fi
           done
-      - name: Performance gate (INTERLEAVED same-runner A/B vs main) — BLOCKING tier on the bench host
+      - name: Performance gate (INTERLEAVED same-runner A/B vs main), single-threaded phase — BLOCKING tier on the bench host
+        id: gate
         # Decides on instructions per operation (#3559). Only the self-hosted bench host has
         # the counters, so only there is the tier blocking. A hosted ubuntu-24.04 VM has no
         # PMU at all; there the gate runs at the advisory tier, says INCONCLUSIVE (no counter,
         # or a TSC that failed verification) and exits 0, never a time verdict and never red.
-        # Every pair's figures go to the artifact below: an A/A run's file is what
-        # `perf_gate.py bank-null` banks into cpp/bench/instr_null.json.
+        # Every pair's figures go to this job's part; the gate-pr job merges both parts and
+        # uploads the samples file `perf_gate.py bank-null` banks into cpp/bench/instr_null.json.
         env:
           GATE_TIER: ${{ runner.environment == 'self-hosted' && 'blocking' || 'advisory' }}
         run: |
-          python3 cpp/bench/perf_gate.py --tier "$GATE_TIER" \
+          echo "tier=$GATE_TIER" >>"$GITHUB_OUTPUT"
+          python3 cpp/bench/perf_gate.py --tier "$GATE_TIER" --phase single \
             --baseline-bench "$BASE_BENCH/build/bench_libtracer" \
             --baseline-bench-fwd "$BASE_BENCH/build/bench_forward_heap" \
-            --samples-out "$RUNNER_TEMP/gate-samples.json"
-      - name: Upload every pair's figures (instructions, cycles, ns)
+            --part-out "$RUNNER_TEMP/gate-part-single.json"
+      # The part is this job's raw result: every pair's figures and side records, which the
+      # gate-pr job merges (#3712). `overwrite`: a re-run of this job replaces its part.
+      - name: Record that this phase wrote its part
+        id: part
+        if: always()
+        run: '[ ! -s "$RUNNER_TEMP/gate-part-single.json" ] || echo "part=written" >>"$GITHUB_OUTPUT"'
+      - name: Upload this phase's part (every pair's figures and side records)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: gate-samples-${{ github.run_id }}
-          path: ${{ runner.temp }}/gate-samples.json
+          name: gate-part-single-${{ github.run_id }}
+          path: ${{ runner.temp }}/gate-part-single.json
           if-no-files-found: warn
           retention-days: 30
+          overwrite: true
       # Put the runner's processes back where the move above found them (#1890), whatever
       # the gate did. Runner.Listener outlives this job: left on CPU 2, every later job's
       # Runner.Worker inherited CPU 2, which is the one CPU perf-local measures on, and from
@@ -426,6 +459,220 @@ jobs:
         # by tools/check_ci_workspace_cleanup.py.
         if: always()
         run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
+  gate-pr-mt:
+    needs: gate-pr-st
+    # After gate-pr-st, whatever its verdict, once it measured: see SERIAL and RE-RUNS above.
+    if: >-
+      !cancelled() && needs.gate-pr-st.outputs.part == 'written' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) &&
+      (github.event_name == 'pull_request')
+    # The pinned bench host, as gate-pr-st. Its CPUs (#1906):
+    #   - CPU 2: the runner's own processes, moved there by the step before the gate.
+    #   - CPUs 3-6 (BENCH_CPU): every multi-threaded family, as its own invocation. It sizes
+    #     T from that affinity mask (`bench::usable_cpus`), so T runs 1, 2 and 4 and no T=8
+    #     row is emitted, and it is judged on foreign time only, since its own threads raise
+    #     its own cgroup's pressure (#1803). The set is four CPUs because the gated
+    #     multi-threaded rows run T=4.
+    runs-on: ${{ (github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","bench-local"]') || 'ubuntu-24.04' }}
+    env:
+      BENCH_CPU: "3-6" # bench.slice minus CPU 2 (the runner's own processes): the multi-threaded families
+    outputs:
+      part: ${{ steps.part.outputs.part }}
+    # Two builds and a subset of gate-pr-st's families: gate-pr-st's ceiling bounds it too.
+    timeout-minutes: 45
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout: a full runner disk fails here, named, instead of as an
+        # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      # Build parallelism (#1637): every CPU the job can see. On the bench host that is
+      # bench.slice's 4, all idle until timing starts; on a hosted runner, all of its own.
+      - name: Set build parallelism (BUILD_JOBS)
+        run: |
+          jobs="$(nproc)"
+          echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "BUILD_JOBS=$jobs"
+      # Same self-heal as perf-local (#1538): this job shares the host's `_work` tree with
+      # root-run `container:` jobs. No sudo (#2348): a throwaway container, root inside,
+      # hands the files back to the runner user. `|| true`: checkout names a workspace this
+      # cannot repair.
+      - name: Reclaim any root-owned leftovers from a container job
+        run: '[ "$RUNNER_ENVIRONMENT" != self-hosted ] || docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c ''read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t'' sh "$(id -u):$(id -g)" || echo "::warning::could not hand root-owned workspace files back to the runner user; checkout may fail to clean them"'
+      # Shallow (#2466): HEAD only. The baseline step below fetches the one other commit it
+      # needs, at depth 1. A full-history clone took about 4 to 6 min of this job.
+      - uses: actions/checkout@v4
+      # Both arms again, on this job's own checkout: the same targets and flags as gate-pr-st,
+      # so each job builds and times one tree pair of its own.
+      - name: Build the PR (candidate) benchmark (Release)
+        run: |
+          cmake -S cpp/bench -B cpp/bench/build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
+          cmake --build cpp/bench/build --target bench_libtracer bench_forward_heap \
+            bench_chain_delivery bench_forward_demux bench_store_sweep --parallel "$BUILD_JOBS"
+      # A hard, absolute gate (no baseline needed): the FWD forward hop MUST allocate
+      # zero heap (ADR-0038 §16KB-RAM), measured by a global operator-new counter.
+      - name: Build main's benchmark on this runner (baseline)
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          # The baseline is the main this PR was MERGED ONTO (#1864): the merge ref's first
+          # parent, fixed when the run was queued. origin/main at run time can be up to a
+          # queue's length newer, and then any speed-up that landed meanwhile reads as a
+          # regression in the PR. A non-merge HEAD (push to main) keeps origin/main. The
+          # checkout is shallow, so the parents are read off HEAD's commit object (which
+          # names them even when they are not fetched) and the first one is fetched alone.
+          base=origin/main
+          parents="$(git cat-file -p HEAD | sed -n 's/^parent //p')"
+          if [ "$(wc -w <<<"$parents")" -eq 2 ]; then
+            base="$(head -n 1 <<<"$parents")"
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          echo "baseline: $(git rev-parse "$base") (origin/main is $(git rev-parse origin/main))"
+          # The bench host is persistent, unlike a hosted VM: drop the last run's baseline tree.
+          git worktree remove --force ../main-baseline 2>/dev/null || true
+          rm -rf ../main-baseline; git worktree prune
+          git worktree add --detach ../main-baseline "$base"
+          # The baseline may predate the cpp/ move (#3250): find its bench tree in either layout.
+          bb=../main-baseline/cpp/bench; [ -d "$bb" ] || bb=../main-baseline/bench
+          echo "BASE_BENCH=$bb" >>"$GITHUB_ENV"
+          # Both arms are timed by ONE instrument: the candidate's timer and estimators
+          # (bench_common.hpp). An arm on a different timer would turn a timer change into a
+          # verdict on the library, and a baseline whose timer reads the kernel clocksource
+          # cannot time a batch row on a host that fell back to acpi_pm.
+          cp cpp/bench/bench_common.hpp "$bb/"
+          # A baseline that predates bench_chain_delivery (#1951) gets the candidate's copy: it
+          # builds against that baseline's library unchanged, so the stream-delivery pair is
+          # A/B-gated from its first run instead of reading "absent from one arm".
+          if ! grep -q bench_chain_delivery "$bb/CMakeLists.txt"; then
+            cp cpp/bench/bench_chain_delivery.cpp "$bb/"
+            printf '\nadd_executable(bench_chain_delivery bench_chain_delivery.cpp)\ntarget_link_libraries(bench_chain_delivery PRIVATE libtracer)\n' \
+              >>"$bb/CMakeLists.txt"
+          fi
+          cmake -S "$bb" -B "$bb/build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
+          cmake --build "$bb/build" --target bench_libtracer bench_forward_heap \
+            bench_chain_delivery bench_forward_demux bench_store_sweep --parallel "$BUILD_JOBS"
+      # Builds are done; from here the runner's own processes only stream the log. Move them
+      # (and only them, so the build steps above kept every bench CPU) off the bench CPUs.
+      - name: Move the runner's own processes off the bench CPUs
+        if: runner.environment == 'self-hosted'
+        run: |
+          # Only THIS runner's processes: the other runners share the user but live in
+          # runners.slice, where CPU 2 is not allowed (taskset fails EINVAL there).
+          cg="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
+          own="$(cat "$cg/cgroup.procs" "$cg"/*/cgroup.procs 2>/dev/null || true)"
+          # Record each process's affinity first: the step below puts it back (#1890).
+          : >"$RUNNER_TEMP/runner-affinity.txt"
+          for pid in $(pgrep -u "$(id -u)" -f 'Runner\.(Listener|Worker)'); do
+            if grep -qx "$pid" <<<"$own"; then
+              echo "$pid $(taskset -c -p "$pid" | sed 's/.*: //')" >>"$RUNNER_TEMP/runner-affinity.txt"
+              taskset -a -p -c 2 "$pid"
+            fi
+          done
+      - name: Performance gate (INTERLEAVED same-runner A/B vs main), multi-threaded phase — BLOCKING tier on the bench host
+        # As gate-pr-st's gate step, for the MULTI families only (#3712).
+        env:
+          GATE_TIER: ${{ runner.environment == 'self-hosted' && 'blocking' || 'advisory' }}
+        run: |
+          python3 cpp/bench/perf_gate.py --tier "$GATE_TIER" --phase multi \
+            --baseline-bench "$BASE_BENCH/build/bench_libtracer" \
+            --part-out "$RUNNER_TEMP/gate-part-multi.json"
+      # The part is this job's raw result: every pair's figures and side records, which the
+      # gate-pr job merges (#3712). `overwrite`: a re-run of this job replaces its part.
+      - name: Record that this phase wrote its part
+        id: part
+        if: always()
+        run: '[ ! -s "$RUNNER_TEMP/gate-part-multi.json" ] || echo "part=written" >>"$GITHUB_OUTPUT"'
+      - name: Upload this phase's part (every pair's figures and side records)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-part-multi-${{ github.run_id }}
+          path: ${{ runner.temp }}/gate-part-multi.json
+          if-no-files-found: warn
+          retention-days: 30
+          overwrite: true
+      # Put the runner's processes back where the move above found them (#1890), whatever
+      # the gate did. Runner.Listener outlives this job: left on CPU 2, every later job's
+      # Runner.Worker inherited CPU 2, which is the one CPU perf-local measures on, and from
+      # 2026-10-03 every perf-local point was flagged contended by the job's own runner.
+      - name: Restore the runner's own processes' CPU affinity
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          [ -s "$RUNNER_TEMP/runner-affinity.txt" ] || exit 0
+          while read -r pid cpus; do
+            taskset -a -p -c "$cpus" "$pid" || true  # a Worker may already have exited
+          done <"$RUNNER_TEMP/runner-affinity.txt"
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343): deletes this job's checkout, build trees, sibling
+        # worktrees and temp files so the shared runner tmpfs does not fill, and hands the
+        # runner's own _temp/_* dirs back to the host runner user (#1538). Runs as root in a
+        # container job; a host job first takes root-owned leftovers back through a throwaway
+        # container (no sudo), so root-owned files go too.
+        # The workspace dir itself stays for the post steps. Gated, first step included,
+        # by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
+  gate-pr:
+    needs: [gate-pr-st, gate-pr-mt]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/')) &&
+      (github.event_name == 'pull_request')
+    # Hosted: it merges two JSON files and times nothing, so it holds no bench CPU and never
+    # queues behind the bench runner.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download both phases' parts
+        uses: actions/download-artifact@v4
+        continue-on-error: true # a missing part is named by the next step
+        with:
+          pattern: gate-part-*-${{ github.run_id }}
+          path: ${{ runner.temp }}/parts
+          merge-multiple: true
+      # A run keeps an earlier attempt's artifacts, so a part file on its own proves nothing
+      # about THIS attempt. Each bench job's `part` output comes from its latest execution (a
+      # job that was not re-run keeps its own), so both must say `written` as well.
+      - name: Check both phases measured in their latest execution
+        env:
+          ST: ${{ needs.gate-pr-st.result }}
+          MT: ${{ needs.gate-pr-mt.result }}
+          ST_PART: ${{ needs.gate-pr-st.outputs.part }}
+          MT_PART: ${{ needs.gate-pr-mt.outputs.part }}
+        run: |
+          for ph in single multi; do
+            if [ "$ph" = single ]; then wrote=$ST_PART; else wrote=$MT_PART; fi
+            [ "$wrote" = written ] && [ -s "$RUNNER_TEMP/parts/gate-part-$ph.json" ] || {
+              echo "::error::perf gate: no $ph-threaded part from this attempt (gate-pr-st $ST, gate-pr-mt $MT); no verdict, see the failed job"; exit 1; }
+          done
+      # The verdict of record: both parts merged by the function a one-job run renders with, so
+      # the rows, figures, conditions block, timer line and exit code are one run's (#3712).
+      # The tier is the one the bench jobs measured at (blocking on the bench host, advisory on
+      # a hosted fallback); `merge` refuses parts measured at another.
+      - name: Performance gate verdict (INTERLEAVED same-runner A/B vs main, both phases merged)
+        env:
+          GATE_TIER: ${{ needs.gate-pr-st.outputs.tier }}
+        run: |
+          python3 cpp/bench/perf_gate.py merge --tier "$GATE_TIER" \
+            --part "$RUNNER_TEMP/parts/gate-part-single.json" \
+            --part "$RUNNER_TEMP/parts/gate-part-multi.json" \
+            --samples-out "$RUNNER_TEMP/gate-samples.json"
+      # Every pair's figures, merged: an A/A run's file is what `perf_gate.py bank-null` banks
+      # into cpp/bench/instr_null.json, as before the split.
+      - name: Upload every pair's figures (instructions, cycles, ns)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-samples-${{ github.run_id }}
+          path: ${{ runner.temp }}/gate-samples.json
+          if-no-files-found: warn
+          retention-days: 30
+          overwrite: true
 
   # --- the composition harness, EXECUTED (audit pass only) -----------------------
   # cpp/bench/run_compose.sh is the two-process, delivery-counted composition harness (#568).

@@ -836,6 +836,161 @@ def _row(mode: str, size: int, fan: int, ep: int) -> str:
                       "1000000", "1000000", "0", "200", "300", "210"])
 
 
+class TwoPhasesMergeToOneRun(unittest.TestCase):
+    """@brief #3712: gate-pr runs as a single-threaded job and a multi-threaded job, and the
+    verdict merged from their parts is the verdict of one job that measured the same pairs:
+    the same rows, figures, conditions and timer line, the same verdict and exit code, and the
+    same `--samples-out` and `--regressions-out` files."""
+
+    FAMILIES = {"inproc-fan": "single", "inproc-mt": "multi", "fold": "single"}
+    # (family, mode, size, fan, ep, candidate instructions per op at pair i)
+    ROWS = [("inproc-fan", "inproc", 64, 1, 1, lambda i: 300.0 + (i % 3) * 0.01),
+            ("inproc-fan", "inproc", 64, 1024, 1, lambda i: 9000.0),
+            ("fold", "fold-b4", 512, 1, 1, lambda i: 450.0 * 1.2),  # a regression
+            ("inproc-mt", "inproc-mt4", 64, 1, 4, lambda i: 800.0 + i),
+            ("inproc-mt", "poolalloc-mt1", 64, 1, 1, lambda i: 120.0)]
+
+    def fake(self, argv, timeout, score_pressure=True, cpus=None):
+        fam = argv[2] if len(argv) > 2 else pathlib.Path(argv[0]).name
+        cand = "/c/" in argv[0]
+        n = self.count[(fam, cand)] = self.count.get((fam, cand), 0) + 1
+        out = [f"TIMER\ttsc\t2600.000\t{10 + n}\t{len(cpus or (1,))}", "TIMER_EXIT\t2600.000\t1",
+               "ALLOC\tpinned\tglibc.malloc.arena_max=1", "CLOCK\t1\t20"]
+        for f, mode, size, fan, ep, instr in self.ROWS:
+            if f == fam:
+                base = instr(0) / 1.2 if mode == "fold-b4" else instr(0)
+                v = instr(n) if cand else base
+                out += [_row(mode, size, fan, ep),
+                        f"RESULT_PMU\tlibtracer\t{mode}\t{size}\t{fan}\t{ep}\t{v}\t{2 * v}\tsample"]
+        # One contended attempt in the multi family, so both parts carry a dropped pair.
+        clean = not (fam == "inproc-mt" and n == 2)
+        m = _measurement(argv, "\n".join(out) + "\n", clean)
+        return self.record(m)
+
+    def record(self, m):
+        """@brief What the real `timed_run` keeps of a measurement: its ledger entry and its
+        timer lines."""
+        pg.LEDGER.add(m)
+        pg.TIMER_LINES.extend(ln for ln in m.stdout.splitlines() if ln.startswith("TIMER"))
+        return m
+
+    def run_gate(self, d: pathlib.Path, argv_tail: list[str]) -> tuple[int, str]:
+        self.count = {}
+        tc, base = self.bins(d, "c"), self.bins(d, "b")
+        argv = ["perf_gate.py", *argv_tail, "--bench", str(tc["main"]),
+                "--baseline-bench", str(base["main"]), "--pairs", "4"]
+        with unittest.mock.patch.object(sys, "argv", argv), \
+                unittest.mock.patch.object(pg, "CPUS", (3, 4, 5, 6)), \
+                unittest.mock.patch.object(pg, "CPU_SINGLE", (3,)), \
+                unittest.mock.patch.object(pg, "LEDGER", pg.bc.Ledger()), \
+                unittest.mock.patch.object(pg, "CLOCK_FLOORS", []), \
+                unittest.mock.patch.object(pg, "ALLOC_STATES", []), \
+                unittest.mock.patch.object(pg, "TIMER_LINES", []), \
+                unittest.mock.patch.object(pg, "BENCH_ERRORS", []), \
+                unittest.mock.patch.object(pg, "REGRESSED", []), \
+                unittest.mock.patch.object(pg, "COUNTER_UNAVAILABLE", []), \
+                unittest.mock.patch.object(pg, "INSTR_PINS", {}), \
+                unittest.mock.patch.object(pg, "list_families", lambda p: self.FAMILIES), \
+                unittest.mock.patch.object(pg, "timed_run", self.fake), \
+                unittest.mock.patch.object(pg, "lkv_ratio_report_paired",
+                                           lambda *a: print("  lkv-alloc S=64 reported")), \
+                unittest.mock.patch.object(pg, "mem_ratchet",
+                                           lambda *a: print("  memory ratchet ran") or
+                                           ["mem: one fail"]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = pg.main()
+        return rc, out.getvalue()
+
+    def bins(self, root: pathlib.Path, tag: str) -> dict:
+        return GateTimesFamilyByFamily.bins(self, root, tag)
+
+    def verdict_text(self, out: str) -> str:
+        """@brief A run's verdict: from the header line on (the progress lines before it are
+        how a phase got there, printed live by the job that timed it)."""
+        return out[out.index("Per-loop perf gate"):]
+
+    def test_the_merged_verdict_is_the_one_job_verdict(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            one = {k: d / f"one-{k}.json" for k in ("samples", "reg")}
+            rc1, out1 = self.run_gate(d, ["--tier", "blocking", "--samples-out",
+                                          str(one["samples"]), "--regressions-out",
+                                          str(one["reg"])])
+            rcs = {}
+            for ph in ("multi", "single"):  # the order the jobs ran in does not matter
+                rcs[ph], _ = self.run_gate(d, ["--tier", "blocking", "--phase", ph,
+                                               "--part-out", str(d / f"{ph}.json")])
+            two = {k: d / f"two-{k}.json" for k in ("samples", "reg")}
+            argv = ["perf_gate.py", "merge", "--tier", "blocking", "--part",
+                    str(d / "multi.json"), "--part", str(d / "single.json"), "--samples-out",
+                    str(two["samples"]), "--regressions-out", str(two["reg"])]
+            with unittest.mock.patch.object(sys, "argv", argv), \
+                    unittest.mock.patch.object(pg, "LEDGER", pg.bc.Ledger()), \
+                    unittest.mock.patch.object(pg, "REGRESSED", []), \
+                    unittest.mock.patch.object(pg, "INSTR_PINS", {}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                rc2 = pg.main()
+            out2 = out.getvalue()
+            for k in one:
+                self.assertEqual(json.loads(one[k].read_text()), json.loads(two[k].read_text()), k)
+        self.assertEqual(rc1, 1, out1)  # fold-b4 regressed, and the memory ratchet failed
+        self.assertEqual(rc2, rc1)
+        self.assertEqual(self.verdict_text(out2), self.verdict_text(out1))
+        for needle in ("fold-b4/512/1/1", "inproc-mt4/64/1/4", "inproc/64/1/1",
+                       "lkv-alloc S=64 reported", "memory ratchet ran", "mem: one fail",
+                       "timer tsc reference rate", "PERF: FAIL"):
+            self.assertIn(needle, out2)
+        # Each phase judged its own part: the single phase holds the regression and the memory
+        # fail, so it is red and a re-run of failed jobs re-measures it; the multi phase is green.
+        self.assertEqual(rcs, {"single": 1, "multi": 0})
+
+    def test_a_merge_refuses_parts_that_are_not_one_of_each_phase(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            self.run_gate(d, ["--tier", "blocking", "--phase", "single", "--part-out",
+                              str(d / "s.json")])
+            self.run_gate(d, ["--tier", "advisory", "--phase", "multi", "--part-out",
+                              str(d / "m.json")])
+            for parts, tier in (([d / "s.json", d / "s.json"], "blocking"),
+                                ([d / "s.json"], "blocking"),
+                                ([d / "s.json", d / "m.json"], "blocking")):
+                args = ["merge", "--tier", tier, *[x for f in parts for x in ("--part", str(f))]]
+                with self.subTest(parts=[f.name for f in parts]), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(pg.merge(args[1:]), 2)
+
+    def test_the_verdict_takes_parts_from_this_attempt_only(self):
+        """A run keeps an earlier attempt's artifacts, so a bench job that died before writing
+        its part would leave the old one to be merged. The verdict therefore also needs both
+        jobs' `part` output, which comes from each job's latest execution."""
+        wf = (pathlib.Path(__file__).resolve().parents[2] / ".github/workflows/perf.yml").read_text()
+        jobs = {}
+        for name in ("gate-pr-st", "gate-pr-mt", "gate-pr"):
+            body = wf.split(f"\n  {name}:\n", 1)[1]
+            jobs[name] = body.split("\n  # ---", 1)[0].split("\n\n  gate-pr", 1)[0]
+        for name in ("gate-pr-st", "gate-pr-mt"):
+            with self.subTest(job=name):
+                self.assertIn("      part: ${{ steps.part.outputs.part }}", jobs[name])
+                self.assertIn('echo "part=written" >>"$GITHUB_OUTPUT"', jobs[name])
+        check = jobs["gate-pr"].split("- name: Check both phases measured", 1)[1]
+        check = check.split("\n      - ", 1)[0]
+        self.assertIn("ST_PART: ${{ needs.gate-pr-st.outputs.part }}", check)
+        self.assertIn("MT_PART: ${{ needs.gate-pr-mt.outputs.part }}", check)
+        self.assertIn('[ "$wrote" = written ]', check)
+
+    def test_a_phase_times_only_its_own_steps(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.run_gate(pathlib.Path(d), ["--tier", "blocking", "--phase", "multi",
+                                            "--part-out", str(pathlib.Path(d) / "m.json")])
+            self.assertEqual({f for f, _ in self.count}, {"inproc-mt"})
+            part = json.loads((pathlib.Path(d) / "m.json").read_text())
+        self.assertEqual(part["pre"], "")   # the lkv report is the single phase's
+        self.assertEqual(part["post"], "")  # and so is the memory ratchet
+        self.assertEqual(part["fails"], [])
+        self.assertEqual(sorted(part["samples"]["cand"]),
+                         ["inproc-mt4/64/1/4", "poolalloc-mt1/64/1/1"])
+
+
 class MissingGatedKeysFail(unittest.TestCase):
     """@brief #1847: a gated key nobody emits must FAIL, never read as "not gated".
 
@@ -1046,7 +1201,7 @@ class InstructionGate(unittest.TestCase):
             (tree / "instr_pins.json").write_text(json.dumps(pin))
             seen = {}
 
-            def gate(*_a):
+            def gate(*_a, **_k):
                 seen.update(pg.INSTR_PINS)
                 return [], []
             argv = ["perf_gate.py", "--tier", "advisory",
@@ -1448,7 +1603,7 @@ class GateArmsAreAligned(unittest.TestCase):
     PERF = ROOT / ".github" / "workflows" / "perf.yml"
     # A bench-tree configure; group 1 is its build directory.
     CONFIGURE = re.compile(r"cmake -S \S+ -B (\S+)")
-    TIMED_JOBS = ("gate-pr", "ratchet")  # compose-audit builds a tree but times nothing
+    TIMED_JOBS = ("gate-pr-st", "gate-pr-mt", "ratchet")  # compose-audit builds but times nothing
 
     def test_the_flag_is_64_byte_function_alignment(self):
         self.assertRegex(self.PERF.read_text(), r"(?m)^  BENCH_CXX_FLAGS: -falign-functions=64$")
@@ -1470,7 +1625,7 @@ class GateArmsAreAligned(unittest.TestCase):
             arms += 1
             self.assertIn('-DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"', " ".join(lines[i:i + 2]),
                           f"perf.yml:{i + 1} configures a timed arm without the alignment flag")
-        self.assertEqual(arms, 4, "gate-pr's two arms and the ratchet's two")
+        self.assertEqual(arms, 6, "two arms in each gate-pr bench job and the ratchet's two")
 
     def test_no_cmake_file_carries_it(self):
         for cm in (self.ROOT / "cpp" / "core" / "CMakeLists.txt", self.ROOT / "cpp" / "bench" / "CMakeLists.txt"):

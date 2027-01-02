@@ -369,7 +369,9 @@ cell_t run_arm(const arm_t& arm, std::vector<std::uint32_t>& lat, bool tally) {
                 break;
         }
         g_heap.open = false;
-        return ok ? t1 - t0 - g_bracket : UINT32_MAX;
+        // A span shorter than the bracket (a call arm's few cycles, under counter jitter) reads
+        // 0, never a wrapped figure: t1 - t0 - g_bracket wrapped to UINT32_MAX read as a refusal.
+        return ok ? std::max(t1 - t0, g_bracket) - g_bracket : UINT32_MAX;
     };
     for (std::size_t i = 0; i < kWarm; ++i) (void)once(false);
 
