@@ -259,9 +259,10 @@ never sends a frame in clear and never falls back to the plain carrier. Protecti
 end to end.
 
 The reference implementation ships Noise over UDP, on a host and on ESP-IDF
-([an ESP32-C6 example](examples/esp-idf-noise-link.md)). **Noise over WebSocket is planned**
-([#2296](https://github.com/avatarsd-llc/libtracer/issues/2296),
-[#2297](https://github.com/avatarsd-llc/libtracer/issues/2297)).
+([an ESP32-C6 example](examples/esp-idf-noise-link.md)). Noise over WebSocket ships for the device
+family in C++ ([#2296](https://github.com/avatarsd-llc/libtracer/issues/2296)), and as a browser or
+Node initiator of both families in TypeScript
+([#2297](https://github.com/avatarsd-llc/libtracer/issues/2297)).
 
 Rules: [v1 §1](spec/v1.md#1-scope) leaves a transport's framing to its own binding; the Noise
 binding is [annex 23](reference/23-noise-link-binding.md), which a link using Noise follows in full;
