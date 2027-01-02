@@ -23,8 +23,13 @@ struct ws_seal_slot_t {
     void* state = nullptr; /**< @brief The seal's own state of the connection; null: none. */
     /** @brief The largest message the connection may deliver now, fragments summed. The seal
      *         moves it on the driving thread. */
-    std::uint32_t bound = 0;
+    std::uint32_t bound : 31 = 0;
+    /** @brief One bit the seal keeps of the connection, on the driving thread: the Noise link's
+     *         challenge epoch (reference/23 §13.8). */
+    std::uint32_t epoch : 1 = 0;
 };
+static_assert(sizeof(ws_seal_slot_t) <= 2 * sizeof(void*),
+              "the epoch bit shares the bound's word: no byte more per connection");
 
 /**
  * @brief A binding that seals every message of a WebSocket end: the Noise link's half of
@@ -44,16 +49,19 @@ struct ws_seal_slot_t {
  */
 class ws_seal_t : public egress_finisher_t {
    public:
-    /** @brief The connection @p at has agreed the subprotocol. On a server its 101 is not
-     *         written yet, and the connection may still be refused; `gone` follows then too. */
-    virtual void opened(std::uint32_t at, ws_seal_slot_t& slot) = 0;
+    /** @brief A server accepted the connection @p at , of generation @p gen , which has sent
+     *         nothing yet: called in the order the generations were drawn, before any upgrade. */
+    virtual void accepted(std::uint32_t at, std::uint32_t gen, ws_seal_slot_t& slot) = 0;
+    /** @brief The connection @p at , of generation @p gen , has agreed the subprotocol and its
+     *         upgrade is complete: on a server its 101 is written, so the seal may send. */
+    virtual void opened(std::uint32_t at, std::uint32_t gen, ws_seal_slot_t& slot) = 0;
     /**
      * @brief One whole message of the connection @p at, in the segment it was received into,
      *        which nothing else refers to: the seal opens it in place.
      * @return The frame inside it, delivered next; empty when there is none to deliver.
      */
-    [[nodiscard]] virtual view::view_t open(std::uint32_t at, ws_seal_slot_t& slot,
-                                            view::view_t message) = 0;
+    [[nodiscard]] virtual view::view_t open(std::uint32_t at, std::uint32_t gen,
+                                            ws_seal_slot_t& slot, view::view_t message) = 0;
     /** @brief Whether a frame of @p bytes may be sent at all; false has counted it. */
     [[nodiscard]] virtual bool admits(std::size_t bytes) = 0;
     /**

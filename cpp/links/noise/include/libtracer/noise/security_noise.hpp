@@ -37,6 +37,11 @@
  * Diffie-Hellman, so a sender without the PSK, or a replay, costs the responder no public-key
  * work and no memory.
  *
+ * On the WebSocket carrier the connection's 17-byte challenge (reference/23 §13.8) follows the
+ * prologue in the prologue of every pattern, and begins the MAC's input:
+ * `mac = HMAC(K_mac, challenge || type || message || counter)[0..16]`. Each function below takes
+ * it as a span that is empty on UDP.
+ *
  * @section noise_backend The backend
  *
  * `B` meets @ref tr::net::noise::crypto_backend (`security_noise_crypto.hpp`). The build
@@ -52,6 +57,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -61,6 +67,7 @@
 #include <string_view>
 #include <utility>
 
+#include "libtracer/core/pair.hpp"
 #include "libtracer/noise/identity_key.hpp"
 #include "libtracer/noise/security_noise_crypto.hpp"
 
@@ -76,6 +83,17 @@ namespace tr::net::noise {
 inline constexpr std::string_view kPrologue = "Tracer over Noise v1";
 /** @brief The label `K_mac` is the HMAC of, under the PSK (RFC-0038 §7.2). */
 inline constexpr std::string_view kMacLabel = "Tracer over Noise v1 first-message MAC";
+
+/** @brief The WebSocket carrier's challenge datagram type (reference/23 §3, §13.8). */
+inline constexpr std::byte kChallengeType{0x08};
+/** @brief The challenge nonce's length. */
+inline constexpr std::size_t kChallengeNonceBytes = 16;
+/** @brief The challenge datagram: its type and its nonce, 17 bytes. */
+inline constexpr std::size_t kChallengeBytes = 1 + kChallengeNonceBytes;
+/** @brief The label of the challenge derivation, 30 ASCII bytes (reference/23 §13.8). */
+inline constexpr std::string_view kChallengeLabel = "Tracer over Noise v1 challenge";
+/** @brief A challenge datagram, held by the initiator that received it. */
+using challenge_t = std::array<std::byte, kChallengeBytes>;
 
 /** @brief The first-message MAC's length. */
 inline constexpr std::size_t kMacLen = 16;
@@ -386,18 +404,39 @@ struct psk_t {
 };
 
 /**
+ * @brief Write into @p out the challenge a WebSocket responder sends on the connection @p at of
+ *        generation @p gen (reference/23 §13.8): the type byte, then the first 16 bytes of
+ *        `HMAC-SHA-256(seed, label || at || gen)`, the two u32 little-endian.
+ */
+template <crypto_backend B>
+[[nodiscard]] bool derive_challenge(const key32_t& seed, std::uint32_t at, std::uint32_t gen,
+                                    std::span<std::byte, kChallengeBytes> out) {
+    std::array<std::byte, kChallengeLabel.size() + wire::kPairBytes> in{};
+    std::memcpy(in.data(), kChallengeLabel.data(), kChallengeLabel.size());
+    wire::pair_store_le(std::span(in).subspan(kChallengeLabel.size()), wire::pair_t{at, gen});
+    key32_t mac{};
+    const bool ok = hmac_sha256(&B::hash, seed, in, mac);
+    out[0] = kChallengeType;
+    std::memcpy(out.data() + 1, mac.data(), kChallengeNonceBytes);
+    wipe(mac);
+    return ok;
+}
+
+/**
  * @brief Append the trailer `counter || mac` to a first message whose type byte and Noise
- *        message are the first `datagram.size() - kTrailerBytes` bytes of @p datagram.
+ *        message are the first `datagram.size() - kTrailerBytes` bytes of @p datagram, the MAC
+ *        over @p challenge first (empty on UDP).
  */
 template <crypto_backend B>
 [[nodiscard]] bool seal_first_mac(const key32_t& k_mac, std::uint64_t counter,
-                                  std::span<std::byte> datagram) {
+                                  std::span<std::byte> datagram,
+                                  std::span<const std::byte> challenge = {}) {
     if (datagram.size() < kTrailerBytes + 1) return false;
     const std::size_t at = datagram.size() - kTrailerBytes;
     for (std::size_t i = 0; i < 8; ++i)
         datagram[at + i] = static_cast<std::byte>((counter >> (8 * i)) & 0xFF);
     key32_t mac{};
-    const bool ok = hmac_sha256(&B::hash, k_mac, datagram.first(at + 8), mac);
+    const bool ok = hmac_sha256(&B::hash, k_mac, challenge, datagram.first(at + 8), mac);
     std::memcpy(datagram.data() + at + 8, mac.data(), kMacLen);
     wipe(mac);
     return ok;
@@ -405,17 +444,19 @@ template <crypto_backend B>
 
 /**
  * @brief Check a first message's trailer with no Diffie-Hellman (RFC-0038 §7.2 step 3): two
- *        HMAC-SHA-256 over the datagram and a compare in time independent of the bytes.
+ *        HMAC-SHA-256 over @p challenge (empty on UDP) and the datagram, and a compare in time
+ *        independent of the bytes.
  * @return The authentic counter; the caller checks it against its mark (step 4).
  * @retval AUTH The MAC did not verify.
  */
 template <crypto_backend B>
 [[nodiscard]] std::expected<std::uint64_t, refusal_t> check_first_mac(
-    const key32_t& k_mac, std::span<const std::byte> datagram) {
+    const key32_t& k_mac, std::span<const std::byte> datagram,
+    std::span<const std::byte> challenge = {}) {
     if (datagram.size() < kTrailerBytes + 1) return std::unexpected(refusal_t::MALFORMED);
     const std::size_t at = datagram.size() - kTrailerBytes;
     key32_t mac{};
-    if (!hmac_sha256(&B::hash, k_mac, datagram.first(at + 8), mac))
+    if (!hmac_sha256(&B::hash, k_mac, challenge, datagram.first(at + 8), mac))
         return std::unexpected(refusal_t::BACKEND);
     std::byte diff{0};
     for (std::size_t i = 0; i < kMacLen; ++i) diff |= mac[i] ^ datagram[at + 8 + i];
@@ -562,15 +603,22 @@ class handshake_t {
      * @param s       The node's static key; it must outlive this handshake.
      * @param psk     The PSK of a PSK pattern (ignored by IK); it must outlive this handshake.
      * @param rs      An IK-pattern initiator's peer key (RFC-0038 §7.6); ignored otherwise.
+     * @param challenge The WebSocket connection's challenge, which follows the prologue bytes in
+     *                the prologue (reference/23 §2); empty on UDP. Bytes past
+     *                `kChallengeBytes` are not read.
      */
     handshake_t(pattern_t pattern, role_t role, const node_key_t<B>& s, const key32_t& psk,
-                const key32_t& rs)
+                const key32_t& rs, std::span<const std::byte> challenge = {})
         : desc_(&describe(pattern)), role_(role), s_(s), psk_(psk) {
         const bool init = role == role_t::INITIATOR;
         if (desc_->pre_responder_static) rs_ = init ? rs : s.public_key();
+        std::array<std::byte, kPrologue.size() + kChallengeBytes> prologue{};
+        std::memcpy(prologue.data(), kPrologue.data(), kPrologue.size());
+        const std::size_t extra = std::min(challenge.size(), kChallengeBytes);
+        std::copy_n(challenge.begin(), extra, prologue.begin() + kPrologue.size());
         const bool started = s.installed() &&
                              ss_.initialize(std::as_bytes(std::span(desc_->name))) &&
-                             ss_.mix_hash(std::as_bytes(std::span(kPrologue))) &&
+                             ss_.mix_hash(std::span(prologue).first(kPrologue.size() + extra)) &&
                              (!desc_->pre_responder_static || ss_.mix_hash(rs_));
         // A handshake that did not start is past its end: every step, split included, refuses
         // it as out of order.

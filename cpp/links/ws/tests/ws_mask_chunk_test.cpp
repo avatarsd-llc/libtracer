@@ -559,10 +559,14 @@ void the_pool_serves_long_sends() {
  */
 class counting_seal_t final : public tr::net::ws_seal_t {
    public:
-    void opened(std::uint32_t /*at*/, tr::net::ws_seal_slot_t& slot) override {
+    void accepted(std::uint32_t /*at*/, std::uint32_t /*gen*/,
+                  tr::net::ws_seal_slot_t& /*slot*/) override {}
+    void opened(std::uint32_t /*at*/, std::uint32_t /*gen*/,
+                tr::net::ws_seal_slot_t& slot) override {
         slot.bound = 65536;
     }
-    tr::view::view_t open(std::uint32_t /*at*/, tr::net::ws_seal_slot_t& /*slot*/,
+    tr::view::view_t open(std::uint32_t /*at*/, std::uint32_t /*gen*/,
+                          tr::net::ws_seal_slot_t& /*slot*/,
                           tr::view::view_t /*message*/) override {
         return {};
     }
