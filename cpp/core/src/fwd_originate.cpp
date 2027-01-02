@@ -203,8 +203,25 @@ constexpr std::uint8_t kShapeEntry = 2;  // a `:subscribers` write: the entry id
     return ack || (shape == kShapeEntry && entry);
 }
 
-/** @brief The status a top-level `ERROR` payload carries: its first child, a 2-byte `VALUE`
- *         (RFC-0002 §C); `nullopt` for an `ERROR` of any other shape. */
+/** @brief The registered code whose `tr::` path is @p name (RFC-0002 §A); 0, which no code is,
+ *         for a name outside the registry. */
+[[nodiscard]] std::uint16_t code_of_path(std::string_view name) noexcept {
+    constexpr std::array kCodes{wire::err_t::FRAME_TRUNCATED,  wire::err_t::FRAME_INVALID,
+                                wire::err_t::FRAME_CRC_FAIL,   wire::err_t::TLV_NESTING_TOO_DEEP,
+                                wire::err_t::PATH_NOT_FOUND,   wire::err_t::PATH_INVALID,
+                                wire::err_t::PATH_IN_USE,      wire::err_t::SCHEMA_TYPE_MISMATCH,
+                                wire::err_t::SCHEMA_NOT_FOUND, wire::err_t::FLOW_BACKPRESSURE,
+                                wire::err_t::FLOW_TIMEOUT,     wire::err_t::FLOW_ADDRESS_SHIFT_GAP,
+                                wire::err_t::ACCESS_DENIED,    wire::err_t::TRANSPORT_DOWN,
+                                wire::err_t::VERSION_MISMATCH};
+    const auto* const at = std::ranges::find(kCodes, name, &wire::err_path);
+    return at != kCodes.end() ? std::to_underlying(*at) : 0u;
+}
+
+/** @brief The status a top-level `ERROR` payload carries, by its first child (RFC-0002 §B/§C):
+ *         a 2-byte `VALUE` code, or a `NAME` holding the code's `tr::` path. A name outside
+ *         the registry is an error this node cannot act on as sent, as an unknown code is.
+ *         `nullopt` for an `ERROR` of any other shape. */
 [[nodiscard]] std::optional<graph::status_t> error_of(std::span<const std::byte> wire,
                                                       mem::block_source_t& spill) noexcept {
     const std::expected<wire::tlv_node_t, wire::err_t> payload =
@@ -212,9 +229,11 @@ constexpr std::uint8_t kShapeEntry = 2;  // a `:subscribers` write: the entry id
     if (!payload) return std::nullopt;
     const wire::tlv_children_t ch = payload->children();
     if (ch.empty()) return std::nullopt;
-    const wire::tlv_node_t code = *ch.begin();
-    if (code.type() != wire::type_t::VALUE || code.body().size() != 2) return std::nullopt;
-    return graph::status_of_error_code(detail::load_le<std::uint16_t>(code.body()));
+    const wire::tlv_node_t id = *ch.begin();
+    const bool code = id.type() == wire::type_t::VALUE && id.body().size() == 2;
+    if (!code && id.type() != wire::type_t::NAME) return std::nullopt;
+    return graph::status_of_error_code(code ? detail::load_le<std::uint16_t>(id.body())
+                                            : code_of_path(detail::as_string_view(id.body())));
 }
 
 }  // namespace

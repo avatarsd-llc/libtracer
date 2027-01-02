@@ -685,14 +685,21 @@ void held_chain_replaced_when_stale() {
     n.to_a();
     check(got.calls == 2 && tr::graph::path_object_test_door_t::seq(p) == written,
           "  the same chain again changes nothing and costs no write");
-    // A reply to the next request carries another chain: the responder's PAIR moved.
+    // A reply to the next request carries another chain: B's own reply with its PAIR re-spelled.
     check(n.ga.read(p, slot).has_value(), "  read a third time");
     n.to_b();
-    n.b_to_a.q_.clear();
-    std::array<std::byte, tr::wire::kPathPairRecordBytes> moved{};
-    tr::wire::path_pair_store(moved, tr::wire::path_pair_t{.index = 9, .generation = 9});
-    const std::array<std::string_view, 1> segs{last_token(n)};
-    n.a.on_frame("net/mem/b", tr::testing::b_fwd_reply(b_path(segs), b_value_u32(21), moved));
+    const auto at_b = n.gb.vertex_slot(n.temp);
+    std::vector<std::byte> reply = n.take_reply();
+    if (at_b) {
+        std::array<std::byte, tr::wire::kPathPairRecordBytes> was{};
+        std::array<std::byte, tr::wire::kPathPairRecordBytes> moved{};
+        tr::wire::path_pair_store(
+            was, tr::wire::path_pair_t{.index = at_b->index, .generation = at_b->generation});
+        tr::wire::path_pair_store(moved, tr::wire::path_pair_t{.index = 9, .generation = 9});
+        const auto at = std::search(reply.begin(), reply.end(), was.begin(), was.end());
+        if (at != reply.end()) std::copy(moved.begin(), moved.end(), at);
+    }
+    n.a.on_frame("net/mem/b", reply);
     check(got.calls == 3 && !got.error, "  the reply matched");
     std::array<std::byte, tr::graph::kPathChainCapacity> now{};
     const std::size_t now_len = p.chain(now);
@@ -711,6 +718,37 @@ void held_chain_replaced_when_stale() {
                  tr::testing::b_fwd_reply(b_path(segs4), tr::testing::b_error(0x0020), {}));
     check(got.calls == 4 && got.error && tr::graph::path_object_test_door_t::seq(p) == before,
           "  an ERROR reply teaches nothing");
+}
+
+void string_form_error() {
+    std::printf("an ERROR may name its tr:: identity instead of its code (RFC-0002 §B/§C)\n");
+    const auto name_error = [](std::string_view path) {
+        std::vector<std::byte> name;
+        tr::wire::emit_name(name, path);
+        std::vector<std::byte> out;
+        tr::wire::emit_tlv(out, type_t::ERROR, opt_t{.pl = true}, name);
+        return out;
+    };
+    pair_t n;
+    const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
+    got_t got;
+    pending_t slot{&on_got, &got};
+    check(n.ga.read(p, slot).has_value(), "  read sent");
+    n.to_b();
+    n.b_to_a.q_.clear();
+    const auto forged = forged_reply(last_token(n), name_error("tr::path::not_found"));
+    n.a.on_frame("net/mem/b", forged);
+    std::printf("    (diag: calls %d unmatched %zu arrival %zu token %s frame %zu B)\n", got.calls,
+                n.unmatched(), n.arrival(), last_token(n).c_str(), forged.size());
+    check(got.calls == 1 && got.error == status_t::NOT_FOUND,
+          "  NAME tr::path::not_found reads as the code 0x0020 does");
+    check(n.ga.read(p, slot).has_value(), "  read again");
+    n.to_b();
+    n.b_to_a.q_.clear();
+    n.a.on_frame("net/mem/b", forged_reply(last_token(n), name_error("tr::vendor::odd")));
+    check(got.calls == 2 && got.error == status_t::INVALID_PATH,
+          "  a name outside the registry reads as an unknown code does");
+    check(n.unmatched() == 0, "  neither was dropped");
 }
 
 void cancel_answer_race() {
@@ -1109,6 +1147,7 @@ int main() {
     remote_write();
     remote_read();
     held_chain_replaced_when_stale();
+    string_form_error();
     write_then_read_back();
     remote_append();
     delivery_overtakes_ack();
