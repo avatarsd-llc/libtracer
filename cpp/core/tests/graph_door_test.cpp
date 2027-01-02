@@ -24,7 +24,7 @@
  *     by token and never lands in the target, deliveries do, and a delivery that overtakes the
  *     ack does not confuse the match; minting a `~o` name is refused;
  *   - a local target answers at once and arms nothing; the door's `:acl`; the refusals, and a
- *     request this node's own hop refuses ends its record with no frame (#3696).
+ *     bus peer is looked up once, and the request goes where it was found.
  */
 
 #include <array>
@@ -1425,14 +1425,14 @@ struct budget_backend_t : tr::mem::mem_backend_t {
 };
 
 /**
- * @brief A bus peer that leaves between the door's check and the send: this node's own forward
- *        hop refuses the request, and the refusal ends the record with its status and no frame,
- *        even when the egress would refuse one (#3696): never left armed, counted.
+ * @brief A bus peer is looked up once, by the door: the request goes to the link that lookup
+ *        found, even when the peer leaves right after it, and the door draws nothing from
+ *        egress to send it. There is no second lookup on this node to lose the peer between.
  */
 void bus_peer_leaves() {
-    std::printf("bus door: the peer leaves between the check and the send, the caller is told\n");
+    std::printf("bus door: the peer is looked up once, and the request goes where it was found\n");
     graph_t g;
-    budget_backend_t egress{1};  // the request's own segment, and nothing more
+    budget_backend_t egress{0};  // the door's send draws nothing
     fwd_router_t r{g, tr::net::boot_epoch_t{1}, {.egress = &egress}};
     bus_double_t bus;
     (void)r.attach_link("net/ws/srv", bus);
@@ -1441,11 +1441,10 @@ void bus_peer_leaves() {
     pending_t slot{&on_got, &got};
     check(g.read(path_of(g, "/net/ws/srv/alice/sensor/temp"), slot).has_value(),
           "  the door saw the peer and sent the read");
-    check(bus.alice.q_.empty() && bus.broadcasts == 0, "  ... which the forward hop refused");
-    check(got.calls == 1 && got.error == status_t::INVALID_PATH,
-          "  the record ended with the refusal");
-    check(!slot.armed(), "  ... and is disarmed, with an egress that had nothing left");
-    check(r.drop_stats().door_refused == 1, "  the hop's refusal is counted");
+    check(bus.alice.q_.size() == 1 && bus.broadcasts == 0, "  ... to her link, and to no other");
+    check(got.calls == 0 && slot.armed(), "  the record waits for its reply");
+    check(r.drop_stats().door_refused == 0, "  nothing was refused");
+    check(slot.cancel() == pending_t::cancel_t::CANCELLED, "  the caller's deadline ends it");
 }
 
 void refusals() {

@@ -16,16 +16,22 @@
  *
  *   door-rt-read   <size>   a READ of a `<size>`-byte value, the value in the reply
  *   door-rt-write  <size>   an acknowledged WRITE of `<size>` bytes, the empty STATUS back
+ *   door-rt-push   <size>   an unacknowledged WRITE of `<size>` bytes on the chain one
+ *                           acknowledged write taught the path object (#3714): the request
+ *                           out and applied at B, nothing back; a control loop's hop
  *
  * at 64 B, 1 KiB, 4 KiB, 16 KiB and 64 KiB. Each point is checked before it is timed: the sink
- * must have run once with the value's size (read) or the empty STATUS (write), or the point is
- * not the one it names and the bench exits 1. A `NOTE rss_kib=` line gives the peak RSS after
+ * must have run once with the value's size (read) or the empty STATUS (write), and a push must
+ * leave on a learned chain and be applied at B, or the point is not the one it names and the
+ * bench exits 1. The push writes one refcounted value each time, so the bench itself copies
+ * nothing on A's side. A `NOTE rss_kib=` line gives the peak RSS after
  * the point.
  */
 
 #include <sys/resource.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -121,7 +127,9 @@ struct pair_t {
     }
 };
 
-int run_point(bool write, std::size_t size) {
+enum class point_t { READ, WRITE, PUSH };
+
+int run_point(point_t mode, std::size_t size) {
     pair_t n;
     const bytes_t value = value_tlv(size);
     (void)n.gb.write(n.v, rope_of(value));
@@ -129,24 +137,37 @@ int run_point(bool write, std::size_t size) {
     if (!p) return 1;
     got_t got;
     pending_t rec{&on_got, &got};
+    const tr::view::rope_t pushed = rope_of(value);
     const auto once = [&] {
-        if (write)
+        if (mode == point_t::WRITE)
             (void)n.ga.write(*p, rope_of(value), rec);
-        else
+        else if (mode == point_t::READ)
             (void)n.ga.read(*p, rec);
+        else
+            (void)n.ga.write(*p, pushed);
     };
+    // A push is bound by one acknowledged write first, which teaches the chain it leaves on.
+    if (mode == point_t::PUSH) (void)n.ga.write(*p, rope_of(value), rec);
     once();
-    const bool ok = got.calls == 1 && !got.error && (write ? got.bytes == 4 : got.bytes >= size);
+    std::array<std::byte, tr::graph::kPathChainCapacity> chain{};
+    const auto stored = n.gb.read(n.v);
+    const bool ok = got.calls == 1 && !got.error &&
+                    (mode == point_t::WRITE  ? got.bytes == 4
+                     : mode == point_t::READ ? got.bytes >= size
+                                             : p->chain(chain) != 0 && stored && *stored &&
+                                                   (*stored)->total_length() == value.size());
+    const char* const name = mode == point_t::WRITE  ? "door-rt-write"
+                             : mode == point_t::READ ? "door-rt-read"
+                                                     : "door-rt-push";
     if (!ok) {
-        std::fprintf(stderr, "bench_door_round_trip: %s at %zu B is not the point it names\n",
-                     write ? "write" : "read", size);
+        std::fprintf(stderr, "bench_door_round_trip: %s at %zu B is not the point it names\n", name,
+                     size);
         return 1;
     }
-    const char* mode = write ? "door-rt-write" : "door-rt-read";
     const bench::batch_timing_t t = bench::time_batches(once, 200'000'000);
-    bench::emit_batch("libtracer", mode, size, 1, 1, t.ops_per_s, t.ops_per_s,
+    bench::emit_batch("libtracer", name, size, 1, 1, t.ops_per_s, t.ops_per_s,
                       t.ops_per_s * static_cast<double>(size) / 1e6, t);
-    std::printf("NOTE mode=%s size=%zu rss_kib=%ld\n", mode, size, rss_kib());
+    std::printf("NOTE mode=%s size=%zu rss_kib=%ld\n", name, size, rss_kib());
     return 0;
 }
 
@@ -155,8 +176,8 @@ int run_point(bool write, std::size_t size) {
 int main() {
     bench::emit_clock_floor();  // the run's clock floor, ahead of its rows (#1804)
     constexpr std::size_t kSizes[] = {64U, 1024U, 4096U, 16384U, 65536U};
-    for (const bool write : {false, true})
+    for (const point_t mode : {point_t::READ, point_t::WRITE, point_t::PUSH})
         for (const std::size_t size : kSizes)
-            if (const int rc = run_point(write, size); rc != 0) return rc;
+            if (const int rc = run_point(mode, size); rc != 0) return rc;
     return 0;
 }

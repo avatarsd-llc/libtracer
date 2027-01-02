@@ -493,7 +493,7 @@ void reply_to_asker(transport_t& in, std::span<const std::byte> frame) {
  *
  * The read side allocates nothing. The only draw is the reply head, from @p egress, which
  * reports refusal by value. Where the reply goes is the caller's (@ref
- * fwd_router_t::answer_refusal), because a request this node's own door sent arrived on no link.
+ * fwd_router_t::answer_refusal).
  *
  * @param frame        The refused frame's bytes.
  * @param pre          The routing peek's offsets for @p frame.
@@ -2074,7 +2074,6 @@ void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const 
         // the stack and the cursor's 16-byte copy of it stalls store-to-load forwarding on
         // every frame (~9 ns per forwarded frame). `reject_bus_name_hop` itself stays a call.
         [&](graph::status_t status, const fwd_pre_t& pre) __attribute__((always_inline)) {
-            if (inbound_name.empty()) return refuse_own(frame, pre, status);
             answer_refusal(inbound_name, reject_bus_name_hop(frame, pre, *egress_, status));
         },
         /* terminus */
@@ -2115,11 +2114,8 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
                                      const fwd_pre_t& pre) {
     // Who this frame is for: the session the hop named, or on a flat link the connection present
     // here. Read before anything below can wait on a draw; at most one of the two is valid (a
-    // per-session endpoint has no epoch). This node's own door send uses the value the door read
-    // and kept in its record, so the two never disagree (RFC-0030 §9.2).
-    const std::uint64_t to = inbound_name.empty()
-                                 ? take_origin_to(child)
-                                 : child.session.bits() | child.link->link_epoch().bits();
+    // per-session endpoint has no epoch).
+    const std::uint64_t to = child.session.bits() | child.link->link_epoch().bits();
     // All offsets, no decoded tree: the shrunk-dst / grown-src head rebuild lives in
     // fwd_frame_view.hpp (rebuild_fwd_forward — unit-tested directly); this hop only
     // resolves the child and scatter-gathers the result. Reads AND the egress go
@@ -2364,12 +2360,9 @@ void fwd_router_t::resolve_terminus(std::string_view inbound_name, std::span<con
     const graph::inbound_ref_t inbound{inbound_name, terminus_peer(inbound_ctx, peer), inbound_ctx,
                                        terminus_kind(inbound_ctx), &rx_for(inbound_ctx)};
     // The acknowledgement's storage (#1658), declared before `reply` so the rope that may hold
-    // views into it is released first. Not lent to a request this node originated: that reply
-    // goes to the record below, which may keep it past this frame.
+    // views into it is released first: this reply is only ever sent from this frame.
     alignas(view::segment_t) std::array<std::byte, kReplyStoreBytes> store;
-    auto reply =
-        resolver_.resolve(*arena, inbound, frame_view, dst_target,
-                          inbound_name.empty() ? std::span<std::byte>{} : std::span(store));
+    auto reply = resolver_.resolve(*arena, inbound, frame_view, dst_target, store);
     if (!reply) {
         if (reply.error() != graph::status_t::BACKPRESSURE) {  // non-request / malformed ⇒ drop
             count_drop(malformed_rx_);
@@ -2406,13 +2399,6 @@ void fwd_router_t::resolve_terminus(std::string_view inbound_name, std::span<con
             return;
         }
         reply_to_asker(*in, table);
-    } else if (inbound_name.empty()) {
-        // This node originated the request (`door`) and terminates it: there is no link to send
-        // the reply over, so it goes to this node's own reply endpoint, which matches a reply
-        // to a request that never left on the token alone (RFC-0030 §9.2 condition 2).
-        const std::expected<view_t, view::flatten_err_t> flat = reply->try_materialize(*flat_);
-        if (!flat) return count_drop(flatten_dropped_);
-        take_reply(flat->bytes(), &*flat, nullptr, graph::link_pair_t{}, {}, true);
     }
 }
 
@@ -2514,6 +2500,9 @@ graph::wire_target_split_t fwd_router_t::unroutable_split(std::span<const std::b
 
 graph::wire_target_split_t fwd_router_t::split_subscriber_target(
     std::span<const std::byte> key) const {
+    // An empty key names no mount: the door asks this of every request's reply path, and one
+    // with no record has none, so it is answered without a registry scan.
+    if (key.empty()) return {};
     // Walk the target key's packed records into the segment spans the shared descent takes —
     // the SAME resolve_mount_by the forward path walks a frame's dst into, so a bound
     // route and a routed frame cannot disagree about where a mount ends (ADR-0061).
@@ -2581,6 +2570,49 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
         .pair = {
             .conn = hit.mount->conn_slot,
             .peer = peer_handle_t::from_bits(hit.session.bits() | hit.link->link_epoch().bits())}};
+}
+
+graph::result_t<fwd_router_t::door_hop_t> fwd_router_t::door_hop(std::span<const std::byte> key,
+                                                                 graph::fwd_op_t op) {
+    // The descent the forward hop walks over a frame's `dst`, walked over the key (ADR-0061),
+    // with the forward hop's gate at the door it reaches: a door request is refused, or leaves,
+    // exactly where the same request arriving on a link would be.
+    wire::key_view_t::record_cursor_t walk{wire::key_view_t{key}};
+    const auto key_at = [&walk](std::size_t i) -> std::optional<std::string_view> {
+        return walk.at(i).transform(
+            [](const auto& rec) { return detail::as_string_view(rec.payload); });
+    };
+    // The key outlives the send, so retaining is the identity.
+    const auto key_retain = [&key_at](std::size_t i) {
+        return key_at(i).value_or(std::string_view{});
+    };
+    mount_hit_t hit = resolve_mount_by(registry_, key_at, key_retain);
+    // No mount, or one named exactly (its connection vertex, which the local walk found): no
+    // door is crossed.
+    if (hit.mount == nullptr && !hit.rejected) return door_hop_t{};
+    // A first hop that resolves no current peer (the bus's own NAME, RFC-0020, or a peer or
+    // lasting name no session holds) is refused to the caller, by value, and counted, before
+    // anything is armed: never sent, never left armed.
+    if (hit.rejected) {
+        count_drop(door_refused_);
+        return std::unexpected(hit.refusal);
+    }
+    // A door that refuses the op (counted), or whose link is gone, takes the request and ends
+    // it there with `NOT_FOUND`, through the record's sink and with no frame, as the forward hop
+    // did when the request still went through it.
+    const bool allowed =
+        door_allows(hit.mount, {}, nullptr, {}, fwd_op_right(std::to_underlying(op)));
+    if (!allowed) count_drop(door_refused_);
+    if (!allowed || hit.link == nullptr) return door_hop_t{.ends = graph::status_t::NOT_FOUND};
+    const peer_handle_t to =
+        peer_handle_t::from_bits(hit.session.bits() | hit.link->link_epoch().bits());
+    const bool by_name = hit.mount->egress().multi_peer && !to.valid();
+    return door_hop_t{
+        .link = hit.link,
+        .to = to,
+        .conn = hit.mount->conn_slot,
+        .peer = by_name ? std::as_bytes(std::span(hit.peer)) : std::span<const std::byte>{},
+        .dst = key.subspan(walk.end_of(hit.strip_k))};
 }
 
 void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const graph::value_t& val) {

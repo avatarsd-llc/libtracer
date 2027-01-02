@@ -238,10 +238,34 @@ offered to the door seam, `graph_hooks_t::door`, which the router installs: when
 a mount, the remainder goes to that link. Three things make it the same operation a peer's frame
 is:
 
-- **One ingress.** The router builds `FWD{ op, dst, FIELD?, src, payload? }` into one
-  exactly-sized segment from the `egress` plane and routes it through the path an inbound frame
-  takes, with no inbound link. The forward hop strips the mount and grows `src` by nothing,
-  because the origin is not a hop. No local vertex below the door is read, written or made.
+- **One hop, the forward path's.** The router finds the door by the descent the forward path
+  walks, over the key, with the same gate at the door, and sends the frame that hop would have
+  sent: `FWD{ op, dst, FIELD?, src, payload? }` with `dst` below the door and `src` grown by
+  nothing, because the origin is not a hop. Only the headers and the selector are written, on
+  the stack; `dst`, the reply path and the payload's links go to the link's gathered send where
+  they are. The frame path is not re-entered, and a payload of up to five links draws nothing
+  (#3714). No local vertex below the door is read, written or made.
+- **The learned chain.** A write that asks for no reply, through a path object whose matched
+  reply taught it a chain, leaves on that chain: element 0 is the door's PAIR, and the rest is
+  the `dst` the remote reads, so neither the path nor the registry is walked. A request with a
+  record always goes canonical, because a chain-spelled request answered `NOT_FOUND` would have
+  to be re-sent, and its reply teaches the chain. So one acknowledged operation binds an
+  unacknowledged stream, such as a control loop's hop. A door that retired, or refuses, drops the
+  chain, and the request goes canonical.
+- **Locks.** Through a path object that holds a chain, a read or write goes to the door first,
+  with no walk of the local graph: an unacknowledged write on the chain, an acknowledged request
+  and the match of its reply take no lock. Three things still take the graph's map lock, shared:
+  a request through a path object that holds no chain yet, or no more (its local walk), the teach
+  of a reply whose door was re-added since (the mint of the door's PAIR), and on a graph that
+  enforces an ACL, the judgement of a caller other than the owner (a walk of the key's
+  vertices).
+- **Re-binding an unacknowledged stream.** An acknowledged reply replaces a chain that no longer
+  matches the route, but a stream that sends only unacknowledged writes is never answered, so it
+  cannot see the far side re-route: its writes are dropped there. It re-binds on the next
+  acknowledged request. The library keeps no timer for this: the application sends one
+  acknowledged write or read every N ms of its own clock, and cancels it after a deadline on the
+  same clock, as it drives a frozen-peer check (#2198). [The control-loop example](../examples/control-loop.md#when-a-stage-is-on-another-node)
+  shows the pattern.
 - **The requester owns the request.** The pending handle (`graph::pending_t`) is the caller's
   storage. The router files an armed handle in its pending index, one word and one pointer per
   slot, lock-free (`config_t::kPendingSlots` per chunk, `config_t::kPendingChunks` chunks), so
@@ -267,7 +291,8 @@ is:
 
 A first hop below a bus link that names the bus's own NAME, or a lasting name that no session
 holds now, is refused with `INVALID_PATH`: nothing is sent and the pending handle is not armed. A
-forward hop that refuses a request answers the handle with its error and disarms it. Both count
+door whose `:acl` refuses the op, or whose link is gone, takes the request and ends it with
+`NOT_FOUND` through the handle's sink, with no frame. The bus cases and the `:acl` refusal count
 in `router_stats_t::door_refused`.
 
 ```cpp

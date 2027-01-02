@@ -165,6 +165,14 @@ bool path_object_t::learn_shared(const void* share, std::span<const std::byte> c
     return learned;
 }
 
+std::size_t path_object_t::chain_shared(const void* share, std::span<std::byte> out) noexcept {
+    if (share == nullptr) return 0;
+    path_object_t view{const_cast<body_t*>(static_cast<const body_t*>(share))};
+    const std::size_t len = view.chain(out);
+    view.b_ = nullptr;
+    return len;
+}
+
 void path_object_t::drop_share(const void* share) noexcept {
     if (share == nullptr) return;
     auto* const b = const_cast<body_t*>(static_cast<const body_t*>(share));
@@ -248,44 +256,60 @@ result_t<std::optional<value_ref_t>> graph_t::read(const path_object_t& p, pendi
 result_t<std::optional<value_ref_t>> graph_t::read(const path_object_t& p,
                                                    const field_path_t& field, pending_t& pending,
                                                    std::string_view caller) const {
-    if (const std::optional<vertex_handle_t> vh = resolve(p)) {
-        result_t<value_ref_t> r = read(*vh, field, caller);
-        if (!r) return std::unexpected(r.error());
-        return std::optional<value_ref_t>{std::move(*r)};
+    // A path object that learned its chain names a target below a door: the door first, with
+    // no local walk, as `write_through` does; the walk runs only if the door gives it back.
+    const bool below_door = p.b_ != nullptr && p.b_->chain_len.load(std::memory_order_relaxed) != 0;
+    std::optional<vertex_handle_t> vh = below_door ? std::nullopt : resolve(p);
+    if (!vh) {
+        // Not here: the remote's own root answers, through the door the path crosses
+        // (RFC-0030 §6.1).
+        const view::rope_t none;
+        const result_t<bool> sent = door({.op = fwd_op_t::READ,
+                                          .key = p.key(),
+                                          .field = field,
+                                          .payload = none,
+                                          .pending = &pending,
+                                          .path = &p},
+                                         caller);
+        if (!sent) return std::unexpected(sent.error());
+        if (*sent) return std::optional<value_ref_t>{};
+        if (below_door) vh = resolve(p);
     }
-    // Not here: the remote's own root answers, through the door the path crosses (RFC-0030 §6.1).
-    const view::rope_t none;
-    const result_t<bool> sent = door({.op = fwd_op_t::READ,
-                                      .key = p.key(),
-                                      .field = field,
-                                      .payload = none,
-                                      .pending = &pending,
-                                      .path = &p},
-                                     caller);
-    if (!sent) return std::unexpected(sent.error());
-    if (!*sent) return std::unexpected(status_t::NOT_FOUND);
-    return std::optional<value_ref_t>{};
+    if (!vh) return std::unexpected(status_t::NOT_FOUND);
+    result_t<value_ref_t> r = read(*vh, field, caller);
+    if (!r) return std::unexpected(r.error());
+    return std::optional<value_ref_t>{std::move(*r)};
 }
 
 result_t<bool> graph_t::write_through(const path_object_t& p, const field_path_t& field,
                                       view::rope_t value, std::string_view caller,
                                       pending_t* pending) {
-    if (const std::optional<vertex_handle_t> vh = resolve(p)) {
+    // A path object that learned its chain names a target below a door, where no local vertex
+    // is ever made (RFC-0030 §6.2): the write goes to the door first, with no local walk (and
+    // so no map lock), and the walk runs only if the door gives it back (the chain went stale
+    // and the path crosses no door any more, §5.2 Fallback). The door sends one that asks for
+    // no reply on the chain, and one with a record canonically.
+    const bool below_door = p.b_ != nullptr && p.b_->chain_len.load(std::memory_order_relaxed) != 0;
+    std::optional<vertex_handle_t> vh = below_door ? std::nullopt : resolve(p);
+    if (!vh) {
+        // A target below a door is the remote's to write, and no local vertex is made for it
+        // (RFC-0030 §6.2). The door is asked before any creation hook, so a hook on a connection
+        // vertex never shadows the remote.
+        const result_t<bool> sent = door({.op = fwd_op_t::WRITE,
+                                          .key = p.key(),
+                                          .field = field,
+                                          .payload = value,
+                                          .pending = pending,
+                                          .path = &p},
+                                         caller);
+        if (!sent || *sent) return sent;
+        if (below_door) vh = resolve(p);
+    }
+    if (vh) {
         const result_t<void> r = write(*vh, field, std::move(value), caller);
         if (!r) return std::unexpected(r.error());
         return false;
     }
-    // A target below a door is the remote's to write, and no local vertex is made for it
-    // (RFC-0030 §6.2). The door is asked before any creation hook, so a hook on a connection
-    // vertex never shadows the remote.
-    const result_t<bool> sent = door({.op = fwd_op_t::WRITE,
-                                      .key = p.key(),
-                                      .field = field,
-                                      .payload = value,
-                                      .pending = pending,
-                                      .path = &p},
-                                     caller);
-    if (!sent || *sent) return sent;
     // A miss creates only where a parent's creation hook admits it (RFC-0030 §7), as the string
     // form's does; the vertex it makes is the one the object names from now on. A field write
     // never creates.

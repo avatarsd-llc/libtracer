@@ -697,9 +697,10 @@ menu "libtracer"
         depends on LIBTRACER_IRAM_DELIVERY
         help
             A received frame addressed to this node, from fwd_router_t's
-            receive entry to the operation it resolves to, and a delivery to a
-            remote subscriber (iram/router.lf). OFF by default, since it is by
-            far the largest group: about 19 KB on esp32c6 against 5 KB for the
+            receive entry to the operation it resolves to, a delivery to a
+            remote subscriber, and a request through this node's door
+            (iram/router.lf). OFF by default, since it is by far the largest
+            group: about 21 KB on esp32c6 against 5 KB for the
             write path and 1,680 B for UDP. Most of it is the operation
             resolver, which is built twice, once per frame layout. Turn it on
             when your own cycle counts earn that RAM. It needs the delivery

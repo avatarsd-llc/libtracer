@@ -140,6 +140,10 @@ class path_object_t {
     [[nodiscard]] const void* share() const noexcept;
     /** @brief @ref learn through a @p share, which may outlive the object it came from. */
     static bool learn_shared(const void* share, std::span<const std::byte> chain) noexcept;
+    /** @brief @ref chain through a @p share: the chain held, copied into @p out; 0 for a null
+     *         share and in every case @ref chain answers 0. */
+    [[nodiscard]] static std::size_t chain_shared(const void* share,
+                                                  std::span<std::byte> out) noexcept;
     /** @brief Drop a @p share; the last one out frees the block. Null is a no-op. */
     static void drop_share(const void* share) noexcept;
 

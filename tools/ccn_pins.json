@@ -70,26 +70,26 @@
       "file": "cpp/core/src/fwd_router.cpp",
       "note": "17: the rope receiver's one-link host test (#2342) keeps the rope tier's frame off the single-piece receive stack (owning 7,664 / one-piece 6,400 B on esp32c6); no branch is deletable, since installing both receivers would move has_rope()-keyed links to the owning tier. Lizard counts the receiver lambdas inside add_child, which is where the test sits. Pinned by maintainer decision (2026-12-26, #2342). 18: the session-down receiver routes a departing connection's epoch to link_gone for that connection only; calling link_gone for every handle would walk the departure index on each flat-server session (#1071). Pinned by maintainer decision (2026-12-27, #3496)."
     },
-    "tr::net::fwd_router_t::arm": {
-      "ccn": [
-        16
-      ],
-      "file": "cpp/core/src/fwd_originate.cpp",
-      "note": "16: a request armed across a departure ends: the door reads the departure count before its hop and arm re-reads it, behind a full fence, once the record is published; the slot keeps the request's egress for the scans that end it without claiming it (#1946)."
-    },
-    "tr::net::fwd_router_t::route_fwd_forward": {
+    "tr::net::fwd_router_t::door": {
       "ccn": [
         17
       ],
+      "file": "cpp/core/src/fwd_originate.cpp",
+      "note": "17 (#3714): the door sends straight to its link and no longer re-enters the frame path. Two branches over the 15 ceiling, each kept for a reason: the by-value answers (TYPE_MISMATCH, a reply path through a mount) come before the door's own end of a request whose link is gone, in the order #1946's ingress gave them; and that end goes through the pending handle's sink, because a by-value refusal would change the handle's contract in a patch release. The files' totals fall: fwd_originate.cpp and fwd_router.cpp lose refuse_own, the forward hop's own-frame test and both termini's own-request arms, and arm() drops #1946's state re-read for the departure count."
+    },
+    "tr::net::fwd_router_t::route_fwd_forward": {
+      "ccn": [
+        16
+      ],
       "file": "cpp/core/src/fwd_router.cpp",
-      "note": "17: this node's own door send uses the session or connection the door read once and kept in its pending record, so the record and the send never disagree (RFC-0030 §9.2, #1946). The one test is whether the frame is this node's own; a hop still reads the link."
+      "note": "16: the door sends its own requests straight to the door's link (#3714), so the hop no longer asks whether a frame is this node's own."
     },
     "tr::net::fwd_router_t::take_reply": {
       "ccn": [
-        20
+        18
       ],
       "file": "cpp/core/src/fwd_originate.cpp",
-      "note": "20: the whole token is compared, and the arrival judged off the slot's kept egress, before any claim, so a reply that names another request or came back another way holds nothing from the request's own reply or its end (#1946)."
+      "note": "20: the whole token is compared, and the arrival judged off the slot's kept egress, before any claim, so a reply that names another request or came back another way holds nothing from the request's own reply or its end (#1946). 18 (#3714): every request leaves by a link, so the reply endpoint's `local` test for a request that never left is gone."
     },
     "tr::net::rebuild_fwd_forward": {
       "ccn": [

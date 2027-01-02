@@ -188,6 +188,49 @@ too late must be reported as not valid.
 
 This page gives no timing figures: how long a pass takes was not measured on a chip.
 
+## When a stage is on another node
+
+A stage whose vertex is on another node is written through a path object below the connection
+vertex, the same `write` call. The request goes straight to the door's link, with no allocation
+and no lock. Once one acknowledged request through that path object has been answered, every
+unacknowledged write after it leaves on the chain the reply taught, so the pass does not walk the
+path at all ([A request through a door](../modules/fwd-router.md#a-request-through-a-door)).
+
+An unacknowledged write is never answered, so a stream of them cannot notice that the far side
+re-routed: its writes are dropped there, and nothing comes back. The stream re-binds on the next
+acknowledged request, so the loop sends one every N ms of its own clock. The library keeps no
+timer for it.
+
+```cpp
+const auto motor = g.make_path("/net/ws-client/drive/motor").value();
+tr::graph::pending_t rebind{&on_ack, &acks};           // the loop's own record
+std::uint64_t next_rebind = 0;
+std::uint64_t rebind_deadline = 0;
+
+void pass(std::uint64_t now_ms, tr::view::rope_t drive) {
+    if (rebind.armed() && now_ms >= rebind_deadline)
+        (void)rebind.cancel();                         // no answer in time: try again later
+    if (now_ms >= next_rebind && !rebind.armed()) {   // acknowledged: re-binds the chain
+        (void)g.write(motor, std::move(drive), rebind);
+        next_rebind = now_ms + kRebindMs;
+        rebind_deadline = now_ms + kRebindDeadlineMs;
+        return;
+    }
+    (void)g.write(motor, std::move(drive));           // unacknowledged: on the chain
+}
+```
+
+N trades the samples a re-route can lose against one round trip every N ms. The first pass
+takes the acknowledged branch, which binds the chain to begin with. The deadline is what keeps a
+reply that never comes (a frozen peer, a reply lost on a link that reports no departure) from
+holding the record armed, and the stream unbound, for good. A cancel that answers `IN_FLIGHT`
+means the reply is being delivered; the record is free once `armed()` reads false.
+
+A door write is deeper than a local one. On the ESP32-C6 (GCC 15.2, `-Os`) the door's frame is
+512 bytes, and below it the hop's is 112 bytes on a learned chain or 240 bytes on the canonical
+descent, then the link's own send. Size a stage's task stack for that plus the link's send path,
+once per door write the stage makes from inside a delivery.
+
 ## Build and run
 
 On the host:
