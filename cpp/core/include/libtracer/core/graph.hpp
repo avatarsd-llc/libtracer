@@ -707,7 +707,9 @@ class await_t {
      * Never blocks. The answers are @ref pending_t::cancel's: `CANCELLED` (the sink will not
      * run), `NOT_ARMED` (it had ended, or its end is being delivered) or `IN_FLIGHT` (a reply is
      * reading it; poll @ref armed). A cancelled await through a door also clears the producer's
-     * entry when its identity is known, with a write that asks for no reply.
+     * entry when its identity is known, with a write that asks for no reply. Call it once
+     * @ref graph_t::await has returned: a local await is cancelled through the subscription the
+     * call recorded.
      */
     pending_t::cancel_t cancel() noexcept;
 
