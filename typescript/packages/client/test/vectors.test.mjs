@@ -364,7 +364,7 @@ test('pathSegments round-trips a packed PATH and refuses the RFC-0018 escape', (
 const hex = (b) => Buffer.from(b).toString('hex');
 
 test('encodeFwd matches the fwd-read vector byte-for-byte', () => {
-  const built = encodeFwd({ op: FWD_OP.READ, dst: ['sensor', 'temp'], src: ['reply-ep'] });
+  const built = encodeFwd({ op: FWD_OP.READ, dst: ['sensor', 'temp'], src: ['reply-ep', TOKEN] });
   const expected = vector('fwd/fwd-read');
   assert.ok(sameBytes(built, expected), `${hex(built)} != ${hex(expected)}`);
 });
@@ -373,7 +373,7 @@ test('encodeFwd matches the fwd-write-value vector byte-for-byte', () => {
   const built = encodeFwd({
     op: FWD_OP.WRITE,
     dst: ['sensor', 'temp'],
-    src: ['reply-ep'],
+    src: ['reply-ep', TOKEN],
     payload: encodeValue(new Uint8Array([0xd2, 0x04, 0x00, 0x00])), // VALUE u32 LE 1234
   });
   assert.ok(sameBytes(built, vector('fwd/fwd-write-value')), hex(built));
@@ -436,7 +436,7 @@ test('encodeFwd matches the fwd-write-subscriber-field vector byte-for-byte (sub
     op: FWD_OP.WRITE,
     dst: ['sensor', 'temp'],
     field: ':subscribers[]',
-    src: ['reply-ep'],
+    src: ['reply-ep', TOKEN],
     payload: encodeSubscriber(['reply-ep']),
   });
   assert.ok(sameBytes(built, vector('fwd/fwd-write-subscriber-field')), hex(built));
@@ -557,8 +557,8 @@ test('subscriber/duplicate-refreshes-way-back: its answer is the same identity r
   assert.equal(req.reverse.type, TYPE.PATH_REF_REVERSE);
 });
 
-/** @brief The reply path every reply vector routes home: two mount runs, then the token. */
-const REPLY_DST = ['net', 'downlink', 'a', 'net', 'downlink', 'cli', TOKEN];
+/** @brief The reply path every reply vector routes home: two mount runs, then the seed `/reply-ep/~o…`. */
+const REPLY_DST = ['net', 'downlink', 'a', 'net', 'downlink', 'cli', 'reply-ep', TOKEN];
 
 test('fwd/fwd-reply-result: a reply write, src empty, the PAIR in 0x15, the value last', () => {
   const bin = vector('fwd/fwd-reply-result');
@@ -620,7 +620,7 @@ test('fwd/pair-stale-generation-not-found: the refused PAIR is echoed as the 0x1
 test('fwd/reply-0x15-forward-chain: the chain a matched reply teaches, head first', () => {
   const chain = cat(pair(5, 1), pair(7, 1), pair(3, 1));
   const parsed = decodeFwd(vector('fwd/reply-0x15-forward-chain'));
-  assert.deepEqual(pathSegments(parsed.dst), [TOKEN], 'dst consumed to the token');
+  assert.deepEqual(pathSegments(parsed.dst), ['reply-ep', TOKEN], 'dst consumed to the reply path');
   assert.equal(parsed.src.payload.length, 0, 'src still empty after two hops');
   assert.deepEqual(learnedChain(parsed.reverse, 1024), chain);
   assert.equal(learnedChain(parsed.reverse, chain.length), null, 'not kept when no shorter than the path');

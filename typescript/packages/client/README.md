@@ -90,7 +90,7 @@ import { encodeFwd, encodeField, encodeReplyWrite, FWD_OP, encodeSubscriber } fr
 
 encodeSubscriber(['sensor', 'temp']);                          // === subscriber-path vector
 encodeSubscriber(null);                                        // === subscriber/no-target vector
-encodeFwd({ op: FWD_OP.READ, dst: ['sensor', 'temp'], src: ['client'] }); // === fwd-read vector
+encodeFwd({ op: FWD_OP.READ, dst: ['sensor', 'temp'], src: ['reply-ep', '~o00000001000000000001'] }); // === fwd-read vector
 encodeField(':subscribers[]');                                 // === field-append vector
 encodeReplyWrite(['~o00000001000000000001'], identity, pairBody); // a responder's answer: === subscriber/append-returns-identity
 ```
