@@ -227,10 +227,11 @@ void bracketed_terminus_ops() {
     {
         bracket_node_t n;
         tr::graph::result_t<void> r{};  // a value: it must become the refusal
+        const tr::graph::link_pair_t p0 = tr::testing::test_link(n.g, "p0");
         bracket(n.g, n.park, [&] {
             r = n.g.subscribe_wire(*n.h, tr::testing::make_value({0x04, 0x40, 0x00, 0x00}),
                                    tr::testing::make_value({0x06, 0x00, 0x00, 0x00}), "p0",
-                                   tr::view::view_t{}, "p0", {}, tr::testing::test_link("p0"));
+                                   tr::view::view_t{}, "p0", {}, p0);
         });
         check(!r && r.error() == status_t::PERMISSION_DENIED, "a SUBSCRIBE is refused");
     }

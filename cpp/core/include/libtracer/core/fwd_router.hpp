@@ -402,9 +402,9 @@ class fwd_router_t {
               bound_planes_t{}) {
         // The captureless {fn, ctx} pair the ADR-0047 doctrine prescribes (#1049) — the same
         // shape as `on_reverse_ref` below. The graph publishes it through a `sink_slot_t`,
-        // so `this` must outlive every write that can still reach the producer fan-out;
-        // constructing a router against a graph that is ALREADY serving frames is
-        // unsupported, which is what `configure_` in the verb's name says.
+        // which the two-phase teardown clears (`disarm`, then `released`); constructing a
+        // router against a graph that is ALREADY serving frames is unsupported, which is what
+        // `configure_` in the verb's name says.
         // The responder's reverse-element seam (RFC-0029 §7.1): the resolver's
         // remote-subscribe arm asks for THIS node's reference to the connection vertex a
         // subscribe arrived on — the transport plane's mapping, so it is
@@ -433,28 +433,23 @@ class fwd_router_t {
         // node is a mount question — the transport plane's, which L4 cannot name. Installed
         // here, through the same captureless {fn, ctx} pair, so a node that HAS a transport
         // plane resolves mount-path targets and one that does not cannot.
-        // The graph's four TRANSPORT-PLANE seams, each installed in its own slot (#2239), so
+        // The graph's TRANSPORT-PLANE seams, each installed in its own slot (#2239), so
         // the application's seams (subject, subscription observer) are never touched and an
         // application that installs one later never unplugs these. Each is the captureless
         // {fn, ctx} pair the ADR-0047 doctrine prescribes (#1049), published through a
-        // `sink_slot_t`; `~fwd_router_t` clears all four if they are still this router's, so
-        // a write after the router is gone finds no sink. `this` must still outlive every
-        // dispatch already in flight; constructing a router against a graph that is ALREADY
-        // serving frames is unsupported.
-        //  - remote_delivery (#136): a write to a vertex with a remote subscriber fans out
-        //    over the subscriber's link.
+        // `sink_slot_t`; `disarm` clears them if they are still this router's. Constructing a
+        // router against a graph that is ALREADY serving frames is unsupported. A routed edge's
+        // delivery reads none of them: the edge names its link's send, which lives in this
+        // router's receive context (#3564). `released` disarms those edges in place once every
+        // seam call has returned, and answers true once every delivery that loaded a send
+        // before has returned too, so a write on another thread may race the teardown.
+        //  - link_send (#3564): a routed edge's send, asked once at its admission.
         //  - wire_target (RFC-0021, #491): a SUBSCRIBER's PATH child is an address in THIS
         //    node's frame, so deciding whether it leaves the node is a mount question — the
         //    transport plane's, which L4 cannot name.
         //  - stats_sampler (RFC-0010 Amendment 2, #1503): the router / per-link
         //    counters live on this side of the L4<->net-plane seam, so the router registers a
         //    sampler UP rather than L4 reaching DOWN.
-        graph_.set_hook(
-            &graph::graph_hooks_t::remote_delivery,
-            {[](void* ctx, const graph::remote_delivery_t& sub, const graph::value_t& value) {
-                 static_cast<fwd_router_t*>(ctx)->deliver_remote(sub, value);
-             },
-             this});
         graph_.set_hook(
             &graph::graph_hooks_t::wire_target,
             {[](void* ctx, std::span<const std::byte> key) -> graph::wire_target_split_t {
@@ -463,6 +458,7 @@ class fwd_router_t {
              this});
         graph_.set_hook(&graph::graph_hooks_t::stats_sampler,
                         {&fwd_router_t::stats_sampler_thunk, this});
+        graph_.set_hook(&graph::graph_hooks_t::link_send, {&fwd_router_t::link_send_of, this});
         //  - link_name (#1941): an edge stores its link as a pair, and the session seam
         //    (#1841) still names a session. A build without that seam stores nothing for it.
         graph_.set_hook(&graph::graph_hooks_t::link_name,
@@ -478,9 +474,50 @@ class fwd_router_t {
     }
 
     /**
-     * @brief Answer nothing more: clear the graph seams this router installed (#2239), cancel
-     *        every deferred AWAIT (ADR-0084), wait for any reply already being sent. Then
-     *        disarm every @ref origin_t still armed on this router (#1645).
+     * @brief Begin the two-phase teardown (#3564): clear the graph seams this router installed
+     *        (#2239), so no edge is admitted with this router's send from here on, and close
+     *        the QSBR epoch. Idempotent; a later call does nothing.
+     *
+     * The router keeps serving what is already in flight. Call @ref released until it answers
+     * true, then destroy the router.
+     */
+    void disarm() noexcept;
+
+    /**
+     * @brief Has the teardown @ref disarm began finished? A non-blocking query: it waits for
+     *        nothing, and answers false before @ref disarm.
+     *
+     * Once every QSBR bracket open at the @ref disarm has closed (on any thread of the
+     * process, whatever graph it serves: the grace period is process-wide), it disarms in place
+     * every routed edge that names one of this router's sends (one walk of the tree, drawing
+     * nothing), and closes the epoch again. It answers true once every bracket open at that
+     * walk has closed too: no call the graph makes into this router can still be running, and
+     * the router may be destroyed. A caller polls it at its own pace, with its own clock; the
+     * library sleeps for none (`libtracer/platform/router_release.hpp` polls it for a POSIX
+     * host). Never true from inside a callback the graph or the router runs, whose own
+     * bracket is still open.
+     */
+    [[nodiscard]] bool released() noexcept;
+
+    /**
+     * @brief Answer nothing more: cancel every deferred AWAIT (ADR-0084), wait for any reply
+     *        already being sent, and disarm every @ref origin_t still armed on this router
+     *        (#1645).
+     *
+     * @pre @ref released answers true. It runs @ref disarm and asks @ref released once, so a
+     *      process with no other thread inside a delivery at that moment needs neither call.
+     *      The grace period is process-wide: a delivery on another thread counts even when it
+     *      runs on an unrelated router or graph, so a multi-threaded owner always disarms and
+     *      polls first.
+     *      Destroying a router that is not released is a programming error, like destroying a
+     *      locked mutex: it is reported through the build's fault sink
+     *      (`init_fault_kind_t::ROUTER_NOT_RELEASED`) and aborts, in every build, without
+     *      waiting. Destroying a router from inside a callback the graph or the router runs
+     *      is the same error. Nor is a router destroyed from a transport callback that runs
+     *      while the router holds its control lock: the `set_receiver` and
+     *      `set_link_state_notifier` calls `add_child` and `remove_child` make. Those run in
+     *      no bracket, so the check cannot see them, and the destructor's @ref disarm would
+     *      wait on that lock.
      */
     ~fwd_router_t();
 
@@ -1395,8 +1432,13 @@ class fwd_router_t {
      * flat-carry load is on the frame path, so it stays a known per-frame cost on the ESP32-C6
      * until the pair is split or seqlocked. `rmw_counter_t` does not apply to a value that is
      * stored, not bumped.
+     *
+     * **It IS the link's send (#3564).** Its one-word `graph::link_send_t` base is what every
+     * routed edge through the link names, learned at admission (`link_send_of`), so a delivery
+     * reaches this context, and so the link's door, with no registry scan. That word replaces
+     * the graph-wide remote-delivery sink and the scan by connection slot the delivery made.
      */
-    struct child_rx_ctx_t {
+    struct child_rx_ctx_t : graph::link_send_t {
         fwd_router_t* self;
         /** @brief The child's registered NAME — a view of its registry slot's text, which is
          *         immutable after publish and lives as long as the router (#1779). */
@@ -1543,9 +1585,10 @@ class fwd_router_t {
         std::atomic<child_rx_ctx_t*> next{nullptr};
     };
     // A point-to-point child pays for no bus state beyond the two cache pointers (#2413): the
-    // tenancy words live on `bus_token_cache_t`. Pinned at its pre-#2282 size on LP64, and with
-    // the READ budget on, one word more: there the tally's refusal count (#2890) finds no padding.
-    static_assert(sizeof(void*) != 8 || sizeof(child_rx_ctx_t) == (kReadBudgetOn ? 112 : 104),
+    // tenancy words live on `bus_token_cache_t`. Pinned on LP64, and with the READ budget on,
+    // one word more: there the tally's refusal count (#2890) finds no padding. #3564 added the
+    // link's send, one word.
+    static_assert(sizeof(void*) != 8 || sizeof(child_rx_ctx_t) == (kReadBudgetOn ? 120 : 112),
                   "child_rx_ctx_t grew: bus-only state belongs on bus_token_cache_t");
 
     /**
@@ -2128,14 +2171,24 @@ class fwd_router_t {
     [[nodiscard]] std::optional<wire::path_ref_element_t> hop_mint(
         std::string_view inbound_name, const child_rx_ctx_t* inbound_ctx) const;
     /**
-     * @brief The graph remote-delivery sink (#136): emit one producer delivery to @p sub.
+     * @brief A link's send (#136, #3564): emit one producer delivery to @p sub
+     *        over the link @p ctx is the receive context of.
      *
      * Sends `FWD{WRITE, dst, src=<empty PATH>, payload}` over the stored PAIR chain when its
      * first element still validates, else over the canonical full route (RFC-0004 §D, RFC-0024
      * §7.1). No hop holds state for the flow (#1951). Fires on the writer thread, outside the
      * vertex lock.
      */
-    void deliver_remote(const graph::remote_delivery_t& sub, const graph::value_t& val);
+    [[nodiscard]] bool deliver_remote(const child_rx_ctx_t& ctx,
+                                      const graph::remote_delivery_t& sub,
+                                      const graph::value_t& val);
+    /** @brief The `graph::link_send_t` function of every link: @p self is the link's receive
+     *         context (`child_rx_ctx_t`). */
+    static bool deliver_thunk(const graph::link_send_t& self, const graph::remote_delivery_t& sub,
+                              const graph::value_t& val);
+    /** @brief `graph_hooks_t::link_send`: the send of the live link whose connection vertex is
+     *         @p link's, or null. Asked at admission only. */
+    static const graph::link_send_t* link_send_of(void* ctx, graph::link_pair_t link) noexcept;
 
     // The {fn, ctx} context a point-to-point child's receiver is bound with: the
     // router plus the child's inbound NAME (a bus link tags frames with the peer
@@ -2275,6 +2328,18 @@ class fwd_router_t {
      * is held: `transport_vertex_t::ctl_m_` → this → `graph_t::map_mutex_` → the vertex stripe.
      */
     mutable tr::mutex_t ctl_m_;
+
+    /** @brief Where the two-phase teardown stands (#3564): `disarm`, then `released`. */
+    enum class teardown_t : std::uint8_t {
+        ARMED,     /**< @brief Serving; the seams are this router's. */
+        SEAMS_OFF, /**< @brief `disarm` cleared the seams; the edges are still armed. */
+        EDGES_OFF, /**< @brief The routed edges are disarmed; deliveries may still run. */
+        RELEASED,  /**< @brief Nothing the graph runs can reach this router. */
+    };
+    /** @brief The teardown's phase: written under `ctl_m_`, read by `link_send_of`. */
+    std::atomic<teardown_t> teardown_{teardown_t::ARMED};
+    /** @brief The QSBR epoch the current phase waits past; under `ctl_m_`. */
+    std::uint32_t teardown_epoch_ = 0;
     /** @brief The owner's edge observer (@ref set_link_edge_observer), or null. */
     std::atomic<link_edge_fn_t> edge_fn_{nullptr};
     /** @brief Its context. */

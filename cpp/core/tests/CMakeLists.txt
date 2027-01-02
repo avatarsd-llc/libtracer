@@ -1448,6 +1448,15 @@ if(LIBTRACER_NET_PLANE)
 endif()
 
 if(LIBTRACER_NET_PLANE)
+    # #3564 — a callback, a local target and a target below a mount are one edge: one bound call
+    # per published entry, delivered by the one fan-out loop.
+    add_executable(one_edge_test one_edge_test.cpp)
+    target_link_libraries(one_edge_test PRIVATE libtracer)
+    libtracer_test_warnings(one_edge_test)
+    add_test(NAME one_edge COMMAND one_edge_test)
+endif()
+
+if(LIBTRACER_NET_PLANE)
     # RFC-0010 Amendment 2 (#1503 residual) — the NET-PLANE `:stats` seams: the router
     # registers a sampler UP into the graph, so `router` / `labels` / `link.<child>` are
     # wire-readable; with no router every one of them stays SCHEMA_NOT_FOUND.

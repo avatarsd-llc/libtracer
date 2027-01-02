@@ -54,6 +54,7 @@
 #include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/noise/transport_noise.hpp"
+#include "libtracer/platform/router_release.hpp"
 #include "libtracer/tracer.hpp"
 #include "test_support.hpp"
 #include "test_values.hpp"
@@ -411,7 +412,7 @@ void credential_passes_through_unread() {
 void unknown_key_is_refused() {
     std::printf("an unknown key is refused and answered by nothing:\n");
     graph_t g;
-    tr::net::fwd_router_t router(g);
+    tr::platform::released_router_t router(g);
     (void)g.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
     // The links after the router, so they are destroyed first.
     mem_pair_t<fake_host_t> n;
@@ -471,8 +472,8 @@ void on_got(void* ctx, const tr::view::rope_t& reply) {
 bool read_as(std::string_view subject, callers_t& callers) {
     graph_t ga;
     graph_t gb;
-    tr::net::fwd_router_t ra(ga);
-    tr::net::fwd_router_t rb(gb);
+    tr::platform::released_router_t ra(ga);
+    tr::platform::released_router_t rb(gb);
     gb.set_hook(&tr::graph::graph_hooks_t::subject_lookup, {record_caller, &callers});
     const auto temp = gb.register_vertex(path_t("/sensor/temp"), role_t::STORED_VALUE);
     (void)gb.write(temp, tr::testing::make_value(value_frame("21.5")));

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <optional>
@@ -19,12 +20,14 @@
 #include "libtracer/core/error.hpp"
 #include "libtracer/core/fwd_frame_view.hpp"
 #include "libtracer/core/grammar.hpp"
+#include "libtracer/core/init_fault.hpp"
 #include "libtracer/core/iov_table.hpp"
 #include "libtracer/core/key_view.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_source.hpp"
 #include "libtracer/core/packed_path.hpp"
 #include "libtracer/core/path.hpp"
+#include "libtracer/core/qsbr.hpp"
 #include "libtracer/core/rope_decode.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/tlv_view.hpp"
@@ -1086,15 +1089,19 @@ bool fwd_router_t::remove_child(std::string_view name) {
             ctx->link_token.store(0, std::memory_order_relaxed);
             if (ctx->peer_tokens_own != nullptr) ctx->peer_tokens_own->clear();
         }
+        // The tenancy changed, so the connection vertex's generation moves (RFC-0029 §8.2 rule
+        // 1): a PAIR minted for it before this call is refused NOT_FOUND, and the origin falls
+        // back to the canonical route, even when a same-named `add_child` keeps the vertex. After
+        // the tombstone, which `hop_mint` tests again once it has the generation, so a mint that
+        // straddles this call issues the old generation or nothing. Inside the `ctl_m_` hold
+        // that pairs with `add_child`, so a re-add cannot publish its egress before the
+        // generation has moved: a delivery that loads the new egress then sees the new
+        // generation (#3564). A bus mount's door is no egress and mints nothing (§10); its
+        // sessions' anchors are retired below.
+        if (const std::optional<graph::vertex_handle_t> door =
+                graph_.registered_vertex_at(p2p_door))
+            graph_.restamp(*door);
     }
-    // The tenancy changed, so the connection vertex's generation moves (RFC-0029 §8.2 rule
-    // 1): a PAIR minted for it before this call is refused NOT_FOUND, and the origin falls
-    // back to the canonical route, even when a same-named `add_child` keeps the vertex. After
-    // the tombstone, which `hop_mint` tests again once it has the generation, so a mint that
-    // straddles this call issues the old generation or nothing. A bus mount's door is no
-    // egress and mints nothing (§10); its sessions' anchors are retired below.
-    if (const std::optional<graph::vertex_handle_t> door = graph_.registered_vertex_at(p2p_door))
-        graph_.restamp(*door);
     // A bus mount's sessions leave with it. Each one still holding a slot's tenancy word gets
     // its own departure, the one its link would have announced: its edges, deferred AWAITs,
     // index entry and anchor go, as at a session's hangup. The mount-level eviction below
@@ -1430,7 +1437,11 @@ fwd_router_t::child_rx_ctx_t* fwd_router_t::acquire_ctx(std::string_view name) {
             link_src_->release(raw, sizeof(child_rx_ctx_t), alignof(child_rx_ctx_t));
         return nullptr;
     }
-    child_rx_ctx_t& fresh = *::new (raw) child_rx_ctx_t(this, entry->name, entry->mount_tlv);
+    // The link's send is the ctx's own first word (#3564): every routed edge through the link
+    // names it, and a re-add keeps it.
+    child_rx_ctx_t& fresh =
+        *::new (raw) child_rx_ctx_t(graph::link_send_t{.fn = &fwd_router_t::deliver_thunk}, this,
+                                    entry->name, entry->mount_tlv);
     fresh.entry = entry;
     // Linked NOW, still retired: a reader that reaches it skips it, and `publish_ctx`'s
     // release-clear is its publication edge — the same one a revived tombstone takes.
@@ -2838,29 +2849,48 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
             .peer = peer_handle_t::from_bits(hit.session.bits() | hit.link->link_epoch().bits())}};
 }
 
-void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const graph::value_t& val) {
+bool fwd_router_t::deliver_thunk(const graph::link_send_t& self,
+                                 const graph::remote_delivery_t& sub, const graph::value_t& val) {
+    const auto& ctx = static_cast<const child_rx_ctx_t&>(self);
+    return ctx.self->deliver_remote(ctx, sub, val);
+}
+
+const graph::link_send_t* fwd_router_t::link_send_of(void* ctx, graph::link_pair_t link) noexcept {
+    // Admission only: one walk of the receive contexts for the live one whose connection vertex
+    // the pair names. A pair no live link has gets no send, and its edge never delivers; nor does
+    // one a router that has begun its teardown is asked for (`disarm`).
+    const auto* const self = static_cast<fwd_router_t*>(ctx);
+    if (self->teardown_.load(std::memory_order_acquire) != teardown_t::ARMED) return nullptr;
+    for (const child_rx_ctx_t* c = self->rx_head_.load(std::memory_order_acquire); c != nullptr;
+         c = c->next.load(std::memory_order_acquire))
+        if (!c->retired.load(std::memory_order_acquire) && c->entry->conn_slot == link.conn)
+            return c;
+    return nullptr;
+}
+
+bool fwd_router_t::deliver_remote(const child_rx_ctx_t& ctx, const graph::remote_delivery_t& sub,
+                                  const graph::value_t& val) {
     const frame_scope_t scope;
-    // The edge names its link by PAIR (#1941): one `u32` compare per registry slot, and for a
-    // bus peer the slot index the handle carries — no name compare on either.
-    const child_registry_t::child_t* const door = registry_.by_conn_slot(sub.link.conn);
+    // The edge names this receive context's send (#3564), learned at its admission from its
+    // connection vertex, so the door is the one the context names: no registry scan. A removed
+    // link's door is a tombstone, which resolves no link below.
+    const child_registry_t::child_t& door = *ctx.entry;
     peer_handle_t peer = sub.link.peer;
     if constexpr (kNames) {
         // An edge through a lasting name goes to the session that has it now; with none it is
         // paused, and the delivery is lost as one to a link that is down is.
-        if (sub.link.named() && door != nullptr) {
-            const peer_names_t* const names = names_of(*door);
+        if (sub.link.named()) {
+            const peer_names_t* const names = names_of(door);
             peer = names != nullptr ? names->session_of(peer) : peer_handle_t{};
-            if (!peer.valid()) return count_drop(delivery_iov_dropped_);
+            if (!peer.valid()) {
+                count_drop(delivery_iov_dropped_);
+                return false;
+            }
         }
     }
-    transport_t* const link =
-        door != nullptr ? child_registry_t::resolve_peer(*door, peer) : nullptr;
-    // The link or its session is gone: an edge its departure has not reached yet. Counted, as
-    // every delivery this router loses is.
-    if (link == nullptr) {
-        count_drop(delivery_iov_dropped_);
-        return;
-    }
+    // A test runs its removal and re-add of the connection here (#3564).
+    ::tr::detail::fire_fault_hook<::tr::detail::routed_delivery_held_hook_t>();
+    transport_t* const link = child_registry_t::resolve_peer(door, peer);
     const std::span<const std::byte> route = sub.return_route.bytes();  // the stored PATH TLV
 
     // ONE frame build for both delivery forms (#1795): `FWD{ op=WRITE, dst, src=<empty PATH>,
@@ -2896,7 +2926,7 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     const std::optional<wire::path_pair_t> e0 = rev.size() > 4u + wire::kPathPairRecordBytes
                                                     ? wire::path_pair_at(rev.subspan(4), 0)
                                                     : std::nullopt;
-    if (e0) {
+    if (e0 && link != nullptr) {  // a gone link or session drops below, chain or not
         if (transport_t* const bound =
                 bound_egress(*e0, sub.caller, nullptr, {}, graph::acl_right_t::READ)) {
             out = bound;
@@ -2922,7 +2952,7 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
         // Unreachable for a head this size (the FWD header is at most 6 bytes), and counted
         // rather than silent if a future head ever outgrows its buffer.
         count_drop(delivery_iov_dropped_);
-        return;
+        return false;
     }
 
     // The retained send (RFC-0028 §6.9): head + dst + empty src as three spans on the stack,
@@ -2934,9 +2964,23 @@ void fwd_router_t::deliver_remote(const graph::remote_delivery_t& sub, const gra
     // links. A multi-link value still crosses as its own segments (ADR-0053 ⑤).
     const std::array<std::span<const std::byte>, 3> head_iov{head.span(), dst,
                                                              std::span<const std::byte>(empty_src)};
+    // The connection's generation, checked AFTER the last egress load, the chain arm's
+    // included (the #3684 order): `remove_child` tombstones the door before it restamps the
+    // connection vertex (RFC-0029 §8.2), so an egress a re-add published comes with the new
+    // generation. A temporary edge ends with its connection (RFC-0021 Amendment 3); the graph
+    // counts what this answers.
+    if (!sub.permanent && !graph_.deref_vertex_slot(sub.element0.index, sub.element0.generation))
+        return true;
+    // The link or its session is gone: an edge its departure has not reached yet. Counted, as
+    // every delivery this router loses is.
+    if (out == nullptr) {
+        count_drop(delivery_iov_dropped_);
+        return false;
+    }
     // The edge's lane rides along (ADR-0087 §2): a link that queues per peer waits it in
     // that vertex's own ring, so one vertex's backlog never sheds another's.
     out->send_to(to, std::span<const std::span<const std::byte>>(head_iov), val, sub.lane);
+    return false;
 }
 
 // --- deferred remote AWAIT (ADR-0084) ------------------------------------------------
@@ -3000,15 +3044,63 @@ struct fwd_router_t::pending_await_t {
     }
 };
 
-fwd_router_t::~fwd_router_t() {
+void fwd_router_t::disarm() noexcept {
+    const std::lock_guard ctl(ctl_m_);
+    if (teardown_.load(std::memory_order_relaxed) != teardown_t::ARMED) return;  // idempotent
     // First, the graph seams this router installed (#2239), each only if it is still this
-    // router's: from here on a write that reaches a remote edge, a wire subscribe and a `:stats`
-    // read find no sink rather than calling into a router that is going away.
-    graph_.clear_hook(&graph::graph_hooks_t::remote_delivery, this);
+    // router's: from here on no routed edge can be admitted with this router's send, and a wire
+    // subscribe and a `:stats` read find no seam. `link_send_of` refuses from here on too.
+    teardown_.store(teardown_t::SEAMS_OFF, std::memory_order_release);
+    graph_.clear_hook(&graph::graph_hooks_t::link_send, this);
     graph_.clear_hook(&graph::graph_hooks_t::wire_target, this);
     graph_.clear_hook(&graph::graph_hooks_t::stats_sampler, this);
     graph_.clear_hook(&graph::graph_hooks_t::link_name, this);
     graph_.clear_hook(&graph::graph_hooks_t::peer_names, this);
+    // A seam call already past its load runs in a QSBR bracket, an admission's included, so the
+    // edges are disarmed once every bracket open now has closed (`released`).
+    teardown_epoch_ = graph::detail_qsbr::advance();
+}
+
+bool fwd_router_t::released() noexcept {
+    const std::lock_guard ctl(ctl_m_);
+    const auto past = [this] {
+        return graph::detail_qsbr::horizon(
+                   [](const graph::detail_qsbr::horizon_t&) { return true; })
+            .past(teardown_epoch_);
+    };
+    if (teardown_.load(std::memory_order_relaxed) == teardown_t::SEAMS_OFF && past()) {
+        // Every seam call and every admission that could still name one of this router's sends
+        // has finished, so the edges that name them are all published: disarm them in place
+        // (#3564), one walk, drawing nothing. A delivery that loaded a send before its disarm is
+        // still running this router's code (its registry, its counters, its graph reference),
+        // so the router is released only once every bracket open after the walk has closed too.
+        // An armed send is live, so it answers "mine" itself, in constant time: only this
+        // router's receive contexts carry `deliver_thunk`, and each names its router.
+        graph_.disarm_link_sends([this](const graph::link_send_t* send) {
+            return send->fn == &fwd_router_t::deliver_thunk &&
+                   static_cast<const child_rx_ctx_t*>(send)->self == this;
+        });
+        teardown_epoch_ = graph::detail_qsbr::advance();
+        teardown_.store(teardown_t::EDGES_OFF, std::memory_order_relaxed);
+    }
+    if (teardown_.load(std::memory_order_relaxed) == teardown_t::EDGES_OFF && past())
+        teardown_.store(teardown_t::RELEASED, std::memory_order_relaxed);
+    return teardown_.load(std::memory_order_relaxed) == teardown_t::RELEASED;
+}
+
+fwd_router_t::~fwd_router_t() {
+    // The two-phase teardown (#3564): a router is destroyed only once it is released. This
+    // starts it and asks once: with no bracket open on any thread, that already answers true.
+    // Anything else is a programming error, like destroying a locked mutex, and fails loudly in
+    // every build, with no wait: the owner disarms and waits for `released()` first, and never
+    // destroys a router from inside a callback the graph or the router runs, where its own
+    // bracket would keep it from being released.
+    disarm();
+    if (!released()) {
+        graph::config_t::fault_sink_t::report(
+            init_fault_t{.kind = init_fault_kind_t::ROUTER_NOT_RELEASED, .call = "~fwd_router_t"});
+        std::abort();
+    }
     std::unique_lock lock(awaits_.m);
     awaits_.stop = true;
     cancel_awaits_locked({}, {}, false);

@@ -155,9 +155,12 @@ int main() {
         src.watch(tr::mem::source_backend_t::block_bytes(tlv.size()));
         graph_t g(src);
         const auto v = with_field(g);
+        // Counted from here: the vertex's own setup may draw a block of the same size (its
+        // extension block, #3564).
+        const auto before = src.served_watched();
         const auto w = g.write(v, fp->field(), multilink(tlv));
         check(w.has_value(), "multi-link field write through a source-backed graph succeeds");
-        check(src.served_watched() == 1,
+        check(src.served_watched() - before == 1,
               "the flatten drew EXACTLY the TLV's bytes from the injected source (routing)");
         check(stored_bytes(g, v) == tlv, "value read back byte-exact (the flattened VALUE TLV)");
         // A plain single-link value write never materializes — the seam is untouched

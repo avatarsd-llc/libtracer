@@ -411,7 +411,7 @@ void test_remote_edge_snapshot_is_allocation_free() {
         link.append(kLinkLen - link.size(), 'x');
         check(g.subscribe_wire(v, make_value({0x04, 0x40, 0x00, 0x00}),
                                make_value({0x06, 0x00, 0x00, 0x00}), link, {}, {}, {},
-                               tr::testing::test_link(link))
+                               tr::testing::test_link(g, link))
                   .has_value(),
               "bind a remote subscriber over a long-named link");
     }

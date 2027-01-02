@@ -15,6 +15,8 @@
  * and write, and the subscription observer. The router's `sink_slot_t` does not transfer to a
  * `std::function` (it statically requires a pointer-sized function pointer), so the fix was
  * to NARROW the three to the ADR-0047 `{fn, ctx}` shape and publish them through that slot.
+ * The remote-delivery sink is gone since #3564: a routed edge names its link's send from its
+ * admission on, so the write path reads no seam that a setter could flip.
  *
  * Two further members were declared under the same retired "configure before frames flow"
  * comment and are covered here too. Neither is a callback, so the slot cannot hold them:
@@ -151,13 +153,6 @@ void score(void* ctx, char expected) {
     p->hits.fetch_add(1, std::memory_order_relaxed);
 }
 
-void sink_a(void* ctx, const tr::graph::remote_delivery_t&, const tr::graph::value_t&) {
-    score(ctx, 'A');
-}
-void sink_b(void* ctx, const tr::graph::remote_delivery_t&, const tr::graph::value_t&) {
-    score(ctx, 'B');
-}
-
 std::expected<void, tr::wire::err_t> resolver_a(void* ctx, std::string_view caller,
                                                 tr::mem::bytes_t& out, std::uint64_t&) {
     score(ctx, 'A');
@@ -268,7 +263,7 @@ view_t b_spec(std::string_view type, std::string_view name) {
 bool wire_sub(graph_t& g, vertex_handle_t v, std::string_view link, std::string_view marker) {
     return g
         .subscribe_wire(v, make_value({0x04, 0x40, 0x00, 0x00}), make_value(b_path({link, marker})),
-                        std::string(link), {}, {}, {}, tr::testing::test_link(std::string(link)))
+                        std::string(link), {}, {}, {}, tr::testing::test_link(g, std::string(link)))
         .has_value();
 }
 
@@ -330,71 +325,6 @@ template <typename PublishA, typename PublishB>
     }
     publishes.fetch_add(2 * k + 1, std::memory_order_relaxed);
     return publish_and_settle(publish_a, cycles, stop);
-}
-
-/**
- * @brief The remote-delivery sink — the WRITE HOT PATH — flipped under a write storm.
- */
-void remote_sink_flip_race() {
-    std::printf("remote-delivery sink, flipped under a write storm:\n");
-    graph_t g;
-    const vertex_handle_t v = g.register_vertex(path_t("/v"), role_t::STORED_VALUE);
-    check(wire_sub(g, v, "cli", "c0"), "one REMOTE subscriber edge, so the sink is reached");
-
-    probe_t a{'A'};
-    probe_t b{'B'};
-    const long torn_before = g_torn.load();
-    std::atomic<bool> go{false};
-    std::atomic<bool> armed{false};
-    std::atomic<bool> stop{false};
-    std::atomic<long> cycles{0};
-    std::atomic<long> publishes{0};
-    std::atomic<long> ok_writes{0};
-    std::atomic<int> issued{0};
-
-    std::thread flipper([&] {
-        while (!go.load(std::memory_order_acquire)) {
-        }
-        // Arm with A installed, so the storm never runs against an empty slot for a reason
-        // that has nothing to do with the seam under test.
-        g.set_hook(&tr::graph::graph_hooks_t::remote_delivery, {&sink_a, &a});
-        armed.store(true, std::memory_order_release);
-        while (!stop.load(std::memory_order_relaxed)) {
-            if (!burst_then_settle(
-                    [&] { g.set_hook(&tr::graph::graph_hooks_t::remote_delivery, {&sink_a, &a}); },
-                    [&] { g.set_hook(&tr::graph::graph_hooks_t::remote_delivery, {&sink_b, &b}); },
-                    cycles, publishes, stop))
-                break;
-        }
-    });
-    std::thread writer([&] {
-        while (!go.load(std::memory_order_acquire)) {
-        }
-        while (!armed.load(std::memory_order_acquire)) {
-        }
-        int i = 0;
-        for (; keep_storming(i, kWrites, 10 * kWrites, cycles, 1); ++i)
-            if (g.write(v, make_value({0x41})).has_value()) ok_writes.fetch_add(1);
-        issued.store(i, std::memory_order_relaxed);
-        stop.store(true, std::memory_order_relaxed);
-    });
-    go.store(true, std::memory_order_release);
-    flipper.join();
-    writer.join();
-
-    const long hits = a.hits.load() + b.hits.load();
-    std::printf("    (%ld of %d writes reached a sink; %ld publishes, %ld handshakes)\n", hits,
-                issued.load(), publishes.load(), cycles.load());
-    check(ok_writes.load() == issued.load(), "every write still succeeded under the storm");
-    check(publishes.load() >= kPublishFloor, "the flipper published inside the storm");
-    check(cycles.load() > 0, "flipper and storm interleaved (>=1 publish/dispatch handshake)");
-    check(hits > 0, "the sink was reachable DURING the storm (the torn check is not vacuous)");
-    check(g_torn.load() == torn_before, "no sink was handed the other sink's context");
-    // Settled positive control: no flipper, so EVERY write must reach the sink, exactly.
-    g.set_hook(&tr::graph::graph_hooks_t::remote_delivery, {&sink_a, &a});
-    const long before = a.hits.load();
-    for (int i = 0; i < kSettled; ++i) (void)g.write(v, make_value({0x41}));
-    check(a.hits.load() - before == kSettled, "settled: every write reaches the sink, exactly");
 }
 
 /**
@@ -938,7 +868,6 @@ void settled_hook_slot_storm() {
 
 int main() {
     std::printf("graph_t configuration-seam publish coherence (#1049):\n");
-    remote_sink_flip_race();
     subject_lookup_flip_race();
     subscription_observer_flip_race();
     child_catalog_flip_race();

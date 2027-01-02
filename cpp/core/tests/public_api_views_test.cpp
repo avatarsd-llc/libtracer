@@ -256,7 +256,7 @@ void test_graph_arrays() {
     for (const std::string_view link : {"link-a", "link-b"})
         check(g.subscribe_wire(src, tr::testing::make_value({0x04, 0x40, 0x00, 0x00}),
                                tr::testing::make_value({0x06, 0x00, 0x00, 0x00}), link, {}, {}, {},
-                               tr::testing::test_link(link))
+                               tr::testing::test_link(g, link))
                   .has_value(),
               "a wire edge (the link is passed as a view)");
     mem::block_array_t<tr::view::view_t> subs(mem::heap_source());

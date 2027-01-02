@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0029 |
 | **Title** | One path primitive: the owner-issued `(index, generation)` pair, carried per hop, local = forwarded |
-| **Status** | **accepted** (2026-09-30; proposed 2026-09-29), maintainer-ratified on [PR #1634](https://github.com/avatarsd-llc/libtracer/pull/1634) with all recommendations; comment window waived by default per [GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window" (solo-maintainer clause) and not invoked. The design of §§4–11 was **ruled** by the maintainer on 2026-09-29 in [#1631](https://github.com/avatarsd-llc/libtracer/issues/1631) (the issue body and its feasibility comment, rulings 1–4); this document is its transcription in normative form, not a proposal seeking a direction. The first-fire learn of §7.2 was confirmed on 2026-09-29, and **§8.2's rule — a same-named re-add MUST bump the generation — stands as written.** **All five §16 questions are RULED at acceptance (2026-09-30)**: `PATH_REF_REVERSE` is spelled as a `PATH` of PAIR/NAME elements (§7.1), the first-fire learn answers to **one node-local endpoint per node** with the edge named in the reply's `dst` tail (§7.2), a **per-boot epoch** complements §8.2 rule 2 on transports that cannot report a session boundary (§8.2 rule 4), `kind = 0x16` is reused with `len = 8` (§5.1), and `vertex_handle_t` is `(u32, u32)` by value with any ISR pointer fast door left to S7's bench as a compile-time option (§4.3). **S3 deletes the RFC-0027 table**, superseding [#1668](https://github.com/avatarsd-llc/libtracer/issues/1668), [#1669](https://github.com/avatarsd-llc/libtracer/issues/1669) and [#1647](https://github.com/avatarsd-llc/libtracer/issues/1647); the RFC was targeted at **v0.18.0** (§13.3), which carried S0 only; what has landed since is listed in §Erratum (2026-10-25). Spec, reference, `CONTEXT.md` and code edits land slice by slice (§13); S0 is this document plus §12's text. **Amended by [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md)** (accepted 2026-10-07): §4.3, §6.1, §6.2, §7.1 and §7.2. **Amended by [RFC-0031](0031-bus-session-anchors-are-children-of-their-door.md)** (accepted 2026-10-07): §10 (the shared-mount slice) is replaced. **Amended by [RFC-0032](0032-delete-compact-streams-ride-the-chain.md)** (accepted 2026-10-09): ruling 6 and §9.2 are withdrawn, together with §1's, §5.3's, §11's, §12.4's, §13.2 S3's and the 2026-10-02 erratum's text that kept `COMPACT`. **Amendment 1** (2026-10-23, **approved** by the maintainer 2026-10-23): §7.1's created `PATH_REF_REVERSE` child is seeded with the request's `src`. **Erratum (2026-10-25)**: the slice status, release by release. **Erratum (2026-12-07)**: §6.4's "every hop" is a host that receives a `FWD`, and §7.1's refused element 0 sends the same delivery by the canonical route. |
+| **Status** | **accepted** (2026-09-30; proposed 2026-09-29), maintainer-ratified on [PR #1634](https://github.com/avatarsd-llc/libtracer/pull/1634) with all recommendations; comment window waived by default per [GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window" (solo-maintainer clause) and not invoked. The design of §§4–11 was **ruled** by the maintainer on 2026-09-29 in [#1631](https://github.com/avatarsd-llc/libtracer/issues/1631) (the issue body and its feasibility comment, rulings 1–4); this document is its transcription in normative form, not a proposal seeking a direction. The first-fire learn of §7.2 was confirmed on 2026-09-29, and **§8.2's rule — a same-named re-add MUST bump the generation — stands as written.** **All five §16 questions are RULED at acceptance (2026-09-30)**: `PATH_REF_REVERSE` is spelled as a `PATH` of PAIR/NAME elements (§7.1), the first-fire learn answers to **one node-local endpoint per node** with the edge named in the reply's `dst` tail (§7.2), a **per-boot epoch** complements §8.2 rule 2 on transports that cannot report a session boundary (§8.2 rule 4), `kind = 0x16` is reused with `len = 8` (§5.1), and `vertex_handle_t` is `(u32, u32)` by value with any ISR pointer fast door left to S7's bench as a compile-time option (§4.3). **S3 deletes the RFC-0027 table**, superseding [#1668](https://github.com/avatarsd-llc/libtracer/issues/1668), [#1669](https://github.com/avatarsd-llc/libtracer/issues/1669) and [#1647](https://github.com/avatarsd-llc/libtracer/issues/1647); the RFC was targeted at **v0.18.0** (§13.3), which carried S0 only; what has landed since is listed in §Erratum (2026-10-25). Spec, reference, `CONTEXT.md` and code edits land slice by slice (§13); S0 is this document plus §12's text. **Amended by [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md)** (accepted 2026-10-07): §4.3, §6.1, §6.2, §7.1 and §7.2. **Amended by [RFC-0031](0031-bus-session-anchors-are-children-of-their-door.md)** (accepted 2026-10-07): §10 (the shared-mount slice) is replaced. **Amended by [RFC-0032](0032-delete-compact-streams-ride-the-chain.md)** (accepted 2026-10-09): ruling 6 and §9.2 are withdrawn, together with §1's, §5.3's, §11's, §12.4's, §13.2 S3's and the 2026-10-02 erratum's text that kept `COMPACT`. **Amendment 1** (2026-10-23, **approved** by the maintainer 2026-10-23): §7.1's created `PATH_REF_REVERSE` child is seeded with the request's `src`. **Erratum (2026-10-25)**: the slice status, release by release. **Erratum (2026-12-07)**: §6.4's "every hop" is a host that receives a `FWD`, and §7.1's refused element 0 sends the same delivery by the canonical route. **Amendment 2** (2027-01-01, **approved** by the maintainer, window waived): a temporary routed edge through a connection that was retired, or removed and added again, since the edge was admitted ends with that connection, and the delivery is counted as `no_target`; a permanent edge keeps the canonical route. It replaces the erratum's clause for that case. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-09-29 |
 | **Comment window** | waived by default while solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"); invoke explicitly if outside input is wanted. Verified at drafting: `docs/implementations.md` still lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -406,7 +406,9 @@ the canonical return route (`subscriber_remote_t::reverse_route` / `return_route
 Each delivery then spells `dst` as the stored chain: element 0 is consumed locally (§6 step 3, the
 egress), elements 1.. ride the wire, `src` empty. When the producer's own element 0 is refused or
 no longer valid, that same delivery is sent by the canonical `return_route`, and nothing is
-dropped at the producer (stated 2026-12-07 by erratum, below). A refusal at a later hop, on a
+dropped at the producer (stated 2026-12-07 by erratum, below), with one exception: a
+**temporary** edge whose connection was retired, or removed and added again, since the edge was
+admitted ends with that connection and sends nothing (Amendment 2, below). A refusal at a later hop, on a
 receiving host, is a **drop** there — there is no
 `src` to answer — and the edge falls through to its canonical `return_route` on the **next**
 delivery and re-learns per §7.3. This is the shipped `deliver_remote` behaviour
@@ -1121,3 +1123,54 @@ connection-vertex layout says which host it describes: one relaying a frame thro
 **Instrument: erratum, not amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). **No
 wire surface moves**: no TLV, verb, error code or conformance vector changes, and no host's
 verdict on a frame it receives changes.
+
+## Amendment 2 (2027-01-01, approved) — a temporary routed edge ends with its connection; the 2026-12-07 erratum's canonical fallback is for the rest ([#3564](https://github.com/avatarsd-llc/libtracer/issues/3564))
+
+**Status:** **approved** by the maintainer on 2027-01-01. The 14-day window is waived by default while
+the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)), and it is not
+invoked.
+
+**Scope.** §7.1's producer case, as the 2026-12-07 erratum states it, and the matching clause of
+[05-protocol-tlvs.md](../../reference/05-protocol-tlvs.md) §`0x04` (entry lifetime), a normative
+annex. **No new type code, frame, flag, field, status or counter.**
+
+**What the text said.** The 2026-12-07 erratum: *"When element 0 is refused or no longer valid
+(the generation moved, the vertex is gone, the edge's stored subject is refused there), that same
+delivery is sent by the canonical route. Nothing is dropped at the producer and no counter
+moves."* It made no difference between a temporary and a permanent edge.
+
+**The rule.** The connection an edge delivers through is the first hop of its target (reference/05
+§`0x04`, entry lifetime). When a producer delivers over a routed edge, it checks that this
+connection is the one the edge was admitted through: the connection vertex's generation still
+matches the one the edge recorded at admission. It checks after it has read the connection it
+would send on, so a connection removed and added again under the same name, whose generation
+moved (§8.2), fails the check.
+
+- A **temporary** edge whose check fails ends with that connection, as
+  [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3 says a temporary entry
+  does when its connection closes. The producer sends nothing for it, and counts the delivery as
+  `no_target` (`:stats.graph.delivery`, reference/05 §The `:stats` read). The entry itself goes
+  when the connection's departure reaches it, as before.
+- A **permanent** edge whose check fails is carried on the same link by its canonical route. It
+  keeps no reverse chain (RFC-0021 Amendment 3 rule 4), so this is the delivery it always made.
+- The rest of the erratum stands: element 0 of a chain refused for the edge's stored subject, on a
+  connection that is the one the edge was admitted through, sends the same delivery by the
+  canonical route, and counts nothing.
+
+**Instrument: amendment, not erratum.** The erratum described the shipped behaviour, and this
+changes it: a delivery the erratum sends is not sent, and a counter the erratum left still moves.
+What a host puts on the wire changes, which GOVERNANCE.md reserves for an amendment.
+
+**Why.** A temporary entry's lifetime is its connection's (RFC-0021 Amendment 3), so the check
+follows the read of the connection it would send on.
+
+**History.** The reference implementation's test of the erratum's clause, a stored element 0 gone
+stale because its connection vertex was retired and registered again, expected the delivery on
+the canonical route (`edge_eviction_test.cpp`, #3629). It is replaced by two tests that pin this
+amendment: `test_stale_connection_ends_a_temporary_edge` and
+`test_stale_connection_keeps_a_permanent_edge_on_the_canonical_route` (the same file), and
+`test_a_held_delivery_ends_with_its_connection` (`one_edge_test.cpp`), which moves the generation
+between the link's door and the egress load.
+
+**Vectors (§13.4).** None. A conformance vector is one request and its answer; this behaviour is
+the absence of a delivery after a reconnect, which no single frame shows.

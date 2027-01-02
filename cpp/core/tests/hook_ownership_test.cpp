@@ -133,8 +133,6 @@ void subject_seam_after_router_keeps_remote_delivery() {
 
     // The application's seam, installed the way #2239 found broken.
     g.set_hook(&graph_hooks_t::subject_lookup, {&caller_is_subject, nullptr});
-    check(g.hook(&graph_hooks_t::remote_delivery).ctx == &router,
-          "the router's remote-delivery seam is still the router's");
     check(g.write(src, make_value({0x02})).has_value(), "the producer writes again");
     check(link.take() == 1, "the write still leaves the node after the subject seam");
     check(g.hook(&graph_hooks_t::subject_lookup).fn == &caller_is_subject,
@@ -143,8 +141,9 @@ void subject_seam_after_router_keeps_remote_delivery() {
 
 /**
  * @brief A write to a remote-edged vertex after its router is destroyed does not call into
- *        the router (ASan reports a use-after-free if it does), and the router clears only the
- *        seams that are still its own.
+ *        the router (ASan reports a use-after-free if it does): the router disarms, in place,
+ *        the routed edges that name its sends (#3564), and it clears only the seams that are
+ *        still its own.
  */
 void write_after_router_destroyed_calls_nothing() {
     std::printf("a write after the router is destroyed does not call into it (#2239):\n");
@@ -162,8 +161,9 @@ void write_after_router_destroyed_calls_nothing() {
     g.set_hook(&graph_hooks_t::stats_sampler, {&app_sampler, &g});
     router.reset();
 
-    check(g.hook(&graph_hooks_t::remote_delivery).fn == nullptr,
-          "the router cleared its remote-delivery seam");
+    check(g.own_subs(src) == 1,
+          "the routed edge stays (#3564): the router disarmed it in place, it did not clear it");
+    check(g.hook(&graph_hooks_t::link_send).fn == nullptr, "the router cleared its link-send seam");
     check(g.hook(&graph_hooks_t::wire_target).fn == nullptr,
           "the router cleared its wire-target seam");
     check(g.hook(&graph_hooks_t::stats_sampler).ctx == &g,

@@ -50,6 +50,9 @@
 
 namespace tr::graph {
 
+class graph_t;       // fwd-decl: an edge record names the graph whose delivery step reads it
+struct link_send_t;  // fwd-decl (graph.hpp): a routed edge names its link's send
+
 /**
  * @brief The per-subscription DELIVERY CLASS — bits 6–7 of the packed `delivery_policy` word
  *        (RFC-0025 §4.1, as amended).
@@ -177,385 +180,30 @@ struct delivery_policy_t {
 using subscriber_fn_t = void (*)(void* ctx, const value_t& value);
 
 /**
- * @brief The COLD wire/gate half of a subscription edge (#380 §3), lazily allocated and
- *        **refcount-shared, immutable after admission** (#1442): the in-process edge — the
- *        common MCU wiring shape (callback or local target, empty caller) — keeps
- *        `subscriber_t::remote` null and pays one pointer instead of ~90 B of route/link/
- *        caller state per edge.
- *
- * **Build then freeze.** An admission door fills one of these through
- * @ref subscriber_t::make_remote while the record is still private to its stack-local
- * `subscriber_t`; the slot verb then moves it in, and from the first
- * `%vertex_t::try_publish_edges` onward the record is READ-ONLY. Nothing in the tree
- * writes it after admission — `index_link_vertex`'s key choice, `evict_link_edges`' link
- * compare, `evict_route_edges`' route compare, `edge_view_of` and the dispatch snapshot
- * (`%vertex_t::copy_published`, #1448) are all reads — which is what makes sharing it
- * correct rather than merely cheap.
- *
- * That immutability is the whole fix for #1442. Before it, a republish DEEP-COPIED this
- * record into a fresh `pub_remote_t` per pre-existing entry, per admission — one nothrow
- * `operator new` plus up to two `std::string` heap copies each — and `%scan_retired_edges`
- * freed them all again on the next pass. Measured at ~940 instructions per pre-existing edge
- * against a ~158 inherent floor at 65 links (`cpp/bench/README.md`, *Where the whole-subscribe
- * growth goes*), i.e. ~83 % of the constant spent reproducing bytes byte-identical to the
- * ones being retired. A republish now copies a pointer and increments @ref refs.
- */
-struct subscriber_remote_t {
-    /** @brief A record drawn from @p src whose @ref caller is the @p caller_len bytes that
-     *         follow it in the same block (#2737). Built only by @ref subscriber_t::make_remote. */
-    subscriber_remote_t(mem::block_source_t& src, std::uint32_t caller_len) noexcept
-        : source(&src), caller_len(caller_len) {}
-
-    /**
-     * @brief The caller context this edge was created under (#81, ADR-0026 fan-in gate).
-     *
-     * The subject of the write that made it, empty for the owner's own edge. A
-     * fan-out re-dispatch into a LOCAL target vertex is gated by the TARGET's `:acl` WRITE
-     * right under this context — the subscription's creator is the "writer" the target
-     * authorizes. It is not who may clear the edge: any party with READ on the producer and
-     * WRITE on a local target may (RFC-0036 Amendment 1), or READ on the connection vertex a
-     * remote target delivers through (RFC-0014 Amendment 6). A REMOTE subscriber's fan-in gate
-     * runs on the peer instead (its `FWD{WRITE}` terminus checks WRITE on its own target).
-     *
-     * The bytes sit in the record's own block, right after it (#2737): until then they were a
-     * `mem::string_t` with a block of its own, the remote subscription's fifth.
-     */
-    [[nodiscard]] std::string_view caller() const noexcept {
-        return {reinterpret_cast<const char*>(this + 1), caller_len};
-    }
-
-    /**
-     * @brief The link the edge DELIVERS over, as a pair (`%link_pair_t`: its connection
-     *        vertex's slot, and the bus peer under it) — the connection in its target's path,
-     *        and the key that connection's departure evicts it by (#1941, #1622 L6).
-     *
-     * Exactly the routed edges store it, whichever door made them. An edge into a vertex of
-     * this node has no connection in its path, so it stores none and no departure ends it,
-     * whoever wrote it (RFC-0021 Amendment 3 rule 5). A @ref permanent edge stores the link
-     * itself and no epoch, so each connection of that link carries its deliveries in turn.
-     *
-     * It used to be this node's NAME for the link, a `mem::string_t` the delivery sink then
-     * resolved by scanning the registry's names and, for a bus peer, every bus's peers. It is
-     * now what that scan was looking for: twelve bytes, no block of their own, and a pair
-     * deref at the sink. The NAME is asked of the link object when it is needed, which is
-     * never on the delivery path: by the session seam's per-edge `RELEASE`
-     * (`graph_hooks_t::link_name`), and by the departure index, which the admitting door keys
-     * by the name it was handed.
-     *
-     * FIRST, where the retired `pub_remote_t` put its link, so the DELIVERY path
-     * (`graph_t::dispatch_edge_remote`) reads its first word where it always did.
-     */
-    link_pair_t link{};
-    /**
-     * @brief The consumer's accumulated return route (a complete PATH TLV's bytes — the FWD
-     *        `src` the subscribe arrived with).
-     *
-     * A write hands (@ref link, this route, value) to the graph's injected remote-delivery
-     * sink, which emits the `FWD{WRITE}` back over the link (RFC-0004 §D, #136).
-     *
-     * THIS field is the remote-leg discriminator (#2135): `graph_t::dispatch_edge` takes its
-     * remote leg on a non-empty route, and only then reads @ref link to deliver over.
-     * A route and a link are stored together or not at all. Held as a view
-     * over a REFCOUNTED segment (ADR-0041 §2): copied once at subscribe, then every delivery
-     * snapshot is a refcount clone — O(1) copies over the subscription's life, and an in-flight
-     * delivery keeps the route alive across a concurrent unsubscribe. An opaque view, so L4 never
-     * depends on tr::net.
-     */
-    view::view_t return_route{};
-    /**
-     * @brief The COMPLETED reverse-direction bound route (RFC-0024 §7.1 amendment 1) — a
-     *        `PATH_REF` TLV whose element 0 is THIS node's own reference to the connection
-     *        vertex the subscribe arrived on; empty ⇒ the subscription is canonical-only.
-     *
-     * Stored at admission by `graph_t::subscribe_wire` when the mint-flagged subscribe
-     * carried a reverse list the responder could complete. On every delivery the producer
-     * consumes element 0 locally — validates it against its OWN vertex map (§6.2's re-check)
-     * and egresses through the vertex it dereferences to — and puts elements `1..` on the
-     * wire as the delivery's bound `dst`. A failed local validation (the link re-dialled;
-     * the generation moved) falls back to the canonical @ref return_route, which is always
-     * stored alongside — the reverse binding is an optimisation plus a liveness check, never
-     * the only route. Same ownership shape as @ref return_route — one refcounted copy at
-     * subscribe, refcount clones per delivery snapshot.
-     */
-    view::view_t reverse_route{};
-    /** @brief The source the record (and its @ref caller bytes) came from, and is returned to. */
-    mem::block_source_t* source;
-    /**
-     * @brief Intrusive refcount (#1442): how many holders name this record — the slot, plus
-     *        one per PUBLISHED edge array whose entry points at it.
-     *
-     * **Rides the padding after @ref source and therefore costs zero bytes.** That is why
-     * the shape is an
-     * intrusive count and not a `std::shared_ptr`: a 16-byte handle would have widened
-     * @ref subscriber_t (pinned at 80 B then) AND @ref pub_edge_t, whose width was measured at
-     * **+23 %** on the fan-out-1024 publish the last time it grew — the fix would have been
-     * paid for out of the delivery path.
-     *
-     * Not a synchronization primitive for the PAYLOAD. The payload is written once, before
-     * the record is ever named by a published array, and the seq_cst exchange that publishes
-     * that array is what makes those bytes visible to a pinned reader — exactly the ordering
-     * the deep copy relied on. The COUNT is atomic because it is genuinely contended: two
-     * mutators can be inside `%scan_retired_edges` at the same time (each pops a disjoint
-     * retire list after releasing the stripe lock) and both may drop the last reference to
-     * the same record — and since #1448 the pinned reader touches it too: the dispatch
-     * snapshot (`%vertex_t::copy_published`) CLONES the handle, a relaxed increment taken
-     * while the pin guarantees the entry's own reference still holds the count above zero.
-     *
-     * `%tr::view::detail::ref_count_t` is the in-tree primitive @ref tr::view::segment_ptr_t
-     * already uses, guarded binding included (a core with no atomic RMW, #1722).
-     */
-    view::detail::ref_count_t refs{1};
-    /** @brief The length of @ref caller, whose bytes follow the record (#2737). */
-    std::uint32_t caller_len = 0;
-    /**
-     * @brief The local vertex's retention depth when this edge was admitted, saturated at
-     *        65535 — the depth of the per-peer ring its deliveries wait in (ADR-0087 §2,
-     *        #2144; @ref delivery_lane_t). `1` is a SAMPLE.
-     *
-     * Rides the tail padding with @ref lane_reliable. Written once at admission, like every
-     * other field here.
-     */
-    std::uint16_t lane_depth = 1;
-    /** @brief The local vertex's §4.4 arm when this edge was admitted (see @ref lane_depth). One
-     *         bit, like the two below: together they fill the tail padding and add no word. */
-    bool lane_reliable : 1 = false;
-    /** @brief The record's `permanent` bit (RFC-0021 Amendment 3): no departure of @ref link
-     *         ends the edge, only the removal of the link itself. */
-    bool permanent : 1 = false;
-    /** @brief The edge was made on a listener whose peers have no names, so its target path
-     *         does not tell them apart and @ref caller is part of its identity. */
-    bool unnamed_peer : 1 = false;
-
-    /** @brief True iff this and @p o deliver to one target (RFC-0021 Amendment 3 rule 7): one
-     *         link address and one route below it. On a listener whose peers have no names those
-     *         do not tell the peers apart, so there the callers are compared as well. */
-    [[nodiscard]] bool same_target(const subscriber_remote_t& o) const noexcept {
-        return link.same_address(o.link) && (!unnamed_peer || caller() == o.caller()) &&
-               std::ranges::equal(return_route.bytes(), o.return_route.bytes());
-    }
-};
-
-/**
- * @brief Intrusive owning handle for a @ref subscriber_remote_t — ONE pointer, copy = clone.
- *
- * The `%tr::view::segment_ptr_t` shape, applied to the subscription cold half (#1442): copy is
- * a relaxed increment, destruction is an acq_rel decrement, and the last holder out frees the
- * record. Eight bytes, so it drops into @ref subscriber_t and @ref pub_edge_t exactly where
- * the `std::unique_ptr` it replaces sat and neither pinned width moves.
- *
- * Const by default. `operator->` yields a `const` record because every holder except the
- * admitting door is a reader; the one mutable escape (@ref mutable_get) is named so that a
- * write to a published record cannot be typed by accident.
- */
-class remote_ptr_t {
-   public:
-    /** @brief An empty handle — the plain in-process edge's cold half (none). */
-    remote_ptr_t() noexcept = default;
-
-    /** @brief Adopt a freshly built record's INITIAL reference without bumping (`refs == 1`).
-     *  @param p The record, or null (which yields an empty handle). */
-    [[nodiscard]] static remote_ptr_t adopt(subscriber_remote_t* p) noexcept {
-        remote_ptr_t h;
-        h.p_ = p;
-        return h;
-    }
-
-    /** @brief Clone — one more reference to the same immutable record (relaxed increment). */
-    remote_ptr_t(const remote_ptr_t& other) noexcept : p_(other.p_) {
-        if (p_ != nullptr) p_->refs.inc_relaxed();
-    }
-    /** @brief Transfer @p other's reference, leaving it empty. */
-    remote_ptr_t(remote_ptr_t&& other) noexcept : p_(other.p_) { other.p_ = nullptr; }
-    /** @brief Copy-and-swap assignment — one operator covers copy- and move-assign. */
-    remote_ptr_t& operator=(remote_ptr_t other) noexcept {
-        std::swap(p_, other.p_);
-        return *this;
-    }
-    /**
-     * @brief Release this reference; the last one out frees the record.
-     *
-     * Always inlined for the same reason @ref reset is: the fan-out destroys one handle per
-     * edge per delivery. With only `reset` pinned, GCC 13.3 still outlined the destructor
-     * itself when graph.cpp's inline budget moved, which put a call back on every edge of the
-     * wide-fan-out teardown loop (+10 % p50 at `inproc/64/1024/1`, #1951).
-     */
-    [[gnu::always_inline]] ~remote_ptr_t() { reset(); }
-
-    /**
-     * @brief Drop this reference (acq_rel) and empty the handle; frees the record at zero.
-     *
-     * Always inlined, and small enough for that to be free: the null test and the decrement
-     * only, with the record's destructor out of line in `%free_record`. Every `edge_view_t`
-     * the fan-out copies and destroys runs this once per edge per DELIVERY, mostly on an
-     * empty handle (a local edge, or a moved-from temporary). Left to the inliner, with the
-     * `delete` inline, GCC outlined `reset()` whenever graph.cpp's inline budget moved, and
-     * that put a call on every edge of the copy and teardown loops (+78 % p50 at fan-out
-     * 1024 on `inproc/64/1024/1`, #1816).
-     */
-    [[gnu::always_inline]] void reset() noexcept {
-        if (p_ != nullptr && p_->refs.dec_acq_rel() == 1) free_record(p_);
-        p_ = nullptr;
-    }
-
-    /** @brief The shared record, read-only; null when this edge carries no cold half. */
-    [[nodiscard]] const subscriber_remote_t* get() const noexcept { return p_; }
-    /** @brief Member access on the shared record (read-only). */
-    [[nodiscard]] const subscriber_remote_t* operator->() const noexcept { return p_; }
-    /** @brief True iff this handle names a record. */
-    [[nodiscard]] explicit operator bool() const noexcept { return p_ != nullptr; }
-    /** @brief Null test, so `remote == nullptr` reads exactly as it did under
-     *         `std::unique_ptr` at every call site that tests for the in-process edge. */
-    [[nodiscard]] friend bool operator==(const remote_ptr_t& h, std::nullptr_t) noexcept {
-        return h.p_ == nullptr;
-    }
-    /** @brief Holder count — the build-then-freeze assertion and diagnostics ONLY, never a
-     *         synchronization primitive (an acquire load of a value another thread may be
-     *         changing). */
-    [[nodiscard]] std::uint_least32_t use_count() const noexcept {
-        return p_ != nullptr ? p_->refs.load_acquire() : 0;
-    }
-
-    /**
-     * @brief The shared record, MUTABLE — the admission door's BUILD phase and nothing else.
-     *
-     * Legal only while the caller is the record's sole holder, which is what
-     * @ref subscriber_t::make_remote asserts. Once a publish has cloned the handle, the
-     * record is bytes a pinned reader may be copying with no lock and no pin on the record
-     * itself — a write here would be a data race the deep copy used to make impossible.
-     */
-    [[nodiscard]] subscriber_remote_t* mutable_get() const noexcept { return p_; }
-
-   private:
-    /** @brief The last holder's free, out of line and cold: it runs once per record
-     *         lifetime (an unsubscribe), never per delivery, so its body stays off the
-     *         per-edge path that inlines @ref reset. */
-    [[gnu::noinline, gnu::cold]] static void free_record(subscriber_remote_t* p) noexcept {
-        // The record and its caller bytes are one block (#2737).
-        mem::block_source_t* const src = p->source;
-        const std::size_t bytes = sizeof(subscriber_remote_t) + p->caller_len;
-        p->~subscriber_remote_t();
-        src->release(p, bytes, alignof(subscriber_remote_t));
-    }
-
-    subscriber_remote_t* p_ = nullptr; /**< @brief The shared record, or null. */
-};
-
-/**
- * @brief A subscription edge's canonical PATH key — **immutable and refcount-shared**, held
- *        in one block of the graph's table source (#1912).
- *
- * Shared rather than owned because the dispatch snapshot must outlive a concurrent
- * unsubscribe: @ref vertex_t::snapshot_edges copies each active slot out under an edge pin
- * so the graph can dispatch after releasing it, and the slot may be cleared in between. A
- * deep copy satisfied that and cost a **malloc + free per edge per delivery**. Refcounting
- * satisfies it for one count update instead, exactly as @ref edge_view_t::remote does one
- * field over for the same hazard (#1448).
- *
- * The `%remote_ptr_t` shape: the count, the key's length and the owning source head the block
- * and the key bytes follow them, so admission is ONE draw from the source the edge's other
- * state uses, and a refused draw is a value (null), never an abort. Until #1912 this was a
- * `std::shared_ptr` around a `std::vector`: two platform-heap draws per admission, outside the
- * seam. The handle is one pointer (#3429, maintainer decision 2026-12-28): the length lives
- * in the head, in the padding after the count on a 64-bit host (+0 B there) and as one more
- * word on rv32 (+4 B per key block, which every edge holding the key shares). That frees the
- * word @ref pub_edge_t::generation takes. The count is `%tr::view::detail::ref_count_t`, which
- * skips the locked RMW while the process is single-threaded, as `std::shared_ptr` does.
- *
- * Null ⇒ no local re-dispatch target (the callback-only or remote-only edge). The key is
- * built once at admission and never mutated, so sharing it needs no synchronization beyond
- * the count.
- */
-class target_key_t {
-   public:
-    /** @brief An empty handle — no local target. */
-    target_key_t() noexcept = default;
-    /** @brief An empty handle, spelled as the null it tests equal to. */
-    target_key_t(std::nullptr_t) noexcept {}  // NOLINT(google-explicit-constructor)
-
-    /** @brief The one way to make a key: @ref try_make_target_key. */
-    friend target_key_t try_make_target_key(mem::block_source_t& src,
-                                            std::span<const std::byte> key) noexcept;
-
-    /** @brief Clone — one more reference to the same immutable key. */
-    target_key_t(const target_key_t& other) noexcept : p_(other.p_) {
-        if (p_ != nullptr) p_->refs.inc_relaxed();
-    }
-    /** @brief Transfer @p other's reference, leaving it empty. */
-    target_key_t(target_key_t&& other) noexcept : p_(std::exchange(other.p_, nullptr)) {}
-    /** @brief Copy-and-swap assignment — one operator covers copy- and move-assign. */
-    target_key_t& operator=(target_key_t other) noexcept {
-        std::swap(p_, other.p_);
-        return *this;
-    }
-    /** @brief Release this reference; the last one out returns the block. */
-    ~target_key_t() { reset(); }
-
-    /** @brief Drop this reference and empty the handle. Always inlined for the reason
-     *         `%remote_ptr_t::reset` gives: the fan-out runs it once per edge per delivery. */
-    [[gnu::always_inline]] void reset() noexcept {
-        if (p_ != nullptr && p_->refs.dec_acq_rel() == 1) free_block(p_);
-        p_ = nullptr;
-    }
-
-    /** @brief The key bytes; empty for a null handle. */
-    [[nodiscard]] std::span<const std::byte> operator*() const noexcept {
-        if (p_ == nullptr) return {};
-        return {reinterpret_cast<const std::byte*>(p_ + 1), p_->size};
-    }
-    /** @brief True iff this handle names a key. */
-    [[nodiscard]] explicit operator bool() const noexcept { return p_ != nullptr; }
-    /** @brief Null test. */
-    [[nodiscard]] friend bool operator==(const target_key_t& h, std::nullptr_t) noexcept {
-        return h.p_ == nullptr;
-    }
-
-   private:
-    /** @brief The block's head: the count, the key's length (in the padding after the count
-     *         on a 64-bit host) and the source the block returns to. */
-    struct head_t {
-        view::detail::ref_count_t refs; /**< @brief Holders of this key. */
-        std::uint32_t size;             /**< @brief The key's length in bytes. */
-        mem::block_source_t* source;    /**< @brief Where the block came from. */
-    };
-
-    /** @brief The last holder's release, out of line and cold (once per key lifetime). The
-     *         length is read from the head before the head is destroyed. */
-    [[gnu::noinline, gnu::cold]] static void free_block(head_t* p) noexcept {
-        mem::block_source_t* const src = p->source;
-        const std::size_t bytes = sizeof(head_t) + p->size;
-        p->~head_t();
-        src->release(p, bytes, alignof(head_t));
-    }
-
-    head_t* p_ = nullptr; /**< @brief The shared block, or null. */
-};
-
-static_assert(sizeof(target_key_t) == sizeof(void*), "a target key handle is one pointer");
-
-/**
  * @brief The sentinel slot index meaning "this edge carries no binding" (#830).
  *
  * Not `0`: slot 0 is the graph root, a real index. A separate `bool` would cost the same
- * word after padding and admits the state "bound, but to nothing".
+ * word after padding and admits the state "bound, but to nothing". It is also
+ * `link_pair_t::kNoConn`, so a routed edge whose link names no connection vertex reads unbound.
  */
 inline constexpr std::uint32_t kUnboundTargetSlot = 0xFFFFFFFFu;
+static_assert(kUnboundTargetSlot == link_pair_t::kNoConn,
+              "element 0 of a routed edge is its link's connection slot: one sentinel for both");
 
 /**
- * @brief A subscription edge's minted binding to its local target vertex (#830, RFC-0024
- *        machinery used node-locally).
+ * @brief A vertex pair minted at admission (#830, RFC-0024 machinery used node-locally): the
+ *        element 0 a delivery dereferences.
  *
- * `dispatch_edge_target` re-resolved `target_key` from the root on EVERY delivery, and
- * `find_ptr` is linear in address depth (+5.75 ns/segment measured; the full terminus leg
- * +21.3 ns/segment, because a deep dst also scales the arena decode, the mount peek and the
- * descent). A slot deref is flat at ~11 ns. So the edge carries the pair minted at admission
- * and the canonical walk becomes the FALLBACK, taken whenever the binding is absent (the
- * target did not exist yet, or was unmintable) or stale (`bound_generation_matches` refuses
- * it after a retire).
+ * A local target's canonical walk is `find_ptr`, linear in address depth (+5.75 ns/segment
+ * measured); a slot deref is flat at ~11 ns. So the edge carries the pair minted at admission
+ * and the canonical walk becomes the FALLBACK, taken whenever the binding is absent (the target
+ * did not exist yet, or was unmintable) or stale (`bound_generation_matches` refuses it after a
+ * retire). A routed edge's element 0 is the connection vertex its link is (RFC-0029 §6).
  *
  * This is a cache of an ANSWER, never of a permission: the deref revalidates the generation
- * and the registered bit, and `dispatch_edge_target` still evaluates `acl_allows` at the
- * deref'd vertex per delivery — the RFC-0024 §6.2 hot-path rule. Mismatch drops to canonical
- * resolution rather than delivering, so the edge can never misroute into a successor tenant.
+ * and the registered bit, and the delivery still evaluates `acl_allows` at the deref'd vertex
+ * per delivery — the RFC-0024 §6.2 hot-path rule. Mismatch drops to canonical resolution
+ * rather than delivering, so the edge can never misroute into a successor tenant.
  */
 struct target_binding_t {
     std::uint32_t index = kUnboundTargetSlot; /**< @brief Node-scoped vertex slot index. */
@@ -566,50 +214,319 @@ struct target_binding_t {
 };
 
 /**
- * @brief Copy @p key into one block of @p src as a shared `target_key_t`, NOTHROW — null on
- *        refusal or empty input (#1912).
+ * @brief The route half of a ROUTED edge's record (RFC-0004 §D): who below the connection the
+ *        delivery goes to, and the two routes it carries there.
  *
- * Admission is reachable from a peer's bytes (RFC-0014 made registration wire-driven), so a
- * refused draw answers by value and the caller refuses the admission as BACKPRESSURE.
- * @param src The graph's table source; the block returns to it when the last holder drops.
- * @param key The canonical PATH key bytes; an empty span yields null (no target).
+ * Only a routed edge's record has one, right after the record itself, so an edge into a vertex
+ * of this node pays none of it.
  */
-[[nodiscard]] inline target_key_t try_make_target_key(mem::block_source_t& src,
-                                                      std::span<const std::byte> key) noexcept {
-    target_key_t h;
-    if (key.empty()) return h;
-    void* const raw =
-        src.try_alloc(sizeof(target_key_t::head_t) + key.size(), alignof(target_key_t::head_t));
-    if (raw == nullptr) return h;
-    h.p_ = ::new (raw) target_key_t::head_t{view::detail::ref_count_t{1},
-                                            static_cast<std::uint32_t>(key.size()), &src};
-    std::memcpy(reinterpret_cast<std::byte*>(h.p_ + 1), key.data(), key.size());
-    return h;
-}
+struct edge_route_t {
+    /**
+     * @brief The bus peer under the connection, or on a flat link the epoch the edge was made in
+     *        (`tr::net::link_epoch_t`); not valid ⇒ the link itself. The connection is the
+     *        record's element 0, so the two together are the edge's link pair (#1941).
+     */
+    net::peer_handle_t peer{};
+    /**
+     * @brief The consumer's accumulated return route (a complete PATH TLV's bytes — the FWD
+     *        `src` the subscribe arrived with), copied ONCE at subscribe into a refcounted
+     *        segment (ADR-0041 §2), so a delivery copies nothing and an in-flight delivery keeps
+     *        the route alive across a concurrent unsubscribe.
+     */
+    view::view_t return_route{};
+    /**
+     * @brief The COMPLETED reverse-direction bound route (RFC-0024 §7.1 amendment 1) — a
+     *        `PATH_REF` TLV whose element 0 is THIS node's own reference to the connection
+     *        vertex the subscribe arrived on; empty ⇒ the subscription is canonical-only.
+     *
+     * On every delivery the producer consumes element 0 locally and puts elements `1..` on the
+     * wire as the delivery's bound `dst`. A failed local validation falls back to the canonical
+     * @ref return_route, which is always stored alongside.
+     */
+    view::view_t reverse_route{};
+    /**
+     * @brief The send of the link the edge delivers over (RFC-0029 §6, #3564), learned once at
+     *        admission (`graph_hooks_t::link_send`); null when no transport plane served it, and
+     *        the edge then never delivers.
+     *
+     * The record's one mutable word: the send's owner DISARMS the edge in place before the send
+     * goes (`graph_t::disarm_link_sends`), storing null, and a delivery loads it (acquire) before
+     * it calls it. Atomic, so a disarm races a delivery with no lock and no memory drawn.
+     */
+    mutable std::atomic<const link_send_t*> send{nullptr};
+};
 
+/**
+ * @brief The per-edge record of every edge that is not an in-process callback: what its one
+ *        bound call needs (#3564), **refcount-shared and immutable after
+ *        admission** (#1442).
+ *
+ * A published edge is ONE bound call, `{deliver, ctx}` (`%pub_edge_t`). For a callback edge
+ * that is the user's own pair and there is no record. For every other edge `ctx` is this
+ * record and `deliver` is `graph_t`'s one delivery step, which dereferences its @ref element0,
+ * where an ordinary vertex takes the local effects of a write (ADR-0051), a connection vertex sends
+ * with the rest of the chain (RFC-0029 §6). A local target and a link are the same edge.
+ *
+ * One block from the graph's table source, drawn at admission and never on delivery: this
+ * record, then the route half (@ref edge_route_t, a routed edge only), then the caller's bytes,
+ * then a local target's key bytes.
+ *
+ * **Build then freeze.** An admission door fills one through @ref subscriber_t::make_record
+ * while the record is still private to its stack-local `subscriber_t`; from the first
+ * `%vertex_t::try_publish_edges` onward it is READ-ONLY, which is what makes sharing it correct
+ * rather than merely cheap.
+ */
+struct edge_record_t {
+    /**
+     * @brief A record for @p g drawn from @p src: @p routed says whether it carries the route
+     *        half, and the caller and key bytes that follow it are @p caller_len and
+     *        @p key_len long. Built only by @ref subscriber_t::make_record.
+     */
+    edge_record_t(graph_t* g, mem::block_source_t& src, bool routed, std::uint32_t caller_len,
+                  std::uint32_t key_len) noexcept
+        : graph(g), source(&src), caller_len(caller_len), key_len(key_len), routed_(routed) {
+        if (routed) ::new (static_cast<void*>(this + 1)) edge_route_t();
+    }
+    /** @brief Releases the route half's two views, on a routed record. */
+    ~edge_record_t() {
+        if (routed_) route().~edge_route_t();
+    }
+    /** @brief Not copyable: a record is one block, shared by count, never duplicated. */
+    edge_record_t(const edge_record_t&) = delete;
+    /** @brief Not copy-assignable — see the copy constructor. */
+    edge_record_t& operator=(const edge_record_t&) = delete;
+
+    /** @brief The graph whose delivery step reads this record. */
+    graph_t* graph;
+    /** @brief The source the record (and its tail) came from, and is returned to. */
+    mem::block_source_t* source;
+    /**
+     * @brief The pair a delivery dereferences: a local target's minted slot (unbound ⇒ the
+     *        canonical walk by @ref key), or a routed edge's connection vertex (RFC-0029 §6).
+     *
+     * Written at admission, before the record is published; never after.
+     */
+    target_binding_t element0{};
+    /**
+     * @brief Intrusive refcount (#1442): the slot, plus one per PUBLISHED edge array and per
+     *        dispatch snapshot that names this record.
+     *
+     * Not a synchronization primitive for the PAYLOAD: the payload is written once, before the
+     * record is ever named by a published array, and the seq_cst exchange that publishes that
+     * array is what makes those bytes visible to a pinned reader.
+     */
+    view::detail::ref_count_t refs{1};
+    /** @brief The length of @ref caller. */
+    std::uint32_t caller_len = 0;
+    /** @brief The length of @ref key. */
+    std::uint32_t key_len = 0;
+    /**
+     * @brief The local vertex's retention depth when this edge was admitted, saturated at
+     *        65535 — the depth of the per-peer ring a routed edge's deliveries wait in (ADR-0087
+     *        §2, #2144; @ref delivery_lane_t). `1` is a SAMPLE.
+     */
+    std::uint16_t lane_depth = 1;
+    /** @brief The local vertex's §4.4 arm when this edge was admitted (see @ref lane_depth). */
+    bool lane_reliable : 1 = false;
+    /** @brief The record's `permanent` bit (RFC-0021 Amendment 3): no departure of @ref link
+     *         ends the edge, only the removal of the link itself. */
+    bool permanent : 1 = false;
+    /** @brief The edge was made on a listener whose peers have no names, so its target path
+     *         does not tell them apart and @ref caller is part of its identity. */
+    bool unnamed_peer : 1 = false;
+
+    /** @brief True iff the edge delivers over a link: it carries a route half. */
+    [[nodiscard]] bool routed() const noexcept { return routed_; }
+    /** @brief True iff the admission was offered to the session seam (#1841): a routed edge, and
+     *         any edge a subject made. An owner's edge into a vertex of this node never is. */
+    [[nodiscard]] bool offered() const noexcept { return routed_ || caller_len != 0; }
+    /** @brief The bytes a record of this shape takes, tail included. */
+    [[nodiscard]] static std::size_t bytes(bool routed, std::size_t caller_len,
+                                           std::size_t key_len) noexcept {
+        return sizeof(edge_record_t) + (routed ? sizeof(edge_route_t) : 0) + caller_len + key_len;
+    }
+    /** @brief The bytes this record takes, tail included. */
+    [[nodiscard]] std::size_t bytes() const noexcept { return bytes(routed_, caller_len, key_len); }
+    /** @brief The route half; call only on a @ref routed record. */
+    [[nodiscard]] const edge_route_t& route() const noexcept {
+        return *std::launder(reinterpret_cast<const edge_route_t*>(this + 1));
+    }
+    /** @brief The route half, mutable — the admission door's BUILD phase only; call only on a
+     *         @ref routed record. */
+    [[nodiscard]] edge_route_t& route() noexcept {
+        return *std::launder(reinterpret_cast<edge_route_t*>(this + 1));
+    }
+    /**
+     * @brief The caller context this edge was created under (#81, ADR-0026 fan-in gate): the
+     *        subject of the write that made it, empty for the owner's own edge.
+     *
+     * A delivery into a LOCAL target vertex is gated by the TARGET's `:acl` WRITE right under
+     * this context. A REMOTE subscriber's fan-in gate runs on the peer instead.
+     */
+    [[nodiscard]] std::string_view caller() const noexcept {
+        return {reinterpret_cast<const char*>(tail()), caller_len};
+    }
+    /** @brief A local target's canonical PATH key; empty for a routed edge. */
+    [[nodiscard]] std::span<const std::byte> key() const noexcept {
+        return {tail() + caller_len, key_len};
+    }
+    /**
+     * @brief The link the edge DELIVERS over, as a pair (`%link_pair_t`: its connection vertex's
+     *        slot, and the bus peer under it) — the key that connection's departure evicts it by
+     *        (#1941). Not valid for an edge into a vertex of this node.
+     */
+    [[nodiscard]] link_pair_t link() const noexcept {
+        return routed_ ? link_pair_t{.conn = element0.index, .peer = route().peer} : link_pair_t{};
+    }
+    /** @brief True iff this and @p o, both @ref routed, deliver to one target (RFC-0021
+     *         Amendment 3 rule 7): one link address and one route below it. On a listener whose
+     *         peers have no names those do not tell the peers apart, so there the callers are
+     *         compared as well. */
+    [[nodiscard]] bool same_target(const edge_record_t& o) const noexcept {
+        return link().same_address(o.link()) && (!unnamed_peer || caller() == o.caller()) &&
+               std::ranges::equal(route().return_route.bytes(), o.route().return_route.bytes());
+    }
+
+   private:
+    friend struct subscriber_t;
+
+    /** @brief True iff this record carries the route half. */
+    bool routed_ : 1 = false;
+
+    /** @brief The byte tail after the record and its route half: the caller, then the key. */
+    [[nodiscard]] const std::byte* tail() const noexcept {
+        return reinterpret_cast<const std::byte*>(this + 1) + (routed_ ? sizeof(edge_route_t) : 0);
+    }
+};
+
+static_assert(sizeof(edge_record_t) % alignof(edge_route_t) == 0,
+              "the route half starts aligned right after the record");
+
+/**
+ * @brief Intrusive owning handle for an @ref edge_record_t — ONE pointer, copy = clone.
+ *
+ * The `%tr::view::segment_ptr_t` shape (#1442): copy is a relaxed increment, destruction is an
+ * acq_rel decrement, and the last holder out frees the record.
+ *
+ * Const by default. `operator->` yields a `const` record because every holder except the
+ * admitting door is a reader; the one mutable escape (@ref mutable_get) is named so that a
+ * write to a published record cannot be typed by accident.
+ */
+class edge_record_ptr_t {
+   public:
+    /** @brief An empty handle — the in-process callback edge's record (none). */
+    edge_record_ptr_t() noexcept = default;
+
+    /** @brief Adopt a freshly built record's INITIAL reference without bumping (`refs == 1`).
+     *  @param p The record, or null (which yields an empty handle). */
+    [[nodiscard]] static edge_record_ptr_t adopt(edge_record_t* p) noexcept {
+        edge_record_ptr_t h;
+        h.p_ = p;
+        return h;
+    }
+
+    /** @brief Clone — one more reference to the same immutable record (relaxed increment). */
+    edge_record_ptr_t(const edge_record_ptr_t& other) noexcept : p_(other.p_) {
+        if (p_ != nullptr) p_->refs.inc_relaxed();
+    }
+    /** @brief Transfer @p other's reference, leaving it empty. */
+    edge_record_ptr_t(edge_record_ptr_t&& other) noexcept : p_(other.p_) { other.p_ = nullptr; }
+    /** @brief Copy-and-swap assignment — one operator covers copy- and move-assign. */
+    edge_record_ptr_t& operator=(edge_record_ptr_t other) noexcept {
+        std::swap(p_, other.p_);
+        return *this;
+    }
+    /**
+     * @brief Release this reference; the last one out frees the record.
+     *
+     * Always inlined for the reason @ref reset is: the fan-out destroys one handle per edge per
+     * delivery (+10 % p50 at `inproc/64/1024/1` when GCC outlined it, #1951).
+     */
+    [[gnu::always_inline]] ~edge_record_ptr_t() { reset(); }
+
+    /**
+     * @brief Drop this reference (acq_rel) and empty the handle; frees the record at zero.
+     *
+     * Always inlined, and small enough for that to be free: the null test and the decrement
+     * only, with the record's destructor out of line in `%free_record` (#1816).
+     */
+    [[gnu::always_inline]] void reset() noexcept {
+        if (p_ != nullptr && p_->refs.dec_acq_rel() == 1) free_record(p_);
+        p_ = nullptr;
+    }
+
+    /** @brief The shared record, read-only; null for a callback edge. */
+    [[nodiscard]] const edge_record_t* get() const noexcept { return p_; }
+    /** @brief Member access on the shared record (read-only). */
+    [[nodiscard]] const edge_record_t* operator->() const noexcept { return p_; }
+    /** @brief The shared record (read-only); the handle must name one. */
+    [[nodiscard]] const edge_record_t& operator*() const noexcept { return *p_; }
+    /** @brief True iff this handle names a record. */
+    [[nodiscard]] explicit operator bool() const noexcept { return p_ != nullptr; }
+    /** @brief Null test. */
+    [[nodiscard]] friend bool operator==(const edge_record_ptr_t& h, std::nullptr_t) noexcept {
+        return h.p_ == nullptr;
+    }
+    /** @brief True iff this handle names a record whose admission was offered to the session
+     *         seam (@ref edge_record_t::offered). */
+    [[nodiscard]] bool offered() const noexcept { return p_ != nullptr && p_->offered(); }
+    /** @brief The record when it is a ROUTED one, else null. */
+    [[nodiscard]] const edge_record_t* routed() const noexcept {
+        return p_ != nullptr && p_->routed() ? p_ : nullptr;
+    }
+    /** @brief Holder count — the build-then-freeze assertion and diagnostics ONLY, never a
+     *         synchronization primitive. */
+    [[nodiscard]] std::uint_least32_t use_count() const noexcept {
+        return p_ != nullptr ? p_->refs.load_acquire() : 0;
+    }
+
+    /**
+     * @brief The shared record, MUTABLE — the admission door's BUILD phase and nothing else.
+     *
+     * Legal only while the caller is the record's sole holder, which is what
+     * @ref subscriber_t::make_record asserts.
+     */
+    [[nodiscard]] edge_record_t* mutable_get() const noexcept { return p_; }
+
+   private:
+    /** @brief The last holder's free, out of line and cold: once per record lifetime. */
+    [[gnu::noinline, gnu::cold]] static void free_record(edge_record_t* p) noexcept {
+        mem::block_source_t* const src = p->source;
+        const std::size_t bytes = p->bytes();
+        p->~edge_record_t();
+        src->release(p, bytes, alignof(edge_record_t));
+    }
+
+    edge_record_t* p_ = nullptr; /**< @brief The shared record, or null. */
+};
 /**
  * @brief One subscription edge as an admission door builds it (M3b) — a stack record, never
  *        stored whole (#1622).
  *
- * A write to the owning vertex fans out to a target vertex (@ref target_key —
- * spec-faithful re-dispatch) and/or an in-process @ref callback (sugar), per
- * docs/reference/02 §dispatch + 04 §write fanout. The wire/gate members live in the
- * lazily-allocated @ref remote half (#380 §3).
+ * The edge is ONE bound call (#3564): @ref deliver with @ref ctx. An in-process callback door
+ * sets them to the user's pair and builds no record. Every other door parses the target into
+ * @ref target_key and builds the edge's @ref record (@ref make_record), and the admission binds
+ * the call to `graph_t`'s delivery step with the record as its context.
  *
  * `vertex_t::add_edge` and `replace_edge` take one into the vertex's published edge array,
- * so each field is kept exactly once: the dispatch fields (callback pair, target key, binding,
- * cold half) go into the slot's @ref pub_edge_t, which the fan-out reads, and @ref source_view
- * into the array's view tail beside it (`%edge_pub_t::views`). @ref policy is read at
- * admission only (the durability latch) and kept nowhere. Until #1622 a slot table kept this
- * whole record as well, and until #2737 it kept the view, the policy and an occupied flag.
+ * so each field is kept exactly once: the bound call and the record go into the slot's
+ * @ref pub_edge_t, which the fan-out reads, and @ref source_view into the array's view tail
+ * beside it (`%edge_pub_t::views`). @ref policy is read at admission only (the durability
+ * latch) and kept nowhere.
  */
 struct subscriber_t {
-    target_key_t target_key;            /**< @brief Canonical PATH key (null ⇒ callback-only). */
-    target_binding_t binding{};         /**< @brief Minted slot for @ref target_key (#830). */
-    subscriber_fn_t callback = nullptr; /**< @brief In-process sink fn; null ⇒ target-only
-                                             (ADR-0053 §6 rope value). */
-    void* callback_ctx = nullptr;       /**< @brief Caller-owned context passed back to
-                                             @ref callback; must outlive every delivery. */
+    /**
+     * @brief The door's parse of the target PATH key, borrowed from the record it was written
+     *        in for the door's call; once the admission has built @ref record, the record's own
+     *        copy (empty for a routed edge). Empty ⇒ callback-only, or routed. Never published.
+     */
+    std::span<const std::byte> target_key{};
+    /** @brief The bound call (ADR-0053 §6 rope value): the user's callback, or the graph's
+     *         delivery step for an edge with a @ref record. Null ⇒ not bound yet. */
+    subscriber_fn_t deliver = nullptr;
+    /** @brief @ref deliver's context: the user's (must outlive every delivery), or the
+     *         @ref record itself. */
+    void* ctx = nullptr;
     /**
      * @brief The original SUBSCRIBER TLV this slot was written from: the field-write door's
      *        own copy of the payload it was lent (#3297), or the block a wire subscribe
@@ -618,20 +535,16 @@ struct subscriber_t {
      * Empty for in-process callback sugar that carries no TLV (the local target sugar DOES
      * carry one — ADR-0049 encodes through the field-write door). A `:subscribers[]` read
      * ropes these slot views into the `FWD{REPLY}` with no byte copy (RFC-0004 §D /
-     * ADR-0035 slice 2 zero-copy reply rule). Stays HOT (outside @ref remote) precisely
-     * because local field-write-door edges carry it.
+     * ADR-0035 slice 2 zero-copy reply rule).
      */
     view::view_t source_view{};
-    /** @brief The cold wire/gate half (#380 §3) — null for the plain in-process edge;
-     *         allocated by @ref make_remote when a route/link/caller is
-     *         stored (pay-for-what-you-use, ADR-0021). SHARED with every published entry
-     *         that names this slot (#1442), never copied into one. */
-    remote_ptr_t remote;
+    /** @brief The edge's record (@ref edge_record_t) — null for the in-process callback edge.
+     *         SHARED with every published entry that names this slot (#1442), never copied
+     *         into one. */
+    edge_record_ptr_t record;
     /** @brief This subscription's DELIVERY policy (RFC-0022 §3.A) — the packed 16 bits its
      *         `SUBSCRIBER.SETTINGS{ NAME "delivery_policy" }` carried, or all-zero when it
-     *         carried none. HOT, not in the cold `remote` half: `durability_request` is read
-     *         under the same lock hold that appends the slot, and it rides free in the
-     *         record's tail padding. */
+     *         carried none. Read under the same lock hold that appends the slot. */
     delivery_policy_t policy{};
     /**
      * @brief The entry's generation, the second half of its `(slot, generation)` identity
@@ -639,21 +552,15 @@ struct subscriber_t {
      *        for every edge, an owner's local one included, never 0, and never written after.
      *
      * The admission copies it into the published entry (@ref pub_edge_t::generation), which is
-     * where every check reads it; this record is a door's stack scratch, so here it costs no
-     * stored byte.
-     *
-     * The graph's counter is 32 bits and skips 0, so after 2^32 admissions a value comes round
-     * again: a handle kept across that many admissions could name a later edge in its own slot
-     * that drew the same value. That is the bound a 4 B identity buys.
+     * where every check reads it. The graph's counter is 32 bits and skips 0, so after 2^32
+     * admissions a value comes round again: that is the bound a 4 B identity buys.
      */
     std::uint32_t generation = 0;
 
     /** @brief A blank edge (a door's scratch record). */
     subscriber_t() = default;
-    /** @brief NOT copyable, exactly as it was while the cold half was a `std::unique_ptr`
-     *         (#380 §3). The handle that replaced it IS copyable — that is the point — so
-     *         the ban is stated rather than inherited: a copied slot would share a cold half
-     *         that @ref make_remote is then entitled to write. */
+    /** @brief NOT copyable: a copied slot would share a record that @ref make_record is then
+     *         entitled to write. */
     subscriber_t(const subscriber_t&) = delete;
     /** @brief NOT copy-assignable — see the copy constructor. */
     subscriber_t& operator=(const subscriber_t&) = delete;
@@ -661,36 +568,38 @@ struct subscriber_t {
     subscriber_t(subscriber_t&&) = default;
     /** @brief Move-assignable, for symmetry with the move constructor. */
     subscriber_t& operator=(subscriber_t&&) = default;
-    /** @brief Releases this record's reference to the shared cold half. */
+    /** @brief Releases this record's references. */
     ~subscriber_t() = default;
 
     /**
-     * @brief Build the cold half with @p caller as its context (admission-time only — never on
-     *        a dispatch path), and hand it back MUTABLE because the caller is its sole holder.
+     * @brief Build the edge's record for @p g (null only in a test that never delivers) with
+     *        @p caller as its context and @p key as its
+     *        local target (admission-time only — never on a dispatch path), and hand it back
+     *        MUTABLE because the caller is its sole holder.
      *
-     * The build phase of build-then-freeze (#1442). Every in-tree door fills a stack-local
+     * The build phase of build-then-freeze (#1442): every in-tree door fills a stack-local
      * @ref subscriber_t and only then hands it to `vertex_t::add_edge` / `replace_edge`, so
-     * nothing has cloned the handle yet; the assertion states that rather than trusting it,
-     * because a write reached after a publish would mutate bytes a pinned reader may be
-     * copying under no lock. A record already held is replaced.
-     *
-     * ONE block from @p src, the graph's table source (#1885): the record and the caller's
-     * bytes after it (#2737).
-     * @retval nullptr @p src refused the record; the slot holds no cold half (BACKPRESSURE).
+     * nothing has cloned the handle yet. ONE block from @p src, the graph's table source
+     * (#1885): the record, its route half when @p routed, the caller's bytes and the key's.
+     * A record already held is replaced.
+     * @retval nullptr @p src refused the record; the slot holds none (BACKPRESSURE).
      */
-    [[nodiscard]] subscriber_remote_t* make_remote(mem::block_source_t& src,
-                                                   std::string_view caller) noexcept {
-        assert(remote.use_count() <= 1 &&
-               "the subscription cold half is immutable once published (#1442)");
-        void* const raw = src.try_alloc(sizeof(subscriber_remote_t) + caller.size(),
-                                        alignof(subscriber_remote_t));
-        remote = {};
+    [[nodiscard]] edge_record_t* make_record(mem::block_source_t& src, graph_t* g,
+                                             std::string_view caller, bool routed,
+                                             std::span<const std::byte> key) noexcept {
+        assert(record.use_count() <= 1 && "an edge record is immutable once published (#1442)");
+        record = {};
+        void* const raw = src.try_alloc(edge_record_t::bytes(routed, caller.size(), key.size()),
+                                        alignof(edge_record_t));
         if (raw == nullptr) return nullptr;
-        remote = remote_ptr_t::adopt(
-            ::new (raw) subscriber_remote_t(src, static_cast<std::uint32_t>(caller.size())));
-        std::copy_n(caller.data(), caller.size(),
-                    static_cast<char*>(raw) + sizeof(subscriber_remote_t));
-        return remote.mutable_get();
+        edge_record_t* const r =
+            ::new (raw) edge_record_t(g, src, routed, static_cast<std::uint32_t>(caller.size()),
+                                      static_cast<std::uint32_t>(key.size()));
+        auto* const tail = const_cast<std::byte*>(r->tail());  // the sole holder's build
+        std::copy_n(reinterpret_cast<const std::byte*>(caller.data()), caller.size(), tail);
+        std::copy_n(key.data(), key.size(), tail + caller.size());
+        record = edge_record_ptr_t::adopt(r);
+        return r;
     }
 };
 
@@ -698,117 +607,62 @@ struct subscriber_t {
  * @brief The edge records' WIDTHS, pinned (#1266, #1622).
  *
  * Every one of these is per-edge storage on a node whose subscriber arena is measured in
- * kilobytes. These numbers moved silently more than once (a member added to the wrong record
- * costs nothing a test can see until the RAM census runs), so they are stated where a change to
- * any of them has to walk past them. @ref subscriber_t is a door's stack record now, so its pin
- * prices the admission frame, not a table.
- *
- * #1442 moved the cold half from owned-per-holder to refcount-shared and left both of its
- * numbers unchanged: the handle is one pointer, as the `std::unique_ptr` was, and the intrusive
- * count fits the cold record's pre-existing padding. #2737 replaced the caller's
- * `mem::string_t` (32 B and a block of its own) with a source pointer and a length, the bytes
- * riding the record's own block: 104 -> 88 B plus the caller. A member that does not fit the
- * remaining 5 B of tail padding costs 8 — that is the growth this pin is here to price. #1932
- * (subscriber entry identity) put the entry's generation in the padding after `link`: +0 B on
- * LP64, 52 -> 56 B on ILP32. #3429 moved it to the hot record, so every edge has one: back to
- * 52 B on ILP32. The same change made @ref target_key_t one pointer, its length moved into the
- * key block (maintainer decision 2026-12-28, #3429): `subscriber_t` 80 -> 72 B on LP64, the
- * generation in its tail padding.
+ * kilobytes, so they are stated where a change to any of them has to walk past them.
+ * @ref subscriber_t is a door's stack record, so its pin prices the admission frame, not a
+ * table. #3564 made the edge one bound call with one record, and the door's key a borrowed span:
+ * `subscriber_t` stays 72 B on LP64, and the record is 40 B on LP64 (32 on ILP32) plus a routed
+ * edge's 64 B route half (36 on ILP32), plus the caller's and a local target's key bytes. The cold
+ * half it replaces was 88 B (52 on ILP32) plus the caller, and a local target's key block another
+ * 16 B (12) plus the key.
  */
 static_assert(sizeof(void*) != 8 || sizeof(subscriber_t) == 72,
-              "the door's edge record is 72 B — see #380 §3; move new members to the cold half");
-static_assert(sizeof(void*) != 8 || sizeof(subscriber_remote_t) == 88,
-              "the COLD edge half is 88 B plus its caller bytes since the caller rides its tail "
-              "(#2737) — price any growth against the per-edge RAM");
-static_assert(sizeof(void*) != 8 || alignof(subscriber_remote_t) == 8,
-              "the COLD edge half is 8-aligned; it is refcount-owned off to the side, so its "
-              "address is stable across a slot-vector reallocation");
-static_assert(
-    sizeof(void*) != 4 || sizeof(subscriber_remote_t) == 52,
-    "the COLD edge half is 52 B on ILP32 plus its caller bytes (#2737; #3429 moved the entry "
-    "generation to the hot record) — price any growth against the per-edge RAM");
-static_assert(sizeof(void*) != 8 || sizeof(remote_ptr_t) == 8,
-              "the cold-half handle is ONE pointer — a wider one (a std::shared_ptr) is paid "
-              "for out of pub_edge_t, on the delivery path");
+              "the door's edge record is 72 B — move new members to the edge record");
+static_assert(sizeof(void*) != 8 || sizeof(edge_record_t) == 40,
+              "the edge record is 40 B on LP64 plus its tail — price any growth against the "
+              "per-edge RAM");
+static_assert(sizeof(void*) != 4 || sizeof(edge_record_t) == 32,
+              "the edge record is 32 B on ILP32 plus its tail — price any growth against the "
+              "per-edge RAM");
+static_assert(sizeof(void*) != 8 || sizeof(edge_route_t) == 64,
+              "a routed edge's route half is 64 B on LP64");
+static_assert(sizeof(void*) != 4 || sizeof(edge_route_t) == 36,
+              "a routed edge's route half is 36 B on ILP32");
+static_assert(alignof(edge_record_t) >= 4, "delivery_lane_t::key must be 4-aligned");
+static_assert(sizeof(edge_record_ptr_t) == sizeof(void*),
+              "the record handle is ONE pointer — a wider one is paid for out of pub_edge_t, on "
+              "the delivery path");
 
 /**
- * @brief The dispatch-relevant snapshot of one ACTIVE subscription edge — **four words and
- *        two refcounts**, no byte copy of anything (#1448).
+ * @brief The dispatch snapshot of one ACTIVE subscription edge — **the bound call and one
+ *        refcount**, no byte copy of anything (#1448, #3564).
  *
  * What @ref vertex_t::snapshot_edges copies out under an edge pin so the graph can dispatch
- * with the pin released (callbacks / re-dispatch re-enter the graph): the `{fn, ctx}`
- * callback pair, the minted binding, and refcount SHARES of the two owned records — the
- * target key and the whole cold half.
+ * with the pin released (callbacks and deliveries re-enter the graph): the `{deliver, ctx}`
+ * pair and a refcount SHARE of the edge's record, which keeps the record (and so `ctx`) alive
+ * across a concurrent unsubscribe. A callback edge has no record, so its copy takes no count.
  *
- * **Why the cold half is shared here and not copied (#1448).** #1442 made
- * @ref subscriber_remote_t refcount-shared and immutable after admission, and #1447 spent
- * that on the SUBSCRIBE path (`%vertex_t::try_publish_edges`). This snapshot is the same
- * copy on the DELIVERY path, where it is paid once per edge **per write** rather than once
- * per admission: it used to own `std::string` copies of the link and the caller plus
- * refcount clones of the two routes, i.e. two probe-guarded assignments and two atomics for
- * every remote edge of every fan-out. It is now ONE relaxed increment, and the record it
- * names is exactly the bytes the copy used to reproduce. The lifetime guarantee the copies
- * bought — the slot may be cleared while dispatch runs outside the pin — is bought instead
- * by the share itself: this handle is a holder, so the record outlives the unsubscribe that
- * drops the slot's.
- *
- * That also makes the whole snapshot INFALLIBLE. Nothing in it can allocate (a `shared_ptr`
- * clone and an intrusive increment do not), so `%vertex_t::copy_published` no longer has a
- * per-edge OOM leg at all and @ref vertex_t::snapshot_drops_t no longer carries an
- * `out_of_memory` count — the shed it used to describe cannot happen.
- *
- * ADR-0041 §2 is satisfied more strongly than before, not stretched: its remote-subscriber
- * row asks for **one copy at subscribe into a refcounted segment** with every later delivery
- * *roping* the stored route rather than copying it. The routes already complied as `view_t`
- * clones; now the delivery does not even clone them, and nothing here is a borrowed span —
- * the handle owns.
- *
- * The width matters on its own: 160 B → 48 B. @ref edge_snapshot_t is
- * `kCapacity` of these on the publishing thread's stack, and a wide fan-out streams `F` of them
- * through the overflow vector, which is the `F * sizeof(edge_view_t)` term
- * `cpp/bench/bench_common.hpp` names as the reason the mid fan-out ladder exists.
+ * The fan-out makes ONE indirect call per edge, `deliver(ctx, value)`: there is no leg test.
  */
 struct edge_view_t {
-    subscriber_fn_t callback = nullptr; /**< @brief The in-process sink fn (null ⇒ none). */
-    void* callback_ctx = nullptr;       /**< @brief The sink's caller-owned context. */
-    target_key_t target_key; /**< @brief Local re-dispatch target (refcount share, not a copy). */
-    target_binding_t binding{}; /**< @brief The minted slot for that target, or unbound (#830). */
-    /** @brief The shared, immutable cold half (#1442) — null for the plain in-process edge.
-     *         A HOLDER, not a borrow: it keeps the record alive for the whole dispatch, which
-     *         is what the owning string copies used to do. */
-    remote_ptr_t remote;
+    subscriber_fn_t deliver = nullptr; /**< @brief The bound call (null ⇒ no edge). */
+    void* ctx = nullptr;               /**< @brief Its context: the user's, or the record. */
+    /** @brief The edge's record (refcount share) — null for the in-process callback edge. */
+    edge_record_ptr_t record;
 
-    /**
-     * @brief The link this edge delivers over (@ref subscriber_remote_t::link); not valid for
-     *        an edge that stays on this node.
-     */
+    /** @brief The link this edge delivers over; not valid for an edge that stays on this
+     *         node. */
     [[nodiscard]] link_pair_t link() const noexcept {
-        const subscriber_remote_t* r = remote.get();
-        return r != nullptr ? r->link : link_pair_t{};
+        return record ? record->link() : link_pair_t{};
     }
     /** @brief The edge's stored ACL fan-in context (#81), borrowed from the held record;
-     *         empty for a locally-wired edge. */
+     *         empty for the owner's own edge. */
     [[nodiscard]] std::string_view caller() const noexcept {
-        const subscriber_remote_t* r = remote.get();
-        return r != nullptr ? r->caller() : std::string_view{};
+        return record ? record->caller() : std::string_view{};
     }
-    /**
-     * @brief Does this edge have a REMOTE-delivery leg — i.e. a stored return route?
-     *
-     * The gate `graph_t::dispatch_edge` takes per edge, kept as one named test because it is
-     * on the always-inlined per-edge body of the wide fan-out loop. The null check
-     * short-circuits, so the in-process edge — the bulk of any fan-out — pays one load and
-     * one branch, exactly what `link.empty()` cost when the link was an inline string.
-     */
-    [[nodiscard]] bool has_remote_leg() const noexcept {
-        const subscriber_remote_t* r = remote.get();
-        return r != nullptr && !r->return_route.empty();
-    }
-    /** @brief Does this view name no edge? What a cleared slot or one past the end reads as:
-     *         every edge delivers somewhere, through a callback, a local target or a cold half. */
-    [[nodiscard]] bool empty() const noexcept {
-        return callback == nullptr && !target_key && remote.get() == nullptr;
-    }
+    /** @brief True iff this is an in-process callback edge: a bound call with no record. */
+    [[nodiscard]] bool callback() const noexcept { return deliver != nullptr && !record; }
+    /** @brief Does this view name no edge? What a cleared slot or one past the end reads as. */
+    [[nodiscard]] bool empty() const noexcept { return deliver == nullptr; }
 };
 
 /**
@@ -816,14 +670,12 @@ struct edge_view_t {
  *
  * `snapshot_edges` writes one of these per active edge on every fan-out, `kInlineFanout` of
  * them live on the publishing thread's stack, and a wide fan-out streams `F` through the
- * overflow vector. #844's mid ladder exists because that array outgrows L1 somewhere in the
- * 128→1024 gap, so the width is a measured hot-path quantity and not a housekeeping detail.
- * 160 B before #1448 (two `std::string`s and two `view_t`s inline), 48 B after, 40 B once
- * @ref target_key_t became one pointer (#3429).
+ * overflow vector. 160 B before #1448, 48 B after, 40 B once the target key became one pointer
+ * (#3429), 24 B once the edge became one bound call (#3564).
  */
-static_assert(sizeof(void*) != 8 || sizeof(edge_view_t) == 40,
-              "the dispatch snapshot is 40 B — it is written once per edge per DELIVERY; "
-              "put new per-edge state in the shared cold half, not here");
+static_assert(sizeof(void*) != 8 || sizeof(edge_view_t) == 24,
+              "the dispatch snapshot is 24 B — it is written once per edge per DELIVERY; "
+              "put new per-edge state in the edge record, not here");
 
 /**
  * @brief A transient-local durability latch (RFC-0004 §D / Q4): the LKV plus the freshly
@@ -883,6 +735,10 @@ class edge_snapshot_t {
     [[nodiscard]] edge_view_t& operator[](std::size_t i) noexcept {
         return *std::launder(reinterpret_cast<edge_view_t*>(raw_ + i * sizeof(edge_view_t)));
     }
+    /** @brief The snapshotted views, contiguous from the front (@ref size of them). */
+    [[nodiscard]] const edge_view_t* data() const noexcept {
+        return std::launder(reinterpret_cast<const edge_view_t*>(raw_));
+    }
     /** @brief The @p i-th snapshotted view (@p i < @ref size), const. */
     [[nodiscard]] const edge_view_t& operator[](std::size_t i) const noexcept {
         return *std::launder(reinterpret_cast<const edge_view_t*>(raw_ + i * sizeof(edge_view_t)));
@@ -916,7 +772,7 @@ class edge_snapshot_t {
  *
  * That single mutable bit is not a hedge on immutability, it removes a failure mode. Without
  * it every unsubscribe would have to BUILD a smaller array, and an unsubscribe that cannot
- * allocate would be left publishing an edge the caller has already torn its `callback_ctx`
+ * allocate would be left publishing an edge the caller has already torn its callback `ctx`
  * down behind. With it, dropping an edge is allocation-free and therefore infallible; the
  * compaction that actually reclaims the dropped entry's refcount clones rides the next
  * successful publish, where a failure costs nothing but a delayed release.
@@ -929,9 +785,8 @@ class edge_snapshot_t {
  * skipped entry per write for each suspended edge (the load-and-skip the loop already does).
  * That is why the entry names its slot: the flip finds its entry by @ref slot (entries are in
  * slot order). The two flags, the 16-bit index and the entry generation (#3429) fill the last
- * 8 bytes with no padding, so an entry is 48 B on LP64 and 32 B on ILP32 (#3509). The one-pointer
- * @ref target_key_t (maintainer decision 2026-12-28, #3429) keeps its length in the key block,
- * +4 B per block on ILP32.
+ * 8 bytes with no padding (#3509). The edge is one bound call and its record (#3564), so an
+ * entry is 32 B on LP64 and 20 B on ILP32.
  */
 struct pub_edge_t {
     /**
@@ -946,22 +801,17 @@ struct pub_edge_t {
     /** @brief The highest slot index an entry can name. */
     static constexpr std::size_t kMaxSlot = std::numeric_limits<slot_index_t>::max();
 
-    subscriber_fn_t callback = nullptr; /**< @brief In-process sink fn (null ⇒ target-only). */
-    void* callback_ctx = nullptr;       /**< @brief The sink's caller-owned context. */
-    target_key_t target_key;            /**< @brief Local re-dispatch target (refcount share). */
-    target_binding_t binding{};         /**< @brief The minted slot for that target (#830). */
+    subscriber_fn_t deliver = nullptr; /**< @brief The bound call (@ref subscriber_t::deliver). */
+    void* ctx = nullptr;               /**< @brief Its context: the user's, or @ref record. */
     /**
-     * @brief The cold wire half (null for a local edge) — a refcount SHARE of the admitting
-     *        slot's @ref subscriber_remote_t, never a copy of it (#1442).
+     * @brief The edge's record (null for a callback edge) — a refcount SHARE of the admitting
+     *        slot's @ref edge_record_t, never a copy of it (#1442).
      *
-     * The entry's WIDTH is the fan-out copy loop's bandwidth, which is why this half is out of
-     * line at all: inlining its members made an entry 136 B against `subscriber_t`'s 72 and
-     * cost **+23 % on the fan-out-1024 publish** — measured, not predicted. Sharing keeps that
-     * width exactly where it was (one pointer, as the `std::unique_ptr` here was) while making
-     * a republish's per-entry cost a pointer copy and an increment instead of a heap
-     * allocation and two `std::string` copies.
+     * The entry's WIDTH is the fan-out copy loop's bandwidth, which is why the record is out of
+     * line at all: inlining the cold members made an entry 136 B and cost **+23 % on the
+     * fan-out-1024 publish** — measured, not predicted.
      */
-    remote_ptr_t remote;
+    edge_record_ptr_t record;
     std::atomic<bool> active{true}; /**< @brief Monotone true -> false liveness bit. */
     /**
      * @brief The slot was cleared (an unsubscribe or an eviction) and this is its DEAD entry,
@@ -981,12 +831,12 @@ struct pub_edge_t {
     std::uint32_t generation = 0;
 };
 
-static_assert(sizeof(void*) != 8 || sizeof(pub_edge_t) == 48,
-              "a published entry is 48 B on LP64: five words, then the flags, the 16-bit slot "
-              "index and the entry generation (#3429) in one more, with no padding (#3509)");
-static_assert(sizeof(void*) != 4 || sizeof(pub_edge_t) == 32,
-              "a published entry is 32 B on ILP32: six words, then the flags, the 16-bit slot "
-              "index and the entry generation (#3429) in two more, with no padding (#3509)");
+static_assert(sizeof(void*) != 8 || sizeof(pub_edge_t) == 32,
+              "a published entry is 32 B on LP64: the bound call and the record, then the flags, "
+              "the 16-bit slot index and the entry generation in one more word (#3564)");
+static_assert(sizeof(void*) != 4 || sizeof(pub_edge_t) == 20,
+              "a published entry is 20 B on ILP32: the bound call and the record, then the flags, "
+              "the 16-bit slot index and the entry generation in two more words (#3564)");
 
 /**
  * @brief A vertex's published, immutable-after-publish edge array (#635) — what
@@ -1178,13 +1028,13 @@ inline void retire_push(std::atomic<edge_pub_t*>& head, edge_pub_t* p) noexcept 
  * block's teardown flush, so parked memory is bounded by (arrays displaced while some reader
  * is mid-copy) — a control-plane rate times a sub-microsecond window. Run by the MUTATOR, on
  * its own thread, after the stripe lock is released: the destructors that run here belong to
- * library types only (an entry owns a target-key share and a @ref remote_ptr_t share — a
- * `subscriber_t::callback_ctx` is caller-owned and never destroyed by us), so no embedder code
+ * library types only (an entry owns a @ref edge_record_ptr_t share — a callback edge's
+ * `subscriber_t::ctx` is caller-owned and never destroyed by us), so no embedder code
  * can execute inside this machinery.
  *
  * TWO mutators can be in here at once — each `exchange`s the whole retire list, so they hold
- * disjoint arrays, but those arrays may share a cold half with each other and with the live
- * slot. That is precisely what @ref subscriber_remote_t::refs is atomic for; the free happens
+ * disjoint arrays, but those arrays may share a record with each other and with the live
+ * slot. That is precisely what @ref edge_record_t::refs is atomic for; the free happens
  * once, on whichever thread drops the last reference.
  */
 inline void scan_retired_edges(edge_block_t& b) noexcept {

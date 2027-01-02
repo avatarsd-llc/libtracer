@@ -846,9 +846,6 @@ constexpr const char* kControlArm = "S-sentinel";
     return tr::view::view_t::over(std::move(seg));
 }
 
-/** @brief A remote-delivery sink that does nothing — the live arm needs one installed. */
-void null_remote_sink(void*, const tr::graph::remote_delivery_t&, const tr::graph::value_t&) {}
-
 /**
  * @brief One arm's driver over one grid cell, warmed to steady state and ready to be timed.
  *
@@ -1072,7 +1069,6 @@ class driver_t {
     /** @brief Stand up a fresh live graph and its vertices — the untimed half of @ref reset. */
     void build_live_graph() {
         graph_ = std::make_unique<graph_t>(mr_->as_source());
-        graph_->set_hook(&tr::graph::graph_hooks_t::remote_delivery, {&null_remote_sink, nullptr});
         vertices_.reserve(verts_);
         for (std::size_t i = 0; i < verts_; ++i) {
             char buf[32];

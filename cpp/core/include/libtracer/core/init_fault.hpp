@@ -5,10 +5,12 @@
  * SPDX-License-Identifier: Apache-2.0
  * SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
  *
- * Core has exactly one fatal it reports before it aborts: a setup-time call that a bound refused
- * — a memory source too small for what initialization needs, or the vertex ceiling (ADR-0056
- * amendment, ADR-0083). Core does not write that report anywhere itself. It hands the facts to
- * the build's fault sink, `tr::graph::config_t::fault_sink_t`, and aborts after the sink returns.
+ * Core has two fatals it reports before it aborts: a setup-time call that a bound refused — a
+ * memory source too small for what initialization needs, or the vertex ceiling (ADR-0056
+ * amendment, ADR-0083) — and a `tr::net::fwd_router_t` destroyed before it was released
+ * (#3564), a programming error. Core does not write that report anywhere itself. It hands the facts
+ * to the build's fault sink, `tr::graph::config_t::fault_sink_t`, and aborts after the sink
+ * returns.
  *
  * The sink is a compile-time binding, like `guard_t`: the host default writes one line to
  * `stderr` (@ref stderr_fault_sink_t), and a target without stdio binds @ref silent_fault_sink_t
@@ -26,6 +28,9 @@ namespace tr {
 enum class init_fault_kind_t : std::uint8_t {
     SOURCE_EXHAUSTED, /**< @brief A memory source refused an allocation. */
     VERTEX_CEILING,   /**< @brief The graph's vertex ceiling refused a registration. */
+    /** @brief A `tr::net::fwd_router_t` was destroyed before its `released()` answered true: a
+     *         programming error, like destroying a locked mutex (#3564). */
+    ROUTER_NOT_RELEASED,
 };
 
 /**
@@ -50,6 +55,14 @@ struct init_fault_t {
 struct stderr_fault_sink_t {
     /** @brief Write @p f to `stderr`. */
     static void report(const init_fault_t& f) noexcept {
+        if (f.kind == init_fault_kind_t::ROUTER_NOT_RELEASED) {
+            std::fprintf(stderr,
+                         "libtracer: %s: the router was destroyed before released() answered "
+                         "true: call disarm(), then destroy it once released() does, and never "
+                         "from inside a callback the graph or the router runs (#3564)\n",
+                         f.call);
+            return;
+        }
         if (f.kind == init_fault_kind_t::VERTEX_CEILING) {
             std::fprintf(stderr,
                          "libtracer: %s: the vertex ceiling (%zu vertices) refused a "

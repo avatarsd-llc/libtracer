@@ -161,7 +161,7 @@ void test_republish_allocation_is_flat() {
         g_allocs = 0;
         g_arm = true;
         const auto r =
-            g.subscribe_wire(v, sub, route, link, {}, {}, {}, tr::testing::test_link(link));
+            g.subscribe_wire(v, sub, route, link, {}, {}, {}, tr::testing::test_link(g, link));
         g_arm = false;
         per_admission[i] = g_allocs;
         check(r.has_value(), "every remote subscribe is admitted");
@@ -217,11 +217,11 @@ void test_reclaim_leaves_the_survivors_intact() {
         });
 
     for (std::size_t i = 0; i < 3; ++i)
-        check(
-            g.subscribe_wire(v, subscriber_tlv(), route_tlv(), long_link(i), view_t{},
-                             "caller" + std::to_string(i), {}, tr::testing::test_link(long_link(i)))
-                .has_value(),
-            "three remote subscribers are admitted");
+        check(g.subscribe_wire(v, subscriber_tlv(), route_tlv(), long_link(i), view_t{},
+                               "caller" + std::to_string(i), {},
+                               tr::testing::test_link(g, long_link(i)))
+                  .has_value(),
+              "three remote subscribers are admitted");
 
     check(g.write(src, make_value({0x30, 0x00, 0x00, 0x00})).has_value(), "the first write lands");
     check(seen_links.size() == 3, "all three remote edges were delivered to");
@@ -242,9 +242,10 @@ void test_reclaim_leaves_the_survivors_intact() {
     bool zero = false, two = false, one = false;
     for (std::size_t i = 0; i < seen_links.size(); ++i) {
         using tr::testing::test_link;
-        if (seen_links[i] == test_link(long_link(0)) && seen_callers[i] == "caller0") zero = true;
-        if (seen_links[i] == test_link(long_link(2)) && seen_callers[i] == "caller2") two = true;
-        if (seen_links[i] == test_link(long_link(1))) one = true;
+        if (seen_links[i] == test_link(g, long_link(0)) && seen_callers[i] == "caller0")
+            zero = true;
+        if (seen_links[i] == test_link(g, long_link(2)) && seen_callers[i] == "caller2") two = true;
+        if (seen_links[i] == test_link(g, long_link(1))) one = true;
     }
     check(zero && two, "each survivor's own link and caller bytes came through unchanged");
     check(!one, "the reclaimed edge delivered nothing");
@@ -292,11 +293,11 @@ void test_delivery_allocation_is_flat() {
 
     std::vector<std::size_t> per_write(kEdges, 0);
     for (std::size_t i = 0; i < kEdges; ++i) {
-        check(
-            g.subscribe_wire(v, subscriber_tlv(), route_tlv(), long_link(i), view_t{},
-                             "caller" + std::to_string(i), {}, tr::testing::test_link(long_link(i)))
-                .has_value(),
-            "every remote subscribe is admitted");
+        check(g.subscribe_wire(v, subscriber_tlv(), route_tlv(), long_link(i), view_t{},
+                               "caller" + std::to_string(i), {},
+                               tr::testing::test_link(g, long_link(i)))
+                  .has_value(),
+              "every remote subscribe is admitted");
         const view_t warm = make_value({0x30, 0x00, 0x00, 0x00});
         const view_t armed = make_value({0x31, 0x00, 0x00, 0x00});
         check(g.write(src, warm).has_value(), "the un-armed settling write lands");

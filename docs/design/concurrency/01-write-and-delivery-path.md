@@ -39,7 +39,7 @@ and nothing is published — and until #1505 it built a nothrow `try_clone_rope`
 and delivered from that. It does not now: `handler_write_deliver` builds **one** value on its
 own frame by moving the writer's links in (a block only past `kUnstoredInline` links, taken
 before the handler runs), hands it to `on_write` by reference (RFC-0028 D10) and then to
-`deliver_vertex` (`graph.cpp:graph_t::handler_write_deliver`). `dispatch_edge_target`'s per-edge clone is gone too
+`deliver_vertex` (`graph.cpp:graph_t::handler_write_deliver`). The target delivery's per-edge clone is gone too
 (RFC-0028 slices 4 and 7): a stored target **adopts** the published block through the adopting
 `store_value` overload — one `retain`, no allocation — a HANDLER target is handed that same
 block by reference, and a nothrow `value_t::try_rope` clone is left only for caller-owned
@@ -76,7 +76,7 @@ in one call to `snapshot_edges`
 lock at all** (#635): it copies the vertex's PUBLISHED, immutable-after-publish edge array
 (`subscriber.hpp:edge_pub_t`) into one of two buffers under a bounded per-participant **edge pin**
 (`cpp/core/include/libtracer/core/edge_pin.hpp:pin_t`), and releases the pin before the caller's
-first `dispatch_edge`. The stripe mutex used to be taken here, which serialized the publishes of
+first delivery. The stripe mutex used to be taken here, which serialized the publishes of
 every vertex that merely hashed to the same stripe — ×16.6 at twenty-four threads
 ([ADR-0075](https://github.com/avatarsd-llc/libtracer/blob/main/docs/adr/0075-a-vertexs-edges-are-published-and-read-under-an-edge-pin.md)). It
 still serializes writer-vs-writer on the control plane, where a mutation builds the new array
@@ -167,17 +167,17 @@ Declared in `cpp/core/include/libtracer/core/graph.hpp`, all private:
 | function | declaration | role |
 | --- | --- | --- |
 | `deliver_vertex` | `graph.hpp:graph_t::deliver_vertex` | the per-vertex delivery unit both `write` and `propagate` build on: `fan_out`, then `bubble_up` if anyone listens above |
-| `fan_out` | `graph.hpp:graph_t::fan_out` | return at once if nothing subscribes here; else snapshot under the stripe lock, then `dispatch_edge` per view, outside it |
-| `dispatch_edge` | `graph.hpp:graph_t::dispatch_edge` | the one dispatch of an edge's three legs, shared by `fan_out` and the admission durability latch so the legs cannot diverge |
-| `dispatch_edge_target` | `graph.hpp:graph_t::dispatch_edge_target` | the local re-dispatch leg — a delivery into another vertex |
-| `dispatch_edge_remote` | `graph.hpp:graph_t::dispatch_edge_remote` | the remote leg — a `FWD{WRITE}` through the injected sink |
+| `fan_out` | `graph.hpp:graph_t::fan_out` | return at once if nothing subscribes here; else snapshot under the edge pin, then one bound call per view, outside it |
+| `deliver_pair` | `graph.hpp:graph_t::deliver_pair` | the one delivery step of every edge that is not an in-process callback: it dereferences the edge's element 0, and a vertex of this node takes the local effects of a write where a connection vertex sends with the rest of the chain |
 | `bubble_up` | `graph.hpp:graph_t::bubble_up` | vertical fan-out to every registered ancestor's subscribers |
 
-`dispatch_edge` is `always_inline` (`graph.cpp:graph_t::dispatch_edge`) precisely so its body stays in the
-fan-out loop; the target and remote legs are split into `noinline` helpers to keep that body's
-inline estimate small, because the in-process callback leg is the hot case. The three legs are
-independent and any subset may fire for one edge: a callback pointer, a target key, and a
-non-empty link name.
+An edge is one bound call, `{deliver, ctx}`, chosen once at admission
+(`subscriber.hpp:edge_view_t`, #3564): the fan-out loop makes one indirect call per edge and tests
+nothing about its kind. An in-process callback edge binds the caller's pair. Every other edge
+binds `deliver_pair` to its `edge_record_t` (`subscriber.hpp:edge_record_t`), so a local target
+and a routed edge are the same edge on the same path; they differ only in the vertex their
+element 0 names. A routed edge names its link's send (`graph.hpp:link_send_t`), asked once at
+its admission; the router that owns the send disarms the edge in place before the send goes.
 
 `bubble_up` (`graph.cpp:graph_t::bubble_up`, entered only when `listeners_above() > 0`, `graph.cpp:graph_t::deliver_vertex`) walks parent pointers, which
 are immutable once linked, and so takes **no lock at all**; a placeholder ancestor holds no edges
@@ -206,7 +206,7 @@ and its `fan_out` is a no-op. An idle write — nobody subscribed above — pays
 
 A delivery landing on a target applies exactly the target-local effects of a write — store,
 `await` wake, and the target's own handler reaction, all inside `store_value` — and **never**
-re-dispatches to the target's own `:subscribers[]` and never bubbles (`graph.cpp:graph_t::dispatch_edge_target`).
+re-dispatches to the target's own `:subscribers[]` and never bubbles (`graph.cpp:graph_t::deliver_pair`).
 Propagation past a target is the target's own logic: a controller re-emits on its execution, a
 handler re-emits when it chooses.
 
@@ -285,10 +285,10 @@ struct delivery_drops_t {
 
 | counter | condition | site |
 | --- | --- | --- |
-| `no_target` | the target PATH resolved to no live vertex — retired, or never created | `graph.cpp:graph_t::dispatch_edge_target` |
-| `denied` | a subscription edge's delivery was refused by the target's `:acl`, gated on the **edge's stored caller**, not the writer's | `graph.cpp:graph_t::dispatch_edge_target` |
+| `no_target` | the target PATH resolved to no live vertex — retired, or never created — or a routed edge's connection vertex retired since its admission | `graph.cpp:graph_t::deliver_pair` |
+| `denied` | a subscription edge's delivery was refused by the target's `:acl`, gated on the **edge's stored caller**, not the writer's | `graph.cpp:graph_t::deliver_pair` |
 | `denied` | a WRITE was refused at the graph's own gate — the API write and the `FWD{WRITE}` terminus enter through it | `graph.cpp:graph_t::write_impl` |
-| `out_of_memory` | a target delivery's store was declined — the slot publish, the receiving ring's admission, or the clone a HANDLER target still takes | `graph.cpp:graph_t::dispatch_edge_target` |
+| `out_of_memory` | a target delivery's store was declined — the slot publish, the receiving ring's admission, or the clone a HANDLER target still takes | `graph.cpp:graph_t::deliver_pair` |
 | `fan_out_truncated` | the wide-fan-out overflow buffer could not be reserved, so every edge past the inline prefix was abandoned | `vertex.hpp:if (src[i].active.load(std::memory_order_acquire)) ++drops.truncated` |
 
 **Two `out_of_memory` sites used to sit in this table and no longer can**, both removed the same
@@ -308,7 +308,7 @@ way — by deleting the allocation rather than the report.
   counter.
 
 `OUT_OF_MEMORY` remains reachable, so the reason code is not dead: `mark_pending`'s shed pending
-mark still raises it at own-subs width, and `dispatch_edge_target`'s declined store at width 1.
+mark still raises it at own-subs width, and `deliver_pair`'s declined store at width 1.
 [#854](https://github.com/avatarsd-llc/libtracer/issues/854)'s own-subs-wide ruling is annotated
 by #1505, not overturned — the width rule is unchanged, one of its legs simply became
 structurally unreachable.

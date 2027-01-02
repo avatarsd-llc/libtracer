@@ -256,13 +256,13 @@ void test_remote_slot_toggles() {
     link_counts_t seen;
     const tr::testing::remote_sink_guard_t sink(
         g, [&](const tr::graph::remote_delivery_t& d, const value_t&) {
-            (d.link == tr::testing::test_link("a") ? seen.a : seen.b) += 1;
+            (d.link == tr::testing::test_link(g, "a") ? seen.a : seen.b) += 1;
         });
     check(g.subscribe_wire(v, make_value({0x04, 0x40, 0x00, 0x00}), route_to("a"), "a", {}, {}, {},
-                           tr::testing::test_link("a"))
+                           tr::testing::test_link(g, "a"))
                   .has_value() &&
               g.subscribe_wire(v, make_value({0x04, 0x40, 0x00, 0x00}), route_to("b"), "b", {}, {},
-                               {}, tr::testing::test_link("b"))
+                               {}, tr::testing::test_link(g, "b"))
                   .has_value(),
           "two routed edges, slots 0 (link a) and 1 (link b)");
     tr::graph::vertex_t& raw_v = *std::bit_cast<std::array<tr::graph::vertex_t*, 2>>(v)[0];

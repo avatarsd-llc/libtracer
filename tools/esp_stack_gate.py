@@ -99,11 +99,13 @@ INDIRECT_EDGES = (
     ("receiver thunk",
      r"^([^(]* )?tr::net::(ws_client_transport_t::|receiver_slot|frame_ingress|ws_framing)",
      r"\b(span|rope)_fn\(", f"{SPAN_THUNK}|{ROPE_THUNK}"),
-    # The graph's write hooks the router installs. A remote edge's delivery is made only by
-    # `dispatch_edge_remote` (kept out of line), into the router's remote-delivery lambda.
-    ("remote delivery", r"^([^(]* )?tr::graph::graph_t::dispatch_edge_remote\(",
-     r"\bsink\.fn\(",
-     r"^tr::net::fwd_router_t::fwd_router_t\(.*lambda\(void\*, tr::graph::remote_delivery_t"),
+    # A fan-out makes one bound call per edge (#3564), which for every edge but an in-process
+    # callback is the graph's one delivery step (kept out of line).
+    ("edge delivery", r"^([^(]* )?tr::graph::graph_t::fan_out\(", r"\.deliver\(",
+     r"^tr::graph::graph_t::deliver_pair\("),
+    # A routed edge's delivery step calls its link's send, the router's thunk.
+    ("remote delivery", r"^([^(]* )?tr::graph::graph_t::deliver_pair\(", r"\bsend->fn\(",
+     r"^tr::net::fwd_router_t::deliver_thunk\("),
     # A fired await is woken by `vertex_t::wake_waiters` (`fired->fire(...)`), wherever the
     # graph inlines it.
     ("await fired", r"^([^(]* )?tr::graph::", r"->fire\(",
@@ -132,7 +134,8 @@ EDGE_CALLERS = {
         "tr::net::receiver_slot_t<>::deliver_rope",
         "tr::net::receiver_slot_t<tr::net::peer_handle_t>::deliver_rope",
     ),
-    "remote delivery": ("tr::graph::graph_t::dispatch_edge_remote",),
+    "edge delivery": ("tr::graph::graph_t::fan_out",),
+    "remote delivery": ("tr::graph::graph_t::deliver_pair",),
     "await fired": ("tr::graph::vertex_t::wake_waiters",),
     "router sends": (
         "fwd_router.cpp:tr::net::(anonymous namespace)::reply_to_asker",

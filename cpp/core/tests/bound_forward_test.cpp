@@ -52,6 +52,7 @@
 #include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/loopback.hpp"
+#include "libtracer/platform/router_release.hpp"
 #include "libtracer/tracer.hpp"
 #include "pair_body.hpp"
 #include "send_tap.hpp"
@@ -277,17 +278,17 @@ int main() {
 
     // ----- three nodes, production wiring ------------------------------------------------
     graph_t g_cli;
-    fwd_router_t r_cli(g_cli);
+    tr::platform::released_router_t r_cli(g_cli);
     transport_vertex_t net_cli(g_cli, r_cli);
 
     graph_t g_a;
     g_a.set_hook(&tr::graph::graph_hooks_t::subject_lookup,
                  {caller_is_subject, nullptr});  // A gates its own relays by inbound link
-    fwd_router_t r_a(g_a);
+    tr::platform::released_router_t r_a(g_a);
     transport_vertex_t net_a(g_a, r_a);
 
     graph_t g_b;
-    fwd_router_t r_b(g_b);
+    tr::platform::released_router_t r_b(g_b);
     transport_vertex_t net_b(g_b, r_b);
 
     const auto sensor = path_t::parse("/sensor");
@@ -535,7 +536,7 @@ int main() {
         // graph hands out slot 1 (the structural root is slot 0) at generation 0.
         graph_t g;
         (void)g.register_vertex(path_t("/up"), role_t::STORED_VALUE);
-        fwd_router_t r(g);
+        tr::platform::released_router_t r(g);
         span_sink_t cli;
         span_sink_t up;
         (void)r.attach_link("cli", cli);
@@ -585,7 +586,7 @@ int main() {
             graph_t g;
             const tr::graph::vertex_handle_t up_v =
                 g.register_vertex(path_t("/up"), role_t::STORED_VALUE);
-            fwd_router_t r(g);
+            tr::platform::released_router_t r(g);
             span_sink_t cli;
             span_sink_t up;
             (void)r.attach_link("cli", cli);
@@ -638,7 +639,7 @@ int main() {
             (void)g.register_vertex(path_t("/up"), role_t::STORED_VALUE);
             (void)g.write(path_t("/up:acl"),
                           owned(allow_acl("cli", static_cast<std::uint32_t>(acl_right_t::READ))));
-            fwd_router_t r(g);
+            tr::platform::released_router_t r(g);
             span_sink_t cli;
             span_sink_t up;
             (void)r.attach_link("cli", cli);

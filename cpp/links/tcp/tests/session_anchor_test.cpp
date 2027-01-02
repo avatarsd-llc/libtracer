@@ -44,6 +44,7 @@
 #include "libtracer/core/path.hpp"
 #include "libtracer/core/tlv_emit.hpp"
 #include "libtracer/core/transport.hpp"
+#include "libtracer/platform/router_release.hpp"
 #include "libtracer/tcp/transport_tcp.hpp"
 #include "pumped_io.hpp"
 #include "test_support.hpp"
@@ -149,7 +150,7 @@ bytes_t children_bytes(const graph_t& g, vertex_handle_t mount) {
  */
 void run() {
     graph_t node;
-    fwd_router_t router(node);
+    tr::platform::released_router_t router(node);
     tr::net::wait_module_t io;
     tr::net::tcp_server_transport_t server(0, {.max_peers = 2, .peer_named = true, .wait = &io});
     check(server.ok(), "the listener bound an ephemeral port");

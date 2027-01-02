@@ -111,7 +111,7 @@ std::optional<status_t> wire_sub(graph_t& g, vertex_handle_t v, std::string_view
     if (target.empty()) target = "t" + std::to_string(next++);
     const auto r =
         g.subscribe_wire(v, make_value({0x04, 0x40, 0x00, 0x00}), make_value(b_route(link, target)),
-                         link, {}, subject, {}, tr::testing::test_link(link));
+                         link, {}, subject, {}, tr::testing::test_link(g, link));
     if (r) return std::nullopt;
     return r.error();
 }
@@ -236,9 +236,9 @@ void test_budget_per_session() {
           "session s2: past its own budget is refused");
 
     check(g.write(p, make_value({0x01})).has_value(), "write the producer");
-    check(delivered[tr::testing::test_link("s1").conn] == kBudget,
+    check(delivered[tr::testing::test_link(g, "s1").conn] == kBudget,
           "s1's admitted subscriptions all stayed and deliver");
-    check(delivered[tr::testing::test_link("s2").conn] == kBudget,
+    check(delivered[tr::testing::test_link(g, "s2").conn] == kBudget,
           "s2's admitted subscriptions all stayed and deliver");
 
     // 3. The session departs: one END, the whole charge refunded, and the budget is whole again.
@@ -346,7 +346,7 @@ void test_route_refusal_and_retire_give_back() {
     for (int i = 0; i < kBudget; ++i) {
         const std::string at = "r" + std::to_string(i);
         check(!wire_sub(g, p, "s1", "alice", at), "route: admitted");
-        reclaimed += g.evict_route_edges("s1", tr::testing::test_link("s1"), b_route("s1", at));
+        reclaimed += g.evict_route_edges("s1", tr::testing::test_link(g, "s1"), b_route("s1", at));
     }
     check(reclaimed == static_cast<std::size_t>(kBudget),
           "route: each refusal reclaims the edge of that route");

@@ -30,8 +30,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <expected>
+#include <memory>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -89,20 +93,66 @@ inline tr::graph::result_t<std::size_t> drain_unflushed(tr::graph::graph_t& g,
 }
 
 /**
- * @brief The pairs a test with no transport plane admits a remote edge over @p name with
- *        (#1941) — what the router would mint, without the router.
- *
- * The graph stores a remote edge's link as pairs and dereferences the connection slot only to
- * judge WRITE on a remote target when a resolver is installed (RFC-0036 Amendment 1), so with no
- * resolver any value works as long as two names get two links and one name always gets the same:
- * the index is the name's FNV-1a hash (top bit clear, so it is never `link_pair_t::kNoConn`). A
- * sink compares `d.link == test_link("a")`, and an eviction passes the same value beside the name.
+ * @brief The FNV-1a hash (top bit clear) a test link @p name is known by: the name of its
+ *        connection vertex (@ref test_link).
  */
-constexpr tr::graph::link_pair_t test_link(std::string_view name) noexcept {
+constexpr std::uint32_t test_link_hash(std::string_view name) noexcept {
     std::uint32_t h = 2166136261u;
     for (const char c : name) h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
-    return tr::graph::link_pair_t{.conn = h & 0x7FFFFFFFu, .peer = {}};
+    return h & 0x7FFFFFFFu;
 }
+
+/** @brief The path of the connection vertex a test link @p hash has on its graph. */
+inline tr::graph::path_t test_conn_path(std::uint32_t hash) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "/test-link/l%08x", static_cast<unsigned>(hash));
+    return tr::graph::path_t(std::string_view(buf));
+}
+/** @brief The slot of @p hash's connection vertex on @p g, if it has one. */
+inline std::optional<std::uint32_t> test_conn_slot(const tr::graph::graph_t& g,
+                                                   std::uint32_t hash) {
+    const std::optional<tr::graph::vertex_handle_t> v = g.find(test_conn_path(hash).key());
+    if (!v) return std::nullopt;
+    const std::optional<tr::graph::vertex_slot_t> slot = g.vertex_slot(*v);
+    if (!slot) return std::nullopt;
+    return slot->index;
+}
+
+/**
+ * @brief The pair of a REAL connection vertex for the test link @p name on @p g (#3564): a routed
+ *        edge's delivery re-checks its connection's generation, so a test names its links
+ *        by this.
+ *
+ * Registered on first use and hidden from listings, so its generation is a real one the
+ * delivery re-checks. Call it outside any delivery: it may register a vertex.
+ */
+inline tr::graph::link_pair_t test_link(tr::graph::graph_t& g, std::string_view name) {
+    const std::uint32_t hash = test_link_hash(name);
+    std::optional<std::uint32_t> slot = test_conn_slot(g, hash);
+    if (!slot) {
+        const tr::graph::result_t<tr::graph::vertex_handle_t> v =
+            g.try_register_vertex(test_conn_path(hash), tr::graph::role_t::STORED_VALUE);
+        if (!v) return {};
+        (void)g.hide_from_enumeration(*v);
+        const std::optional<tr::graph::vertex_slot_t> s = g.vertex_slot(*v);
+        if (!s) return {};
+        slot = s->index;
+    }
+    return tr::graph::link_pair_t{.conn = *slot};
+}
+
+/** @brief The pair of @p name's connection vertex on @p g if it has one yet, else none: the
+ *         lookup for a caller that may not register a vertex. */
+inline tr::graph::link_pair_t test_link(const tr::graph::graph_t& g, std::string_view name) {
+    const std::optional<std::uint32_t> slot = test_conn_slot(g, test_link_hash(name));
+    return slot ? tr::graph::link_pair_t{.conn = *slot} : tr::graph::link_pair_t{};
+}
+
+/** @brief The graph and the names a @ref name_test_links install answers with. */
+struct test_link_names_t {
+    const tr::graph::graph_t* g;           /**< @brief The graph. */
+    const std::vector<std::string>* names; /**< @brief The names. */
+};
 
 /**
  * @brief Install on @p g the link-name answer a transport plane would (#1941): each of
@@ -110,57 +160,79 @@ constexpr tr::graph::link_pair_t test_link(std::string_view name) noexcept {
  *        hook; elsewhere the install stores nothing. @p names must outlive @p g's use of it.
  */
 inline void name_test_links(tr::graph::graph_t& g, const std::vector<std::string>& names) {
+    static std::vector<std::unique_ptr<test_link_names_t>> installed;  // one per install
+    installed.push_back(std::make_unique<test_link_names_t>(test_link_names_t{&g, &names}));
     g.set_hook(&tr::graph::graph_hooks_t::link_name,
                {[](void* ctx, tr::graph::link_pair_t link, std::span<char>) -> std::string_view {
-                    for (const std::string& n : *static_cast<const std::vector<std::string>*>(ctx))
-                        if (test_link(n) == link) return n;
+                    const auto& in = *static_cast<const test_link_names_t*>(ctx);
+                    for (const std::string& n : *in.names)
+                        if (link.valid() && test_link(*in.g, n) == link) return n;
                     return {};
                 },
-                const_cast<std::vector<std::string>*>(&names)});
+                installed.back().get()});
 }
 
-/** @brief `g.evict_link_edges(name, test_link(name))` — a departure in a router-less test. */
+/** @brief `g.evict_link_edges(name, test_link(g, name))` — a departure in a router-less test. */
 inline std::size_t evict_test_link(tr::graph::graph_t& g, std::string_view name) {
-    return g.evict_link_edges(name, test_link(name));
+    return g.evict_link_edges(name, test_link(g, name));
 }
 
 /**
  * @brief Install on @p r the link supplier a transport plane would (#1941): every inbound link
- *        NAME answers its @ref test_link pairs, and no index token.
+ *        NAME answers its @ref test_link pairs on @p g, and no index token.
  *
  * A resolver with no supplier admits no remote subscriber, because the edge would have nowhere
  * to deliver; a router-less test that drives remote subscribes through the resolver installs
  * this instead of a router.
  */
-inline void carry_test_links(tr::graph::op_resolver_t& r) {
+inline void carry_test_links(tr::graph::op_resolver_t& r, tr::graph::graph_t& g) {
     r.on_link_id(
-        [](void*, const tr::graph::inbound_ref_t& inbound) {
-            return tr::graph::carried_link_t{.link = test_link(inbound.link)};
+        [](void* ctx, const tr::graph::inbound_ref_t& inbound) {
+            return tr::graph::carried_link_t{
+                .link = test_link(*static_cast<tr::graph::graph_t*>(ctx), inbound.link)};
         },
-        nullptr);
+        &g);
 }
 
-/** @brief Owns a capturing remote-delivery sink and keeps it installed for its own lifetime. */
+/**
+ * @brief Owns a capturing remote-delivery sink: every routed edge @p g admits while it lives
+ *        delivers to it (#3564: the graph asks for a routed edge's send at its admission).
+ *
+ * Install it BEFORE the edges it should see: an edge admitted with no send never delivers.
+ */
 template <typename F>
 class remote_sink_guard_t {
    public:
-    /** @brief Install @p f on @p g; it stays installed until this guard dies. */
-    remote_sink_guard_t(tr::graph::graph_t& g, F f) : fn_(std::move(f)) {
-        g.set_hook(
-            &tr::graph::graph_hooks_t::remote_delivery,
-            {[](void* ctx, const tr::graph::remote_delivery_t& d, const tr::graph::value_t& v) {
-                 static_cast<remote_sink_guard_t*>(ctx)->fn_(d, v);
-             },
-             this});
+    /** @brief Answer @p g's routed admissions with a send into @p f until this guard dies. */
+    remote_sink_guard_t(tr::graph::graph_t& g, F f) : g_(&g), fn_(std::move(f)) {
+        g.set_hook(&tr::graph::graph_hooks_t::link_send,
+                   {[](void* ctx, tr::graph::link_pair_t) -> const tr::graph::link_send_t* {
+                        return &static_cast<remote_sink_guard_t*>(ctx)->send_;
+                    },
+                    this});
     }
+    /** @brief Stop answering admissions. */
+    ~remote_sink_guard_t() { g_->clear_hook(&tr::graph::graph_hooks_t::link_send, this); }
     remote_sink_guard_t(const remote_sink_guard_t&) = delete;            /**< @brief Immovable. */
     remote_sink_guard_t& operator=(const remote_sink_guard_t&) = delete; /**< @brief Immovable. */
 
    private:
-    F fn_; /**< @brief The owned callable the installed thunk forwards to. */
+    /** @brief The send, with the guard it forwards to. */
+    struct send_t : tr::graph::link_send_t {
+        remote_sink_guard_t* guard; /**< @brief Where the delivery goes. */
+    };
+    tr::graph::graph_t* g_; /**< @brief The graph whose admissions it answers. */
+    F fn_;                  /**< @brief The owned callable the send forwards to. */
+    /** @brief The send every routed edge admitted while this guard lives names. */
+    const send_t send_{{.fn =
+                            [](const tr::graph::link_send_t& self,
+                               const tr::graph::remote_delivery_t& d, const tr::graph::value_t& v) {
+                                static_cast<const send_t&>(self).guard->fn_(d, v);
+                                return false;  // the test's sink ends no connection
+                            }},
+                       this};
 };
 
-/** @brief CTAD so a call site spells `const remote_sink_guard_t sink(g, [&]{…});`. */
 template <typename F>
 remote_sink_guard_t(tr::graph::graph_t&, F) -> remote_sink_guard_t<F>;
 

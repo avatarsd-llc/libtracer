@@ -472,25 +472,21 @@ namespace {
  * sender MUST write 0 and a receiver MUST ignore them — an ignore, not a reject — so a future
  * sender's bits round-trip through `:subscribers[]` rather than being refused by an older node.
  *
- * @retval false The target key could not be held, or @p src refused the cold half (#1885).
+ * The target key is BORROWED from @p sub's bytes for the door's call (#3564): the admission
+ * copies it into the edge's record, the one block it draws.
  */
-[[nodiscard]] bool parse_subscriber_tlv(const tlv_node_t& sub, subscriber_t& s,
-                                        mem::block_source_t& src) {
+void parse_subscriber_tlv(const tlv_node_t& sub, subscriber_t& s) {
     for (const tlv_node_t child : sub.children()) {
-        if (child.type() == type_t::PATH && !s.target_key) {
+        if (child.type() == type_t::PATH && s.target_key.empty()) {
             // An illegally-spelled target leaves target_key unset, which falls back to the
-            // full-route delivery path exactly as an older parser would (#681). A legal one
-            // that cannot be held refuses the admission as BACKPRESSURE (#1885): it was
-            // admitted without its target and then refused as a TYPE_MISMATCH.
-            const auto k = wire::path_key(child);
-            if (k && !(s.target_key = try_make_target_key(src, *k)) && !k->empty()) return false;
+            // full-route delivery path exactly as an older parser would (#681).
+            s.target_key = wire::path_key(child).value_or(std::span<const std::byte>{});
         } else if (child.type() == type_t::SETTINGS) {
             const wire::config_reader_t qos(&child);
             if (const std::optional<std::uint16_t> word = qos.u16("delivery_policy"))
                 s.policy.bits = *word;
         }
     }
-    return true;
 }
 
 }  // namespace
@@ -517,16 +513,13 @@ namespace {
  *               it with its own copy; untouched on a type
  *               refusal. On a source refusal it may hold part of the record, and the door
  *               drops it: the slot was never admitted.
- * @param src    The graph's table source, which the cold half draws from.
  * @return TYPE_MISMATCH iff @p record is not one valid SUBSCRIBER TLV — the doors' one shared
- *         refusal of the record — and BACKPRESSURE when the key or the cold half could not be
- *         held (#1885).
+ *         refusal of the record.
  */
-[[nodiscard]] result_t<void> parse_wire_subscriber(const view::view_t& record, subscriber_t& s,
-                                                   mem::block_source_t& src) {
+[[nodiscard]] result_t<void> parse_wire_subscriber(const view::view_t& record, subscriber_t& s) {
     const auto tlv = wire::tlv_node_t::over(record);
     if (!tlv || tlv->type() != type_t::SUBSCRIBER) return std::unexpected(status_t::TYPE_MISMATCH);
-    if (!parse_subscriber_tlv(*tlv, s, src)) return std::unexpected(status_t::BACKPRESSURE);
+    parse_subscriber_tlv(*tlv, s);
     s.source_view = record;
     return {};
 }
@@ -751,7 +744,7 @@ struct graph_t::field_surface_t {
         // The shared door parse (ADR-0049, #869): decode, type check, parse and retain — the
         // same steps `subscribe_wire` runs. On `[N]` it sits AFTER the slot gate and AFTER the
         // sentinel discrimination above, which are that arm's alone.
-        if (const auto parsed = parse_wire_subscriber(value, s, g.table_source()); !parsed)
+        if (const auto parsed = parse_wire_subscriber(value, s); !parsed)
             return std::unexpected(parsed.error());
         // The entry outlives the call. A record a link carried is an owning view already; any
         // other is lent for the call (`lent_bytes_t`, #3297), so the edge keeps its own copy,
@@ -760,8 +753,8 @@ struct graph_t::field_surface_t {
         if (ctx.back == nullptr) {
             std::optional<view::view_t> kept = view::over_bytes(value.bytes(), *g.value_backend_);
             if (!kept)
-                return std::unexpected(s.target_key ? status_t::BACKPRESSURE
-                                                    : status_t::TYPE_MISMATCH);
+                return std::unexpected(s.target_key.empty() ? status_t::TYPE_MISMATCH
+                                                            : status_t::BACKPRESSURE);
             s.source_view = std::move(*kept);
         }
         // The one door's tail (#3447): what the target resolves to, the cold half and the single
@@ -1219,7 +1212,7 @@ result_t<void> graph_t::subscribe_wire(vertex_handle_t vh, view::view_t source_v
         return std::unexpected(kRefused[refusal]);
     }
     subscriber_t s;
-    if (const auto parsed = parse_wire_subscriber(source_view, s, *tables_); !parsed)
+    if (const auto parsed = parse_wire_subscriber(source_view, s); !parsed)
         return std::unexpected(parsed.error());
     // A record that names its target is not the writer's own (RFC-0021 Amendment 2 rule 1). An
     // illegally spelled one names a target too, and is refused rather than read as none.
@@ -1282,6 +1275,11 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
                                      const return_address_t& back, std::string_view link,
                                      std::optional<std::size_t> slot, std::uint32_t expect,
                                      subscriber_entry_t& entry) {
+    // The whole admission, from the transport plane's seams to the edge's publish, runs in one
+    // QSBR bracket (#3564): a router tearing down clears its seams, and lets a grace period pass
+    // before it disarms its edges, so an edge this admission publishes with its send is one the
+    // disarm reaches.
+    const detail_qsbr::frame_scope_t admitting;
     // What the target resolves to decides the delivery, and nothing else does (RFC-0021
     // Amendment 2 rule 3). Either way it is a PATH in THIS (the producer's) frame, the frame a
     // `FWD`'s `dst` is resolved in, because a delivery IS a write (RFC-0004 §D).
@@ -1292,14 +1290,13 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
     wire_target_split_t split{
         .link = session, .token = back.token, .pair = back.link, .unroutable = !back.link.valid()};
     view::view_t route = back.route;
-    // A mount's split may name its session by a segment of the key: the key is held to the end
-    // of this call. The copy shares the key's refcounted block, so the hold costs a count.
-    const target_key_t key_hold = s.target_key;
+    // A mount's split may name its session by a segment of the key: the key is borrowed from
+    // the record the door was handed, which outlives this call.
     if (route.empty()) {
-        if (!s.target_key) return std::unexpected(status_t::TYPE_MISMATCH);
+        if (s.target_key.empty()) return std::unexpected(status_t::TYPE_MISMATCH);
         split = {};
         if (const auto hook = wire_target_.get(); hook.fn != nullptr)
-            split = hook.fn(hook.ctx, *s.target_key);
+            split = hook.fn(hook.ctx, s.target_key);
         if (!split.link.empty()) {
             // The residual as ONE owned PATH TLV — the single copy of the route every later
             // delivery clones by refcount (ADR-0041 §2), the shape the accumulated `src`
@@ -1327,18 +1324,32 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
     // degrade.
     if (split.unroutable | (permanent & fleeting)) return std::unexpected(status_t::INVALID_PATH);
     // A routed edge delivers over its route alone (RFC-0004 §D), never through a local
-    // re-dispatch. The record keeps the PATH, so `:subscribers[]` reads it back.
+    // re-dispatch. The SUBSCRIBER record keeps the PATH, so `:subscribers[]` reads it back.
     const bool routed = !route.empty();
-    if (routed) s.target_key.reset();
-    // The cold half: every routed edge, and a local one a subject made, whose deliveries run
-    // under that subject's fan-in gate (#81). An owner's local edge has none. It and the caller
-    // name draw from the table source (#1885), and a refusal there is BACKPRESSURE before
-    // anything was admitted.
-    if (routed || !gate.empty()) {
-        subscriber_remote_t* const r = s.make_remote(*tables_, gate);
-        if (r == nullptr) return std::unexpected(status_t::BACKPRESSURE);
-        r->link = split.pair;
-        r->return_route = std::move(route);
+    // The edge's record (#3564): what its one bound call reads, for a routed edge and a local
+    // one alike — element 0, the caller whose fan-in gate its deliveries run under (#81), a
+    // local target's key, a routed edge's route half. One block of the table source (#1885),
+    // and a refusal there is BACKPRESSURE before anything was admitted.
+    edge_record_t* const r = s.make_record(*tables_, this, gate, routed,
+                                           routed ? std::span<const std::byte>{} : s.target_key);
+    if (r == nullptr) return std::unexpected(status_t::BACKPRESSURE);
+    s.target_key = r->key();  // the record's own copy from here on, empty for a routed edge
+    s.deliver = &graph_t::deliver_pair;
+    s.ctx = r;
+    if (routed) {
+        edge_route_t& out = r->route();
+        // Element 0 is the link's connection vertex (RFC-0029 §6), minted with its generation:
+        // the delivery re-checks it, so an edge outlives no connection it was made through
+        // unless it is permanent. One that is not registered mints a generation nothing
+        // matches. The link's send is asked for once, here, never on delivery.
+        const vertex_slot_t conn = vertex_slot_at(split.pair.conn)
+                                       .value_or(vertex_slot_t{.generation = kGenerationSaturated});
+        r->element0 = {.index = split.pair.conn, .generation = conn.generation};
+        const auto send_of = link_send_.get();
+        out.send.store(send_of.fn != nullptr ? send_of.fn(send_of.ctx, split.pair) : nullptr,
+                       std::memory_order_relaxed);  // published with the edge array
+        out.peer = split.pair.peer;
+        out.return_route = std::move(route);
         r->permanent = permanent;
         r->unnamed_peer = back.unnamed_peer;
         // A permanent edge is of no one connection: it names the link itself, so whichever
@@ -1348,9 +1359,9 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
         // the resolver already did: element 0 is this node's own mint, re-validated on every
         // delivery.
         if (permanent)
-            r->link = split.pair.without_epoch();
+            out.peer = split.pair.without_epoch().peer;
         else
-            r->reverse_route = back.reverse;
+            out.reverse_route = back.reverse;
         // The shape of the per-peer ring a routed edge's deliveries wait in (ADR-0087 §2): the
         // local vertex's own declaration, read once here so the delivery leg reads nothing new.
         // A vertex that never declared a depth reads 1, a SAMPLE.
@@ -1369,6 +1380,8 @@ result_t<void> graph_t::admit_record(vertex_t* v, std::uint32_t gen, subscriber_
 }
 
 bool graph_t::respell_peer(view::view_t& record, link_pair_t link) const {
+    // In a QSBR bracket, so a transport plane tearing down waits this call out (#3564).
+    const detail_qsbr::frame_scope_t bracket;
     const auto names = peer_names_.get();
     if (names.fn == nullptr || link.whole_link()) return true;  // no peer in its path
     std::array<char, net::kPeerNameChars> scratch;
@@ -1733,13 +1746,11 @@ bool graph_t::may_write_slot(vertex_t* v, std::size_t slot, std::string_view cal
     // this write's re-test, so the registration READ was judged on is not tested again here.
     edge = v->edge_at(slot, generation);
     reg_read_t reg{.gen = 0};
-    return may_subscribe(v, true, edge.callback != nullptr, edge.target_key, edge.remote.get(),
-                         caller, reg);
+    return may_subscribe(v, true, edge.callback(), edge.record.get(), caller, reg);
 }
 
-bool graph_t::may_subscribe(vertex_t* v, bool read, bool callback, const target_key_t& key,
-                            const subscriber_remote_t* remote, std::string_view caller,
-                            reg_read_t& reg) const {
+bool graph_t::may_subscribe(vertex_t* v, bool read, bool callback, const edge_record_t* record,
+                            std::string_view caller, reg_read_t& reg) const {
     // One gate for every party (RFC-0036 Amendment 1); who made the edge plays no part. The
     // owner passes. READ on `v` comes first, so a caller without it learns nothing about a slot.
     if (caller.empty()) return true;
@@ -1753,15 +1764,14 @@ bool graph_t::may_subscribe(vertex_t* v, bool read, bool callback, const target_
     // source carried out through that door; WRITE there stays the right to forward a write
     // (`fwd_router_t::door_allows`). A local target that does not exist yet is judged when it
     // binds, by the delivery gate.
-    vertex_t* target = key ? find_ptr(*key) : nullptr;
-    acl_right_t right = acl_right_t::WRITE;
-    if (!key && remote != nullptr && remote->link.valid()) {
-        const std::optional<vertex_handle_t> conn = registered_vertex_at(remote->link.conn);
-        if (!conn) return false;
-        target = conn->get();
-        right = acl_right_t::READ;
+    // A cleared slot has no edge, so there is no target to judge.
+    if (record == nullptr) return true;
+    if (!record->routed()) {
+        vertex_t* const target = find_ptr(record->key());
+        return target == nullptr || acl_allows(target, caller, acl_right_t::WRITE);
     }
-    return target == nullptr || acl_allows(target, caller, right);
+    const std::optional<vertex_handle_t> conn = registered_vertex_at(record->element0.index);
+    return conn && acl_allows(conn->get(), caller, acl_right_t::READ);
 }
 
 result_t<std::size_t> graph_t::expire_subscriptions() {
@@ -1794,7 +1804,7 @@ result_t<std::size_t> graph_t::expire_subscriptions() {
             // whose subject the gate reached no answer for is judged again by the next call.
             std::uint32_t generation = 0;
             const edge_view_t admitted = v->edge_at(slot, generation);
-            if (admitted.remote == nullptr ||
+            if (admitted.record == nullptr ||
                 acl_judge(v, admitted.caller(), acl_right_t::READ) != gate_verdict_t::REFUSED)
                 continue;
             // As the owner: the empty context, so the counters unwind and the admission is
