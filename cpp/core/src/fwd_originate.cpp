@@ -373,7 +373,9 @@ graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
     // send returns (a synchronous link), and it must find the record. The send names the
     // session or connection the record keeps, read once here (RFC-0030 §9.2).
     ::tr::detail::fire_fault_hook<::tr::detail::door_arm_hook_t>();
-    if (rec != nullptr) arm(*rec, req, split, *slot);
+    // A record whose link or connection departed before it was armed has ended, with nothing
+    // sent.
+    if (!arm(rec, req, split, *slot)) return true;
     t_origin_to_ = split.pair.peer.bits();
 
     // The ONE ingress every frame takes, with no inbound link: an empty name is the node's own
@@ -410,8 +412,10 @@ void fwd_router_t::unreserve(const graph::pending_t* rec, std::uint32_t slot) no
     pending_at(slot)->word.store(word_of(rec->gen_, kFree), std::memory_order_release);
 }
 
-void fwd_router_t::arm(graph::pending_t& rec, const graph::door_request_t& req,
+bool fwd_router_t::arm(graph::pending_t* const to_arm, const graph::door_request_t& req,
                        const graph::wire_target_split_t& split, std::uint32_t slot) noexcept {
+    if (to_arm == nullptr) return true;  // a request that asks for no reply arms nothing
+    graph::pending_t& rec = *to_arm;
     // The record's egress is the link the request leaves by, and on a link with several peers
     // the session, or without sessions the peer segment, it is sent to: a reply is accepted only
     // on the link, and from the peer, its request used (RFC-0030 §9.2).
@@ -445,6 +449,25 @@ void fwd_router_t::arm(graph::pending_t& rec, const graph::door_request_t& req,
     rec.owner_.store(this, std::memory_order_release);
     sl.rec.store(&rec, std::memory_order_relaxed);
     sl.word.store(word_of(rec.gen_, kPending), std::memory_order_release);
+    // A departure of the link, or of the connection recorded above, between that read and this
+    // arming found no record to end, and none would later: checked again now the record is
+    // pending, it ends at once, as the departure would have ended it (RFC-0030 §9.4). A
+    // departure after this point finds it pending; the claim makes sure only one end runs.
+    const child_registry_t::child_t* const now = registry_.by_conn_slot(rec.conn_);
+    // Bitwise, so the one answer costs no branches of its own.
+    const bool departed = (rec.conn_ != graph::link_pair_t::kNoConn) &
+                          ((now == nullptr) | ((rec.to_.index == link_epoch_t::kIndex) &
+                                               (link_epoch_of(now).bits() != rec.to_.bits())));
+    if (!departed) return true;
+    std::uint32_t w = word_of(rec.gen_, kPending);
+    if (sl.word.compare_exchange_strong(w, word_of(rec.gen_, kClaimed),
+                                        std::memory_order_acq_rel)) {
+        count_drop(origin_link_down_);
+        const view::rope_t none;
+        finish(sl, rec,
+               graph::pending_outcome_t{.error = graph::status_t::TRANSPORT_DOWN, .payload = none});
+    }
+    return false;
 }
 
 // --- the pending index (RFC-0030 §9.1, §10.2) -------------------------------------------------

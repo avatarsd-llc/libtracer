@@ -1117,10 +1117,12 @@ class fwd_router_t {
     [[nodiscard]] std::optional<std::uint32_t> reserve_for(graph::pending_t* rec) noexcept;
     /** @brief Give back the slot `reserve_for` reserved for @p rec; nothing for no record. */
     void unreserve(const graph::pending_t* rec, std::uint32_t slot) noexcept;
-    /** @brief File @p rec under its reserved @p slot: record the request's egress, shape and
-     *         path object, then publish it pending. */
-    void arm(graph::pending_t& rec, const graph::door_request_t& req,
-             const graph::wire_target_split_t& split, std::uint32_t slot) noexcept;
+    /** @brief File @p rec, when there is one, under its reserved @p slot: record the request's
+     *         egress, shape and path object, then publish it pending. @return False when the
+     *         link, or the connection recorded, departed before the record was pending: it has
+     *         then ended with `TRANSPORT_DOWN`, and nothing may be sent for it. */
+    [[nodiscard]] bool arm(graph::pending_t* rec, const graph::door_request_t& req,
+                           const graph::wire_target_split_t& split, std::uint32_t slot) noexcept;
 
     /**
      * @brief End, with `TRANSPORT_DOWN`, every pending request whose request left by @p link
