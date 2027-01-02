@@ -46,19 +46,25 @@ test('a LibtracerClient writes and reads through a Noise link on a real socket',
   const tab = generateStaticKey();
   const boardKey = toHex(new TestResponder({ staticPrivate: BOARD, challenge: challenge() }).s.publicKey);
   const link = new NoiseWsClient(`ws://127.0.0.1:${wss.address().port}`, {
-    WebSocket: class extends WebSocket {
-      constructor(url, protocols) {
-        super(url, protocols, { perMessageDeflate: false });
-      }
-    },
+    // The ws package takes the client's third argument: maxPayload = maxFrame + 25, no deflate.
+    WebSocket,
     staticPrivateKey: tab.privateKey,
     psk: PSK,
+    maxFrame: 1000,
     verify: (key) => toHex(key) === boardKey && 'board',
   });
   await link.connect();
   const client = new LibtracerClient(link);
   await client.write('/sensor/temp', encodeValue(Uint8Array.of(42)));
   assert.equal((await client.read('/sensor/temp')).payload[0], 42);
-  link.close();
+
+  // A message above maxFrame + 25 is refused by the socket before it is buffered; ws closes
+  // the connection, which is the session boundary.
+  let closed;
+  const gone = new Promise((resolve) => link.onClose((cause) => resolve((closed = cause))));
+  for (const sock of wss.clients) sock.send(new Uint8Array(1026), { binary: true });
+  await gone;
+  assert.ok(closed);
+  assert.equal(link.state, 'dormant');
   await new Promise((resolve) => wss.close(resolve));
 });

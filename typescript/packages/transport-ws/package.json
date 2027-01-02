@@ -45,7 +45,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "node --test test/*.test.mjs",
+    "test": "tsc -p test/tsconfig.json && node --test test/*.test.mjs",
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {
@@ -56,8 +56,8 @@
     "ws": "^8.16.0"
   },
   "dependencies": {
-    "@noble/ciphers": "^2.5.0",
-    "@noble/curves": "^2.5.2",
-    "@noble/hashes": "^2.5.1"
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1"
   }
 }

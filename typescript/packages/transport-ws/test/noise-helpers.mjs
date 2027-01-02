@@ -61,9 +61,10 @@ export function counting(seed = 1) {
  */
 export class MockSocket {
   static last = null;
-  constructor(url, protocols) {
+  constructor(url, protocols, options) {
     this.url = url;
     this.offered = protocols;
+    this.options = options;
     this.binaryType = 'blob';
     this.protocol = '';
     this.extensions = '';

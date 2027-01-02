@@ -128,6 +128,15 @@ export class TransportSession {
     this.recvKey = recvKey.slice();
   }
 
+  /** @brief Wipe both keys; the session can neither seal nor open afterwards. */
+  wipe(): void {
+    this.sendKey.fill(0);
+    this.recvKey.fill(0);
+    this.nextNonce = NONCE_LIMIT;
+    this.any = true;
+    this.highest = NONCE_LIMIT;
+  }
+
   /** @brief The nonce the next sealed message takes. */
   get sendNonce(): bigint {
     return this.nextNonce;

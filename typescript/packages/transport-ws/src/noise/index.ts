@@ -10,17 +10,19 @@
  * `getRandomValues` unless the application injects a source.
  */
 
-export { NoiseWsClient } from './client.js';
+export { NoiseWsClient, DEFAULT_MAX_BUFFERED, largestHandshake } from './client.js';
 export type {
   NoiseDeadlines,
   NoiseFamily,
+  NoiseSubject,
   NoiseVerifier,
   NoiseWebSocketCtor,
   NoiseWebSocketLike,
+  NoiseWebSocketOptions,
   NoiseWsClientOptions,
   NoiseWsState,
   NoiseWsStats,
 } from './client.js';
 export { NOISE_WS_SUBPROTOCOL, MAX_FRAME_LIMIT } from './session.js';
 export { generateStaticKey, staticPublicKey } from './keys.js';
-export type { KeyPair } from './handshake.js';
+export type { KeyPair, NoisePattern } from './handshake.js';
