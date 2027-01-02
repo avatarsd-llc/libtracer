@@ -449,10 +449,12 @@ that breaks one of them is a finding; cite the rule.
   sanitizer, TSan, QSBR and QUIC legs, `can-vcan-e2e`, `mesh-testbed`) alike, and a new
   job is written so that it runs there. Unset, the same expression routes trusted runs
   to the self-hosted `ci-local` runners, so both routes stay working. Pinned to
-  self-hosted, each with a comment saying why: the perf verdict jobs and series on
+  self-hosted, each with a comment saying why: the perf measuring jobs and series on
   studio-bench (`bench-local`; a hosted perf leg beside them is recorded, never gated)
-  and the HIL device job. Hosted jobs that are not CI stay as they were: release and npm
-  publishing and the docs deploy (they hold secrets) and the `reviewable` trigger.
+  and the HIL device job. The `gate-pr` and `ab-bench` verdict jobs only merge what the
+  pinned jobs measured, so they run hosted. Hosted jobs that are not CI stay as they were:
+  release and npm publishing and the docs deploy (they hold secrets) and the `reviewable`
+  trigger.
 - **Fork PRs never run CI.** Every job skips for a pull request from a fork.
   To test one, a maintainer reviews it, pushes its head to `ci/fork-<N>` and opens
   a pull request from that branch, where it runs as trusted code. A fork PR is never
