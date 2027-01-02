@@ -87,7 +87,10 @@ export interface NoiseWebSocketLike {
    * closed: the client cannot tell that none was negotiated (reference/23 §13.2).
    */
   readonly extensions?: string;
-  /** @brief Bytes queued by `send` and not yet on the wire. */
+  /**
+   * @brief Bytes queued by `send` and not yet on the wire. A socket that does not report it is
+   * closed: the client could not refuse a send against a full buffer (reference/23 §13.9).
+   */
   readonly bufferedAmount?: number;
   send(data: Uint8Array): void;
   close(code?: number, reason?: string): void;
@@ -249,13 +252,6 @@ function key32(v: Uint8Array | undefined, what: string): Uint8Array | undefined 
   return v.slice();
 }
 
-/**
- * @brief True for a promise or any other thenable. Reading `then` runs the subject's own code
- * (a getter, a Proxy trap), so the caller does it inside a `try`.
- */
-function isThenable(v: unknown): boolean {
-  return (typeof v === 'object' || typeof v === 'function') && typeof (v as { then?: unknown }).then === 'function';
-}
 
 /**
  * @brief The largest handshake datagram a configuration sends or accepts, so the link's bound
@@ -502,9 +498,10 @@ export class NoiseWsClient<S = unknown> {
       this.counters.noise_oversize++;
       throw new RangeError('frame above maxFrame');
     }
-    if ((this.ws.bufferedAmount ?? 0) > this.maxBufferedAmount) {
+    const buffered = this.ws.bufferedAmount;
+    if (typeof buffered !== 'number' || !(buffered <= this.maxBufferedAmount)) {
       this.counters.dropped_tx++;
-      throw new Error('the WebSocket send buffer is full');
+      throw new Error('the WebSocket send buffer is full or not reported');
     }
     this.sealAndSend(session, frame);
     if (!this.attempt && this.current && this.current.sendNonce >= REKEY_NONCE) this.rekey();
@@ -602,6 +599,10 @@ export class NoiseWsClient<S = unknown> {
     }
     if (typeof ws.extensions !== 'string' || ws.extensions !== '') {
       this.teardown(new Error('the socket negotiated, or does not report, WebSocket extensions'));
+      return;
+    }
+    if (typeof ws.bufferedAmount !== 'number') {
+      this.teardown(new Error('the socket does not report bufferedAmount'));
       return;
     }
     this.open = true;
@@ -719,11 +720,15 @@ export class NoiseWsClient<S = unknown> {
     try {
       const subject: unknown = this.verify(remoteStatic.slice(), credential.slice());
       if (!subject) return undefined;
-      if (isThenable(subject)) {
-        // An async verifier: its verdict is not known now, so it is a refusal. Keep its rejection
-        // from surfacing as an unhandled one.
-        (subject as PromiseLike<unknown>).then(undefined, () => {});
-        return undefined;
+      if (typeof subject === 'object' || typeof subject === 'function') {
+        // Read `then` once: a getter or Proxy trap could answer differently on a second read.
+        const then: unknown = (subject as { then?: unknown }).then;
+        if (typeof then === 'function') {
+          // An async verifier: its verdict is not known now, so it is a refusal. Keep its
+          // rejection from surfacing as an unhandled one.
+          then.call(subject, undefined, () => {});
+          return undefined;
+        }
       }
       return subject as NoiseSubject<S>;
     } catch {

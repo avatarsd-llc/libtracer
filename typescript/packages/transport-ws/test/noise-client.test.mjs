@@ -569,3 +569,35 @@ test('the default random source leaves no unwiped copy of an ephemeral or genera
     Object.defineProperty(globalThis.crypto, 'getRandomValues', { value: real, configurable: true });
   }
 });
+
+test('a thenable verdict has its then read exactly once', async () => {
+  let reads = 0;
+  const verdict = {};
+  Object.defineProperty(verdict, 'then', {
+    get() {
+      reads++;
+      return reads === 1 ? (resolve, reject) => reject?.(new Error('late')) : undefined;
+    },
+  });
+  const { client, responder, sock, up } = setup({ verify: () => verdict });
+  connect(sock, responder);
+  await assert.rejects(up, /verifier refused/);
+  assert.equal(reads, 1);
+  assert.equal(client.stats.noise_identity_refused, 1);
+});
+
+test('a socket that does not report bufferedAmount is closed at open; a send never assumes an empty buffer', async () => {
+  const a = setup();
+  Object.defineProperty(a.sock, 'bufferedAmount', { value: undefined });
+  a.sock.open();
+  await assert.rejects(a.up, /bufferedAmount/);
+  assert.equal(a.sock.closed, true);
+  // A socket that stops reporting it after open refuses the send, counted.
+  const { client, responder, sock, up } = setup();
+  connect(sock, responder);
+  await up;
+  sock.bufferedAmount = undefined;
+  assert.throws(() => client.send(FRAME), /buffer/);
+  assert.equal(client.stats.dropped_tx, 1);
+  client.close();
+});
