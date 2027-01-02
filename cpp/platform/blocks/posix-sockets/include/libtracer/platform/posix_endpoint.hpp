@@ -1244,7 +1244,7 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          *         teardown is still to run, and @ref enumerate_peers no longer lists it.
          *         Written only while holding @ref peers_m_. It is set beside that close and
          *         cleared by @ref teardown_slot beside the name, so a slot's next tenancy
-         *         starts clear.
+         *         starts clear; on a shut link, which has no next tenancy, it sets it instead.
          *         A link's own closes (a refused first frame, a write error) are not marked:
          *         the driving thread's next pass tears those sessions down. */
         std::atomic<bool> condemned{false};
@@ -1262,9 +1262,10 @@ class slot_server_t : public transport_t, protected stream_endpoint_t {
          * @ref peer_handle_t::valid), so a handle minted against the session that used to
          * hold this slot never matches its successor — the same validate-on-use stamp the
          * ESP link's session ref carries. Written on the driving thread under @ref peers_m_,
-         * and read on that thread by the delivery path. Retired early, before teardown, for
-         * a session that is never to be announced (a link shut before it opened, a WebSocket
-         * request handed to the raw-HTTP seam).
+         * and read on that thread by the delivery path, so a shut link's teardown, which may
+         * be the shut-down's walk on another thread, keeps it (#3742). Retired early, before
+         * teardown, for a session that is never to be announced (a link shut before it
+         * opened, a WebSocket request handed to the raw-HTTP seam).
          *
          * It is also the peer's routable NAME, `p<slot>~<gen>`, spelled from it on demand
          * (ADR-0073 §2, #426): a reused slot gets a FRESH name, so a route held for the
