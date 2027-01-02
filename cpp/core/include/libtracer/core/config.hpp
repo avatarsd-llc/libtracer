@@ -795,12 +795,13 @@ struct default_config_t {
      * @brief Slots per chunk of the router's pending index (RFC-0030 §9.1, §10.2): how many
      *        requests this node's own door may have outstanding at once, per chunk.
      *
-     * A slot is one word (its generation and state) and one pointer to the caller-owned
-     * `graph::pending_t`: 8 B on rv32, 16 B on a 64-bit host. The first chunk lives in the router,
-     * so the default costs a NARROW node 64 B. A request made while every slot is taken is refused
-     * `tr::flow::backpressure` by value, before any frame is built. A MID build that wants more
-     * outstanding requests raises this; a WIDE build adds chunks (@ref kPendingChunks). At most
-     * 65536 slots in all: a token spells the slot in four hex digits.
+     * A slot is one word (its generation and state), one pointer to the caller-owned
+     * `graph::pending_t` and the egress its request left by (three words): 20 B on rv32, 32 B on a
+     * 64-bit host. The first chunk lives in the router, so the default costs a NARROW node 160 B. A
+     * request made while every slot is taken is refused `tr::flow::backpressure` by value, before
+     * any frame is built. A MID build that wants more outstanding requests raises this; a WIDE
+     * build adds chunks (@ref kPendingChunks). At most 65536 slots in all: a token spells the slot
+     * in four hex digits.
      *
      * Override fragment: `static constexpr std::size_t kPendingSlots = 32;`.
      */

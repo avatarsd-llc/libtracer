@@ -553,8 +553,8 @@ using pending_reply_fn_t = void (*)(void* ctx, const pending_outcome_t& outcome)
  * router) files it in its pending index under a token it mints, `(boot epoch, slot,
  * generation)`, and seeds the request's `src` with that token: the reply is a write to it, and
  * is accepted only if it names this record, arrives on the link, and from the peer, its request
- * used, carries the empty `src` and a payload of the recorded op's shape (§9.2). The index holds
- * one pointer and one word per slot and takes no lock.
+ * used, carries the empty `src` and a payload of the recorded op's shape (§9.2). The index keeps
+ * one word, one pointer and the request's egress per slot and takes no lock.
  *
  * A record ends exactly once, by whichever comes first (§9.4): the matched reply (the sink runs
  * with the outcome), @ref cancel (the sink does not run; it is how the caller's own deadline
@@ -562,7 +562,12 @@ using pending_reply_fn_t = void (*)(void* ctx, const pending_outcome_t& outcome)
  * `TRANSPORT_DOWN`), or the router's destruction (the sink does not run). The library holds no
  * timer and reads no clock; how long to wait is the caller's decision. No call here waits: a
  * cancel that finds a reply reading the record answers `IN_FLIGHT`, and the reader ends it.
- * Destroying an armed record cancels it; it must not be in flight then.
+ *
+ * **Cancel, then wait for `armed()` to read false, then destroy.** A reply or a link down may be
+ * ending the record on a link's thread at the moment it is cancelled, and its sink may still be
+ * running after `cancel` returns. A record destroyed before `armed()` reads false terminates the
+ * program rather than be read after it is gone. The platform waiter,
+ * `tr::platform::posix_waiter_t`, does the wait (its `settle`); without it, poll `armed()`.
  *
  * Not copyable and not movable: the index holds its address while it is armed. The record holds a
  * share of the path object its request was made through until the request ends, so a matched
@@ -595,9 +600,9 @@ class pending_t {
     pending_t(pending_reply_fn_t fn, void* ctx, const path_t* reply_to = nullptr) noexcept
         : fn_(fn), ctx_(ctx), reply_to_(reply_to) {}
     /** @brief Cancels the record if it is still armed. It must not be in flight (see
-     *         @ref cancel_t::IN_FLIGHT) nor in its sink: the caller waits until @ref armed is
-     *         `false` first, and a record destroyed while either holds it terminates the
-     *         program rather than be read after it is gone. */
+     *         @ref cancel_t::IN_FLIGHT) nor in its sink: the caller cancels, then waits until
+     *         @ref armed is `false`, and only then destroys it. A record destroyed while either
+     *         holds it terminates the program rather than be read after it is gone. */
     ~pending_t();
     pending_t(const pending_t&) = delete;
     pending_t& operator=(const pending_t&) = delete;
@@ -622,8 +627,11 @@ class pending_t {
      * @brief End the record: the caller's deadline expired, or it no longer wants the reply.
      *
      * Never blocks, spins or yields: a record that a reply or a link down is reading is marked and
-     * answered @ref cancel_t::IN_FLIGHT, and the reader ends it. A caller that must wait for
-     * that (to destroy the record) polls @ref armed or uses a platform waiter.
+     * answered @ref cancel_t::IN_FLIGHT, and the reader ends it. **A caller that will destroy
+     * the record waits until @ref armed reads `false` first**, whatever this answered: a sink
+     * that runs on a link's thread may still hold the record when this returns. The platform
+     * waiter (`tr::platform::posix_waiter_t`, its `settle`) does that wait; without one, poll
+     * @ref armed.
      */
     cancel_t cancel() noexcept;
 

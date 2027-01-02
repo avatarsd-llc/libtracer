@@ -2305,6 +2305,9 @@ class fwd_router_t {
                              .generation = to_gen.load(std::memory_order_relaxed)}};
         }
     };
+    static_assert(sizeof(pending_slot_t) == (sizeof(void*) == 4 ? 20u : 32u),
+                  "a pending slot is 20 B on rv32 and 32 B on a 64-bit host, as "
+                  "config_t::kPendingSlots states");
     /** @brief A `to` that names no session and no connection but a peer segment: not valid, and
      *         unlike none, not ended by a departure of one session. */
     static constexpr std::uint32_t kByName = 0xFFFF'FFFFu;
