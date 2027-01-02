@@ -16,6 +16,7 @@
  *        one check an ACCEPT's subject takes, and the `:acl` judges the session under it.
  *        #3414: with `config_t::kWsBusyUpgrade`, an upgrade past `max_sockets` gets its 101
  *        and a CLOSE of 1013, and only another request gets the busy response.
+ *        #3742: a shut-down on another thread meets a handshake still in flight.
  */
 
 #include <arpa/inet.h>
@@ -1312,6 +1313,95 @@ void test_cap_and_busy_counted_apart() {
     ::close(pending);
     ::close(capped);
 }
+
+/** @brief Where the published hook parks the server's driving thread. Relaxed atomics on
+ *         purpose: the park must order nothing between that thread and the test's. */
+struct handshake_park_t {
+    std::atomic<bool> armed{false};
+    std::atomic<bool> reached{false};
+    std::atomic<bool> released{false};
+} g_handshake_park;
+
+/**
+ * @brief A shut-down that meets a handshake still in flight on the driving thread (#3742): the
+ *        shut-down, on the test's thread, tears the session down while the handshake, parked
+ *        right after its 101 went out, still has the session to finish. Nothing orders the
+ *        two but the session's own state, so a field the teardown writes there and the
+ *        handshake reads after the park is a data race TSan reports. Once released, the
+ *        handshake ends on the shut link, the peer reads the end of the stream, and a
+ *        liveness check afterwards tells and counts nothing. A session @p served at its 101
+ *        (no auth hook, peer-named) has its departure announced by the shut-down, and no
+ *        arrival follows it.
+ */
+void test_shut_down_meets_a_handshake_in_flight(bool served) {
+    std::printf("-- a shut-down meets a handshake in flight, %s (#3742)\n",
+                served ? "served at its 101" : "pending past its 101");
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seams\n");
+    } else {
+        struct hook_guard_t {
+            ~hook_guard_t() { tr::net::detail::ws_peer_published_hook_t::hook = nullptr; }
+        } const guard;
+        g_handshake_park.reached.store(false, std::memory_order_relaxed);
+        g_handshake_park.released.store(false, std::memory_order_relaxed);
+        tr::net::detail::ws_peer_published_hook_t::hook = [] {
+            if (!g_handshake_park.armed.exchange(false, std::memory_order_relaxed)) return;
+            g_handshake_park.reached.store(true, std::memory_order_relaxed);
+            for (int i = 0; i < 2500 && !g_handshake_park.released.load(std::memory_order_relaxed);
+                 ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        };
+        /** @brief The announcements, in order: each takes the next tick. */
+        struct seen_t {
+            std::atomic<int> tick{0};
+            std::atomic<int> up_at{0};
+            std::atomic<int> down_at{0};
+        } seen;
+        app_t app;  // with an auth hook unless served, so the session stays pending past its 101
+        tr::net::ws_server_config_t cfg = config_of(app, !served);
+        cfg.peer_named = served;
+        bool named = false;  // a build without the bus module announces no peer
+        {
+            ws_server_transport_t server{0, cfg};
+            if (tr::net::bus_link_t* const bus = server.bus()) {
+                named = true;
+                bus->set_peer_up_notifier(
+                    [](void* c, tr::net::peer_handle_t, std::string_view) {
+                        auto& w = *static_cast<seen_t*>(c);
+                        w.up_at.store(w.tick.fetch_add(1) + 1);
+                    },
+                    &seen);
+                bus->set_peer_down_notifier(
+                    [](void* c, tr::net::peer_handle_t, std::string_view, std::uint32_t) {
+                        auto& w = *static_cast<seen_t*>(c);
+                        w.down_at.store(w.tick.fetch_add(1) + 1);
+                    },
+                    &seen);
+            }
+            g_handshake_park.armed.store(true, std::memory_order_relaxed);
+            client_t c{server.local_port()};
+            check(c.upgraded(), "  the 101 went out");
+            check(
+                eventually([] { return g_handshake_park.reached.load(std::memory_order_relaxed); }),
+                "  and the handshake is parked after it");
+            server.shut_down();
+            g_handshake_park.released.store(true, std::memory_order_relaxed);
+            check(c.closed(), "  the shut-down ended the peer's stream");
+            check(listed(server) == 0, "  nothing is listed");
+            constexpr std::uint64_t kNow = 100'000;
+            const std::uint64_t late =
+                kNow + std::max(tr::net::kWsAuthWindow, tr::net::kWsRequestWindow) + 1;
+            (void)server.sweep(kNow, 0);
+            (void)server.sweep(late, 0);
+            const auto st = server.stats();
+            check(st.auth_expired == 0 && st.request_expired == 0,
+                  "  a liveness check on the shut link tells and counts nothing");
+        }  // the destructor joins the driving thread: the handshake has ended
+        check(seen.up_at.load() == 0 && seen.down_at.load() == (named ? 1 : 0),
+              served ? "  its departure is announced, and no arrival after it"
+                     : "  a pending session announces nothing");
+    }
+}
 }  // namespace
 
 int main() {
@@ -1353,5 +1443,7 @@ int main() {
     test_cap_and_busy_counted_apart();
     test_handed_off_socket_is_the_applications();
     test_handoff_races_the_sweep();
+    test_shut_down_meets_a_handshake_in_flight(false);
+    test_shut_down_meets_a_handshake_in_flight(true);
     return tr::testing::summary("ws_session_auth_test");
 }
