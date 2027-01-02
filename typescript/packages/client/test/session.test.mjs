@@ -187,7 +187,7 @@ test('the retired ADVERTISE (0x11) and COMPACT (0x12) codes are unknown frames',
 
 /* ------------------------------------------------- error registry parity --- */
 
-test('FWD_ERROR carries the full 15-code RFC-0002 registry with tr:: paths', () => {
+test('FWD_ERROR carries the full 16-code RFC-0002 registry with tr:: paths', () => {
   const expected = {
     0x0001: 'tr::frame::truncated',
     0x0002: 'tr::frame::invalid',
@@ -201,11 +201,12 @@ test('FWD_ERROR carries the full 15-code RFC-0002 registry with tr:: paths', () 
     0x0040: 'tr::flow::backpressure',
     0x0041: 'tr::flow::timeout',
     0x0042: 'tr::flow::address_shift_gap',
+    0x0043: 'tr::flow::not_supported',
     0x0050: 'tr::access::denied',
     0x0060: 'tr::transport::down',
     0x0070: 'tr::version::mismatch',
   };
-  assert.equal(Object.keys(FWD_ERROR).length, 15);
+  assert.equal(Object.keys(FWD_ERROR).length, 16);
   assert.deepEqual(new Set(Object.values(FWD_ERROR)), new Set(Object.keys(expected).map(Number)));
   for (const [code, path] of Object.entries(expected)) {
     assert.equal(FWD_ERROR_PATH[Number(code)], path, `path of 0x${Number(code).toString(16)}`);
@@ -257,4 +258,24 @@ test('an unregistered string-form ERROR still exposes the path verbatim', async 
     assert.match(err.message, /tr::app::custom/);
     return true;
   });
+});
+
+test('a NOT_SUPPORTED reply surfaces typed, by its code and by its string form (RFC-0030 Am. 3 rule 6)', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const byCode = client.read('/door/sensor');
+  const byPath = client.read('/door/sensor');
+  t.inject(errorReply(t.sent[0], bare(TYPE.VALUE, Uint8Array.of(0x43, 0x00))));
+  t.inject(errorReply(t.sent[1], bare(TYPE.NAME, new TextEncoder().encode('tr::flow::not_supported'))));
+  for (const p of [byCode, byPath]) {
+    await assert.rejects(p, (err) => {
+      assert.ok(err instanceof FwdError);
+      assert.equal(err.code, FWD_ERROR.NOT_SUPPORTED);
+      assert.equal(err.code, 0x0043);
+      assert.equal(err.codeName, 'NOT_SUPPORTED');
+      assert.equal(err.path, 'tr::flow::not_supported');
+      assert.equal(err.local, false, 'the node answered it');
+      return true;
+    });
+  }
 });
