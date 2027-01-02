@@ -857,15 +857,9 @@ void link_down_at_arm() {
 struct slot_listener_t : transport_t, tr::net::bus_link_t {
     queue_link_t s0;           /**< @brief The slot's endpoint, every session's. */
     std::uint32_t session = 1; /**< @brief The generation of the session holding the slot. */
-    session_down_fn_t down_fn = nullptr;
-    void* down_ctx = nullptr;
     void send(std::span<const std::byte>) override {}
     void send(std::span<const std::span<const std::byte>>) override {}
     tr::net::bus_link_t* bus() override { return this; }
-    void set_session_down_notifier(session_down_fn_t fn, void* ctx) noexcept override {
-        down_fn = fn;
-        down_ctx = ctx;
-    }
     transport_t* peer_link_of(tr::net::peer_handle_t p) override {
         return p.valid() && p.index == 0 ? &s0 : nullptr;
     }
@@ -886,7 +880,7 @@ struct slot_listener_t : transport_t, tr::net::bus_link_t {
     }
     /** @brief Session @p generation of slot 0 leaves. */
     void leave(std::uint32_t generation) {
-        down_fn(down_ctx, tr::net::peer_handle_t{{0, generation}}, "s0", 0);
+        notify_peer_down(tr::net::peer_handle_t{{0, generation}}, "s0");
     }
 };
 
