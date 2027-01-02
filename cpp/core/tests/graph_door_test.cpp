@@ -716,8 +716,16 @@ void held_chain_replaced_when_stale() {
     const std::array<std::string_view, 1> segs4{last_token(n)};
     n.a.on_frame("net/mem/b",
                  tr::testing::b_fwd_reply(b_path(segs4), tr::testing::b_error(0x0020), {}));
-    check(got.calls == 4 && got.error && tr::graph::path_object_test_door_t::seq(p) == before,
-          "  an ERROR reply teaches nothing");
+    std::array<std::byte, tr::graph::kPathChainCapacity> after{};
+    const std::size_t after_len = p.chain(after);
+    std::printf("    (diag: calls %d error %d seq %u -> %u chain %zu -> %zu unmatched %zu)\n",
+                got.calls, got.error ? static_cast<int>(*got.error) : -1, before,
+                tr::graph::path_object_test_door_t::seq(p), now_len, after_len, n.unmatched());
+    check(got.calls == 4 && got.error == status_t::NOT_FOUND,
+          "  the ERROR reply matched and ended the request");
+    check(after_len == now_len &&
+              std::ranges::equal(std::span(after).first(after_len), std::span(now).first(now_len)),
+          "  ... and taught nothing: the held chain is unchanged");
 }
 
 void string_form_error() {
