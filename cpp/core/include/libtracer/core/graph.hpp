@@ -3839,6 +3839,9 @@ class graph_t {
     // is judged first, for the op's right, at the deepest vertex the path names here: the
     // door's connection vertex when it crosses one, as its own write there would be.
     [[nodiscard]] result_t<bool> door(const door_request_t& req, std::string_view caller) const;
+    // A path write that found no vertex: the door, else creation. Out of line and cold, so the
+    // hit's body is the one lookup and the write it always was.
+    [[gnu::cold, gnu::noinline]] result_t<void> write_miss(const path_t& path, view::rope_t value);
     // Every path-object write form, one body: the local hit, then the door (with `pending`, or
     // asking for no reply), then creation for a value write. `true` when it went through a door.
     [[nodiscard]] result_t<bool> write_through(const path_object_t& p, const field_path_t& field,
