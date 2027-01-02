@@ -988,24 +988,6 @@ jobs:
         if: always()
         run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
 
-  # A/B BENCH (workflow_dispatch with `base_sha`). Builds the
-  # cpp/bench tree of two commits and runs each dispatched bench invocation in interleaved
-  # rounds: base, head and an A/A arm (the base binary again) once per round, the arm order
-  # rotating each round, so a drift in the host lands on every arm alike. Each row is decided
-  # on instructions per operation (#3559; the median over rounds, against 3x the row's A/A,
-  # floor 0.5%), and its cycles and time (best of rounds, cpp/bench/best_of_rounds.py) are
-  # printed head-vs-base beside it, never deciding. The A/A arm re-runs one binary, so it does not capture a code-layout null
-  # between two builds; BENCH_CXX_FLAGS aligns functions as perf.yml's gate does to shrink it.
-  #
-  # Measurement setup is gate-pr's (perf.yml): bench.slice, the runner's own processes moved to
-  # CPU 2, every invocation pinned to CPUs 3-6, after the quiescence guard. The whole run holds
-  # the host bench lock (BENCH_LOCK; set the repository variable to share a hand-bench lock
-  # file), on top of the one-runner serialisation every bench-local job already has.
-  #
-  # SECURITY: a dispatch needs write access, and both commits must be on a branch of this
-  # repository (a fork PR's head is not), so fork code still never runs on the bench machine.
-  # Commands are argv, never a shell string: the first word names a cpp/bench target and the
-  # rest are passed to it as arguments.
   # ZENOH PAIRING TRIPWIRE (#3424). The Zenoh control series is best effort: a failed
   # fetch, build or run banks the libtracer point with a warning, and that pass has no
   # Zenoh line in the comparison's history. So that this cannot thin the comparison out
@@ -1042,31 +1024,58 @@ jobs:
           python3 cpp/bench/zenoh_pairing.py --data "$RUNNER_TEMP/data.js" \
             --since-path cpp/bench/zenoh_pairing.py --file-issue
 
-  ab-bench:
+  # A/B BENCH (workflow_dispatch with `base_sha`). Builds the
+  # cpp/bench tree of two commits and runs each dispatched bench invocation in interleaved
+  # rounds: base, head and an A/A arm (the base binary again) once per round, the arm order
+  # rotating each round, so a drift in the host lands on every arm alike. Each row is decided
+  # on instructions per operation (#3559; the median over rounds, against 3x the row's A/A,
+  # floor 0.5%), and its cycles and time (best of rounds, cpp/bench/best_of_rounds.py) are
+  # printed head-vs-base beside it, never deciding. The A/A arm re-runs one binary, so it does not capture a code-layout null
+  # between two builds; BENCH_CXX_FLAGS aligns functions as perf.yml's gate does to shrink it.
+  #
+  # Measurement setup is gate-pr's (perf.yml): bench.slice, the runner's own processes moved to
+  # CPU 2, the quiescence guard first. Each bench job holds the host bench lock while it runs its
+  # rounds (BENCH_LOCK; set the repository variable to share a hand-bench lock file), on top of
+  # the one-runner serialisation every bench-local job already has.
+  #
+  # FOUR JOBS, ONE VERDICT (#3712). The bench host reserves CPUs per job (GITHUB_JOB), so each
+  # command is timed by the job whose CPUs it uses:
+  #   ab-bench-plan  hosted: checks the inputs and splits the commands (cpp/bench/ab_split.py).
+  #   ab-bench-st    the single-threaded commands (a bench_libtracer family or mode tagged
+  #                  SINGLE, or `--family-set single`), pinned to CPU 3; the runner's own
+  #                  processes on CPU 2. Needs CPUs {2,3}. Such a process pins itself to the
+  #                  lowest CPU of its mask, so on 3-6 it ran on CPU 3 alone before the split.
+  #   ab-bench-mt    every other command (the default sweep, a MULTI family or mode, any other
+  #                  binary) on CPUs 3-6; the runner's own processes on CPU 2. Needs CPUs 2-6.
+  #   ab-bench       hosted: the verdict table over both jobs' raw rounds, which share one
+  #                  command index, so the table is the one a single job printed.
+  # The two bench jobs never run together: one runner carries `bench-local` and runs one job at
+  # a time, and ab-bench-mt `needs` ab-bench-st besides (it runs whatever ab-bench-st's result).
+  # The concurrency group above is unchanged: one per dispatch.
+  #
+  # SECURITY: a dispatch needs write access, and both commits must be on a branch of this
+  # repository (a fork PR's head is not), so fork code still never runs on the bench machine.
+  # Commands are argv, never a shell string: the first word names a cpp/bench target and the
+  # rest are passed to it as arguments.
+  ab-bench-plan:
     if: >-
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (github.repository == 'avatarsd-llc/libtracer' && github.event_name == 'workflow_dispatch' && inputs.base_sha != '')
-    runs-on: [self-hosted, bench-local]
-    # Two Release bench builds (~5 min each) plus rounds x commands x 3 runs; 120 keeps a
-    # 6-round, few-command A/B well inside and still stops a wedged bench.
-    timeout-minutes: 120
+    # Hosted: it reads git and the head tree's family table, and measures nothing.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     env:
-      BENCH_CPU: "3-6" # gate-pr's set: bench.slice minus CPU 2, where the runner's processes go
-      BENCH_CXX_FLAGS: -falign-functions=64
-      BENCH_LOCK: ${{ vars.BENCH_LOCK || '/tmp/libtracer-bench.lock' }}
       BASE_SHA: ${{ inputs.base_sha }}
       HEAD_SHA: ${{ inputs.head_sha }}
       COMMANDS: ${{ inputs.commands }}
       ROUNDS: ${{ inputs.rounds }}
+    outputs:
+      plan: ${{ steps.split.outputs.plan }}
+      single: ${{ steps.split.outputs.single }}
+      multi: ${{ steps.split.outputs.multi }}
     steps:
-      - name: Check the runner workspace has room
-        # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
-      - name: Reclaim any root-owned leftovers from a container job
-        run: '[ "$RUNNER_ENVIRONMENT" != self-hosted ] || docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c ''read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t'' sh "$(id -u):$(id -g)" || echo "::warning::could not hand root-owned workspace files back to the runner user; checkout may fail to clean them"'
-
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # the branch-containment check below reads the history
@@ -1090,9 +1099,58 @@ jobs:
             echo "${w[*]}" >>"$RUNNER_TEMP/ab-commands.txt"
           done
           [ -s "$RUNNER_TEMP/ab-commands.txt" ] || { echo "::error::commands is empty"; exit 1; }
+          cat "$RUNNER_TEMP/ab-commands.txt"
+
+      - name: Split the commands between the single- and the multi-threaded job
+        id: split
+        run: |
+          set -euo pipefail
+          git show "$HEAD_SHA:cpp/bench/bench_libtracer.cpp" >"$RUNNER_TEMP/head-bench.cpp"
+          plan="$(python3 cpp/bench/ab_split.py plan --source "$RUNNER_TEMP/head-bench.cpp" \
+            --commands "$RUNNER_TEMP/ab-commands.txt")"
+          echo "plan=$plan" >>"$GITHUB_OUTPUT"
+          for ph in single multi; do
+            echo "$ph-threaded job:"
+            python3 cpp/bench/ab_split.py lines --phase "$ph" --plan "$plan" | tee "$RUNNER_TEMP/$ph.txt"
+            echo "$ph=$(wc -l <"$RUNNER_TEMP/$ph.txt")" >>"$GITHUB_OUTPUT"
+          done
+
+  ab-bench-st:
+    needs: ab-bench-plan
+    if: needs.ab-bench-plan.outputs.single != '0'
+    runs-on: [self-hosted, bench-local]
+    # Two Release bench builds (~5 min each) plus rounds x commands x 3 runs; 120 keeps a
+    # 6-round, few-command A/B well inside and still stops a wedged bench.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      BENCH_CPU: "3" # the single-threaded commands; the runner's processes on CPU 2
+      RUNNER_CPU: "2" # where the runner's own processes go while the rounds run
+      AB_PHASE: single
+      BENCH_CXX_FLAGS: -falign-functions=64
+      BENCH_LOCK: ${{ vars.BENCH_LOCK || '/tmp/libtracer-bench.lock' }}
+      BASE_SHA: ${{ inputs.base_sha }}
+      HEAD_SHA: ${{ inputs.head_sha }}
+      ROUNDS: ${{ inputs.rounds }}
+      AB_PLAN: ${{ needs.ab-bench-plan.outputs.plan }}
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      - name: Reclaim any root-owned leftovers from a container job
+        run: '[ "$RUNNER_ENVIRONMENT" != self-hosted ] || docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c ''read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t'' sh "$(id -u):$(id -g)" || echo "::warning::could not hand root-owned workspace files back to the runner user; checkout may fail to clean them"'
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the worktrees below check out the two commits
+
+      - name: This job's commands (index, command)
+        run: |
+          python3 cpp/bench/ab_split.py lines --phase "$AB_PHASE" --plan "$AB_PLAN" >"$RUNNER_TEMP/ab-commands.txt"
           # Both commits' trees and builds go on the runner user's disk, not the RAM-backed work
           # tree; the step before the workspace cleanup removes them on every outcome.
-          echo "AB_TREES=$HOME/ci-build/ab-$GITHUB_RUN_ID" >>"$GITHUB_ENV"
+          echo "AB_TREES=$HOME/ci-build/ab-$GITHUB_RUN_ID-$AB_PHASE" >>"$GITHUB_ENV"
           cat "$RUNNER_TEMP/ab-commands.txt"
 
       # `nproc`, as gate-pr: studio-bench is un-quota'd and these steps only compile.
@@ -1105,7 +1163,7 @@ jobs:
       - name: Build both bench trees (Release)
         run: |
           set -euo pipefail
-          mapfile -t bins < <(cut -d' ' -f1 "$RUNNER_TEMP/ab-commands.txt" | sort -u)
+          mapfile -t bins < <(cut -f2 "$RUNNER_TEMP/ab-commands.txt" | cut -d' ' -f1 | sort -u)
           for side in base head; do
             if [ "$side" = base ]; then sha="$BASE_SHA"; else sha="$HEAD_SHA"; fi
             git worktree add --detach "$AB_TREES/$side" "$sha"
@@ -1117,18 +1175,16 @@ jobs:
               -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
             cmake --build "$AB_TREES/$side/cpp/bench/build" --target "${bins[@]}" --parallel "$BUILD_JOBS"
           done
-
-      # As bench-local's step of the same name, for this job's bench CPUs.
+      # As bench-local's step of the same name: this job's own processes onto RUNNER_CPU.
       - name: Move the runner's own processes off the bench CPUs
         run: |
           cg="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
           own="$(cat "$cg/cgroup.procs" "$cg"/*/cgroup.procs 2>/dev/null || true)"
-          rest="$(python3 cpp/bench/bench_conditions.py off-cpus --cpu "$BENCH_CPU")"
           : >"$RUNNER_TEMP/runner-affinity.txt"
           for pid in $(pgrep -u "$(id -u)" -f 'Runner\.(Listener|Worker)'); do
             if grep -qx "$pid" <<<"$own"; then
               echo "$pid $(taskset -c -p "$pid" | sed 's/.*: //')" >>"$RUNNER_TEMP/runner-affinity.txt"
-              taskset -a -p -c "$rest" "$pid" || true
+              taskset -a -p -c "$RUNNER_CPU" "$pid" || true
             fi
           done
 
@@ -1142,8 +1198,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p ab-raw
-          cp "$RUNNER_TEMP/ab-commands.txt" ab-raw/commands.txt
-          mapfile -t cmds <ab-raw/commands.txt
+          cp "$RUNNER_TEMP/ab-commands.txt" "ab-raw/commands-$AB_PHASE.txt"
+          mapfile -t lines <"$RUNNER_TEMP/ab-commands.txt"
           [ -e "$BENCH_LOCK" ] || : >>"$BENCH_LOCK"
           exec {lock}<"$BENCH_LOCK"
           echo "waiting for the bench lock $BENCH_LOCK"
@@ -1151,21 +1207,230 @@ jobs:
           orders=("base head aa" "head aa base" "aa base head")
           fail=0
           for ((r = 1; r <= ROUNDS; r++)); do
-            for i in "${!cmds[@]}"; do
-              read -ra w <<<"${cmds[$i]}"
+            for line in "${lines[@]}"; do
+              # The command's index in the dispatched list names its files, so both jobs' raw
+              # rounds sit side by side in the verdict's one directory.
+              i="${line%%$'\t'*}"; cmd="${line#*$'\t'}"
+              read -ra w <<<"$cmd"
               for arm in ${orders[$(((r - 1) % 3))]}; do
                 side=$arm; [ "$arm" != aa ] || side=base
-                echo "round $r/$ROUNDS  $arm  ${cmds[$i]}"
+                echo "round $r/$ROUNDS  $arm  $cmd"
                 taskset -c "$BENCH_CPU" "$AB_TREES/$side/cpp/bench/build/${w[0]}" "${w[@]:1}" \
                   >>"ab-raw/$i-$arm.txt" 2>>"ab-raw/$i-$arm.err" || {
-                  echo "::error::round $r $arm '${cmds[$i]}' exited non-zero (ab-raw/$i-$arm.err)"; fail=1; }
+                  echo "::error::round $r $arm '$cmd' exited non-zero (ab-raw/$i-$arm.err)"; fail=1; }
               done
             done
           done
           exit "$fail"
 
-      - name: Instructions per op decide, head against base beside the A/A; cycles and ns reported
+      - name: Upload this job's raw rounds
         if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ab-bench-raw-${{ env.AB_PHASE }}-${{ github.run_id }}
+          path: ab-raw
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+
+      - name: Restore the runner's own processes' CPU affinity
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          [ -s "$RUNNER_TEMP/runner-affinity.txt" ] || exit 0
+          while read -r pid cpus; do
+            taskset -a -p -c "$cpus" "$pid" || true  # a Worker may already have exited
+          done <"$RUNNER_TEMP/runner-affinity.txt"
+      - name: Remove both bench trees from disk
+        if: always()
+        run: '[ -z "${AB_TREES:-}" ] || rm -rf "$AB_TREES"'
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
+  ab-bench-mt:
+    needs: [ab-bench-plan, ab-bench-st]
+    if: ${{ !cancelled() && needs.ab-bench-plan.result == 'success' && needs.ab-bench-plan.outputs.multi != '0' }}
+    runs-on: [self-hosted, bench-local]
+    # Two Release bench builds (~5 min each) plus rounds x commands x 3 runs; 120 keeps a
+    # 6-round, few-command A/B well inside and still stops a wedged bench.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      BENCH_CPU: "3-6" # gate-pr's set: bench.slice minus CPU 2, where the runner's processes go
+      RUNNER_CPU: "2" # where the runner's own processes go while the rounds run
+      AB_PHASE: multi
+      BENCH_CXX_FLAGS: -falign-functions=64
+      BENCH_LOCK: ${{ vars.BENCH_LOCK || '/tmp/libtracer-bench.lock' }}
+      BASE_SHA: ${{ inputs.base_sha }}
+      HEAD_SHA: ${{ inputs.head_sha }}
+      ROUNDS: ${{ inputs.rounds }}
+      AB_PLAN: ${{ needs.ab-bench-plan.outputs.plan }}
+    steps:
+      - name: Check the runner workspace has room
+        # FIRST, before checkout (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
+      - name: Reclaim any root-owned leftovers from a container job
+        run: '[ "$RUNNER_ENVIRONMENT" != self-hosted ] || docker run --rm -v "$GITHUB_WORKSPACE:/w" -v "$RUNNER_TEMP:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c ''read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t'' sh "$(id -u):$(id -g)" || echo "::warning::could not hand root-owned workspace files back to the runner user; checkout may fail to clean them"'
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the worktrees below check out the two commits
+
+      - name: This job's commands (index, command)
+        run: |
+          python3 cpp/bench/ab_split.py lines --phase "$AB_PHASE" --plan "$AB_PLAN" >"$RUNNER_TEMP/ab-commands.txt"
+          # Both commits' trees and builds go on the runner user's disk, not the RAM-backed work
+          # tree; the step before the workspace cleanup removes them on every outcome.
+          echo "AB_TREES=$HOME/ci-build/ab-$GITHUB_RUN_ID-$AB_PHASE" >>"$GITHUB_ENV"
+          cat "$RUNNER_TEMP/ab-commands.txt"
+
+      # `nproc`, as gate-pr: studio-bench is un-quota'd and these steps only compile.
+      - name: Set build parallelism (BUILD_JOBS)
+        run: |
+          jobs="$(nproc)"
+          echo "BUILD_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "BUILD_JOBS=$jobs"
+
+      - name: Build both bench trees (Release)
+        run: |
+          set -euo pipefail
+          mapfile -t bins < <(cut -f2 "$RUNNER_TEMP/ab-commands.txt" | cut -d' ' -f1 | sort -u)
+          for side in base head; do
+            if [ "$side" = base ]; then sha="$BASE_SHA"; else sha="$HEAD_SHA"; fi
+            git worktree add --detach "$AB_TREES/$side" "$sha"
+            [ -d "$AB_TREES/$side/cpp/bench" ] || { echo "::error::$sha has no cpp/bench (it predates #3250)"; exit 1; }
+            # One instrument for both sides: the dispatched ref's timer (bench_common.hpp), as
+            # perf.yml's gate and ratchet baselines do.
+            cp cpp/bench/bench_common.hpp "$AB_TREES/$side/cpp/bench/"
+            cmake -S "$AB_TREES/$side/cpp/bench" -B "$AB_TREES/$side/cpp/bench/build" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_CXX_FLAGS="$BENCH_CXX_FLAGS"
+            cmake --build "$AB_TREES/$side/cpp/bench/build" --target "${bins[@]}" --parallel "$BUILD_JOBS"
+          done
+      # As bench-local's step of the same name: this job's own processes onto RUNNER_CPU.
+      - name: Move the runner's own processes off the bench CPUs
+        run: |
+          cg="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)"
+          own="$(cat "$cg/cgroup.procs" "$cg"/*/cgroup.procs 2>/dev/null || true)"
+          : >"$RUNNER_TEMP/runner-affinity.txt"
+          for pid in $(pgrep -u "$(id -u)" -f 'Runner\.(Listener|Worker)'); do
+            if grep -qx "$pid" <<<"$own"; then
+              echo "$pid $(taskset -c -p "$pid" | sed 's/.*: //')" >>"$RUNNER_TEMP/runner-affinity.txt"
+              taskset -a -p -c "$RUNNER_CPU" "$pid" || true
+            fi
+          done
+
+      - name: Check the bench CPUs are free of the runner's processes
+        run: python3 cpp/bench/bench_conditions.py runner-check --cpu "$BENCH_CPU"
+
+      - name: Wait for the host to go quiet (flag the sample if it does not)
+        run: python3 cpp/bench/host_guard.py wait --timeout 300
+
+      - name: Interleaved rounds (base, head, A/A) under the host bench lock
+        run: |
+          set -euo pipefail
+          mkdir -p ab-raw
+          cp "$RUNNER_TEMP/ab-commands.txt" "ab-raw/commands-$AB_PHASE.txt"
+          mapfile -t lines <"$RUNNER_TEMP/ab-commands.txt"
+          [ -e "$BENCH_LOCK" ] || : >>"$BENCH_LOCK"
+          exec {lock}<"$BENCH_LOCK"
+          echo "waiting for the bench lock $BENCH_LOCK"
+          flock -w 3600 "$lock" || { echo "::error::the bench lock $BENCH_LOCK stayed held for an hour"; exit 1; }
+          orders=("base head aa" "head aa base" "aa base head")
+          fail=0
+          for ((r = 1; r <= ROUNDS; r++)); do
+            for line in "${lines[@]}"; do
+              # The command's index in the dispatched list names its files, so both jobs' raw
+              # rounds sit side by side in the verdict's one directory.
+              i="${line%%$'\t'*}"; cmd="${line#*$'\t'}"
+              read -ra w <<<"$cmd"
+              for arm in ${orders[$(((r - 1) % 3))]}; do
+                side=$arm; [ "$arm" != aa ] || side=base
+                echo "round $r/$ROUNDS  $arm  $cmd"
+                taskset -c "$BENCH_CPU" "$AB_TREES/$side/cpp/bench/build/${w[0]}" "${w[@]:1}" \
+                  >>"ab-raw/$i-$arm.txt" 2>>"ab-raw/$i-$arm.err" || {
+                  echo "::error::round $r $arm '$cmd' exited non-zero (ab-raw/$i-$arm.err)"; fail=1; }
+              done
+            done
+          done
+          exit "$fail"
+
+      - name: Upload this job's raw rounds
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ab-bench-raw-${{ env.AB_PHASE }}-${{ github.run_id }}
+          path: ab-raw
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+
+      - name: Restore the runner's own processes' CPU affinity
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          [ -s "$RUNNER_TEMP/runner-affinity.txt" ] || exit 0
+          while read -r pid cpus; do
+            taskset -a -p -c "$cpus" "$pid" || true  # a Worker may already have exited
+          done <"$RUNNER_TEMP/runner-affinity.txt"
+      - name: Remove both bench trees from disk
+        if: always()
+        run: '[ -z "${AB_TREES:-}" ] || rm -rf "$AB_TREES"'
+      - name: Clean this job's workspace off the host runner
+        # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
+        if: always()
+        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+
+  ab-bench:
+    needs: [ab-bench-plan, ab-bench-st, ab-bench-mt]
+    if: ${{ !cancelled() && needs.ab-bench-plan.result == 'success' }}
+    # Hosted: it reads the two bench jobs' raw rounds and times nothing.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      BENCH_CPU: "3 (single-threaded commands, ab-bench-st) and 3-6 (the rest, ab-bench-mt)"
+      BASE_SHA: ${{ inputs.base_sha }}
+      HEAD_SHA: ${{ inputs.head_sha }}
+      ROUNDS: ${{ inputs.rounds }}
+      AB_PLAN: ${{ needs.ab-bench-plan.outputs.plan }}
+    steps:
+      - name: Download both bench jobs' raw rounds
+        uses: actions/download-artifact@v4
+        continue-on-error: true # a job that ran no command uploaded nothing
+        with:
+          pattern: ab-bench-raw-*-${{ github.run_id }}
+          path: ab-raw
+          merge-multiple: true
+      - name: The dispatched command list, in its order
+        run: |
+          mkdir -p ab-raw
+          python3 -c 'import json, os; print("\n".join(json.loads(os.environ["AB_PLAN"])["commands"]))' \
+            >ab-raw/commands.txt
+          cat ab-raw/commands.txt
+
+      # Before any table: every phase the plan gave commands to must have run to its end in this
+      # attempt (success, or a round that exited non-zero) and delivered its raw rounds, which it
+      # marks with commands-<phase>.txt. A failed download, a cancelled or timed-out job, or a
+      # phase that never ran then fails here by name instead of rendering its rows as absent.
+      - name: Check every planned phase delivered its rounds
+        env:
+          ST: ${{ needs.ab-bench-st.result }}
+          MT: ${{ needs.ab-bench-mt.result }}
+          N_ST: ${{ needs.ab-bench-plan.outputs.single }}
+          N_MT: ${{ needs.ab-bench-plan.outputs.multi }}
+        run: |
+          bad=0
+          for ph in single multi; do
+            if [ "$ph" = single ]; then n=$N_ST; r=$ST; j=ab-bench-st; else n=$N_MT; r=$MT; j=ab-bench-mt; fi
+            [ "$n" != 0 ] || continue
+            case "$r" in success|failure) ;; *) echo "::error::$j ended '$r' with $n command(s) planned; no verdict"; bad=1; continue;; esac
+            [ -s "ab-raw/commands-$ph.txt" ] || { echo "::error::$j's raw rounds did not arrive (no ab-raw/commands-$ph.txt); no verdict"; bad=1; }
+          done
+          exit "$bad"
+
+      - name: Instructions per op decide, head against base beside the A/A; cycles and ns reported
         run: |
           python3 - <<'PY'
           import os, pathlib, statistics
@@ -1269,18 +1534,11 @@ jobs:
           path: ab-raw
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Restore the runner's own processes' CPU affinity
-        if: always() && runner.environment == 'self-hosted'
+      - name: Carry a bench job's failure or cancellation into the verdict
+        if: always() && (needs.ab-bench-st.result == 'failure' || needs.ab-bench-mt.result == 'failure' || needs.ab-bench-st.result == 'cancelled' || needs.ab-bench-mt.result == 'cancelled')
+        env:
+          ST: ${{ needs.ab-bench-st.result }}
+          MT: ${{ needs.ab-bench-mt.result }}
         run: |
-          [ -s "$RUNNER_TEMP/runner-affinity.txt" ] || exit 0
-          while read -r pid cpus; do
-            taskset -a -p -c "$cpus" "$pid" || true  # a Worker may already have exited
-          done <"$RUNNER_TEMP/runner-affinity.txt"
-      - name: Remove both bench trees from disk
-        if: always()
-        run: '[ -z "${AB_TREES:-}" ] || rm -rf "$AB_TREES"'
-      - name: Clean this job's workspace off the host runner
-        # LAST, on every outcome (#2343). Gated by tools/check_ci_workspace_cleanup.py.
-        if: always()
-        run: w="${GITHUB_WORKSPACE%/}"; w="${w:?}"; t="${RUNNER_TEMP:?}"; r=0; if [ "$(id -u)" != 0 ] && [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker run --rm -v "$w/..:/w" -v "$t:/t" ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d sh -c 'read -r a h b </proc/self/uid_map; [ "$h" = 0 ] || set -- 0:0; chown -R "$1" /w /t' sh "$(id -u):$(id -g)" || r=1; fi; find "$w/.." -mindepth 1 -maxdepth 1 ! -path "$w/../${w##*/}" -exec rm -rf {} + || r=1; find "$w" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || r=1; find "$t" -mindepth 1 -maxdepth 1 ! -name '_*' -exec rm -rf {} + || r=1; chown -R "$(stat -c '%u:%g' "$w/..")" "$t" || r=1; [ "$r" = 0 ] || echo "::warning::this job left files in the runner workspace; the next job's free-space check names a full disk"
+          echo "::error::ab-bench-st $ST, ab-bench-mt $MT: a round exited non-zero, or a bench job failed or was cancelled; see that job"
+          exit 1

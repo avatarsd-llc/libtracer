@@ -347,7 +347,8 @@ cell_t run_row(const arm_t& arm, std::size_t payload, tr::mem::block_source_t& i
         const std::uint32_t t0 = tr::bench::target::read();
         const bool ok = g.write(v, std::move(value)).has_value();
         const std::uint32_t t1 = tr::bench::target::read();
-        return ok ? t1 - t0 - bracket : UINT32_MAX;
+        // Below the bracket reads 0, never a wrapped figure or the refusal sentinel.
+        return ok ? std::max(t1 - t0, bracket) - bracket : UINT32_MAX;
     };
     for (std::size_t i = 0; i < kWarm; ++i)
         if (once() == UINT32_MAX) return c;

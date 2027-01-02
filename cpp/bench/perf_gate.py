@@ -22,6 +22,10 @@ TSC timer. TSC ticks are not cycles: the TSC counts at a fixed reference rate.
   ./perf_gate.py --bench PATH            # run PATH as the CANDIDATE instead of the build output
   ./perf_gate.py --bench-fwd PATH        # probe PATH for the candidate's per-vertex memory
   ./perf_gate.py --baseline-bench-fwd P  # the baseline binary's per-vertex memory
+  ./perf_gate.py --phase single|multi --part-out FILE
+                                         # time one phase of the plan, for the split job (#3712)
+  ./perf_gate.py merge --tier T --part F1 --part F2 [--samples-out F] [--regressions-out F]
+                                         # the verdict of the two phases' parts
   ./perf_gate.py bank-null --samples F [--samples F2 ...] --out instr_null.json
                                          # bank an A/A run's per-row spreads (see INSTR_NULL)
 
@@ -44,7 +48,9 @@ Stdlib only; no zenoh needed.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import io
 import json
 import math
 import multiprocessing
@@ -619,6 +625,8 @@ class Step:
     args: dict[int, tuple[str, ...]]    # arm index -> extra argv; an arm absent here skips it
     cpus: tuple[int, ...] | None        # the pin (None: unpinned)
     score_pressure: bool                # False for a MULTI family (#1803)
+    multi: bool = False                 # timed by the multi-threaded job (#3712): a MULTI
+    #                                     family, or the whole-sweep fallback that carries them
 
 
 def list_families(bench: pathlib.Path) -> dict[str, str] | None:
@@ -655,17 +663,36 @@ def gate_plan(*arms: dict[str, pathlib.Path] | None,
         for name, kind in names.items():
             args = {i: ("--family", name) for i in listed if name in listed[i]}
             if kind == "multi":
-                multi.append(Step(name, "main", args, CPUS, False))
+                multi.append(Step(name, "main", args, CPUS, False, True))
             else:
                 single.append(Step(name, "main", args, CPU_SINGLE, True))
     elif listed:
         single.append(Step("bench_libtracer (whole sweep)", "main", {i: () for i in listed},
-                           CPUS, True))
+                           CPUS, True, True))
     for key, name in BENCH_BY_KEY.items():
         have = {i: () for i, a in present if key != "main" and key in a}
         if have:
             single.append(Step(name, key, have, CPU_SINGLE, True))
     return single + multi
+
+
+# --- ONE GATE, TWO JOBS (#3712) ---------------------------------------------------------
+# The bench host reserves CPUs per job, so gate-pr runs as two jobs, each timing one PHASE of
+# the plan above, plus a verdict job that merges them:
+#   - `--phase single`: every step that is not `multi` (the SINGLE families and the sibling
+#     binaries), the lkv ratio report and the memory ratchet. It needs one bench CPU.
+#   - `--phase multi`: the `multi` steps only. It needs the whole `BENCH_CPU` set.
+# Each phase writes what it measured to `--part-out` (@ref measure), and `merge` renders the
+# verdict from both parts with the function a one-job run uses (@ref render), so the verdict
+# of two parts is the verdict of one run that measured the same pairs. A phase also judges
+# its own part (the rows it emitted, its own contention) and exits with that verdict's code, so
+# a re-run of the failed jobs re-measures the phase that made the verdict red.
+PHASES = ("single", "multi")
+
+
+def phase_plan(plan: list[Step], phase: str | None) -> list[Step]:
+    """@brief The steps of @p plan one phase times; every step when @p phase is None."""
+    return plan if phase is None else [s for s in plan if s.multi == (phase == "multi")]
 
 
 def parse_rows(out: str) -> list[tuple]:
@@ -1144,16 +1171,17 @@ def run_sharded(steps: list[Step], arms: dict, pairs: int,
 
 def paired_samples(cand: dict[str, pathlib.Path], base: dict[str, pathlib.Path],
                    pairs: int, plan: list[Step] | None = None,
-                   shard: tuple[int, ...] | None = None) -> dict:
+                   shard: tuple[int, ...] | None = None, phase: str | None = None) -> dict:
     """@brief Run candidate and baseline interleaved, family by family, ABBA.
 
     Returns {"cand"|"base": {key: [per-pair metric dict, …]}, "dropped": {family: n},
     "inconclusive": [reason, …]} with index `i` of both arms drawn from the SAME clean pair,
     so the lists can be compared element-wise. The single-threaded steps are sharded across
-    @p shard (default @ref shard_cpus) when it names more than one CPU.
+    @p shard (default @ref shard_cpus) when it names more than one CPU. @p phase narrows the
+    default plan to one phase (@ref phase_plan).
     """
     out: dict = {"cand": {}, "base": {}, "dropped": {}, "inconclusive": [], "unaccounted": set()}
-    plan = gate_plan(cand, base) if plan is None else plan
+    plan = phase_plan(gate_plan(cand, base), phase) if plan is None else plan
     shard = shard_cpus() if shard is None else shard
     n_multi = sum(not s.score_pressure for s in plan)
     pin = ','.join(map(str, CPU_SINGLE)) if CPU_SINGLE else 'nothing (unpinned)'
@@ -1322,9 +1350,12 @@ def gated_keys(samples: dict) -> list[str]:
 
 def gate_paired(cand: dict[str, pathlib.Path], base: dict[str, pathlib.Path],
                 pairs: int, null: dict | None = None,
-                samples: dict | None = None) -> tuple[list[str], list[str]]:
+                samples: dict | None = None,
+                present_only: bool = False) -> tuple[list[str], list[str]]:
     """@brief The interleaved per-PR gate, on instructions per operation. Prints every row's
-    deciding and reported figures; returns (fails, inconclusive reasons)."""
+    deciding and reported figures; returns (fails, inconclusive reasons). @p present_only
+    (one phase judging its own part, #3712) passes over a key neither arm emitted: the other
+    phase times it, and the merged verdict fails it if nobody did."""
     null = load_instr_null() if null is None else null
     samples = paired_samples(cand, base, pairs) if samples is None else samples
     fails: list[str] = []
@@ -1340,6 +1371,8 @@ def gate_paired(cand: dict[str, pathlib.Path], base: dict[str, pathlib.Path],
     fails.extend(unaccounted_fail(k) for k in sorted(samples.get("unaccounted", ())))
     for k in gated_keys(samples):
         cs, bs = samples["cand"].get(k), samples["base"].get(k)
+        if present_only and not cs and not bs:
+            continue
         if not cs and (k not in MAY_BE_ABSENT or bs):
             print(f"  {k:<22} (absent from the candidate — FAIL, see below)")
             fails.append(missing_point(k))
@@ -2009,15 +2042,25 @@ def bank_null(args: list[str]) -> int:
     return 0
 
 
-def main() -> int:
-    args = sys.argv[1:]
-    if args[:1] == ["bank-null"]:
-        return bank_null(args[1:])
-    tier = _tier(args)
-    # The A/A-bracket verdict for the sample this run is about, when the caller has one
-    # (`host_guard.py bracket` emits it as a step output). Absent = nothing is known
-    # about the machine, which is the state every GitHub runner is in.
-    sample_note = args[args.index("--sample-note") + 1] if "--sample-note" in args else None
+def _phase(args: list[str]) -> str | None:
+    """@brief The declared `--phase` (#3712), or None: one job times every step. An unknown
+    phase refuses to run (exit 2), as an unknown tier does."""
+    if "--phase" not in args:
+        return None
+    phase = args[args.index("--phase") + 1]
+    if phase not in PHASES:
+        print(f"perf_gate: unknown --phase {phase!r}; expected one of {', '.join(PHASES)}",
+              file=sys.stderr)
+        sys.exit(2)
+    return phase
+
+
+def measure(args: list[str], tier: str, phase: str | None) -> dict | None:
+    """@brief Time @p phase's steps (every step when None) and return what the verdict needs,
+    as a JSON-safe PART (#3712): the paired samples, what the lkv report and the memory ratchet
+    printed and decided, and every side record the verdict prints (conditions ledger, clock,
+    allocator and timer lines, bench errors, unreadable counters), plus the thresholds and pins
+    it judged against. None when no baseline was given (the caller exits 2)."""
     bench = _opt(args, "--bench", BENCH)
     bench_fwd = _opt(args, "--bench-fwd", BENCH_FWD)
     base_bench = _opt(args, "--baseline-bench", None)
@@ -2026,39 +2069,92 @@ def main() -> int:
         print("perf_gate: --baseline-bench is required — the gate compares instructions per "
               "operation of two builds on one runner (#3559); there is no recorded-baseline "
               "mode", file=sys.stderr)
-        return 2
+        return None
     # The sibling binaries live beside the one named by --bench, so a caller that points
     # the gate at a baseline BUILD DIRECTORY gets that build's chain/demux arms too —
     # rather than silently comparing a candidate's chain binary against the candidate's.
     cand_bins = _siblings(bench)
     base_bins = _siblings(base_bench)
     pairs = int(args[args.index("--pairs") + 1]) if "--pairs" in args else PAIRS_DEFAULT
-    null = load_instr_null()
-    # The baseline tree's own pins sit beside its bench sources (`<tree>/build/<binary>`).
     global INSTR_PINS
-    base_pins = load_instr_pins(pathlib.Path(base_bench).resolve().parent.parent
-                                / INSTR_PINS_FILE.name)
-    for k in sorted(set(INSTR_PINS) & set(base_pins)):
-        if float(INSTR_PINS[k]["ratio"]) <= float(base_pins[k]["ratio"]):
-            print(f"  instr pin {k!r}: already in the baseline, so spent; delete it from "
-                  f"instr_pins.json")
-    INSTR_PINS = spendable_pins(INSTR_PINS, base_pins)
+    pre = io.StringIO()
+    with contextlib.redirect_stdout(pre):
+        # The baseline tree's own pins sit beside its bench sources (`<tree>/build/<binary>`).
+        base_pins = load_instr_pins(pathlib.Path(base_bench).resolve().parent.parent
+                                    / INSTR_PINS_FILE.name)
+        for k in sorted(set(INSTR_PINS) & set(base_pins)):
+            if float(INSTR_PINS[k]["ratio"]) <= float(base_pins[k]["ratio"]):
+                print(f"  instr pin {k!r}: already in the baseline, so spent; delete it from "
+                      f"instr_pins.json")
+        INSTR_PINS = spendable_pins(INSTR_PINS, base_pins)
+        # The lkv ratio report runs FIRST: it is single-threaded, and the gate's
+        # last pass is the MULTI family set, whose own-pressure residue it must not inherit.
+        if phase != "multi":
+            lkv_ratio_report_paired(bench, base_bench)  # ADR-0060 ratio: reported (#1695)
+    samples = paired_samples(cand_bins, base_bins, pairs, phase=phase)
+    post = io.StringIO()
+    with contextlib.redirect_stdout(post):
+        # The forward-hop instruction ratchet (instr_gate, run by mem_ratchet) appends to
+        # REGRESSED; the part carries those rows, and the verdict lists them after the paired
+        # rows, as one run always has.
+        fails = mem_ratchet(bench_fwd, base_fwd) if phase != "multi" else []
+    part = {"phase": phase or "all", "tier": tier, "pairs": pairs, "null": load_instr_null(),
+            "pins": INSTR_PINS, "pre": pre.getvalue(), "post": post.getvalue(),
+            "samples": {"cand": samples.get("cand", {}), "base": samples.get("base", {}),
+                        "dropped": samples.get("dropped", {}),
+                        "inconclusive": samples.get("inconclusive", []),
+                        "unaccounted": sorted(samples.get("unaccounted", ()))},
+            "fails": fails, "regressed": list(REGRESSED),
+            "counter_unavailable": list(COUNTER_UNAVAILABLE), "bench_errors": list(BENCH_ERRORS),
+            "ledger": list(LEDGER.entries), "clock": list(CLOCK_FLOORS),
+            "alloc": list(ALLOC_STATES), "timer": list(TIMER_LINES)}
+    # What the verdict reads is exactly what a part file carries, on one job or two.
+    return json.loads(json.dumps(part))
+
+
+def render(args: list[str], tier: str, sample_note: str | None, parts: list[dict],
+           present_only: bool = False) -> int:
+    """@brief The verdict of @p parts (@ref measure), in plan order, and its exit code.
+
+    The side records are put back from the parts, the samples are merged the way one run
+    merges its steps (later steps' keys update earlier ones), and the paired gate, the memory
+    ratchet's lines and fails, the conditions block and the verdict print as one run prints
+    them. @p present_only is a phase judging its own part: keys neither arm emitted are the
+    other phase's, and no output file is written."""
+    global INSTR_PINS
+    INSTR_PINS = parts[0]["pins"]
+    LEDGER.entries[:] = [e for p in parts for e in p["ledger"]]
+    CLOCK_FLOORS[:] = [tuple(x) for p in parts for x in p["clock"]]
+    ALLOC_STATES[:] = [tuple(x) for p in parts for x in p["alloc"]]
+    TIMER_LINES[:] = [x for p in parts for x in p["timer"]]
+    BENCH_ERRORS[:] = [x for p in parts for x in p["bench_errors"]]
+    COUNTER_UNAVAILABLE[:] = [x for p in parts for x in p["counter_unavailable"]]
+    REGRESSED.clear()
+    samples: dict = {"cand": {}, "base": {}, "dropped": {}, "inconclusive": [],
+                     "unaccounted": set()}
+    for p in parts:
+        s = p["samples"]
+        for k in ("cand", "base", "dropped"):
+            samples[k].update(s[k])
+        samples["inconclusive"] += s["inconclusive"]
+        samples["unaccounted"] |= set(s["unaccounted"])
+    pairs = parts[0]["pairs"]
     print(f"Per-loop perf gate (libtracer in-process, INTERLEAVED baseline/candidate, tier "
           f"{tier}; decides on instructions per operation, reports cycles and ns)")
-    # The lkv ratio report runs FIRST: it is single-threaded, and the gate's
-    # last pass is the MULTI family set, whose own-pressure residue it must not inherit.
-    lkv_ratio_report_paired(bench, base_bench)  # ADR-0060 ratio: reported (#1695)
-    samples = paired_samples(cand_bins, base_bins, pairs)
-    if "--samples-out" in args:
+    for p in parts:
+        print(p["pre"], end="")
+    if "--samples-out" in args and not present_only:
         pathlib.Path(args[args.index("--samples-out") + 1]).write_text(
             json.dumps({k: samples[k] for k in ("cand", "base")}, indent=1) + "\n")
-    fails, inconclusive = gate_paired(cand_bins, base_bins, pairs, null, samples)
-    fails += mem_ratchet(bench_fwd, base_fwd)
-    # After both: the paired rows AND the forward-hop instruction ratchet (instr_gate, run by
-    # mem_ratchet) append to REGRESSED.
+    fails, inconclusive = gate_paired({}, {}, pairs, parts[0]["null"], samples,
+                                      present_only=present_only)
+    for p in parts:
+        print(p["post"], end="")
+        fails += p["fails"]
+        REGRESSED.extend(p["regressed"])
     # Issues are filed on a FAIL only, never on an INCONCLUSIVE run (#3559): its rows are
     # unverified, so the file then lists none and the verdict says why.
-    if "--regressions-out" in args:
+    if "--regressions-out" in args and not present_only:
         verdict = ("INCONCLUSIVE" if inconclusive or COUNTER_UNAVAILABLE or BENCH_ERRORS
                    else "FAIL" if fails else "PASS")
         pathlib.Path(args[args.index("--regressions-out") + 1]).write_text(json.dumps(
@@ -2070,6 +2166,55 @@ def main() -> int:
     # alone, and `inconclusive` names any gated family that lost too many (#1807), and any
     # counter that could not be read (#3559).
     return render_verdict(fails, [], tier, sample_note, None, BENCH_ERRORS, inconclusive)
+
+
+def merge(args: list[str]) -> int:
+    """@brief `perf_gate.py merge --tier T --part SINGLE --part MULTI`: the verdict of the two
+    phases' parts (#3712), with `--samples-out`, `--regressions-out` and `--sample-note` as a
+    one-job run takes them. Refuses (exit 2) unless the parts are one `single` and one `multi`
+    phase measured at tier T against the same thresholds, pins and pair count."""
+    tier = _tier(args)
+    sample_note = args[args.index("--sample-note") + 1] if "--sample-note" in args else None
+    parts = [json.loads(pathlib.Path(args[i + 1]).read_text())
+             for i, a in enumerate(args) if a == "--part"]
+    parts.sort(key=lambda p: PHASES.index(p["phase"]) if p.get("phase") in PHASES else -1)
+    why = ("the parts are not one `single` and one `multi` phase"
+           if [p.get("phase") for p in parts] != list(PHASES)
+           else "a part was measured at another tier" if any(p["tier"] != tier for p in parts)
+           else "the parts were judged against different thresholds, pins or pair counts"
+           if len({json.dumps([p[k] for k in ("null", "pins", "pairs")], sort_keys=True)
+                   for p in parts}) != 1 else None)
+    if why:
+        print(f"perf_gate merge: {why} — no verdict", file=sys.stderr)
+        return 2
+    return render(args, tier, sample_note, parts)
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args[:1] == ["bank-null"]:
+        return bank_null(args[1:])
+    if args[:1] == ["merge"]:
+        return merge(args[1:])
+    tier = _tier(args)
+    # The A/A-bracket verdict for the sample this run is about, when the caller has one
+    # (`host_guard.py bracket` emits it as a step output). Absent = nothing is known
+    # about the machine, which is the state every GitHub runner is in.
+    sample_note = args[args.index("--sample-note") + 1] if "--sample-note" in args else None
+    phase = _phase(args)
+    part = measure(args, tier, phase)
+    if part is None:
+        return 2
+    if phase is None:
+        return render(args, tier, sample_note, [part])
+    if "--part-out" not in args:
+        print("perf_gate: --phase needs --part-out FILE, which the merge reads",
+              file=sys.stderr)
+        return 2
+    pathlib.Path(args[args.index("--part-out") + 1]).write_text(json.dumps(part) + "\n")
+    print(f"perf_gate: phase {phase!r} measured; its own rows, judged alone, follow. The "
+          f"verdict of record is the merge of both phases (`perf_gate.py merge`).")
+    return render(args, tier, sample_note, [part], present_only=True)
 
 
 def print_conditions() -> None:
