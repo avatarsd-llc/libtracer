@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <new>
 #include <optional>
@@ -813,6 +814,281 @@ void armed_across_a_reconnect() {
     }
 }
 
+/** @brief A seam body that runs @ref fn once, then disarms itself. */
+template <class Tag>
+struct once_t {
+    static inline std::function<void()> fn;
+    static inline int fired = 0;
+    static void run() noexcept {
+        Tag::hook = nullptr;
+        ++fired;
+        fn();
+    }
+    static void arm(std::function<void()> f) {
+        fn = std::move(f);
+        fired = 0;
+        Tag::hook = run;
+    }
+};
+using at_arm_t = once_t<tr::detail::door_arm_hook_t>;
+using while_held_t = once_t<tr::detail::pending_held_hook_t>;
+
+void link_down_at_arm() {
+    std::printf("a request armed while its link, one with no epoch, goes down ends at once\n");
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seams\n");
+    } else {
+        pair_t n;
+        const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
+        got_t got;
+        pending_t slot{&on_got, &got};
+        at_arm_t::arm([&] { n.a.link_down("net/mem/b"); });
+        (void)n.ga.read(p, slot);
+        check(at_arm_t::fired == 1, "  the link went down between the hop's read and the arming");
+        check(got.calls == 1 && got.error == status_t::TRANSPORT_DOWN && !slot.armed(),
+              "  the request ended, TRANSPORT_DOWN");
+        check(n.a_to_b.q_.empty() && n.a.origin_link_downs() == 1,
+              "  nothing was sent, and the end is counted");
+    }
+}
+
+/** @brief A listener whose one slot, `s0`, is held by one session after another: the
+ *         directed endpoint outlives the session, and the router routes by the session. */
+struct slot_listener_t : transport_t, tr::net::bus_link_t {
+    queue_link_t s0;           /**< @brief The slot's endpoint, every session's. */
+    std::uint32_t session = 1; /**< @brief The generation of the session holding the slot. */
+    session_down_fn_t down_fn = nullptr;
+    void* down_ctx = nullptr;
+    void send(std::span<const std::byte>) override {}
+    void send(std::span<const std::span<const std::byte>>) override {}
+    tr::net::bus_link_t* bus() override { return this; }
+    void set_session_down_notifier(session_down_fn_t fn, void* ctx) noexcept override {
+        down_fn = fn;
+        down_ctx = ctx;
+    }
+    transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return p.valid() && p.index == 0 ? &s0 : nullptr;
+    }
+    transport_t* peer_link(std::string_view name) override { return name == "s0" ? &s0 : nullptr; }
+    tr::net::peer_route_t peer_route(std::string_view name) override {
+        return {.link = peer_link(name), .session = tr::net::peer_handle_t{{0, session}}};
+    }
+    void enumerate_peers(const tr::net::bus_link_t::peer_visitor_t& visit) const override {
+        visit("s0");
+    }
+    [[nodiscard]] std::string_view peer_name(tr::net::peer_handle_t h,
+                                             std::span<char>) const override {
+        return h.valid() && h.index == 0 ? std::string_view{"s0"} : std::string_view{};
+    }
+    /** @brief Push @p frame up the receiver as sent by session @p generation of slot 0. */
+    void inject(std::uint32_t generation, std::span<const std::byte> frame) {
+        peer_rx_.deliver_borrowed(tr::net::peer_handle_t{{0, generation}}, frame);
+    }
+    /** @brief Session @p generation of slot 0 leaves. */
+    void leave(std::uint32_t generation) {
+        down_fn(down_ctx, tr::net::peer_handle_t{{0, generation}}, "s0", 0);
+    }
+};
+
+void reply_only_from_its_request_session() {
+    std::printf("on a listener, a reply is accepted only from the session its request used\n");
+    graph_t ga;
+    graph_t gb;
+    fwd_router_t a{ga, tr::net::boot_epoch_t{1}};
+    fwd_router_t b{gb, tr::net::boot_epoch_t{7}};
+    slot_listener_t srv;
+    queue_link_t b_to_a;
+    (void)a.attach_link("net/tcp/srv", srv);
+    (void)b.attach_link("net/tcp/a", b_to_a);
+    const vertex_handle_t temp =
+        gb.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
+    (void)gb.write(temp, make_value(b_value_u32(21)));
+    got_t got;
+    pending_t slot{&on_got, &got};
+    check(ga.read(path_of(ga, "/net/tcp/srv/s0/sensor/temp"), slot).has_value(),
+          "  the read went through the door");
+    check(srv.s0.q_.size() == 1, "  the request went to session 1 of slot s0");
+    if (srv.s0.q_.empty()) return;
+    b.on_frame("net/tcp/a", srv.s0.q_.front());
+    check(b_to_a.q_.size() == 1, "  s0 answered");
+    if (b_to_a.q_.empty()) return;
+    const std::vector<std::byte> reply = b_to_a.q_.front();
+    srv.inject(2, reply);  // a successor session in the same slot
+    check(got.calls == 0 && slot.armed(), "  the reply from session 2 is not paired");
+    check(a.drop_stats().reply_arrival_dropped == 1, "  the refused reply is counted");
+    srv.inject(1, reply);
+    check(got.calls == 1 && u32_of(got) == 21u, "  the same reply from session 1 is paired");
+    check(a.drop_stats().reply_arrival_dropped == 1, "  and it is not counted as refused");
+}
+
+void session_leaves_at_arm() {
+    std::printf("a request armed while its session leaves the listener ends at once\n");
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seams\n");
+    } else {
+        graph_t ga;
+        fwd_router_t a{ga, tr::net::boot_epoch_t{1}};
+        slot_listener_t srv;
+        (void)a.attach_link("net/tcp/srv", srv);
+        got_t got;
+        pending_t slot{&on_got, &got};
+        at_arm_t::arm([&] { srv.leave(1); });
+        (void)ga.read(path_of(ga, "/net/tcp/srv/s0/sensor/temp"), slot);
+        check(at_arm_t::fired == 1, "  the session left between the hop's read and the arming");
+        check(got.calls == 1 && got.error == status_t::TRANSPORT_DOWN && !slot.armed(),
+              "  the request ended, TRANSPORT_DOWN");
+        check(srv.s0.q_.empty() && a.origin_link_downs() == 1,
+              "  nothing was sent, and the end is counted");
+    }
+}
+
+void departure_while_a_reply_reads() {
+    std::printf("a departure while a reply reads the record still ends it\n");
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seams\n");
+    } else {
+        pair_t n;
+        const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
+        got_t got;
+        pending_t slot{&on_got, &got};
+        check(n.ga.write(p, make_value(b_value_u32(8)), slot).has_value(), "  write sent");
+        n.to_b();
+        // A value answering a WRITE names the request whole and comes back its way, so it is
+        // read, and matches nothing: the link goes while it holds the record.
+        while_held_t::arm([&] { n.a.link_down("net/mem/b"); });
+        n.a.on_frame("net/mem/b", forged_reply(last_token(n), b_value_u32(5)));
+        check(while_held_t::fired == 1, "  the link went down while the reply held the record");
+        check(got.calls == 1 && got.error == status_t::TRANSPORT_DOWN && !slot.armed(),
+              "  the request ended, TRANSPORT_DOWN, when the reply let it go");
+        check(n.a.origin_link_downs() == 1 && n.unmatched() == 1,
+              "  the end is counted once, the reply as unmatched");
+    }
+}
+
+void two_departures_at_once() {
+    std::printf("two links departing at once end every request on either, once\n");
+    if constexpr (tr::graph::kFaultInjection) {
+        // One departure runs inside the other's pass: an earlier pass held every record it met.
+        pair_t n;
+        got_t g1;
+        got_t g2;
+        pending_t r1{&on_got, &g1};
+        pending_t r2{&on_got, &g2};
+        (void)n.ga.read(path_of(n.ga, "/net/mem/b/sensor/temp"), r1);
+        (void)n.ga.read(path_of(n.ga, "/net/mem/c/sensor/temp"), r2);
+        while_held_t::arm([&] { n.a.link_down("net/mem/b"); });
+        n.a.link_down("net/mem/c");
+        if (while_held_t::fired == 0) n.a.link_down("net/mem/b");
+        tr::detail::pending_held_hook_t::hook = nullptr;
+        check(g1.calls == 1 && g2.calls == 1 && !r1.armed() && !r2.armed(),
+              "  nested: both requests ended, once each");
+    }
+    int wrong = 0;
+    for (int i = 0; i < 200; ++i) {
+        pair_t n;
+        got_t g1;
+        got_t g2;
+        pending_t r1{&on_got, &g1};
+        pending_t r2{&on_got, &g2};
+        (void)n.ga.read(path_of(n.ga, "/net/mem/b/sensor/temp"), r1);
+        (void)n.ga.read(path_of(n.ga, "/net/mem/c/sensor/temp"), r2);
+        std::atomic<bool> go{false};
+        std::thread other([&] {
+            while (!go.load(std::memory_order_acquire)) {
+            }
+            n.a.link_down("net/mem/c");
+        });
+        go.store(true, std::memory_order_release);
+        n.a.link_down("net/mem/b");
+        other.join();
+        wrong += g1.calls != 1 || g2.calls != 1 || r1.armed() || r2.armed();
+    }
+    check(wrong == 0, "  concurrent: every request ended exactly once");
+}
+
+void reply_during_a_departure_pass() {
+    std::printf("a reply that lands while another link's departure runs still pairs\n");
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seams\n");
+    } else {
+        pair_t n;
+        got_t got;
+        pending_t slot{&on_got, &got};
+        (void)n.ga.read(path_of(n.ga, "/net/mem/b/sensor/temp"), slot);
+        n.to_b();
+        const std::vector<std::byte> answer = n.take_reply();
+        while_held_t::arm([&] { n.a.on_frame("net/mem/b", answer); });
+        n.a.link_down("net/mem/c");
+        check(while_held_t::fired == 0, "  the pass held no record on another link");
+        tr::detail::pending_held_hook_t::hook = nullptr;
+        if (got.calls == 0) n.a.on_frame("net/mem/b", answer);
+        check(got.calls == 1 && u32_of(got) == 21u && n.unmatched() == 0,
+              "  the reply paired, and nothing was dropped");
+    }
+}
+
+void stale_generation_holds_nothing() {
+    std::printf("a reply to the next generation of a slot holds nothing\n");
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seams\n");
+    } else {
+        pair_t n;
+        got_t got;
+        pending_t slot{&on_got, &got};
+        (void)n.ga.read(path_of(n.ga, "/net/mem/b/sensor/temp"), slot);
+        n.to_b();
+        const std::string token = last_token(n);
+        const std::vector<std::byte> answer = n.take_reply();
+        // The same epoch and slot, the next generation, from the request's own link.
+        const std::uint32_t gen =
+            token.size() == tr::wire::kReplyTokenChars
+                ? static_cast<std::uint32_t>(std::stoul(token.substr(14, 8), nullptr, 16))
+                : 0u;
+        char next[9];
+        (void)std::snprintf(next, sizeof next, "%08x", gen + 1);
+        while_held_t::arm([&] { n.a.on_frame("net/mem/b", answer); });
+        n.a.on_frame("net/mem/b", forged_reply(token.substr(0, 14) + next, b_value_u32(7)));
+        check(while_held_t::fired == 0 && n.unmatched() == 1 && slot.armed() && got.calls == 0,
+              "  it claimed nothing: dropped, the request still armed");
+        tr::detail::pending_held_hook_t::hook = nullptr;
+        if (got.calls == 0) n.a.on_frame("net/mem/b", answer);
+        check(got.calls == 1 && u32_of(got) == 21u, "  the real reply pairs");
+    }
+}
+
+/** @brief A sink that reads again once and has that read answered inside itself. */
+struct nested_t {
+    pair_t* n = nullptr;
+    const path_object_t* p = nullptr;
+    pending_t* rec = nullptr;
+    int calls = 0;
+    bool armed_after_inner = false;
+};
+
+void on_nested(void* ctx, const pending_outcome_t&) {
+    auto* const s = static_cast<nested_t*>(ctx);
+    if (++s->calls != 1) return;
+    (void)s->n->ga.read(*s->p, *s->rec);
+    s->n->to_b();
+    s->n->to_a();  // the inner request ends here, inside this sink
+    s->armed_after_inner = s->rec->armed();
+}
+
+void nested_end_inside_a_sink() {
+    std::printf("an end inside a sink leaves the record armed until the outer sink returns\n");
+    pair_t n;
+    const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
+    nested_t s{.n = &n, .p = &p};
+    pending_t rec{&on_nested, &s};
+    s.rec = &rec;
+    check(n.ga.read(p, rec).has_value(), "  read sent");
+    n.to_b();
+    n.to_a();
+    check(s.calls == 2, "  both requests ended, the second inside the first's sink");
+    check(s.armed_after_inner, "  armed() read true after the inner end, the outer sink running");
+    check(!rec.armed(), "  and false once the outer sink returned");
+}
+
 void cancel_answer_race() {
     std::printf("exactly once: an answer and a cancel race\n");
     int twice = 0;
@@ -1222,6 +1498,12 @@ int main() {
     remove_child_ends_the_request();
     reconnect_ends_the_request();
     armed_across_a_reconnect();
+    link_down_at_arm();
+    departure_while_a_reply_reads();
+    two_departures_at_once();
+    reply_during_a_departure_pass();
+    stale_generation_holds_nothing();
+    nested_end_inside_a_sink();
     cancel_answer_race();
     cancel_then_destroy();
     forged_generation();
@@ -1237,6 +1519,8 @@ int main() {
         bus_own_name();
         bus_wrong_peer();
         bus_peer_leaves();
+        reply_only_from_its_request_session();
+        session_leaves_at_arm();
     }
     return tr::testing::summary("graph_door");
 }

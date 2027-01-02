@@ -552,6 +552,7 @@ void fwd_router_t::finish(pending_slot_t& slot, graph::pending_t& rec,
 }
 
 void fwd_router_t::unclaim(pending_slot_t& slot, graph::pending_t& rec) noexcept {
+    ::tr::detail::fire_fault_hook<::tr::detail::pending_held_hook_t>();
     std::uint32_t w = word_of(rec.gen_, kClaimed);
     if (slot.word.compare_exchange_strong(w, word_of(rec.gen_, kPending),
                                           std::memory_order_acq_rel))

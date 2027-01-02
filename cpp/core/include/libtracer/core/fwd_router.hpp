@@ -89,6 +89,17 @@ struct door_arm_hook_t {
     static inline void (*hook)() noexcept = nullptr;
 };
 
+/**
+ * @brief Test seam: called by a reply that claimed a pending record and matched nothing, just
+ *        before it puts the record back, so a test can run another end (a departure, a cancel,
+ *        another reply) while the claim is held. Consulted only when the build binds
+ *        `%tr::graph::default_config_t::kFaultInjection`.
+ */
+struct pending_held_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() noexcept = nullptr;
+};
+
 }  // namespace tr::detail
 
 namespace tr::net {
