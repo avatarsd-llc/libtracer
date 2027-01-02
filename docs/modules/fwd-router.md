@@ -476,8 +476,11 @@ Inside the process a link is addressed by its connection vertex's handle (the ro
   Calling `remove_child` on a reconnecting `DIAL` link permanently unroutes it, because under the
   RFC-0014 model a connection's *vertex* outlives its *socket*. Conversely, call `remove_child` **before**
   destroying the `transport_t`, or a forward can resolve a freed object.
-- **A router is torn down in two phases (#3564).** Call `disarm()`, then destroy the router only
-  once `released()` answers true. `disarm()` clears the graph seams the router installed, so no
+- **Destroying a router while ANY other thread is mid-delivery aborts, unless the owner disarmed
+  it and waited for `released()` (#3564).** The grace period `released()` waits for is
+  process-wide: a delivery on another thread counts even when it runs on an unrelated router or
+  graph. So in a process with more than one delivering thread, every router is torn down in two
+  phases. Call `disarm()`, then destroy the router only once `released()` answers true. `disarm()` clears the graph seams the router installed, so no
   edge is admitted with one of its sends; `released()` is a non-blocking query that, once a QSBR
   grace period has passed, disarms the routed edges in place and answers true after a second
   grace. The library sleeps for nothing: the owner polls at its own pace, and a POSIX host can

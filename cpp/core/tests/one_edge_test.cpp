@@ -22,6 +22,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #if defined(__unix__)
 #include <sys/wait.h>
@@ -251,6 +252,50 @@ void test_admissions_racing_router_teardown() {
     check(clean == kRounds, "no write after the release is sent on any edge admitted meanwhile");
 }
 
+/**
+ * @brief `released` does not starve on a busy process (#3564): with several threads writing
+ *        without a pause, each closes its bracket between writes, so the grace completes.
+ */
+void test_released_completes_under_continuous_writes() {
+    std::printf("released answers true while other threads keep writing:\n");
+    constexpr int kWriters = 4;
+    count_link_t link;
+    graph_t g;
+    fwd_router_t router{g};
+    check(router.attach_link("net/tcp/x", link), "the point-to-point mount is attached");
+    const auto src = g.register_vertex(path_t("/src"), role_t::STORED_VALUE);
+    check(g.subscribe(path_t("/src"), path_t("/net/tcp/x/far")).has_value(), "a routed edge");
+    graph_t other;  // an unrelated graph: the grace is process-wide
+    const auto other_src = other.register_vertex(path_t("/o"), role_t::STORED_VALUE);
+    const subscriber_fn_t sink = [](void*, const value_t&) {};
+    (void)other.subscribe(path_t("/o"), sink, nullptr);
+    std::atomic<bool> stop{false};
+    std::atomic<int> writes{0};
+    std::vector<std::thread> writers;
+    for (int i = 0; i < kWriters; ++i)
+        writers.emplace_back([&, i] {
+            while (!stop.load(std::memory_order_relaxed)) {
+                if (i % 2 == 0)
+                    (void)g.write(src, make_value({0x01}));
+                else
+                    (void)other.write(other_src, make_value({0x01}));
+                writes.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+    while (writes.load(std::memory_order_relaxed) < 64) std::this_thread::yield();
+    router.disarm();
+    bool released = false;
+    for (long polls = 0; polls < 10'000'000 && !released; ++polls) {
+        released = router.released();
+        if (!released) std::this_thread::yield();
+    }
+    const int at_release = writes.load(std::memory_order_relaxed);
+    while (writes.load(std::memory_order_relaxed) < at_release + 64) std::this_thread::yield();
+    stop.store(true, std::memory_order_relaxed);
+    for (std::thread& t : writers) t.join();
+    check(released, "the grace completes with every writer still writing");
+}
+
 /** @brief `disarm` is idempotent, and `released` moves from false to true across a grace. */
 void test_disarm_then_released_across_a_grace() {
     std::printf("disarm is idempotent, released answers true once a grace has passed:\n");
@@ -358,6 +403,7 @@ int main() {
     test_a_fan_out_racing_router_destruction();
     test_admissions_racing_router_teardown();
     test_disarm_then_released_across_a_grace();
+    test_released_completes_under_continuous_writes();
 #if defined(__unix__)
     test_destroying_an_unreleased_router_fails_loudly();
 #endif

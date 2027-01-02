@@ -505,7 +505,10 @@ class fwd_router_t {
      *        (#1645).
      *
      * @pre @ref released answers true. It runs @ref disarm and asks @ref released once, so a
-     *      router no other thread is delivering through at that moment needs neither call.
+     *      process with no other thread inside a delivery at that moment needs neither call.
+     *      The grace period is process-wide: a delivery on another thread counts even when it
+     *      runs on an unrelated router or graph, so a multi-threaded owner always disarms and
+     *      polls first.
      *      Destroying a router that is not released is a programming error, like destroying a
      *      locked mutex: it is reported through the build's fault sink
      *      (`init_fault_kind_t::ROUTER_NOT_RELEASED`) and aborts, in every build, without
