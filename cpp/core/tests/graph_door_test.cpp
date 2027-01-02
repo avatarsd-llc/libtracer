@@ -751,6 +751,28 @@ void string_form_error() {
     check(n.unmatched() == 0, "  neither was dropped");
 }
 
+void chain_with_a_token_is_not_learned() {
+    std::printf("a reply whose reverse child names a reply token teaches nothing\n");
+    pair_t n;
+    const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
+    got_t got;
+    pending_t slot{&on_got, &got};
+    check(n.ga.read(p, slot).has_value(), "  read sent");
+    n.to_b();
+    std::vector<std::byte> reply = n.take_reply();
+    // B's reverse child re-spelled as a NAME that is a reply token, as a confused responder
+    // might seed it from the request's `src`.
+    const auto dec = tr::wire::decode(reply);
+    const std::string token = last_token(n);
+    std::vector<std::byte> rev;
+    (void)tr::wire::emit_path_segment(rev, token);
+    const std::array<std::string_view, 1> segs{token};
+    n.a.on_frame("net/mem/b", tr::testing::b_fwd_reply(b_path(segs), b_value_u32(21), rev));
+    std::array<std::byte, tr::graph::kPathChainCapacity> chain{};
+    check(got.calls == 1 && p.chain(chain) == 0, "  the reply is answered, and no chain is held");
+    (void)dec;
+}
+
 void cancel_answer_race() {
     std::printf("exactly once: an answer and a cancel race\n");
     int twice = 0;
@@ -1148,6 +1170,7 @@ int main() {
     remote_read();
     held_chain_replaced_when_stale();
     string_form_error();
+    chain_with_a_token_is_not_learned();
     write_then_read_back();
     remote_append();
     delivery_overtakes_ack();

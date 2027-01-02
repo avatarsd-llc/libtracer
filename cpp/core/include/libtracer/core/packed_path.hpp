@@ -106,6 +106,24 @@ inline constexpr std::size_t kReplyTokenChars = 22;
 }
 
 /**
+ * @brief True iff any NAME record of @p body is a reply token: a chain that holds one names a
+ *        reply endpoint, never a hop, so no path object learns it (RFC-0030 §8.7). A ragged
+ *        body answers true: nothing is learned from it either.
+ */
+[[nodiscard]] inline bool holds_reply_token(std::span<const std::byte> body) noexcept {
+    for (std::size_t at = 0; at < body.size();) {
+        const std::size_t n = packed_record_span(body, at);
+        if (n == 0) return true;
+        const std::size_t len = static_cast<std::uint8_t>(body[at]);
+        const std::string_view name(reinterpret_cast<const char*>(body.data() + at + 1),
+                                    len == kPackedEscapeLen ? 0u : len);
+        if (is_reply_token(name)) return true;
+        at += n;
+    }
+    return false;
+}
+
+/**
  * @brief Where @p body's LAST record starts when it is a reply token, else `body.size()`.
  *
  * The one reader of "does this route end in a token" (RFC-0030 §9.2, RFC-0021 Amendment 4):

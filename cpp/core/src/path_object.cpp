@@ -108,7 +108,8 @@ std::size_t path_object_t::chain(std::span<std::byte> out) const noexcept {
 }
 
 bool path_object_t::learn(std::span<const std::byte> chain) const noexcept {
-    if (b_ == nullptr || chain.empty()) return false;
+    // A chain naming a reply endpoint is no route: requests made on it would end in a token.
+    if (b_ == nullptr || chain.empty() || wire::holds_reply_token(chain)) return false;
     if (chain.size() > kPathChainCapacity) {
         // The reply taught a chain this build cannot hold, so the one held is no longer the
         // route: drop it and stay canonical (§5.4).
