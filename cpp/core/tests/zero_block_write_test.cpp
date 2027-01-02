@@ -512,6 +512,107 @@ void test_delivery_block_is_not_adopted() {
     check(src.live_allocs == 0, "graph destruction released every block it drew");
 }
 
+/**
+ * @brief #3563 — the SETTLED mark (`value_t::settled`): a block the store rule minted over
+ *        owned HOST links that passed the class test is adopted as it is by a `DEFAULT` or
+ *        `SHARE` target (0 draws, the same block), while a `COPY` target and a lent value still
+ *        copy, and no block minted any other way carries the mark.
+ */
+void test_settled_mark() {
+    std::printf("  the settled mark: adopted untested, never on a copy of the links\n");
+    using tr::graph::share_hint_t;
+    using tr::graph::value_ref_t;
+    using tr::graph::value_t;
+    for (const std::size_t n : kSizes) {
+        counting_source_t src;
+        {
+            graph_t g(src);
+            const vertex_handle_t v = g.register_vertex(path_t("/m/src"), role_t::STORED_VALUE);
+            (void)g.register_vertex(path_t("/m/def"), role_t::STORED_VALUE);
+            (void)g.register_vertex(path_t("/m/shr"), role_t::STORED_VALUE, {},
+                                    {.share_hint = share_hint_t::SHARE});
+            (void)g.register_vertex(path_t("/m/cpy"), role_t::STORED_VALUE, {},
+                                    {.share_hint = share_hint_t::COPY});
+            check(g.subscribe(path_t("/m/src"), path_t("/m/def")).has_value() &&
+                      g.subscribe(path_t("/m/src"), path_t("/m/shr")).has_value() &&
+                      g.subscribe(path_t("/m/src"), path_t("/m/cpy")).has_value(),
+                  "the three targets subscribe");
+            const std::vector<std::byte> want = value_tlv_of(n);
+            tr::view::segment_ptr_t seg = tr::view::heap_alloc(want.size());
+            std::memcpy(seg->bytes.data(), want.data(), want.size());
+            (void)g.write(v, tr::view::view_t::over(seg));  // warm
+
+            std::size_t before = src.draws;
+            check(g.write(v, tr::view::view_t::over(seg)).has_value(), "the owned write lands");
+            const auto s = g.read(path_t("/m/src"));
+            const auto d = g.read(path_t("/m/def"));
+            const auto h = g.read(path_t("/m/shr"));
+            const auto c = g.read(path_t("/m/cpy"));
+            check(s.has_value() && *s && (*s)->settled() && !(*s)->is_inline(),
+                  "the source's block shares the writer's segment and is settled");
+            check(d.has_value() && h.has_value() && d->get() == s->get() && h->get() == s->get(),
+                  "DEFAULT and SHARE targets adopt the settled block itself");
+            check(c.has_value() && *c && c->get() != s->get() && (*c)->is_inline() &&
+                      (*c)->settled() && (*c)->only().bytes().data() != seg->bytes.data(),
+                  "a COPY target still copies the settled block's bytes");
+            check(src.draws - before == 2, "2 draws: the source's link block and the COPY copy");
+            check(!(*s)->shares_as_is(share_hint_t::COPY) &&
+                      (*s)->shares_as_is(share_hint_t::DEFAULT) &&
+                      (*s)->shares_as_is(share_hint_t::SHARE),
+                  "a settled block is taken as it is on every hint but COPY");
+
+            // A lent write: the source holds an inline copy; the lender's bytes go nowhere.
+            std::vector<std::byte> buffer(want);
+            {
+                tr::view::lent_segment_t lent(buffer);
+                check(g.write(v, lent.view()).has_value(), "the lent write lands");
+                tr::view::rope_t r;
+                r.append(lent.view());
+                value_t* const raw = value_t::make(std::move(r), src);
+                check(raw != nullptr && !raw->settled(), "a block over a lent link is not settled");
+                (void)value_ref_t::adopt(raw);
+            }
+            std::fill(buffer.begin(), buffer.end(), std::byte{0});
+            const auto ls = g.read(path_t("/m/src"));
+            const auto ld = g.read(path_t("/m/def"));
+            check(ls.has_value() && *ls && (*ls)->is_inline() && ld.has_value() &&
+                      ld->get() == ls->get() && (*ls)->only().bytes().size() == want.size() &&
+                      std::equal(want.begin(), want.end(), (*ls)->only().bytes().begin()),
+                  "a lent value is copied once; its targets share the copy, not the lender");
+
+            // No other way of minting a block marks it, whatever it links to.
+            value_t* const again = value_t::make((*s)->links(), src);
+            check(again != nullptr && !again->settled(),
+                  "a block re-minted over a settled block's links is not settled");
+            (void)value_ref_t::adopt(again);
+            value_t* const del = value_t::make_delivered((*s)->links(), src, false);
+            check(del != nullptr && !del->settled() && !del->shares_as_is(share_hint_t::DEFAULT),
+                  "a delivery block is not settled");
+            (void)value_ref_t::adopt(del);
+            const tr::graph::value_storage_t<1> stack{(*s)->links()};
+            check(!stack.get().settled(), "a stack value is not settled");
+
+            // A small window into a large segment: SHARE keeps it by reference, unmarked;
+            // DEFAULT copies it, and the copy is settled.
+            if (n >= 1024) {
+                const tr::view::view_t window{seg, 0, 16};
+                value_t* const shr =
+                    value_t::make_stored(std::span(&window, 1), share_hint_t::SHARE, src);
+                check(shr != nullptr && !shr->is_inline() && !shr->settled(),
+                      "SHARE over a failing link shares it and leaves the block unmarked");
+                (void)value_ref_t::adopt(shr);
+                value_t* const def =
+                    value_t::make_stored(std::span(&window, 1), share_hint_t::DEFAULT, src);
+                check(def != nullptr && def->is_inline() && def->settled(),
+                      "DEFAULT over the same link copies it, and the copy is settled");
+                (void)value_ref_t::adopt(def);
+            }
+            std::printf("    %zu B: ok\n", n);
+        }
+        check(src.live_allocs == 0, "graph destruction released every block it drew");
+    }
+}
+
 /** @brief Run @p body in a child; true iff it died of SIGABRT. Its stderr goes to @p err. */
 template <class Body>
 bool aborts_with(Body body, std::string& err) {
@@ -583,6 +684,7 @@ int main() {
     test_lent_rope_past_inline_bound_is_kept_as_a_copy();
     test_owned_device_link_is_shared_under_copy();
     test_delivery_block_is_not_adopted();
+    test_settled_mark();
     test_lent_outlived_is_a_fault();
     return tr::testing::summary("zero_block_write");
 }

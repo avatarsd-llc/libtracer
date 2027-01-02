@@ -2594,9 +2594,17 @@ result_t<value_ref_t> graph_t::store_value(vertex_t* v, std::uint32_t gen, const
     // draw either way, and a refusal is BACKPRESSURE by value, which the delivery leg counts as
     // OUT_OF_MEMORY. A relay's delivery block (`value_t::make_delivered`) is never adopted
     // either: it carries the relay's keep mark, and what this vertex publishes keeps by its own.
+    // A SETTLED block (`value_t::settled`) already passed the rule with every link owned and
+    // HOST: under `DEFAULT` or `SHARE` it is adopted as it is, the test not run again. The
+    // block's mark is read first, then the vertex's flags, and the hint last.
+    if (value.settled() && !value.keep_tests() && !v->has_admission() &&
+        v->share_hint() != share_hint_t::COPY) [[likely]]
+        return publish_value(v, role, gen, value_ref_t::share(&value), drops);
     const share_hint_t hint = v->share_hint();
+    const bool as_is = value.shares_as_is(hint);
     value_ref_t own;
-    if (value.source() == nullptr || value.keep_tests() || value_t::copies(value.links(), hint)) {
+    if (!as_is &&
+        (value.source() == nullptr || value.keep_tests() || value_t::copies(value.links(), hint))) {
         own = value_ref_t::adopt(value_t::make_stored(value.links(), hint, *values_));
         if (!own) return std::unexpected(status_t::BACKPRESSURE);
     }

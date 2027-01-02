@@ -12,6 +12,34 @@
   "fwd-demux-fixed/61/1/1": {
    "ratio": 1.002,
    "reason": "Arrival-link and peer check on the reply path (#3698, RFC-0030 §9.2 rule 2): the origin-egress note the forward hop now carries (soft-count run 53222542313, against the base before #3683 and #3698: fwd-demux-fixed 1,752 -> 1,755). Accepted by maintainer decision, 2027-01-01."
+  },
+  "inproc/64/1/1": {
+   "ratio": 1.008,
+   "reason": "#3563: a retaining store decides copy-or-share on every write (the one store rule), one settled-mark test per adopting target. Soft count 1,341 -> 1,351 (+0.75 %): the one-link owned write is decided on the loads the block mint already takes."
+  },
+  "inproc/16384/1/1": {
+   "ratio": 1.007,
+   "reason": "#3563: a retaining store decides copy-or-share on every write (the one store rule), one settled-mark test per adopting target. Soft count 1,185.5 -> 1,193.5 (+0.67 %), the same one-link decision as inproc/64."
+  },
+  "inproc-target-stored/64/8/1": {
+   "ratio": 1.02,
+   "reason": "#3563: a retaining store decides copy-or-share on every write (the one store rule), one settled-mark test per adopting target. Soft count 3,758.2 -> 3,831.2 (+1.94 %): the writer's decision plus, per stored target, the settled-mark and share-hint read before it adopts the block."
+  },
+  "eptype-stream/64/1/1": {
+   "ratio": 1.009,
+   "reason": "#3563: a retaining store decides copy-or-share on every write (the one store rule), one settled-mark test per adopting target. Soft count 1,438 -> 1,450 (+0.83 %), the same one-link decision on a STREAM endpoint's write."
+  },
+  "chain-terminus/64/1/1": {
+   "ratio": 1.015,
+   "reason": "#3563: the terminus hands a received value to the store rule, which decides copy-or-share where the vertex retains it. Soft count 3,597 -> 3,649 (+1.45 %)."
+  },
+  "inproc-borrow/64/1/1": {
+   "ratio": 1.031,
+   "reason": "#3563: a borrowed view is lent, so a retaining vertex copies it once into one block of its own (the honest cost the row now measures; inproc-reused is the owned twin). Soft count 1,298 -> 1,337 (+3.00 %)."
+  },
+  "inproc-borrow/16384/1/1": {
+   "ratio": 13.9,
+   "reason": "#3563: a borrowed view is lent, so a retaining vertex copies its 16 KiB once into one block of its own (the honest cost the row now measures; inproc-reused is the owned twin). Soft count 1,298 -> 18,013.5 (x13.88)."
   }
  }
 }
