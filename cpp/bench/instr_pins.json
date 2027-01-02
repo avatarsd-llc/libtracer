@@ -43,11 +43,11 @@
   },
   "store-lat-narrow-full/32/1/1": {
    "ratio": 1.019,
-   "reason": "#3563: net + write + read, the write being the accepted lent copy; the pool's shape-list scan from the accepted lent copy (~+24, tracked by #3731), plus the settled-bit mask (~+13). Soft count 7,945 -> 8,094 (+1.88 %)."
+   "reason": "#3563: net + write + read, the write being the accepted lent copy; the pool's shape-list scan from the accepted lent copy (~+24, tracked by #3731), plus the settled-bit mask (~+13). Soft count 7,945 -> 8,094 (+1.88 %): the legs alone add ~+83; of the other ~+66, callgrind on the full window puts ~+48 on the same shape-list step (#3731) in the pool's release of the net leg's blocks between writes (pool release +96 per op in the full window, +12 in the read window) and ~+18 is unattributed code layout (step_net inlined differently, +14)."
   },
   "store-lat-wide-full/32/1/1": {
    "ratio": 1.016,
-   "reason": "#3563: net + write + read, the write being the accepted lent copy; the pool's shape-list scan from the accepted lent copy (~+24, tracked by #3731), plus the settled-bit mask (~+13). Soft count 9,934 -> 10,089 (+1.56 %)."
+   "reason": "#3563: net + write + read, the write being the accepted lent copy; the pool's shape-list scan from the accepted lent copy (~+24, tracked by #3731), plus the settled-bit mask (~+13). Soft count 9,934 -> 10,089 (+1.56 %): beyond the legs, callgrind on the full window puts most of the rest on the same shape-list step (#3731) in the pool's release (+93 per op in the full window) and ~+14 on unattributed code layout (step_net inlined differently)."
   }
  }
 }

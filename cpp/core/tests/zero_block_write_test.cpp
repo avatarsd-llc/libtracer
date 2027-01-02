@@ -556,10 +556,7 @@ void test_settled_mark() {
                       (*c)->settled() && (*c)->only().bytes().data() != seg->bytes.data(),
                   "a COPY target still copies the settled block's bytes");
             check(src.draws - before == 2, "2 draws: the source's link block and the COPY copy");
-            check(!(*s)->shares_as_is(share_hint_t::COPY) &&
-                      (*s)->shares_as_is(share_hint_t::DEFAULT) &&
-                      (*s)->shares_as_is(share_hint_t::SHARE),
-                  "a settled block is taken as it is on every hint but COPY");
+            check(!(*s)->keep_tests(), "a settled block is not a delivery block");
 
             // A lent write: the source holds an inline copy; the lender's bytes go nowhere.
             std::vector<std::byte> buffer(want);
@@ -586,7 +583,7 @@ void test_settled_mark() {
                   "a block re-minted over a settled block's links is not settled");
             (void)value_ref_t::adopt(again);
             value_t* const del = value_t::make_delivered((*s)->links(), src, false);
-            check(del != nullptr && !del->settled() && !del->shares_as_is(share_hint_t::DEFAULT),
+            check(del != nullptr && !del->settled() && del->keep_tests(),
                   "a delivery block is not settled");
             (void)value_ref_t::adopt(del);
             const tr::graph::value_storage_t<1> stack{(*s)->links()};
@@ -611,6 +608,64 @@ void test_settled_mark() {
         }
         check(src.live_allocs == 0, "graph destruction released every block it drew");
     }
+}
+
+/**
+ * @brief #3563 — two edges of the settled mark: a delivery block over a one-link rope that is
+ *        an inline value's whole bytes adopts that value and writes nothing into its header,
+ *        and a settled block reaching a target whose admission filter admits it unchanged is
+ *        still adopted as it is, the filter reading the block itself.
+ */
+void test_settled_mark_edges() {
+    std::printf("  the settled mark: an adopted inline value, a filtered target\n");
+    using tr::graph::value_ref_t;
+    using tr::graph::value_t;
+    counting_source_t src;
+    {
+        const std::vector<std::byte> want = value_tlv_of(64);
+        value_t* const inl = value_t::make_copy(want, src);
+        check(inl != nullptr && inl->settled() && !inl->keep_tests(),
+              "an inline value is born settled");
+        tr::view::rope_t r;
+        r.append(inl->only());
+        value_t* const d = value_t::make_delivered(std::move(r), src, false);
+        check(d == inl && d->settled() && !d->keep_tests(),
+              "a delivery block over an inline value's whole bytes is that value, unmarked");
+        (void)value_ref_t::adopt(d);
+        (void)value_ref_t::adopt(inl);
+    }
+    check(src.live_allocs == 0, "the inline value was released");
+    {
+        graph_t g(src);
+        const vertex_handle_t v = g.register_vertex(path_t("/f/src"), role_t::STORED_VALUE);
+        std::size_t admitted = 0;
+        const tr::graph::value_t* filtered = nullptr;
+        tr::graph::handlers_t h;
+        auto on_admit = [&](const tr::graph::value_t& val,
+                            const tr::graph::write_ctx_t&) -> tr::graph::admission_t {
+            ++admitted;
+            filtered = &val;
+            return std::nullopt;
+        };
+        h.on_admit = tr::graph::thunk(on_admit);
+        (void)g.register_vertex(path_t("/f/dst"), role_t::STORED_VALUE, std::move(h));
+        check(g.subscribe(path_t("/f/src"), path_t("/f/dst")).has_value(),
+              "the filtered target subscribes");
+        const std::vector<std::byte> want = value_tlv_of(64);
+        tr::view::segment_ptr_t seg = tr::view::heap_alloc(want.size());
+        std::memcpy(seg->bytes.data(), want.data(), want.size());
+        (void)g.write(v, tr::view::view_t::over(seg));  // warm
+        admitted = 0;
+        const std::size_t before = src.draws;
+        check(g.write(v, tr::view::view_t::over(seg)).has_value(), "the write lands");
+        const auto s = g.read(path_t("/f/src"));
+        const auto d = g.read(path_t("/f/dst"));
+        check(s.has_value() && *s && (*s)->settled() && d.has_value() && d->get() == s->get(),
+              "the filtered target adopts the settled block itself");
+        check(admitted == 1 && filtered == s->get(), "the filter read that block, once");
+        check(src.draws - before == 1, "1 draw: the source's link block, nothing for the target");
+    }
+    check(src.live_allocs == 0, "graph destruction released every block it drew");
 }
 
 /** @brief Run @p body in a child; true iff it died of SIGABRT. Its stderr goes to @p err. */
@@ -685,6 +740,7 @@ int main() {
     test_owned_device_link_is_shared_under_copy();
     test_delivery_block_is_not_adopted();
     test_settled_mark();
+    test_settled_mark_edges();
     test_lent_outlived_is_a_fault();
     return tr::testing::summary("zero_block_write");
 }
