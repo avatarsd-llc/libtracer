@@ -1920,9 +1920,10 @@ struct chain_readd_t {
 };
 
 /**
- * @brief A remote delivery's chain arm checks its first element's generation after the final
- *        egress load (RFC-0029 §8.2, #3564): with the connection re-added between the arm's
- *        gate and the load, the bound leg sends nothing on the re-added link.
+ * @brief A remote delivery checks its connection's generation after the final egress load,
+ *        the chain arm's included (RFC-0029 §8.2, #3564): with the connection re-added between
+ *        the arm's gate and its load, the temporary edge sends nothing on either link, and the
+ *        delivery is counted as `no_target`.
  */
 void test_chain_arm_checks_after_the_egress_load() {
     std::printf("a delivery's chain arm checks the generation after the egress load:\n");
@@ -1951,10 +1952,14 @@ void test_chain_arm_checks_after_the_egress_load() {
     chain_readd_t::router = &rb;
     chain_readd_t::next = &b_to_a_next;
     tr::detail::pair_egress_load_hook_t::hook = chain_readd_t::run;
+    const std::size_t old_before = b_to_a.log().size();
+    const std::uint64_t lost = gb.delivery_drops().no_target;
     (void)gb.write(sensor, make_value(b_value_u8(0x22)));
     tr::detail::pair_egress_load_hook_t::hook = nullptr;
     check(chain_readd_t::fired, "the seam ran between the chain arm's gate and its egress load");
     check(b_to_a_next.log().empty(), "the bound leg sends nothing on the re-added link");
+    check(b_to_a.log().size() == old_before, "nor does the canonical route on the removed link");
+    check(gb.delivery_drops().no_target == lost + 1, "the delivery is counted as no_target");
     (void)rb.remove_child("a");
 }
 
