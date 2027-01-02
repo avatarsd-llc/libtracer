@@ -292,11 +292,11 @@ pub fn value_u64(v: u64) -> Tlv {
 
 /**
  * @brief Build a NAME TLV (`type=0x02`) for one path segment after validating it
- * (1..64 UTF-8 bytes, no reserved characters).
+ * (1..64 UTF-8 bytes, no reserved characters, no leading `~o`).
  *
  * # Errors
- * [`BuildError::SegmentLength`] / [`BuildError::ReservedChar`] on an invalid
- * segment.
+ * [`BuildError::SegmentLength`] / [`BuildError::ReservedChar`] /
+ * [`BuildError::ReplyToken`] on an invalid segment.
  */
 pub fn name(segment: &str) -> Result<Tlv, BuildError> {
     validate_segment(segment)?;
@@ -345,7 +345,8 @@ fn raw_name(payload: &[u8]) -> Tlv {
  *
  * # Errors
  * [`BuildError::EmptyPath`], [`BuildError::TooManySegments`],
- * [`BuildError::PathTooLong`], or a per-segment error.
+ * [`BuildError::PathTooLong`], or a per-segment error from [`validate_segment`] (including
+ * [`BuildError::ReplyToken`]: a reply path is built with [`reply_path`]).
  */
 pub fn path(segments: &[&str]) -> Result<Tlv, BuildError> {
     if segments.is_empty() {

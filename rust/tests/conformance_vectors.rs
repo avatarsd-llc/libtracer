@@ -1055,7 +1055,7 @@ fn subscriber_append_returns_identity() {
     let bin = assert_vector_consistent("subscriber/append-returns-identity");
     let reply = decode_fwd(&bin).unwrap();
     assert_eq!(reply.op, fwd_op::WRITE, "the answer is a reply write");
-    assert_eq!(reply_token(&reply), Some(TOKEN));
+    assert_eq!(reply_token(&reply.dst), Some(TOKEN));
     assert_eq!(
         encode(
             &encode_reply(
@@ -1438,7 +1438,7 @@ fn fwd_reply_result() {
         libtracer::fwd::fwd_dst_path(&f).unwrap(),
         format!("/net/downlink/a/net/downlink/cli/{TOKEN}")
     );
-    assert_eq!(reply_token(&f), Some(TOKEN));
+    assert_eq!(reply_token(&f.dst), Some(TOKEN));
     assert!(f.src.payload.is_empty(), "a reply requests no reply");
     assert_eq!(f.src, empty_path());
     assert_eq!(f.reverse.as_ref().unwrap().payload, pair(3, 1));
@@ -1477,7 +1477,7 @@ fn fwd_reply_error() {
 
     let f = decode_fwd(&bin).unwrap();
     assert_eq!(f.op, fwd_op::WRITE);
-    assert_eq!(reply_token(&f), Some(TOKEN));
+    assert_eq!(reply_token(&f.dst), Some(TOKEN));
     assert_eq!(f.reverse.as_ref().unwrap().payload, seed.payload);
     assert_eq!(f.payload.as_ref().unwrap().type_code, type_code::ERROR);
     assert_eq!(reply_error_code(&f), 0x0020);
@@ -1558,7 +1558,7 @@ fn reply_0x15_forward_chain() {
     assert_eq!(encode(&reply), bin);
 
     let f = decode_fwd(&bin).unwrap();
-    assert_eq!(reply_token(&f), Some(TOKEN));
+    assert_eq!(reply_token(&f.dst), Some(TOKEN));
     assert_eq!(f.dst, token_path());
     assert_eq!(f.reverse.unwrap().payload, chain);
 }
@@ -1581,8 +1581,12 @@ fn reply_0x15_forward_chain_hop_element() {
         ("fwd/reply-0x15-forward-chain-pair", pair_arm),
     ] {
         let bin = assert_vector_consistent(name);
+        let mut seed = empty_path();
+        seed.payload = chain.clone();
+        let reply = encode_reply(&token_path(), &seed, value_u32(1234)).unwrap();
+        assert_eq!(encode(&reply), bin, "{name}");
         let f = decode_fwd(&bin).unwrap();
-        assert_eq!(reply_token(&f), Some(TOKEN), "{name}");
+        assert_eq!(reply_token(&f.dst), Some(TOKEN), "{name}");
         assert!(f.src.payload.is_empty(), "{name}: src stays empty");
         assert_eq!(f.reverse.as_ref().unwrap().payload, chain, "{name}");
         assert_eq!(f.payload.unwrap().payload_uint(), 1234, "{name}");
@@ -1635,7 +1639,11 @@ fn empty_src_preserved_across_hop() {
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
     let f = decode_fwd(&bin).unwrap();
     assert_eq!(f.src, empty_path());
-    assert_eq!(reply_token(&f), None, "a request's dst ends in no token");
+    assert_eq!(
+        reply_token(&f.dst),
+        None,
+        "a request's dst ends in no token"
+    );
     assert!(f.reverse.is_none());
 }
 
@@ -1687,17 +1695,37 @@ fn op_await_retired() {
 }
 
 /**
- * @brief The retired `REPLY` (RFC-0030 §10.1): op 3, the former `fwd-reply-result` bytes. It
- * decodes, so a node can count it, and it draws no answer (`"frames": 0`): no reply token ends
- * its `dst`, and nothing in this crate builds its `kind` child any more.
+ * @brief The retired `REPLY` (RFC-0030 §10.1): op 3, the former `fwd-reply-result` bytes,
+ * rebuilt here from raw children since no builder spells a `kind` child any more. The codec
+ * round-trips it, so a node can count it (`malformed_rx`), but [`decode_fwd`] refuses it: its
+ * `kind` child and its value are two payloads after `src`. It draws no answer
+ * (`"frames": 0`), and no reply token ends its `dst`.
  */
 #[test]
 fn op_reply_retired() {
     let (bin, json) = load("fwd/op-reply-retired");
     assert_vector_consistent("fwd/op-reply-retired");
-    let f = decode_fwd(&bin).unwrap();
-    assert_eq!(f.op, 3);
-    assert_eq!(reply_token(&f), None);
+    let frame = Tlv {
+        type_code: type_code::FWD,
+        opt: Opt::structured(),
+        children: vec![
+            libtracer::value_u8(3),
+            libtracer::tlv_builders::path(&[REPLY_ROUTE, &["reply-ep"][..]].concat()).unwrap(),
+            pair_path(3, 1),
+            libtracer::value_u8(0),
+            value_u32(1234),
+        ],
+        ..Tlv::default()
+    };
+    assert_eq!(encode(&frame), bin);
+    let tlv = decode(&bin).unwrap();
+    assert_eq!(
+        tlv.children[0].payload,
+        [3],
+        "the op byte is the retired REPLY"
+    );
+    assert_eq!(reply_token(&tlv.children[1]), None);
+    assert_eq!(decode_fwd(&bin), Err(BuildError::TypeMismatch));
     assert_eq!(json_uint(&json, "frames"), 0);
 }
 
@@ -1794,6 +1822,26 @@ fn path_segment_reserved_reply_token() {
         Err(BuildError::ReplyToken)
     );
     assert_eq!(libtracer::name(TOKEN), Err(BuildError::ReplyToken));
+    // A token is no address: admission refuses it, wherever it stands.
+    assert_eq!(
+        libtracer::path::admit_path_tlv(&tlv),
+        Err(BuildError::ReplyToken)
+    );
+    assert_eq!(
+        libtracer::path::admit_path_tlv(&reply_path(&[], TOKEN).unwrap()),
+        Err(BuildError::ReplyToken)
+    );
+    // Rendering takes it as the last segment only, where a frame path carries it.
+    assert_eq!(
+        libtracer::path::tlv_to_path(&tlv).unwrap(),
+        format!("/display/{TOKEN}")
+    );
+    let mut inner = reply_path(&["display"], TOKEN).unwrap();
+    inner.payload.extend([4, b't', b'e', b'm', b'p']);
+    assert_eq!(
+        libtracer::path::tlv_to_path(&inner),
+        Err(BuildError::ReplyToken)
+    );
 }
 
 #[test]

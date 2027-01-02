@@ -14,7 +14,7 @@
  * The reply is an ordinary `WRITE` (RFC-0030 §8.3):
  * `FWD{ op=WRITE, dst=<request src>, src=<empty>, PATH_REF_REVERSE, <payload> }`, built by
  * [`encode_reply`]. The requester correlates it by the token that ends its `dst`
- * ([`reply_token`]) and reads the outcome from its payload: a top-level `ERROR`, or the result.
+ * (`reply_token(&parsed.dst)`) and reads the outcome from its payload: a top-level `ERROR`, or the result.
  *
  * Vector-pinned: every vector under `fwd/`.
  */
@@ -38,7 +38,7 @@ use crate::{type_code, Opt, Tlv};
  * [`parse_fwd_tlv`] still reads them, because a hop carries a frame whatever its `op`. A
  * terminus answers `op = 2` with a non-empty `src` by a reply write carrying
  * `ERROR{tr::schema::type_mismatch}` ([`encode_reply`]), and drops it with an empty `src`; any
- * node drops `op = 3`.
+ * node drops `op = 3` and counts it malformed (`malformed_rx`).
  */
 pub mod fwd_op {
     /** @brief Read a vertex's last-known value. */
@@ -88,8 +88,11 @@ pub struct FwdRequest<'a> {
     /** @brief Forward route: the unresolved destination path segments (the PATH `dst`). */
     pub dst: &'a [&'a str],
     /**
-     * @brief The `src` seed's route: the reply endpoint's segments, followed by [`Self::token`]
-     * when one is set. Empty with no token, `src` is the empty `PATH`: no reply (RFC-0030 §8.5).
+     * @brief The `src` route. A requester that wants a reply gives its reply endpoint's segments
+     * here and sets [`Self::token`], which is appended last (RFC-0030 §8.2). Empty with no token,
+     * `src` is the empty `PATH`: no reply (§8.5). Non-empty with no token, it is not a
+     * requester's seed but a route as a hop has accumulated it, which is how the request vectors
+     * under `fwd/` (`fwd-read`, `fwd-src-accumulated`, …) spell theirs.
      */
     pub src: &'a [&'a str],
     /**
@@ -239,7 +242,7 @@ pub struct ParsedFwd {
      * reply. A reply write's `src` is always empty (RFC-0030 §8.3).
      */
     pub src: Tlv,
-    /** @brief The payload: the first child after `src` that is not the `0x15` chain. */
+    /** @brief The payload: the one child after `src` that is not the `0x15` chain. */
     pub payload: Option<Tlv>,
     /**
      * @brief The `PATH_REF_REVERSE` (`0x15`) chain back to the sender, a `PATH` body of PAIR and
@@ -261,12 +264,15 @@ fn u8_of(t: &Tlv) -> u8 {
  * @brief Parse an already-decoded FWD [`Tlv`] (RFC-0004 §B).
  *
  * The head is positional: `op`, `dst`, `FIELD?`, `src`. What follows is read by type and
- * never by `op`, as every node stamps without reading `op` (RFC-0030 §8.4): the first
- * `0x15` child is [`ParsedFwd::reverse`], and the first other child is the payload.
+ * never by `op`, as every node stamps without reading `op` (RFC-0030 §8.4): at most one
+ * `0x15` child, [`ParsedFwd::reverse`], and at most one other child, the payload, in either
+ * order (RFC-0030 §8.2; a payload "is exactly one TLV", §8.6).
  *
  * # Errors
- * [`BuildError::TypeMismatch`] if the TLV is not a FWD or is missing a required
- * `op` / `dst` / `src` child.
+ * [`BuildError::TypeMismatch`] if the TLV is not a FWD, is missing a required
+ * `op` / `dst` / `src` child, or carries a second payload or a second `0x15` child after
+ * `src`. The retired `REPLY` layout, whose `kind` child precedes its payload, is one such
+ * frame (vector `fwd/op-reply-retired`).
  */
 pub fn parse_fwd_tlv(fwd: &Tlv) -> Result<ParsedFwd, BuildError> {
     if fwd.type_code != type_code::FWD {
@@ -296,15 +302,19 @@ pub fn parse_fwd_tlv(fwd: &Tlv) -> Result<ParsedFwd, BuildError> {
         return Err(BuildError::TypeMismatch);
     }
     let src = ch[i].clone();
-    let rest = &ch[i + 1..];
-    let is_reverse = |c: &&Tlv| c.type_code == type_code::PATH_REF_REVERSE;
+    let (reverse, payload): (Vec<&Tlv>, Vec<&Tlv>) = ch[i + 1..]
+        .iter()
+        .partition(|c| c.type_code == type_code::PATH_REF_REVERSE);
+    if reverse.len() > 1 || payload.len() > 1 {
+        return Err(BuildError::TypeMismatch);
+    }
     Ok(ParsedFwd {
         op,
         dst,
         field,
         src,
-        payload: rest.iter().find(|c| !is_reverse(c)).cloned(),
-        reverse: rest.iter().find(is_reverse).cloned(),
+        payload: payload.first().map(|c| (*c).clone()),
+        reverse: reverse.first().map(|c| (*c).clone()),
     })
 }
 
@@ -344,16 +354,19 @@ pub fn fwd_src_path(fwd: &ParsedFwd) -> Result<String, BuildError> {
 /* -------------------------------------------------------------- reply reads --- */
 
 /**
- * @brief The reply token that ends a FWD's `dst`, or `None` (RFC-0030 §9.1, §9.2 condition 1).
+ * @brief The reply token that ends @p path, or `None` (RFC-0030 §9.1, §9.2 condition 1).
  *
- * The last record of `dst`, when it is a literal segment that begins `~o`; PAIR records before
- * it are stepped over. A requester correlates a reply write by this token alone, never by the
- * rest of the route: it names at most one pending request. Matching is the requester's (the
- * token, the egress the reply arrived through, the payload's shape, an empty `src`); this
- * codec only reads the bytes. Vector-pinned: `fwd-reply-result`, `reply-0x15-forward-chain`.
+ * The path's last record, when it is a literal segment that begins `~o`; PAIR records before
+ * it are stepped over, and nothing earlier is searched. A requester reads it off a reply
+ * write's `dst` (`reply_token(&parsed.dst)`) and correlates the reply by this token alone,
+ * never by the rest of the route: it names at most one pending request. A producer reads it
+ * off a subscribe's `src` to drop it from the composed target (RFC-0021 Amendment 4).
+ * Matching is the requester's (the token, the egress the reply arrived through, the payload's
+ * shape, an empty `src`); this codec only reads the bytes. Vector-pinned: `fwd-reply-result`,
+ * `reply-0x15-forward-chain`, `subscriber/append-composed-target-drops-token`.
  */
-pub fn reply_token(fwd: &ParsedFwd) -> Option<&str> {
-    let body = &fwd.dst.payload;
+pub fn reply_token(path: &Tlv) -> Option<&str> {
+    let body = &path.payload;
     let (mut at, mut last) = (0usize, None);
     while at < body.len() {
         // A literal record is `len, bytes`; an escape is `00, kind, len, bytes` (RFC-0018 §8).

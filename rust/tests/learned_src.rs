@@ -12,7 +12,7 @@ use libtracer::fwd::fwd_op;
 use libtracer::path::path_to_tlv;
 use libtracer::{
     decode, decode_fwd, empty_path, encode, is_path_ref_type, reply_path, reply_token, type_code,
-    value_u32, value_u8, Opt, Tlv,
+    value_u32, value_u8, BuildError, Opt, Tlv,
 };
 
 /** @brief One PAIR record: escape kind 0x16, 8-byte body (u32 index, u32 generation) LE. */
@@ -74,10 +74,36 @@ fn a_reply_write_carries_its_learned_chain_on_either_side_of_the_payload() {
         assert!(!bytes.is_empty());
         let parsed = decode_fwd(&bytes).expect("a PAIR chain is a PATH body like any other");
         assert_eq!(parsed.op, fwd_op::WRITE);
-        assert_eq!(reply_token(&parsed), Some("~oq1"));
+        assert_eq!(reply_token(&parsed.dst), Some("~oq1"));
         assert!(parsed.src.payload.is_empty());
         assert_eq!(parsed.reverse.map(|r| r.payload), Some(chain.clone()));
         assert_eq!(parsed.payload.map(|p| p.payload_uint()), Some(9));
+    }
+}
+
+/**
+ * @brief At most one payload and one `0x15` child follow `src` (RFC-0030 §8.2, §8.6): a frame
+ * with two of either is refused, never read as its first one.
+ */
+#[test]
+fn a_second_payload_or_a_second_chain_is_refused() {
+    let head = || {
+        vec![
+            value_u8(fwd_op::WRITE),
+            reply_path(&["client"], "~oq1").unwrap(),
+            empty_path(),
+        ]
+    };
+    let reverse = opaque(type_code::PATH_REF_REVERSE, pair(7, 1));
+    let error = libtracer::error_code(libtracer::ErrCode::PathNotFound, None);
+    let mut two_payloads = head();
+    two_payloads.extend([reverse.clone(), error, value_u32(9)]);
+    let mut two_chains = head();
+    two_chains.extend([reverse.clone(), value_u32(9), reverse.clone()]);
+    for children in [two_payloads, two_chains] {
+        let bytes = fwd(children);
+        assert!(decode(&bytes).is_ok(), "the codec carries it");
+        assert_eq!(decode_fwd(&bytes), Err(BuildError::TypeMismatch));
     }
 }
 
@@ -96,16 +122,16 @@ fn the_reply_token_is_the_last_literal_record() {
     let mut pair_then_token = pair(7, 1);
     pair_then_token.extend(&token);
     assert_eq!(
-        reply_token(&parse(pair_then_token)).map(String::from),
+        reply_token(&parse(pair_then_token).dst).map(String::from),
         Some("~oq1".into())
     );
     let mut token_then_pair = token.clone();
     token_then_pair.extend(pair(7, 1));
-    assert_eq!(reply_token(&parse(token_then_pair)), None);
+    assert_eq!(reply_token(&parse(token_then_pair).dst), None);
     let mut token_then_name = token;
     token_then_name.extend([1, b'x']);
-    assert_eq!(reply_token(&parse(token_then_name)), None);
-    assert_eq!(reply_token(&parse(vec![2, b'~', b'x'])), None);
+    assert_eq!(reply_token(&parse(token_then_name).dst), None);
+    assert_eq!(reply_token(&parse(vec![2, b'~', b'x']).dst), None);
 }
 
 #[test]

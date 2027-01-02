@@ -38,7 +38,7 @@ fn main() {
     let answer = decode_fwd(&encode(&reply)).unwrap();
     assert_eq!(answer.op, fwd_op::WRITE);
     assert_eq!(
-        libtracer::reply_token(&answer),
+        libtracer::reply_token(&answer.dst),
         Some("~o00000001000000000001")
     );
 
