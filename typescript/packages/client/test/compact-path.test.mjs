@@ -193,6 +193,10 @@ test('learnedChain adopts a 0x15 chain with a PAIR, and refuses NAMEs only, unkn
   assert.equal(learnedChain(path(Uint8Array.of(5, 0x61)), roomy), null, 'a NAME running past the body');
   assert.equal(learnedChain(bare(TYPE.PATH, pairBody(1, 1)), roomy), null, 'a PATH is not the reply\'s 0x15 chain');
   assert.equal(learnedChain(null, roomy), null, 'a reply with no 0x15 child teaches nothing');
+  const token = new TextEncoder().encode('~o' + '0'.repeat(20));
+  assert.equal(learnedChain(path(Uint8Array.from([...pairBody(1, 1), token.length, ...token])), roomy), null, 'a reply token is never a place');
+  assert.equal(learnedChain(path(Uint8Array.from([...pairBody(1, 1), 2, 0x7e, 0x6f])), roomy), null, 'not even a bare ~o');
+  assert.deepEqual(learnedChain(path(Uint8Array.from([...pairBody(1, 1), 2, 0x7e, 0x78])), roomy).length, 14, '~x is an ordinary segment');
 });
 
 test('learnedChain bounds what a reply can make the client keep', () => {
@@ -227,4 +231,22 @@ test('the chain is keyed by the segments: a segment holding "/" does not find /a
   // The canonical spelling of this path is refused (a reserved "/"), so it must not borrow a chain.
   await assert.rejects(c.write(['sensor/temp'], value(2)), RangeError);
   assert.equal(node.requests.length, 1, 'nothing was sent for it');
+});
+
+test('a write whose acknowledgement teaches a chain holding a reply token is sent canonically next time', async () => {
+  const sent = [];
+  let receiver = null;
+  const token = new TextEncoder().encode('~o' + 'a'.repeat(20));
+  const poisoned = Uint8Array.from([...pairBody(7, 1), token.length, ...token]);
+  const c = new LibtracerClient({
+    send: (frame) => {
+      sent.push(decodeFwd(frame).dst.payload);
+      queueMicrotask(() => receiver(replyTo(frame, ACK, poisoned)));
+    },
+    onFrame: (r) => (receiver = r),
+  });
+  const path = ['device', 'sensor', 'temperature', 'reading', 'celsius']; // 42 B canonical, longer than the 34 B chain
+  await c.write(path, value(1));
+  await c.write(path, value(2));
+  assert.deepEqual(sent, [canonical(path), canonical(path)], 'the chain was refused, so nothing goes silent');
 });

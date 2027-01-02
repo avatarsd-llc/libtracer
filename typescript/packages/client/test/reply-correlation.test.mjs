@@ -267,3 +267,31 @@ test('the reply write\'s 0x15 child may stand before or after its payload', asyn
   assert.deepEqual([...(await p).payload], [5]);
   assert.equal(c.replyUnmatched, 0);
 });
+
+test('a malformed reply write is counted, never surfaced: a second payload or 0x15 (RFC-0030 §9.3)', async () => {
+  const t = new FakeTransport();
+  const c = new LibtracerClient(t);
+  const errors = [];
+  c.onError((e) => errors.push(e));
+  const p = c.read('/x');
+  const reply = replyTo(t.sent[0], text('x'), Uint8Array.of(1, 0x78));
+  const twoPayloads = edited(reply, (ch) => ch.push(decode(text('again'))));
+  const twoReverses = edited(reply, (ch) => ch.push(ch[3]));
+  for (let i = 0; i < 100; i++) t.inject(i % 2 ? twoPayloads : twoReverses);
+  assert.deepEqual(errors, [], 'a peer cannot flood the error sink with them');
+  assert.equal(c.replyUnmatched, 100);
+  assert.equal(await state(p), 'pending', 'and neither answers the request');
+  t.inject(reply);
+  assert.equal(textOf(await p), 'x');
+});
+
+test('a malformed FWD that is no reply write still reaches onError', () => {
+  const t = new FakeTransport();
+  const c = new LibtracerClient(t);
+  const errors = [];
+  c.onError((e) => errors.push(e));
+  const write = encodeFwd({ op: FWD_OP.WRITE, dst: ['client', 'sub1'], src: [], payload: text('a') });
+  t.inject(edited(write, (ch) => ch.push(decode(text('b')))));
+  assert.equal(errors.length, 1);
+  assert.equal(c.replyUnmatched, 0);
+});

@@ -80,6 +80,9 @@ const RESERVED_SEGMENT_CHARS = /[/:.[\]*?]/;
  */
 export const REPLY_TOKEN_PREFIX = '~o';
 
+/** @brief {@link REPLY_TOKEN_PREFIX}'s two bytes, as a packed record's first two body bytes. */
+const TOKEN_PREFIX_BYTES = [0x7e, 0x6f] as const;
+
 /**
  * @brief Is `segment` a reply token: a segment beginning {@link REPLY_TOKEN_PREFIX}, of 3..64
  * UTF-8 bytes, with no reserved character (RFC-0030 §9.1)?
@@ -302,11 +305,14 @@ export function pathSegments(path: Tlv): string[] {
  * The body is adopted verbatim: head-first, one element per node the reply crossed, each a NAME
  * record or a PAIR escape. The client's own element for its door is not prepended: the client
  * has one link, and its `dst` is spelled from the far side of it. Only a reply that matched its
- * request (RFC-0030 §9.2) is read; an unmatched one teaches nothing. It is `null` unless the records tile the body, every NAME record is a 1..64-byte
- * segment, every escape is a well-formed PAIR, there are at most 255 elements, at least one is
- * a PAIR, and the body is shorter than @p limit. A chain that is not shorter than the canonical
- * path saves nothing, and an escape this client does not know is not one it can vouch for. The
- * limit also bounds what a peer's reply can make the client keep.
+ * request (RFC-0030 §9.2) is read; an unmatched one teaches nothing.
+ *
+ * It is `null` unless the records tile the body, every NAME record is a 1..64-byte segment that
+ * is no reply token, every escape is a well-formed PAIR, there are at most 255 elements, at least
+ * one is a PAIR, and the body is shorter than `limit`. A chain that is not shorter than the
+ * canonical path saves nothing, an escape this client does not know is not one it can vouch for,
+ * and a `~o` record would turn the next request into a reply write the far end drops. The limit
+ * also bounds what a peer's reply can make the client keep.
  *
  * @param reverse the reply's decoded `0x15` child, or `null` when it carried none
  * @param limit   the canonical path's body length in bytes: the chain must be shorter
@@ -325,6 +331,10 @@ export function learnedChain(reverse: Tlv | null, limit: number): Uint8Array | n
     // A NAME record is `len` bytes after its length; a PAIR is `00 16 08` and eight more.
     const escape = len === PACKED_ESCAPE_LEN;
     if (escape ? body[at + 1] !== PAIR_ESCAPE_KIND || body[at + 2] !== PAIR_PAYLOAD_BYTES : len > MAX_SEGMENT_BYTES)
+      return null;
+    // A reply token is never a place: a chain holding one would send the next request as a reply
+    // write, which the far end drops in silence (reference/03 §Reserved segment prefix).
+    if (!escape && len >= 2 && body[at + 1] === TOKEN_PREFIX_BYTES[0] && body[at + 2] === TOKEN_PREFIX_BYTES[1])
       return null;
     pairs += escape ? 1 : 0;
     elements += 1;

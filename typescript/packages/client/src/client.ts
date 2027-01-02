@@ -34,6 +34,7 @@ import { encodeValue, encodePath, encodeSubscriber, pathSegments, pathTlv, learn
 import type { ValueOptions, SubscriberOptions } from './tlv.js';
 import {
   FWD_OP,
+  FWD_OPCODE_MASK,
   FWD_ERROR,
   encodeFwd,
   parseFwdTlv,
@@ -186,13 +187,21 @@ interface Pending {
 /** @brief The empty `STATUS` TLV, the slot-clear sentinel (vector `framing/empty-status-ok`). */
 const EMPTY_STATUS = Uint8Array.of(TYPE.STATUS, 0x00, 0x00, 0x00);
 
-/** @brief A per-client epoch: 32 bits, from the platform's random source where it has one. */
+/** @brief A per-client epoch: 32 bits from the platform's Web Crypto random source (Node >= 20, every browser). */
 function clientEpoch(): number {
   const words = new Uint32Array(1);
-  const crypto = (globalThis as { crypto?: { getRandomValues?(a: Uint32Array): Uint32Array } }).crypto;
-  if (crypto?.getRandomValues) crypto.getRandomValues(words);
-  else words[0] = Math.floor(Math.random() * 2 ** 32);
+  (globalThis as unknown as { crypto: { getRandomValues(a: Uint32Array): Uint32Array } }).crypto.getRandomValues(words);
   return words[0];
+}
+
+/**
+ * @brief Is `fwd`, which did not parse, shaped as a reply write: op `WRITE` and a `dst` `PATH`
+ * ending in a reply token?
+ */
+function isMalformedReplyWrite(fwd: Tlv): boolean {
+  const [op, dst] = fwd.children;
+  return op?.type === TYPE.VALUE && ((op.payload[0] ?? 0) & FWD_OPCODE_MASK) === FWD_OP.WRITE &&
+    dst?.type === TYPE.PATH && replyTokenOf(dst) !== null;
 }
 
 /** @brief Does `payload` answer a request of `shape` (RFC-0030 §8.6, §9.2 condition 3)? */
@@ -316,13 +325,23 @@ export class LibtracerClient {
    * serves nothing), a retired `AWAIT` or `REPLY` opcode, a non-`FWD` frame.
    */
   private dispatch(bytes: Uint8Array): void {
+    let tlv: Tlv;
     let parsed: ParsedFwd;
     try {
-      const tlv = decode(bytes);
-      if (tlv.type !== TYPE.FWD) return;
-      parsed = parseFwdTlv(tlv);
+      tlv = decode(bytes);
     } catch (err) {
       this.emitError(err instanceof Error ? err : new CodecError(String(err)));
+      return;
+    }
+    if (tlv.type !== TYPE.FWD) return;
+    try {
+      parsed = parseFwdTlv(tlv);
+    } catch (err) {
+      // A reply write that does not parse (a second payload, a second 0x15 child) is a reply
+      // that matches nothing: counted, never surfaced, so a peer cannot flood the error sink
+      // with them (RFC-0030 §9.3). Any other FWD that does not parse is the caller's to see.
+      if (isMalformedReplyWrite(tlv)) this.unmatched++;
+      else this.emitError(err instanceof Error ? err : new Error(String(err)));
       return;
     }
     if (parsed.op !== FWD_OP.WRITE) return;

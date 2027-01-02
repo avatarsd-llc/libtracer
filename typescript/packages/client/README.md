@@ -111,7 +111,7 @@ encodeReplyWrite(['~o00000001000000000001'], identity, pairBody); // a responder
 `@avatarsd-llc/libtracer` is a required `peerDependency` (the cross-validated
 codec — [ADR-0033](../../../docs/adr/0033-npm-subpackage-monorepo.md)).
 `@avatarsd-llc/libtracer-ws` is an **optional** peer (the seam is structural; the
-client never imports it — inject any `{ send, onFrame }`). ESM-only, `node >= 18`.
+client never imports it — inject any `{ send, onFrame }`). ESM-only, `node >= 20` (the reply token's epoch comes from the global Web Crypto `getRandomValues`).
 
 ## Tests
 

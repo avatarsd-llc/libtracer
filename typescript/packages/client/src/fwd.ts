@@ -353,6 +353,9 @@ export interface FwdRequest {
    * array, the empty `PATH`, when it wants none (RFC-0030 §8.5).
    *
    * Only the last segment may be a token; every other one is checked as an ordinary segment.
+   * A non-empty `src` with no token is no requester's seed (RFC-0030 §8.2 admits none): it is
+   * the accumulated route a forwarding hop carries, which the builder spells for vectors and
+   * stand-ins of such a hop.
    */
   readonly src: string[];
   /** @brief Optional `:field` selector (string or levels). */
@@ -523,7 +526,9 @@ export function decodeFwd(bytes: Uint8Array): ParsedFwd {
  *
  * The test reads the `dst`'s last record only, so a `dst` that a node spelled with a PAIR before
  * the token still reads as one. Whether the reply MATCHES a pending request is the requester's
- * rule (§9.2), not this codec's.
+ * rule (§9.2), not this codec's; {@link LibtracerClient} refuses every such PAIR-spelled reply,
+ * because a reply path is spelled in NAMEs (RFC-0030 §8.2) and it compares the `dst` with the
+ * NAMEs its request seeded.
  */
 export function isReplyWrite(fwd: ParsedFwd): boolean {
   return fwd.op === FWD_OP.WRITE && replyTokenOf(fwd.dst) !== null;
