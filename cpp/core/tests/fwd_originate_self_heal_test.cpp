@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief #3698 — a request originated over a self-healing link: its reply is accepted from the
+ * @brief #3698 — a request through a door over a self-healing link: its reply is accepted from the
  *        connection it was sent in, and a reconnect ends it.
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -42,9 +42,7 @@
 
 namespace {
 
-using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
-using tr::graph::path_t;
 using tr::graph::reply_kind_t;
 using tr::net::fwd_router_t;
 using tr::net::transport_t;
@@ -116,7 +114,7 @@ std::vector<std::byte> b_value_u32(std::uint32_t v) {
 
 /** @brief The answer a far side sends to the router's request number @p n. */
 std::vector<std::byte> answer_to(char n) {
-    const std::string token = std::string("~o0000000") + n;
+    const std::string token = std::string("~o10000000") + n;
     return tr::testing::b_fwd_reply(reply_kind_t::RESULT, b_path({token}),
                                     b_path({"sensor", "temp"}), b_value_u32(21));
 }
@@ -160,10 +158,11 @@ int run() {
         if (conns.size() != 1) return tr::testing::summary("fwd_originate_self_heal");
 
         std::printf("a request sent from the application's thread pairs with its reply\n");
+        const auto temp = g.make_path("/net/sh/b/sensor/temp");
+        if (!temp) return tr::testing::summary("fwd_originate_self_heal");
         got_t first;
-        fwd_router_t::origin_t s1{&on_got, &first};
-        check(a.originate(s1, fwd_op_t::READ, path_t("/net/sh/b/sensor/temp")).has_value(),
-              "  originate accepted");
+        tr::graph::pending_t s1{&on_got, &first};
+        check(g.read(*temp, s1).has_value(), "  the read went through the door");
         check(conns[0]->sent.size() == 1, "  the request went over the connection");
         conns[0]->push(answer_to('0'));
         check(first.calls == 1 && kind_of(first) == static_cast<std::uint8_t>(reply_kind_t::RESULT),
@@ -172,9 +171,8 @@ int run() {
 
         std::printf("a reconnect ends the pending request; its late reply pairs nothing\n");
         got_t second;
-        fwd_router_t::origin_t s2{&on_got, &second};
-        check(a.originate(s2, fwd_op_t::READ, path_t("/net/sh/b/sensor/temp")).has_value(),
-              "  a second request accepted");
+        tr::graph::pending_t s2{&on_got, &second};
+        check(g.read(*temp, s2).has_value(), "  a second request went through the door");
         conns[0]->drop();
         for (auto s = link.born(); s; s = link.born()) {  // the owner takes the states owed
         }
@@ -197,6 +195,6 @@ int run() {
 }  // namespace
 
 int main() {
-    std::printf("#3698 — originate over a self-healing link\n\n");
+    std::printf("#3698 — a door request over a self-healing link\n\n");
     return run<tr::net::kSelfHealLinks>();
 }

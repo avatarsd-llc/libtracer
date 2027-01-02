@@ -91,6 +91,11 @@ std::vector<std::byte> b_subscriber(const std::vector<std::byte>& target) {
 /** @brief A link that QUEUES every frame sent over it until the test pumps it. */
 class queue_link_t : public transport_t {
    public:
+    /** @brief Report the link's connection down, as a transport does when it drops. */
+    void down() const { notify_down(); }
+    /** @brief The connection this link is in: a link whose connections follow one another. */
+    [[nodiscard]] tr::net::peer_handle_t link_epoch() const noexcept override { return epoch; }
+    tr::net::peer_handle_t epoch{}; /**< @brief Not valid: a link with no epoch, by default. */
     void send(std::span<const std::byte> frame) override {
         q_.emplace_back(frame.begin(), frame.end());
     }
@@ -132,6 +137,18 @@ std::optional<std::uint32_t> u32_of(const got_t& g) {
     const auto& p = g.reply->children[4];
     if (p.type != type_t::VALUE || p.payload.size() != 4) return std::nullopt;
     return tr::detail::load_le<std::uint32_t>(p.payload);
+}
+
+/** @brief The error code an `ERROR` reply carries in its `STATUS{ ERROR{ VALUE u16 } }`. */
+std::optional<std::uint16_t> err_of(const got_t& g) {
+    if (kind_of(g) != static_cast<std::uint8_t>(reply_kind_t::ERROR) ||
+        g.reply->children.size() < 5)
+        return std::nullopt;
+    const auto& st = g.reply->children[4];
+    if (st.children.empty() || st.children[0].children.empty()) return std::nullopt;
+    const auto& v = st.children[0].children[0].payload;
+    if (v.size() != 2) return std::nullopt;
+    return tr::detail::load_le<std::uint16_t>(v);
 }
 
 /** @brief The `u32` a vertex holds, if any. */
@@ -564,6 +581,279 @@ void bus_peer_leaves_unanswered() {
     (void)slot.cancel();  // the caller's deadline
 }
 
+/** @brief A read of @p path through @p g's door into @p rec; true iff the door took it. */
+bool door_read(graph_t& g, std::string_view path, pending_t& rec) {
+    const auto p = g.make_path(path);
+    return p && g.read(*p, rec).has_value();
+}
+
+void reply_only_on_its_request_link() {
+    std::printf("a reply is accepted only on the link its request left by\n");
+    pair_t n;
+    queue_link_t a_to_c;  // a second link of A's, which the request does not take
+    (void)n.a.attach_link("net/mem/c", a_to_c);
+    got_t got;
+    pending_t slot{&on_got, &got};
+    check(door_read(n.ga, "/net/mem/b/sensor/temp", slot), "  the read went through the door");
+    check(a_to_c.q_.empty(), "  the request left by net/mem/b alone");
+    n.to_b();
+    check(n.b_to_a.q_.size() == 1, "  B answered");
+    const std::vector<std::byte> reply = n.b_to_a.q_.front();
+    n.b_to_a.q_.clear();
+    n.a.on_frame("net/mem/c", reply);
+    check(got.calls == 0, "  the reply on net/mem/c is not paired with the record");
+    check(n.stray == 0, "  ...and does not reach the on_reply sink either");
+    check(slot.armed(), "  the record stays armed");
+    check(n.a.drop_stats().reply_arrival_dropped == 1, "  the refused reply is counted");
+    n.a.on_frame("net/mem/b", reply);
+    check(got.calls == 1 && u32_of(got) == 21u, "  the same reply on net/mem/b is paired");
+    check(!slot.armed() && n.stray == 0, "  disarmed by it, on_reply untouched");
+    check(n.a.drop_stats().reply_arrival_dropped == 1, "  and it is not counted as refused");
+}
+
+/** @brief A bus with two peers, `n7` and `n8`, each with a queued directed endpoint, and a
+ *         third, `n9`, that it names but has no endpoint for (a node whose entry lapsed). */
+struct two_peer_bus_t : transport_t, tr::net::bus_link_t {
+    queue_link_t n7; /**< @brief `peer_link("n7")`, handle index 0. */
+    queue_link_t n8; /**< @brief `peer_link("n8")`, handle index 1. */
+    void send(std::span<const std::byte>) override {}
+    void send(std::span<const std::span<const std::byte>>) override {}
+    tr::net::bus_link_t* bus() override { return this; }
+    transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return tr::testing::peer_link_by_name(*this, p);
+    }
+    transport_t* peer_link(std::string_view name) override {
+        return name == "n7" ? &n7 : name == "n8" ? &n8 : nullptr;
+    }
+    void enumerate_peers(const tr::net::bus_link_t::peer_visitor_t& visit) const override {
+        visit("n7");
+        visit("n8");
+    }
+    [[nodiscard]] std::string_view peer_name(tr::net::peer_handle_t h,
+                                             std::span<char>) const override {
+        if (!h.valid()) return {};
+        return h.index == 0   ? std::string_view{"n7"}
+               : h.index == 1 ? std::string_view{"n8"}
+               : h.index == 2 ? std::string_view{"n9"}
+                              : std::string_view{};
+    }
+    /** @brief Push @p frame up the bus's receiver as sent by the peer at @p index. */
+    void inject(std::uint32_t index, std::span<const std::byte> frame) {
+        peer_rx_.deliver_borrowed(tr::net::peer_handle_t{index, 1}, frame);
+    }
+};
+
+void reply_only_from_its_request_peer() {
+    std::printf("on a bus, a reply is accepted only from the peer its request was sent to\n");
+    graph_t ga;
+    graph_t gb;
+    fwd_router_t a{ga};
+    fwd_router_t b{gb};
+    two_peer_bus_t bus;
+    queue_link_t b_to_a;
+    (void)a.attach_link("net/can/bus", bus);
+    (void)b.attach_link("net/can/a", b_to_a);
+    const vertex_handle_t temp =
+        gb.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
+    (void)gb.write(temp, make_value(b_value_u32(21)));
+    int stray = 0;
+    a.on_reply([](void* c, const tr::view::rope_t&) { ++*static_cast<int*>(c); }, &stray);
+    got_t got;
+    pending_t slot{&on_got, &got};
+    check(door_read(ga, "/net/can/bus/n7/sensor/temp", slot), "  the read went through the door");
+    check(bus.n7.q_.size() == 1 && bus.n8.q_.empty(), "  the request went to n7 alone");
+    if (bus.n7.q_.empty()) return;
+    b.on_frame("net/can/a", bus.n7.q_.front());
+    check(b_to_a.q_.size() == 1, "  n7 answered");
+    if (b_to_a.q_.empty()) return;
+    const std::vector<std::byte> reply = b_to_a.q_.front();
+    bus.inject(1, reply);
+    check(got.calls == 0, "  the reply from n8 is not paired with the record");
+    check(stray == 0, "  ...and does not reach the on_reply sink either");
+    check(slot.armed(), "  the record stays armed");
+    check(a.drop_stats().reply_arrival_dropped == 1, "  the refused reply is counted");
+    bus.inject(0, reply);
+    check(got.calls == 1 && u32_of(got) == 21u, "  the same reply from n7 is paired");
+    check(!slot.armed() && stray == 0, "  disarmed by it, on_reply untouched");
+    check(a.drop_stats().reply_arrival_dropped == 1, "  and it is not counted as refused");
+}
+
+void reply_from_a_peer_with_no_endpoint() {
+    std::printf("a bus peer that resolves to no endpoint cannot answer a request\n");
+    graph_t ga;
+    fwd_router_t a{ga};
+    two_peer_bus_t bus;
+    (void)a.attach_link("net/can/bus", bus);
+    int stray = 0;
+    a.on_reply([](void* c, const tr::view::rope_t&) { ++*static_cast<int*>(c); }, &stray);
+    got_t got;
+    pending_t slot{&on_got, &got};
+    // n9 has no endpoint, so the request leaves by no link: the door or its hop refuses it,
+    // and the handle is not left armed.
+    (void)door_read(ga, "/net/can/bus/n9/sensor/temp", slot);
+    check(bus.n7.q_.empty() && bus.n8.q_.empty(), "  nothing was sent to a peer");
+    check(!slot.armed(), "  the handle is not left armed");
+    const int ended = got.calls;
+    const auto reply = tr::testing::b_fwd_reply(reply_kind_t::RESULT, b_path({"~o100000000"}),
+                                                b_path({"sensor", "temp"}), b_value_u32(21));
+    bus.inject(2, reply);
+    check(got.calls == ended, "  the reply from n9 pairs with nothing");
+}
+
+/** @brief A listener whose one slot, `s0`, is held by one session after another: the
+ *         directed endpoint outlives the session, and the router routes by the session. */
+struct slot_listener_t : transport_t, tr::net::bus_link_t {
+    queue_link_t s0;           /**< @brief The slot's endpoint, every session's. */
+    std::uint32_t session = 1; /**< @brief The generation of the session holding the slot. */
+    void send(std::span<const std::byte>) override {}
+    void send(std::span<const std::span<const std::byte>>) override {}
+    tr::net::bus_link_t* bus() override { return this; }
+    transport_t* peer_link_of(tr::net::peer_handle_t p) override {
+        return p.valid() && p.index == 0 ? &s0 : nullptr;
+    }
+    transport_t* peer_link(std::string_view name) override { return name == "s0" ? &s0 : nullptr; }
+    tr::net::peer_route_t peer_route(std::string_view name) override {
+        return {.link = peer_link(name), .session = tr::net::peer_handle_t{0, session}};
+    }
+    void enumerate_peers(const tr::net::bus_link_t::peer_visitor_t& visit) const override {
+        visit("s0");
+    }
+    [[nodiscard]] std::string_view peer_name(tr::net::peer_handle_t h,
+                                             std::span<char>) const override {
+        return h.valid() && h.index == 0 ? std::string_view{"s0"} : std::string_view{};
+    }
+    /** @brief Push @p frame up the receiver as sent by session @p generation of slot 0. */
+    void inject(std::uint32_t generation, std::span<const std::byte> frame) {
+        peer_rx_.deliver_borrowed(tr::net::peer_handle_t{0, generation}, frame);
+    }
+};
+
+void reply_only_from_its_request_session() {
+    std::printf("on a listener, a reply is accepted only from the session its request used\n");
+    graph_t ga;
+    graph_t gb;
+    fwd_router_t a{ga};
+    fwd_router_t b{gb};
+    slot_listener_t srv;
+    queue_link_t b_to_a;
+    (void)a.attach_link("net/tcp/srv", srv);
+    (void)b.attach_link("net/tcp/a", b_to_a);
+    const vertex_handle_t temp =
+        gb.register_vertex(*path_t::parse("/sensor/temp"), role_t::STORED_VALUE);
+    (void)gb.write(temp, make_value(b_value_u32(21)));
+    got_t got;
+    pending_t slot{&on_got, &got};
+    check(door_read(ga, "/net/tcp/srv/s0/sensor/temp", slot), "  the read went through the door");
+    check(srv.s0.q_.size() == 1, "  the request went to session 1 of slot s0");
+    if (srv.s0.q_.empty()) return;
+    b.on_frame("net/tcp/a", srv.s0.q_.front());
+    check(b_to_a.q_.size() == 1, "  s0 answered");
+    if (b_to_a.q_.empty()) return;
+    const std::vector<std::byte> reply = b_to_a.q_.front();
+    srv.inject(2, reply);  // a successor session in the same slot
+    check(got.calls == 0 && slot.armed(), "  the reply from session 2 is not paired");
+    check(a.drop_stats().reply_arrival_dropped == 1, "  the refused reply is counted");
+    srv.inject(1, reply);
+    check(got.calls == 1 && u32_of(got) == 21u, "  the same reply from session 1 is paired");
+    check(a.drop_stats().reply_arrival_dropped == 1, "  and it is not counted as refused");
+}
+
+void link_down_ends_the_record() {
+    std::printf(
+        "link down ends the record: TRANSPORT_DOWN, counted; a later reply pairs nothing\n");
+    pair_t n;
+    got_t got;
+    pending_t slot{&on_got, &got};
+    check(door_read(n.ga, "/net/mem/b/sensor/temp", slot), "  the read went through the door");
+    n.to_b();  // B answers into its queue; the answer is held back
+    n.a_to_b.down();
+    check(got.calls == 1 && !slot.armed(), "  the record ended at link down");
+    check(err_of(got) == static_cast<std::uint16_t>(tr::wire::err_t::TRANSPORT_DOWN),
+          "  its caller got TRANSPORT_DOWN");
+    check(n.a.origin_link_downs() == 1, "  the end is counted");
+    // The link comes up again on the same transport, and the old answer arrives over it.
+    n.a_to_b.epoch = tr::net::peer_handle_t{tr::net::link_epoch_t::kIndex, 2};
+    n.to_a();
+    check(got.calls == 1, "  the reply over the new connection pairs nothing");
+    check(n.a.drop_stats().reply_arrival_dropped == 0 && n.stray == 1,
+          "  it is an unmatched reply, for on_reply, not a refused one");
+}
+
+/** @brief A handle whose sink reads again through the same mount whenever it ends. */
+struct again_t {
+    graph_t* graph = nullptr;
+    pending_t* slot = nullptr;
+    int calls = 0;
+};
+
+void on_again(void* ctx, const tr::view::rope_t&) {
+    auto* const a = static_cast<again_t*>(ctx);
+    // Bounded, so a pass that kept ending what its sinks re-arm fails rather than hangs.
+    if (++a->calls < 50) (void)door_read(*a->graph, "/net/mem/b/sensor/temp", *a->slot);
+}
+
+void link_down_pass_ends_only_what_it_found() {
+    std::printf("a link-down pass ends only the records armed before it began\n");
+    pair_t n;
+    again_t again{.graph = &n.ga};
+    pending_t slot{&on_again, &again};
+    again.slot = &slot;
+    check(door_read(n.ga, "/net/mem/b/sensor/temp", slot), "  the read went through the door");
+    n.a_to_b.down();
+    check(again.calls == 1, "  the record ended once, and the pass returned");
+    check(slot.armed(), "  the request its sink sent again is armed, untouched by that pass");
+    check(n.a.origin_link_downs() == 1, "  one end counted");
+}
+
+void reply_only_in_its_request_connection() {
+    std::printf("a reply is accepted only in the connection its request was sent in\n");
+    pair_t n;
+    n.a_to_b.epoch = tr::net::peer_handle_t{tr::net::link_epoch_t::kIndex, 1};
+    got_t got;
+    pending_t slot{&on_got, &got};
+    check(door_read(n.ga, "/net/mem/b/sensor/temp", slot), "  the read went through the door");
+    n.to_b();
+    // The transport reconnected without a link-down event reaching the router.
+    n.a_to_b.epoch = tr::net::peer_handle_t{tr::net::link_epoch_t::kIndex, 2};
+    const std::vector<std::byte> reply = n.b_to_a.q_.front();
+    n.a.on_frame("net/mem/b", reply);
+    check(got.calls == 0 && slot.armed(), "  the reply in connection 2 is not paired");
+    check(n.a.drop_stats().reply_arrival_dropped == 1 && n.stray == 0,
+          "  it is refused and counted");
+    n.a_to_b.epoch = tr::net::peer_handle_t{tr::net::link_epoch_t::kIndex, 1};
+    n.a.on_frame("net/mem/b", reply);
+    check(got.calls == 1 && u32_of(got) == 21u, "  in connection 1 it is paired");
+}
+
+void remove_child_ends_the_record() {
+    std::printf("remove_child ends the record; a new link at the same address pairs nothing\n");
+    graph_t g;
+    std::optional<queue_link_t> link;  // before the router, which it must outlive
+    fwd_router_t a{g};
+    int stray = 0;
+    a.on_reply([](void* c, const tr::view::rope_t&) { ++*static_cast<int*>(c); }, &stray);
+    link.emplace();
+    const transport_t* const first = &*link;
+    (void)a.attach_link("net/mem/x", *link);
+    got_t got;
+    pending_t slot{&on_got, &got};
+    check(door_read(g, "/net/mem/x/sensor/temp", slot), "  the read went through the door");
+    check(a.remove_child("net/mem/x"), "  the link is removed");
+    check(got.calls == 1 && !slot.armed() &&
+              err_of(got) == static_cast<std::uint16_t>(tr::wire::err_t::TRANSPORT_DOWN),
+          "  the record ended, TRANSPORT_DOWN");
+    check(a.origin_link_downs() == 1, "  the end is counted");
+    link.reset();
+    link.emplace();
+    check(&*link == first, "  the new link sits at the old one's address");
+    (void)a.attach_link("net/mem/x", *link);
+    // The router's first handle carried the first token, `~o100000000`.
+    const auto reply = tr::testing::b_fwd_reply(reply_kind_t::RESULT, b_path({"~o100000000"}),
+                                                b_path({"sensor", "temp"}), b_value_u32(21));
+    a.on_frame("net/mem/x", reply);
+    check(got.calls == 1 && stray == 1, "  the late reply pairs nothing");
+}
+
 void refusals() {
     std::printf("refusals\n");
     pair_t n;
@@ -600,6 +890,14 @@ int main() {
     cancelled();
     local_target();
     door_acl();
+    reply_only_on_its_request_link();
+    reply_only_from_its_request_peer();
+    reply_from_a_peer_with_no_endpoint();
+    reply_only_from_its_request_session();
+    link_down_ends_the_record();
+    link_down_pass_ends_only_what_it_found();
+    reply_only_in_its_request_connection();
+    remove_child_ends_the_record();
     refusals();
     sync_read_interim();
     // A build with the bus module closed has no bus link to address by its own NAME.
