@@ -91,8 +91,7 @@ pub struct FwdRequest<'a> {
      * @brief The `src` route. A requester that wants a reply gives its reply endpoint's segments
      * here and sets [`Self::token`], which is appended last (RFC-0030 §8.2). Empty with no token,
      * `src` is the empty `PATH`: no reply (§8.5). Non-empty with no token, it is not a
-     * requester's seed but a route as a hop has accumulated it, which is how the request vectors
-     * under `fwd/` (`fwd-read`, `fwd-src-accumulated`, …) spell theirs.
+     * requester's seed, which §8.2 does not allow, but a route as a hop has accumulated it.
      */
     pub src: &'a [&'a str],
     /**

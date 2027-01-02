@@ -1352,12 +1352,16 @@ fn conn_create_via_spec() {
 #[test]
 fn fwd_read() {
     let bin = assert_vector_consistent("fwd/fwd-read");
-    let req = FwdRequest::new(fwd_op::READ, &["sensor", "temp"], &["reply-ep"]);
+    let mut req = FwdRequest::new(fwd_op::READ, &["sensor", "temp"], &["reply-ep"]);
+    req.token = Some(TOKEN);
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
     let f = decode_fwd(&bin).unwrap();
     assert_eq!(f.op, fwd_op::READ);
     assert_eq!(libtracer::fwd::fwd_dst_path(&f).unwrap(), "/sensor/temp");
-    assert_eq!(libtracer::fwd::fwd_src_path(&f).unwrap(), "/reply-ep");
+    assert_eq!(
+        libtracer::fwd::fwd_src_path(&f).unwrap(),
+        format!("/reply-ep/{TOKEN}")
+    );
     assert!(f.field.is_none());
     assert!(f.payload.is_none());
 }
@@ -1366,6 +1370,7 @@ fn fwd_read() {
 fn fwd_write_value() {
     let bin = assert_vector_consistent("fwd/fwd-write-value");
     let mut req = FwdRequest::new(fwd_op::WRITE, &["sensor", "temp"], &["reply-ep"]);
+    req.token = Some(TOKEN);
     req.payload = Some(value_u32(1234));
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
     let f = decode_fwd(&bin).unwrap();
@@ -1379,6 +1384,7 @@ fn fwd_write_value() {
 fn fwd_write_subscriber_field() {
     let bin = assert_vector_consistent("fwd/fwd-write-subscriber-field");
     let mut req = FwdRequest::new(fwd_op::WRITE, &["sensor", "temp"], &["reply-ep"]);
+    req.token = Some(TOKEN);
     req.field = Some(FieldSel::Str(":subscribers[]"));
     req.payload = Some(subscriber(&["reply-ep"]).unwrap());
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
@@ -1397,7 +1403,7 @@ fn fwd_write_subscriber_field() {
 const TOKEN: &str = "~o00000001000000000001";
 
 /** @brief The route of `fwd-src-accumulated`, which every reply vector's `dst` ends on. */
-const REPLY_ROUTE: &[&str] = &["net", "downlink", "a", "net", "downlink", "cli"];
+const REPLY_ROUTE: &[&str] = &["net", "downlink", "a", "net", "downlink", "cli", "reply-ep"];
 
 /** @brief The reply path that is the token alone, `PATH{ ~o… }`. */
 fn token_path() -> Tlv {
@@ -1436,7 +1442,7 @@ fn fwd_reply_result() {
     assert_eq!(f.dst, dst);
     assert_eq!(
         libtracer::fwd::fwd_dst_path(&f).unwrap(),
-        format!("/net/downlink/a/net/downlink/cli/{TOKEN}")
+        format!("/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}")
     );
     assert_eq!(reply_token(&f.dst), Some(TOKEN));
     assert!(f.src.payload.is_empty(), "a reply requests no reply");
@@ -1554,12 +1560,13 @@ fn reply_0x15_forward_chain() {
     chain.extend(pair(3, 1));
     let mut seed = empty_path();
     seed.payload = chain.clone();
-    let reply = encode_reply(&token_path(), &seed, value_u32(1234)).unwrap();
+    let dst = reply_path(&["reply-ep"], TOKEN).unwrap();
+    let reply = encode_reply(&dst, &seed, value_u32(1234)).unwrap();
     assert_eq!(encode(&reply), bin);
 
     let f = decode_fwd(&bin).unwrap();
     assert_eq!(reply_token(&f.dst), Some(TOKEN));
-    assert_eq!(f.dst, token_path());
+    assert_eq!(f.dst, dst);
     assert_eq!(f.reverse.unwrap().payload, chain);
 }
 
@@ -1710,7 +1717,7 @@ fn op_reply_retired() {
         opt: Opt::structured(),
         children: vec![
             libtracer::value_u8(3),
-            libtracer::tlv_builders::path(&[REPLY_ROUTE, &["reply-ep"][..]].concat()).unwrap(),
+            libtracer::tlv_builders::path(REPLY_ROUTE).unwrap(),
             pair_path(3, 1),
             libtracer::value_u8(0),
             value_u32(1234),
@@ -1847,11 +1854,12 @@ fn path_segment_reserved_reply_token() {
 #[test]
 fn fwd_routed_mount_residual() {
     let bin = assert_vector_consistent("fwd/fwd-routed-mount-residual");
-    let req = FwdRequest::new(
+    let mut req = FwdRequest::new(
         fwd_op::READ,
         &["net", "board", "can0", "ow", "sensor"],
         &["reply-ep"],
     );
+    req.token = Some(TOKEN);
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
     let f = decode_fwd(&bin).unwrap();
     assert_eq!(
@@ -1867,18 +1875,22 @@ fn fwd_routed_mount_residual() {
 #[test]
 fn fwd_routed_two_mount() {
     let bin = assert_vector_consistent("fwd/fwd-routed-two-mount");
-    let req = FwdRequest::new(
+    let mut req = FwdRequest::new(
         fwd_op::READ,
         &["net", "uplink", "b", "net", "uplink", "c", "sensor", "temp"],
         &["reply-ep"],
     );
+    req.token = Some(TOKEN);
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
     let f = decode_fwd(&bin).unwrap();
     assert_eq!(
         libtracer::fwd::fwd_dst_path(&f).unwrap(),
         "/net/uplink/b/net/uplink/c/sensor/temp"
     );
-    assert_eq!(libtracer::fwd::fwd_src_path(&f).unwrap(), "/reply-ep");
+    assert_eq!(
+        libtracer::fwd::fwd_src_path(&f).unwrap(),
+        format!("/reply-ep/{TOKEN}")
+    );
 }
 
 #[test]
@@ -1888,11 +1900,12 @@ fn fwd_src_accumulated() {
     // the residual. Bytes changed 2026-08-02 by maintainer ruling on #419 — the previous
     // frame was pre-S2a and did not compose under mount routing.
     let bin = assert_vector_consistent("fwd/fwd-src-accumulated");
-    let req = FwdRequest::new(
+    let mut req = FwdRequest::new(
         fwd_op::READ,
         &["net", "uplink", "d", "sensor", "temp"],
         &["net", "downlink", "a", "net", "downlink", "cli", "reply-ep"],
     );
+    req.token = Some(TOKEN);
     assert_eq!(encode(&encode_fwd(&req).unwrap()), bin);
     let f = decode_fwd(&bin).unwrap();
     assert_eq!(
@@ -1901,7 +1914,7 @@ fn fwd_src_accumulated() {
     );
     assert_eq!(
         libtracer::fwd::fwd_src_path(&f).unwrap(),
-        "/net/downlink/a/net/downlink/cli/reply-ep"
+        format!("/net/downlink/a/net/downlink/cli/reply-ep/{TOKEN}")
     );
 }
 
