@@ -4,9 +4,9 @@
 /**
  * @brief Session-hardening gate (v0.1 must-fix).
  *
- * Pending requests reject when the transport closes mid-flight; a per-request
- * timeout fires (and a late reply still consumes its FIFO slot so later
- * requests stay correlated); the retired ADVERTISE/COMPACT codes are unknown
+ * Pending requests reject when the transport closes mid-flight; a request ends when
+ * the caller's `AbortSignal` aborts, and the client holds no timer of its own (RFC-0030
+ * §10.3); a late reply is dropped; the retired ADVERTISE/COMPACT codes are unknown
  * frames like any other; and the RFC-0002 error registry
  * is complete — registered codes AND string-form (NAME tr::… path) identities
  * surface typed on FwdError.
@@ -23,10 +23,8 @@ import {
   fwdErrorPath,
   fwdErrorCodeForPath,
   encodeValue,
-  encodeFwd,
-  FWD_OP,
-  FWD_KIND,
 } from '../dist/index.js';
+import { replyTo } from './reply-helpers.mjs';
 
 /** @brief An in-memory ClientTransport with a close hook, mirroring TransportWs's seam. */
 class FakeTransport {
@@ -54,11 +52,6 @@ class FakeTransport {
   }
 }
 
-/** @brief A source-routed FWD{REPLY, RESULT} back to the default reply-ep "client". */
-function resultReply(payload) {
-  return encodeFwd({ op: FWD_OP.REPLY, dst: ['client'], src: ['sensor'], kind: FWD_KIND.RESULT, payload });
-}
-
 const bare = (type, payload, children = []) => ({
   type,
   opt: { pl: children.length > 0, ts: false, cr: false, ll: false, cw: false, tf: false },
@@ -67,20 +60,13 @@ const bare = (type, payload, children = []) => ({
   trailer: null,
 });
 
-/** @brief STATUS{ ERROR{ <identity child> } } reply payload bytes. */
-function statusError(identityChild) {
-  return encode(bare(TYPE.STATUS, new Uint8Array(0), [bare(TYPE.ERROR, new Uint8Array(0), [identityChild])]));
+/** @brief The reply write answering request @p request with a top-level ERROR{ <identity> }. */
+function errorReply(request, identityChild) {
+  return replyTo(request, encode(bare(TYPE.ERROR, new Uint8Array(0), [identityChild])));
 }
 
-function errorReply(identityChild) {
-  return encodeFwd({
-    op: FWD_OP.REPLY,
-    dst: ['client'],
-    src: ['sensor'],
-    kind: FWD_KIND.ERROR,
-    payload: statusError(identityChild),
-  });
-}
+/** @brief The reply write answering request @p request with VALUE{ byte }. */
+const valueReply = (request, byte) => replyTo(request, encodeValue(Uint8Array.of(byte)));
 
 /* ------------------------------------------------ close rejects pending --- */
 
@@ -100,78 +86,80 @@ test('transport close mid-request rejects every pending promise with "transport 
   await assert.rejects(client.read('/sensor/c'), /transport closed/);
 });
 
-/* ------------------------------------------------------ request timeout --- */
+test('after a close, a reply to a request the connection carried matches nothing (#3700)', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const p = client.read('/sensor/a');
+  t.close();
+  await assert.rejects(p, /transport closed/);
+  t.inject(valueReply(t.sent[0], 0x01));
+  assert.equal(client.replyUnmatched, 1, 'the request ended with its connection');
+});
 
-/**
- * @brief The client's deadline timer is unref'd (it must not hold a real app's
- * event loop open), so tests that WAIT for it to fire keep the loop alive
- * themselves.
- */
-async function withLiveLoop(fn) {
+/* --------------------------------------------- the caller's clock (#3700) --- */
+
+test('an aborted signal ends the request with its reason; the late reply is dropped', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  const ac = new AbortController();
+  const slow = client.read('/slow', { signal: ac.signal });
+  ac.abort(new Error('deadline'));
+  await assert.rejects(slow, /deadline/);
+
+  // The next request is issued, THEN the dead request's late reply arrives, THEN the live
+  // one's. The late reply names an ended token, so it resolves nothing.
+  const fast = client.read('/fast');
+  t.inject(valueReply(t.sent[0], 0xaa));
+  t.inject(valueReply(t.sent[1], 0xbb));
+  assert.deepEqual([...(await fast).payload], [0xbb]);
+  assert.equal(client.replyUnmatched, 1);
+});
+
+test('AbortSignal.timeout is a deadline on the caller\'s clock', async () => {
+  const t = new FakeTransport();
+  const client = new LibtracerClient(t);
+  // AbortSignal.timeout's timer does not hold the event loop open, so the test holds it.
   const hold = setInterval(() => {}, 1000);
   try {
-    await fn();
+    await assert.rejects(client.read('/sensor/never', { signal: AbortSignal.timeout(20) }), (err) => err.name === 'TimeoutError');
   } finally {
     clearInterval(hold);
   }
-}
-
-test('a request with no reply rejects after requestTimeoutMs', async () => {
-  const t = new FakeTransport();
-  const client = new LibtracerClient(t, { requestTimeoutMs: 25 });
-
-  await withLiveLoop(() => assert.rejects(client.read('/sensor/never'), /timed out after 25ms/));
 });
 
-test('a late reply after a timeout is dropped; the next request still correlates (#2330)', async () => {
+test('an already-aborted signal sends nothing', async () => {
   const t = new FakeTransport();
-  const client = new LibtracerClient(t, { requestTimeoutMs: 25 });
-
-  await withLiveLoop(() => assert.rejects(client.read('/slow'), /timed out/));
-
-  // The second request is issued, THEN the first request's late reply arrives,
-  // THEN the second's. The late reply carries the dead request's token (q1), so it
-  // is dropped rather than resolving the second request (q2).
-  const reply = (token, byte) =>
-    encodeFwd({
-      op: FWD_OP.REPLY,
-      dst: ['client', token],
-      src: ['sensor'],
-      kind: FWD_KIND.RESULT,
-      payload: encodeValue(new Uint8Array([byte])),
-    });
-  const p2 = client.read('/fast');
-  t.inject(reply('q1', 0xaa)); // late reply for /slow
-  t.inject(reply('q2', 0xbb)); // reply for /fast
-  const tlv = await p2;
-  assert.deepEqual([...tlv.payload], [0xbb]);
+  const client = new LibtracerClient(t);
+  await assert.rejects(client.read('/x', { signal: AbortSignal.abort(new Error('gone')) }), /gone/);
+  assert.equal(t.sent.length, 0);
 });
 
-/**
- * A reply with no token and a `src` that names no request cannot be told apart from
- * the live request's answer. The timed-out waiter left `pending`, so the reply goes to
- * the live request: a request dropped in transit never answers at all, and a dead waiter
- * that kept its slot would take every later reply (#2330).
- */
-test('a keyless reply after a timeout answers the live request (#2330)', async () => {
+test('with no signal a request waits for its reply, however late', async () => {
   const t = new FakeTransport();
-  const client = new LibtracerClient(t, { requestTimeoutMs: 25 });
-
-  await withLiveLoop(() => assert.rejects(client.read('/dropped'), /timed out/));
-  const p2 = client.read('/live');
-  t.inject(resultReply(encodeValue(new Uint8Array([0xbb]))));
-  const tlv = await p2;
-  assert.deepEqual([...tlv.payload], [0xbb]);
-});
-
-test('requestTimeoutMs: 0 disables the deadline', async () => {
-  const t = new FakeTransport();
-  const client = new LibtracerClient(t, { requestTimeoutMs: 0 });
+  const client = new LibtracerClient(t);
   const p = client.read('/sensor/a');
   await new Promise((r) => setTimeout(r, 30));
-  t.inject(resultReply(encodeValue(new Uint8Array([0x01]))));
-  const tlv = await p;
-  assert.deepEqual([...tlv.payload], [0x01]);
+  t.inject(valueReply(t.sent[0], 0x01));
+  assert.deepEqual([...(await p).payload], [0x01]);
+});
+
+test('the client holds no timer (#3700)', async () => {
+  const saved = { setTimeout: globalThis.setTimeout, setInterval: globalThis.setInterval };
+  const armed = [];
+  globalThis.setTimeout = (...a) => (armed.push('setTimeout'), saved.setTimeout(...a));
+  globalThis.setInterval = (...a) => (armed.push('setInterval'), saved.setInterval(...a));
+  try {
+    const t = new FakeTransport();
+    const client = new LibtracerClient(t);
+    const reads = [client.read('/a'), client.readField('/b', ':children[]')];
+    const sub = client.subscribe('/c', () => {});
+    const write = client.write('/d', encodeValue(Uint8Array.of(1)));
+    assert.deepEqual(armed, [], 'no request armed a timer');
+    t.close();
+    await Promise.allSettled([...reads, sub, write]);
+  } finally {
+    Object.assign(globalThis, saved);
+  }
 });
 
 /* ------------------------------------------------- retired route handles --- */
@@ -228,8 +216,8 @@ test('a registered-code ERROR reply surfaces code, name, and tr:: path on FwdErr
   const t = new FakeTransport();
   const client = new LibtracerClient(t);
   const p = client.read('/x');
-  // STATUS{ ERROR{ VALUE u16 = 0x0060 tr::transport::down } }.
-  t.inject(errorReply(bare(TYPE.VALUE, Uint8Array.of(0x60, 0x00))));
+  // ERROR{ VALUE u16 = 0x0060 tr::transport::down }.
+  t.inject(errorReply(t.sent[0], bare(TYPE.VALUE, Uint8Array.of(0x60, 0x00))));
   await assert.rejects(p, (err) => {
     assert.ok(err instanceof FwdError);
     assert.equal(err.code, FWD_ERROR.TRANSPORT_DOWN);
@@ -243,8 +231,8 @@ test('a string-form (NAME tr::… path) ERROR reply surfaces typed, not UNKNOWN'
   const t = new FakeTransport();
   const client = new LibtracerClient(t);
   const p = client.read('/x');
-  // STATUS{ ERROR{ NAME "tr::path::not_found" } } — the RFC-0002 string identity.
-  t.inject(errorReply(bare(TYPE.NAME, new TextEncoder().encode('tr::path::not_found'))));
+  // ERROR{ NAME "tr::path::not_found" } — the RFC-0002 string identity.
+  t.inject(errorReply(t.sent[0], bare(TYPE.NAME, new TextEncoder().encode('tr::path::not_found'))));
   await assert.rejects(p, (err) => {
     assert.ok(err instanceof FwdError);
     assert.equal(err.code, FWD_ERROR.NOT_FOUND, 'known path resolves back to its registered code');
@@ -259,7 +247,7 @@ test('an unregistered string-form ERROR still exposes the path verbatim', async 
   const t = new FakeTransport();
   const client = new LibtracerClient(t);
   const p = client.read('/x');
-  t.inject(errorReply(bare(TYPE.NAME, new TextEncoder().encode('tr::app::custom'))));
+  t.inject(errorReply(t.sent[0], bare(TYPE.NAME, new TextEncoder().encode('tr::app::custom'))));
   await assert.rejects(p, (err) => {
     assert.ok(err instanceof FwdError);
     assert.equal(err.code, 0);

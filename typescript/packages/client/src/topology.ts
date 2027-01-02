@@ -229,9 +229,9 @@ export interface TopologyGraph {
   /**
    * @brief Routes abandoned after a transport-class failure — the node did not answer.
    *
-   * A node that is gone costs one `requestTimeoutMs` per read. Once a read to it fails
-   * with no reply (a local timeout, a closed transport) or with `TRANSPORT_DOWN`, the
-   * walk stops reading that node's remaining modules rather than re-paying the timeout
+   * A node that is gone costs one {@link WalkOptions.signal} deadline per read. Once a read to
+   * it fails with no reply (an aborted signal, a closed transport) or with `TRANSPORT_DOWN`,
+   * the walk stops reading that node's remaining modules rather than re-paying the deadline
    * for each one.
    */
   readonly pruned: string[][];
@@ -272,6 +272,12 @@ export interface WalkOptions {
    * (e.g. a setup-edge web UI skipping the `ctrl` link back to itself).
    */
   readonly skipLink?: (name: string, route: string[]) => boolean;
+  /**
+   * @brief The abort signal each of the walk's reads is sent with, made fresh per read: the
+   * caller's clock, e.g. `() => AbortSignal.timeout(2000)`. The client has no deadline of its
+   * own, so without one a read to a node that never answers waits until the transport closes.
+   */
+  readonly signal?: () => AbortSignal;
 }
 
 /** @brief `["b","c"]` → `"/b/c"`; `[]` → `"/"` (the vantage). */
@@ -391,7 +397,7 @@ export async function walkTopology(
     name: string,
   ): Promise<string[]> => {
     try {
-      return listingNames(await client.readField([...route, netRoot, module, name], ':children[]'));
+      return listingNames(await client.readField([...route, netRoot, module, name], ':children[]', { signal: opts.signal?.() }));
     } catch (err) {
       // NOT_FOUND is the childless answer — genuinely point-to-point, nothing lost. Any
       // other failure means we do NOT know the link's shape and are about to assume the
@@ -451,7 +457,7 @@ export async function walkTopology(
       // one — and the same NAME may legitimately appear in two modules.
       let modules: string[];
       try {
-        modules = listingNames(await client.readField([...route, netRoot], ':children[]'));
+        modules = listingNames(await client.readField([...route, netRoot], ':children[]', { signal: opts.signal?.() }));
       } catch (err) {
         // A node with no /net has no connections. That is DISTINGUISHABLE from a refused
         // read: NOT_FOUND is the node answering "there is nothing there" — a legitimate
@@ -476,7 +482,7 @@ export async function walkTopology(
       for (const module of modules) {
         try {
           const names = listingNames(
-            await client.readField([...route, netRoot, module], ':children[]'),
+            await client.readField([...route, netRoot, module], ':children[]', { signal: opts.signal?.() }),
           );
           // `conn` is the module's RESERVED creator endpoint, not a connection (RFC-0014
           // §3): it is a control surface with no peer behind it, so descending into it
@@ -497,7 +503,7 @@ export async function walkTopology(
             err,
             `could not read connections of module "${module}" at ${routeKey(route)}: ${String(err)}`,
           );
-          // A node that has stopped answering costs requestTimeoutMs PER module if we
+          // A node that has stopped answering costs one deadline PER module if we
           // keep asking. Stop asking: the rest of this node is unreachable too.
           if (isTransportClass(err)) {
             pruned.push(route);

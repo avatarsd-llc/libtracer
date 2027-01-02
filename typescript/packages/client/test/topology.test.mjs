@@ -49,6 +49,9 @@ const skip = !CTRL.a ? 'set LIBTRACER_MESH_CTRL (bring up cpp/tests/testbed/comp
 const utf8 = new TextDecoder();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** @brief Each read's deadline, on the test's clock: the client has none of its own. */
+const DEADLINE = () => AbortSignal.timeout(20000);
+
 async function connect(name, budgetMs = 60000) {
   const { host, port } = CTRL[name];
   const deadline = Date.now() + budgetMs;
@@ -58,7 +61,7 @@ async function connect(name, budgetMs = 60000) {
     try {
       await transport.connect();
       return {
-        client: new LibtracerClient(transport, { replyEndpoint: ['driver'], requestTimeoutMs: 20000 }),
+        client: new LibtracerClient(transport, { replyEndpoint: ['driver'] }),
         transport,
       };
     } catch (err) {
@@ -87,7 +90,7 @@ async function identifyByFacet(client, route) {
     // ANY registered vertex answers — the record is the NODE's (RFC-0011 §C.1), which is
     // exactly why a walker that has just crossed a link can identify where it landed
     // without first discovering the peer's root. /node/name exists on every mesh node.
-    record = await client.readField([...route, 'node', 'name'], ':identity');
+    record = await client.readField([...route, 'node', 'name'], ':identity', { signal: AbortSignal.timeout(20000) });
   } catch {
     return null; // keyless node (SCHEMA_NOT_FOUND) or unreachable
   }
@@ -113,8 +116,8 @@ test('topology: WITHOUT identity the cyclic mesh cannot terminate — maxDepth i
   const { client, transport } = await connect('a');
   t.after(() => transport.close().catch(() => {}));
 
-  const shallow = await walkTopology(client, { maxDepth: 3, skipLink: skipCtrl });
-  const deep = await walkTopology(client, { maxDepth: 6, skipLink: skipCtrl });
+  const shallow = await walkTopology(client, { maxDepth: 3, skipLink: skipCtrl, signal: DEADLINE });
+  const deep = await walkTopology(client, { maxDepth: 6, skipLink: skipCtrl, signal: DEADLINE });
 
   assert.equal(shallow.authoritative, false, 'no identity => the graph is a shape, not a map');
   assert.equal(shallow.truncated, true, 'the ring cannot close, so the walk truncates');
@@ -153,6 +156,7 @@ test('topology: WITH identity the cycle closes, nodes collapse, and the walk sel
 
   // maxDepth well past the ring's circumference: a terminating walk stops on its own.
   const g = await walkTopology(client, {
+    signal: DEADLINE,
     maxDepth: 12,
     identify: identifyByFacet,
     skipLink: skipCtrl,
@@ -209,7 +213,7 @@ test('topology: bus is reached by two independent routes and collapses to one no
   const { client, transport } = await connect('a');
   t.after(() => transport.close().catch(() => {}));
 
-  const g = await walkTopology(client, { maxDepth: 12, identify: identifyByFacet, skipLink: skipCtrl });
+  const g = await walkTopology(client, { maxDepth: 12, identify: identifyByFacet, skipLink: skipCtrl, signal: DEADLINE });
   const busNode = g.nodes.find((n) => n.id === BUS);
   const routes = busNode.routes.map(routeKey).sort();
 
@@ -226,7 +230,7 @@ test('topology: a BUS link is reported with its peers, never descended', { skip 
   const { client, transport } = await connect('a');
   t.after(() => transport.close().catch(() => {}));
 
-  const g = await walkTopology(client, { maxDepth: 12, identify: identifyByFacet, skipLink: skipCtrl });
+  const g = await walkTopology(client, { maxDepth: 12, identify: identifyByFacet, skipLink: skipCtrl, signal: DEADLINE });
 
   // The bus's `mesh` listener is peer_named: ONE connection serving both a and b.
   const bus = g.busLinks.find((b) => b.name === 'mesh');

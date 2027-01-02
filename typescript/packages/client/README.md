@@ -13,8 +13,10 @@ in-memory fake with no socket.
 > **Experimental — `0.1.0`, pre-1.0.** The client speaks the
 > [RFC-0004](../../../docs/spec/rfcs/0004-remote-operation-addressing.md)
 > remote-operation envelope (`FWD` / `FIELD`) the v1 spec §3 fast-tracks: a
-> path-addressed `read` / `write` / `await` / `readField` / `subscribe`, each a
-> `FWD` frame whose source-routed `FWD{REPLY}` is decoded back. Error-reply codes
+> path-addressed `read` / `write` / `readField` / `writeField` / `subscribe`, each a
+> `FWD` request answered by a reply write to its own reply path
+> ([RFC-0030](../../../docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md)
+> §8). Error-reply codes
 > are **provisional** until the ERROR registry
 > ([#8](https://github.com/avatarsd-llc/libtracer/issues/8)) pins them.
 
@@ -28,11 +30,12 @@ const transport = new TransportWs('ws://robot.local:9000');
 await transport.connect();
 const client = new LibtracerClient(transport);
 
-// Path-addressed remote operations over RFC-0004 FWD — each resolves its FWD{REPLY}:
+// Path-addressed remote operations over RFC-0004 FWD — each resolves the reply write it is answered by:
 const temp = await client.read('/sensor/temp');                  // -> VALUE TLV
 await client.write('/sensor/temp', encodeValue(new Uint8Array([0x01])));
-const next = await client.await_('/sensor/temp', 1_000_000_000n); // block for the next write (1 s)
 const subs = await client.readField('/sensor/temp', ':subscribers[]'); // -> POINT of SUBSCRIBER slots
+// The client has no deadline of its own; the caller's signal is its clock.
+const soon = await client.read('/sensor/temp', { signal: AbortSignal.timeout(2000) });
 
 // subscribe = a field-write of a SUBSCRIBER into :subscribers[]; deliveries fire the handler.
 // The record names no target, which means "the writer": the producer delivers back to this client.
@@ -43,26 +46,35 @@ const { entry, unsubscribe } = await client.subscribe('/sensor/temp', (value) =>
 // slot holds another, the same clear answers NOT_FOUND and clears nothing.
 await unsubscribe();
 
-// A kind=ERROR reply rejects with a typed FwdError (.code / .codeName, e.g. "NOT_FOUND").
+// A reply whose outcome is a top-level ERROR rejects with a typed FwdError (.code / .codeName, e.g. "NOT_FOUND").
 client.onError((err) => console.error('inbound decode error', err));
 ```
 
-**`await_` deadlines are the client's own.** A responder is not required to answer
-`TIMEOUT` (RFC-0004 Amendment 3): it answers on the next write, and otherwise stays silent.
-`await_` therefore always ends locally, at the shorter of `requestTimeoutMs` (10 s by
-default, and still 10 s for `await_` when that option disables other deadlines) and its
-`timeoutNs`, rejecting with a `FwdError` whose `codeName` is `"TIMEOUT"`.
+**A reply finds its request by token.** Each request seeds its `src` with the reply endpoint and
+a reply token of its own, `~o` followed by 20 hex digits: a per-client epoch and a count that
+never repeats. The node answers with a write to that `src`. The client accepts it only when the
+token names a request still pending, the write came on this client's transport, its outcome has
+the request's shape (a value for a read, the empty `STATUS` for a write, an entry identity for a
+`:subscribers` write, or a top-level `ERROR` for any), and it asks for no reply itself. Anything
+else is dropped and counted in `client.replyUnmatched`. Any number of requests may be
+outstanding, in any order, to any mix of vertices (RFC-0030 §9).
 
-**Do not pipeline a `read` behind an `await_` on the same vertex.** Replies name no request
-op, so with both outstanding to one vertex over one connection the two RESULTs cannot be told
-apart, and the `read`'s answer can be handed to the `await_`. Await and read different
-vertices, or let one settle before sending the other.
+**The client holds no timer.** A request ends when its reply arrives, when the transport closes,
+or when the caller's `AbortSignal` aborts; every operation takes `{ signal }`. For a deadline pass
+`AbortSignal.timeout(ms)`. A request without one waits for its reply or for the transport to close.
+
+**There is no remote await.** RFC-0030 §10 retired the `AWAIT` and `REPLY` opcodes; an await
+comes back as a one-shot subscription
+([#3713](https://github.com/avatarsd-llc/libtracer/issues/3713)). Until then, `subscribe` and
+unsubscribe after the first delivery.
 
 **A `SUBSCRIBER`'s target is a place on the producer.** `encodeSubscriber(target)` names a vertex
 of the producer or a path through one of its links, so `writeField(producer, ':subscribers[]',
 encodeSubscriber(target))` wires two places together without this client in between.
 `encodeSubscriber(null)` names no target, which means the writer; that is what `subscribe` sends,
-each time from a return path of its own, so two subscriptions to one producer stay two entries.
+each time from a return path of its own, `<reply-ep>/sub<n>/~o<token>`. The producer drops the
+token and delivers to `<reply-ep>/sub<n>` (RFC-0021 Amendment 4), so two subscriptions to one
+producer stay two entries.
 
 **`DELIVERY_PERMANENT` is for links between devices.** The bit asks the producer to keep the entry
 when the connection closes. A client that dialled a listener, as a browser does, has no name that
@@ -74,23 +86,25 @@ FIELD envelope builders and the payload builders, each pinned to a conformance
 vector:
 
 ```ts
-import { encodeFwd, encodeField, FWD_OP, encodeSubscriber } from '@avatarsd-llc/libtracer-client';
+import { encodeFwd, encodeField, encodeReplyWrite, FWD_OP, encodeSubscriber } from '@avatarsd-llc/libtracer-client';
 
 encodeSubscriber(['sensor', 'temp']);                          // === subscriber-path vector
 encodeSubscriber(null);                                        // === subscriber/no-target vector
 encodeFwd({ op: FWD_OP.READ, dst: ['sensor', 'temp'], src: ['client'] }); // === fwd-read vector
 encodeField(':subscribers[]');                                 // === field-append vector
+encodeReplyWrite(['~o00000001000000000001'], identity, pairBody); // a responder's answer: === subscriber/append-returns-identity
 ```
 
 ## Surfaces
 
 | Surface | Status | Pinned by |
 | --- | --- | --- |
-| `read` / `write` / `await_` / `readField` / `subscribe` over `FWD` | **implemented** (RFC-0004) | `fwd-read`, `fwd-write-value`, `fwd-await-timeout`, `fwd-write-subscriber-field` |
-| `encodeFwd` / `encodeField` builders + `decodeFwd` | **implemented** | `fwd-*`, `field-*`, `fwd-reply-*` |
+| `read` / `write` / `readField` / `writeField` / `subscribe` over `FWD` | **implemented** (RFC-0004) | `fwd-read`, `fwd-write-value`, `fwd-write-subscriber-field`, `subscriber/append-idempotent`, `subscriber/append-composed-target-drops-token` |
+| reply writes matched by token (RFC-0030 §8–§9) | **implemented** | `fwd-reply-result`, `fwd-reply-error`, `reply-0x15-forward-chain*`, `test/reply-correlation.test.mjs` |
+| `encodeFwd` / `encodeReplyWrite` / `encodeField` builders + `decodeFwd` | **implemented** | `fwd-*`, `field-*`, `subscriber/append-returns-identity` |
 | `encodeValue` / `encodeSubscriber` / `encodePath` payload builders | **implemented** | `value-bool-true`, `value-ll-u32`, `value-ts-abs`, `subscriber-path`, `subscriber/*`, `path-sensor-temp` |
 | inbound VALUE delivery, a `FWD{WRITE}` routed to its subscription by `dst` | **implemented** | `test/roundtrip.test.mjs` |
-| typed `FwdError` on `kind=ERROR` reply | **implemented** (codes provisional) | `fwd-reply-error`; ERROR registry (#8) pins the code set. The ERROR is the first `ERROR` child of the STATUS **at whatever position** — `fwd-reply-error-after-description` pins that rule here and in the Rust binding |
+| typed `FwdError` on a reply's top-level `ERROR` | **implemented** (codes provisional) | `fwd-reply-error`, `fwd-reply-error-with-description`; an `ERROR` inside a `STATUS` is no error (`reply-error-wrapped-not-an-error`). ERROR registry (#8) pins the code set |
 
 ## Dependencies
 
@@ -107,10 +121,12 @@ npm run build && npm test   # from typescript/
 
 - `test/vectors.test.mjs` — every outbound builder (`encodeValue`/`encodeSubscriber`/
   `encodePath`/`encodeFwd`/`encodeField`) matches its conformance vector
-  byte-for-byte; `decodeFwd` parses the `fwd-reply-*` vectors.
+  byte-for-byte; `decodeFwd` parses the reply-write vectors.
+- `test/reply-correlation.test.mjs` — token matching: replies in any order, and the refusals
+  (another link's token, a duplicate, the wrong shape, a non-empty `src`).
 - `test/roundtrip.test.mjs` — mock-transport round-trip: the exact `FWD` bytes each
-  op emits, REPLY-resolves-the-op / ERROR-rejects, injected deliveries, and a real
+  op emits, the reply write resolves the op / an ERROR rejects it, injected deliveries, and a real
   `TransportWs` echo.
 - `test/interop.test.mjs` — **end-to-end** against a live C++ `fwd_node_server` over
-  a real socket (all five ops, incl. a live subscribe delivery). Guarded on
+  a real socket (every op, incl. a live subscribe delivery and an aborted read). Guarded on
   `LIBTRACER_FWD_NODE_SERVER`; the CI `fwd-interop` job builds the binary and runs it.

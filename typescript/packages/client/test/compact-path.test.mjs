@@ -6,33 +6,32 @@
  * acknowledgement and spells later writes to the same path with it; on `NOT_FOUND` it drops the
  * chain and sends the write again by the canonical path (RFC-0029 §6.2, §6.3).
  *
- * The node here is a fake that answers the way the core router does: an acknowledgement's `src`
- * is the target's PAIR (`00 16 08 <u32 index> <u32 generation>`), a PAIR that names no live
- * vertex answers `NOT_FOUND`, and a refusal echoes the refused `dst` as its `src`. The same flow
+ * The node here is a fake that answers the way the core router does: an acknowledgement's `0x15`
+ * chain is the target's PAIR (`00 16 08 <u32 index> <u32 generation>`), a PAIR that names no
+ * live vertex answers `NOT_FOUND`, and a refusal echoes the refused `dst` as its `0x15` seed
+ * (RFC-0030 §8.7). The same flow
  * against the real node is `interop.test.mjs`'s compact-path case.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { encode, decode, TYPE } from '@avatarsd-llc/libtracer';
+import { TYPE } from '@avatarsd-llc/libtracer';
 import {
   LibtracerClient,
   FwdError,
   encodeValue,
-  encodeFwd,
   decodeFwd,
   learnedChain,
   pathSegments,
-  FWD_OP,
-  FWD_KIND,
   FWD_ERROR,
 } from '../dist/index.js';
+import { ACK, errorOutcome, replyTo } from './reply-helpers.mjs';
 
-const bare = (type, payload, children = []) => ({
+const bare = (type, payload) => ({
   type,
-  opt: { pl: children.length > 0, ts: false, cr: false, ll: false, cw: false, tf: false },
+  opt: { pl: false, ts: false, cr: false, ll: false, cw: false, tf: false },
   payload,
-  children,
+  children: [],
   trailer: null,
 });
 
@@ -76,9 +75,9 @@ class FakeNode {
   send(frame) {
     const req = decodeFwd(frame);
     this.requests.push(req.dst.payload);
-    queueMicrotask(() => this.receiver(this.answer(req)));
+    queueMicrotask(() => this.receiver(this.answer(req, frame)));
   }
-  answer(req) {
+  answer(req, frame) {
     const pair = pairOf(req.dst.payload);
     const hit = [...this.vertices.entries()].find(([path, v]) =>
       pair === null
@@ -87,24 +86,10 @@ class FakeNode {
     );
     const ok = hit !== undefined;
     if (ok) hit[1].value = req.payload.payload;
-    const reply = decode(
-      encodeFwd({
-        op: FWD_OP.REPLY,
-        dst: pathSegments(req.src),
-        src: ['placeholder'],
-        kind: ok ? FWD_KIND.RESULT : FWD_KIND.ERROR,
-        payload: ok
-          ? undefined
-          : encode(
-              bare(TYPE.STATUS, new Uint8Array(0), [
-                bare(TYPE.ERROR, new Uint8Array(0), [bare(TYPE.VALUE, Uint8Array.of(FWD_ERROR.NOT_FOUND, 0))]),
-              ]),
-            ),
-      }),
-    );
     // Success: the terminus's PAIR. Refusal: the refused dst, echoed.
-    reply.children[2].payload = ok ? pairBody(hit[1].index, hit[1].generation) : req.dst.payload;
-    return encode(reply);
+    return ok
+      ? replyTo(frame, ACK, pairBody(hit[1].index, hit[1].generation))
+      : replyTo(frame, errorOutcome(FWD_ERROR.NOT_FOUND), req.dst.payload);
   }
 }
 
@@ -195,8 +180,8 @@ test('if the fallback also answers NOT_FOUND, the caller sees it and the next wr
   assert.deepEqual(node.requests, [canonical(['device', 'gone0']), pairBody(3, 1), canonical(['device', 'gone0']), canonical(['device', 'gone0'])]);
 });
 
-test('learnedChain adopts a src with a PAIR, and refuses NAMEs only, unknown escapes and a cut record', () => {
-  const path = (body) => bare(TYPE.PATH, body);
+test('learnedChain adopts a 0x15 chain with a PAIR, and refuses NAMEs only, unknown escapes and a cut record', () => {
+  const path = (body) => bare(TYPE.PATH_REF_REVERSE, body);
   const hop = Uint8Array.from([...pairBody(4, 2), 3, ...new TextEncoder().encode('dev'), ...pairBody(5, 1)]);
   const roomy = 1024;
   assert.deepEqual(learnedChain(path(pairBody(1, 1)), roomy), pairBody(1, 1));
@@ -206,11 +191,12 @@ test('learnedChain adopts a src with a PAIR, and refuses NAMEs only, unknown esc
   assert.equal(learnedChain(path(Uint8Array.of(0x00, 0x16, 0x04, 1, 2, 3, 4)), roomy), null, 'a retired 4-byte label');
   assert.equal(learnedChain(path(pairBody(1, 1).subarray(0, 10)), roomy), null, 'a cut PAIR');
   assert.equal(learnedChain(path(Uint8Array.of(5, 0x61)), roomy), null, 'a NAME running past the body');
-  assert.equal(learnedChain(bare(TYPE.NAME, pairBody(1, 1)), roomy), null, 'not a PATH');
+  assert.equal(learnedChain(bare(TYPE.PATH, pairBody(1, 1)), roomy), null, 'a PATH is not the reply\'s 0x15 chain');
+  assert.equal(learnedChain(null, roomy), null, 'a reply with no 0x15 child teaches nothing');
 });
 
 test('learnedChain bounds what a reply can make the client keep', () => {
-  const path = (body) => bare(TYPE.PATH, body);
+  const path = (body) => bare(TYPE.PATH_REF_REVERSE, body);
   const pair = pairBody(1, 1);
   assert.equal(learnedChain(path(pair), 11), null, 'a chain as long as the canonical body saves nothing');
   assert.deepEqual(learnedChain(path(pair), 12), pair, 'one byte shorter is adopted');

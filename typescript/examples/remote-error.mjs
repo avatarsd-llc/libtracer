@@ -15,7 +15,7 @@ import { standInNode } from './stand-in-node.mjs';
 
 const client = new LibtracerClient(standInNode().loopback());
 
-// Nothing was ever written at /sensor/missing, so the node answers FWD{REPLY, kind=ERROR}.
+// Nothing was ever written at /sensor/missing, so the node's reply write carries an ERROR.
 try {
   await client.read('/sensor/missing');
   assert.fail('a read of an absent vertex must reject');

@@ -73,6 +73,25 @@ const MAX_PATH_BYTES = 1024;
 /** @brief Reserved characters that MUST NOT appear inside a NAME segment (reference/03, /05 §NAME). */
 const RESERVED_SEGMENT_CHARS = /[/:.[\]*?]/;
 
+/**
+ * @brief The reserved reply-token prefix (reference/03 §Reserved segment prefix, RFC-0030
+ * Amendment 2): a NAME segment beginning with these two bytes is a reply token and nothing else.
+ * No path this client addresses may hold one; only the last segment of a request's `src` does.
+ */
+export const REPLY_TOKEN_PREFIX = '~o';
+
+/**
+ * @brief Is `segment` a reply token: a segment beginning {@link REPLY_TOKEN_PREFIX}, of 3..64
+ * UTF-8 bytes, with no reserved character (RFC-0030 §9.1)?
+ */
+export function isReplyToken(segment: string): boolean {
+  const n = utf8.encode(segment).length;
+  return (
+    segment.startsWith(REPLY_TOKEN_PREFIX) && n > REPLY_TOKEN_PREFIX.length && n <= MAX_SEGMENT_BYTES &&
+    !RESERVED_SEGMENT_CHARS.test(segment)
+  );
+}
+
 const utf8 = new TextEncoder();
 
 /**
@@ -135,15 +154,20 @@ export function encodeValue(value: Uint8Array, opts: ValueOptions = {}): Uint8Ar
 
 /**
  * @brief Build a NAME TLV (`type=0x02`) for one path segment, after validating
- * it against the addressing rules (1..64 UTF-8 bytes, no reserved characters).
+ * it against the addressing rules (1..64 UTF-8 bytes, no reserved characters, not the reserved
+ * reply-token prefix `~o`).
  *
  * @param segment the segment text
  * @returns a NAME TLV node (no trailer)
- * @throws {RangeError} if the segment is empty, over 64 bytes, or holds a reserved char
+ * @throws {RangeError} if the segment is empty, over 64 bytes, holds a reserved char, or
+ *   begins `~o` (vector `path/segment-reserved-reply-token`)
  */
 export function nameTlv(segment: string): Tlv {
   if (RESERVED_SEGMENT_CHARS.test(segment)) {
     throw new RangeError(`path segment ${JSON.stringify(segment)} contains a reserved character (/ : . [ ] * ?)`);
+  }
+  if (segment.startsWith(REPLY_TOKEN_PREFIX)) {
+    throw new RangeError(`path segment ${JSON.stringify(segment)} begins with the reserved reply-token prefix ~o`);
   }
   const bytes = utf8.encode(segment);
   if (bytes.length < 1 || bytes.length > MAX_SEGMENT_BYTES) {
@@ -169,12 +193,30 @@ export function encodePath(segments: string[]): Uint8Array {
 /** @brief The PATH TLV node (shared by {@link encodePath}, {@link encodeSubscriber}, and `./fwd.ts`). */
 export function pathTlv(segments: string[]): Tlv {
   if (segments.length < 1) throw new RangeError('a path must have at least one segment');
-  if (segments.length > MAX_SEGMENTS)
-    throw new RangeError(`a path may have at most ${MAX_SEGMENTS} segments (got ${segments.length})`);
-  // `nameTlv` is still the SEGMENT PREDICATE — 1..64 UTF-8 bytes, no reserved character — even
-  // though its NAME framing is no longer what a PATH carries. Reusing it keeps one home for
-  // the addressing grammar; only the bytes it is turned into changed (RFC-0018).
-  const records = segments.map((seg) => nameTlv(seg).payload);
+  return packedPath(segments.map((seg) => nameTlv(seg).payload));
+}
+
+/**
+ * @brief The PATH TLV node of a request's `src` (RFC-0030 §8.2): a reply path, ordinary
+ * segments then one reply token last, or the empty `PATH` for `[]` (no reply wanted, §8.5).
+ *
+ * @throws {RangeError} when a segment before the last is refused by {@link nameTlv}, or the
+ *   last is neither an ordinary segment nor a reply token
+ */
+export function replyPathTlv(segments: string[]): Tlv {
+  const last = segments.length - 1;
+  return packedPath(
+    segments.map((seg, i) => (i === last && isReplyToken(seg) ? utf8.encode(seg) : nameTlv(seg).payload)),
+  );
+}
+
+/** @brief A packed PATH TLV node over already-validated segment records (RFC-0018). */
+function packedPath(records: Uint8Array[]): Tlv {
+  if (records.length > MAX_SEGMENTS)
+    throw new RangeError(`a path may have at most ${MAX_SEGMENTS} segments (got ${records.length})`);
+  // The callers run `nameTlv` as the SEGMENT PREDICATE — 1..64 UTF-8 bytes, no reserved
+  // character — even though its NAME framing is no longer what a PATH carries. That keeps one
+  // home for the addressing grammar; only the bytes it is turned into changed (RFC-0018).
   // The encode-time byte check the spec has always required and this client never had
   // (RFC-0023 §5.6): the 1024-byte budget is measured as the PATH TLV's own `length` field —
   // each packed record costs one length byte plus its UTF-8 bytes. Under the packing it is the
@@ -208,7 +250,7 @@ export function pathTlv(segments: string[]): Tlv {
  * forwarder steps over one whose `kind` it does not implement instead of dropping a frame it
  * is only relaying — and **rejected in canonical / key context**, because an escape is not
  * canonical bytes. This client never mints one; `kind = 0x16` is the RFC-0029 PAIR element,
- * which it adopts from a reply's `src` (see {@link learnedChain}).
+ * which it adopts from a reply's `0x15` chain (see {@link learnedChain}).
  */
 export const PACKED_ESCAPE_LEN = 0;
 
@@ -253,23 +295,27 @@ export function pathSegments(path: Tlv): string[] {
 }
 
 /**
- * @brief The chain a REPLY's `src` teaches (RFC-0029 §6.2), as the packed body a later request
- * spells its `dst` with — or `null` when it teaches nothing.
+ * @brief The chain a matched reply write's `PATH_REF_REVERSE` (`0x15`) child teaches (RFC-0030
+ * §8.7, RFC-0029 §6.2), as the packed body a later request spells its `dst` with — or `null`
+ * when it teaches nothing.
  *
- * The body is adopted verbatim: head-first, one element per node, each a NAME record or a PAIR
- * escape. It is `null` unless the records tile the body, every NAME record is a 1..64-byte
+ * The body is adopted verbatim: head-first, one element per node the reply crossed, each a NAME
+ * record or a PAIR escape. The client's own element for its door is not prepended: the client
+ * has one link, and its `dst` is spelled from the far side of it. Only a reply that matched its
+ * request (RFC-0030 §9.2) is read; an unmatched one teaches nothing. It is `null` unless the records tile the body, every NAME record is a 1..64-byte
  * segment, every escape is a well-formed PAIR, there are at most 255 elements, at least one is
  * a PAIR, and the body is shorter than @p limit. A chain that is not shorter than the canonical
  * path saves nothing, and an escape this client does not know is not one it can vouch for. The
  * limit also bounds what a peer's reply can make the client keep.
  *
- * @param src   a decoded REPLY's `src` TLV
- * @param limit the canonical path's body length in bytes: the chain must be shorter
+ * @param reverse the reply's decoded `0x15` child, or `null` when it carried none
+ * @param limit   the canonical path's body length in bytes: the chain must be shorter
  * @returns a copy of its packed body, or `null`
  */
-export function learnedChain(src: Tlv, limit: number): Uint8Array | null {
-  if (src.type !== TYPE.PATH || src.opt.pl || src.children.length > 0) return null;
-  const body = src.payload;
+export function learnedChain(reverse: Tlv | null, limit: number): Uint8Array | null {
+  if (reverse === null || reverse.type !== TYPE.PATH_REF_REVERSE || reverse.opt.pl || reverse.children.length > 0)
+    return null;
+  const body = reverse.payload;
   if (body.length >= limit) return null;
   let pairs = 0;
   let elements = 0;

@@ -2,22 +2,17 @@
 // SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 
 /**
- * @brief Reply correlation under CONCURRENCY (#1530).
+ * @brief A reply write finds its request by the request's token, and only there (RFC-0030 §9).
  *
- * `FWD` carries no correlation id and RFC-0004 promises no reply ORDER: a request
- * forwarded across a mounted link answers in tens of milliseconds while a local one
- * answers in about one, so a later request routinely overtakes an earlier one on the
- * same link. Correlating by `pending.shift()` transposes the two answers and never
- * realigns — from the first overtake on, every caller gets the previous request's
- * reply, silently and with a well-formed RESULT.
+ * Every request seeds its `src` with the reply endpoint and one reply token of its own, and the
+ * responder answers with a write to that `src`. Replies carry no order: a request forwarded
+ * across a mounted link answers in tens of milliseconds while a local one answers in about one,
+ * so a later request routinely overtakes an earlier one (#1530). The token makes that harmless.
  *
- * What the wire does carry is the responder's own endpoint in the reply's `src`
- * (RFC-0004 §B), which is the TAIL of the request's `dst` after every mount prefix was
- * stripped. These cases pin the fix on that key, and pin the FIFO fallback that keeps
- * every previously-working correlation working.
- *
- * RED/GREEN: `two_in_flight_replies_arrive_reversed` and `the_measured_1530_trace`
- * both fail against the FIFO implementation.
+ * The other half is refusal. A reply write that names no pending request of this client, that
+ * arrived on another client's link, that has the wrong shape for the request's op, or that
+ * itself asks for a reply is dropped, changes nothing and is counted in `replyUnmatched`
+ * (RFC-0030 §9.2, §9.3).
  */
 
 import { test } from 'node:test';
@@ -27,10 +22,10 @@ import {
   LibtracerClient,
   encodeValue,
   encodeFwd,
-  encodePath,
+  encodeReplyWrite,
   FWD_OP,
-  FWD_KIND,
 } from '../dist/index.js';
+import { ACK, errorOutcome, entryOutcome, replyTo, replyPathOf } from './reply-helpers.mjs';
 
 /** @brief An in-memory ClientTransport that records what was sent. */
 class FakeTransport {
@@ -53,21 +48,15 @@ class FakeTransport {
   }
 }
 
-/**
- * @brief A FWD{REPLY, RESULT} as a terminus emits it: `src` is the responder's own
- * endpoint — the request's `dst` with every mount prefix already stripped.
- */
-function replyFrom(srcSegments, text) {
-  return encodeFwd({
-    op: FWD_OP.REPLY,
-    dst: ['client'],
-    src: srcSegments,
-    kind: FWD_KIND.RESULT,
-    payload: encodeValue(new TextEncoder().encode(text)),
-  });
-}
-
+const text = (s) => encodeValue(new TextEncoder().encode(s));
 const textOf = (tlv) => new TextDecoder().decode(tlv.payload);
+
+/** @brief Settle-state of a promise without waiting on it: `'pending'`, or the outcome. */
+async function state(p) {
+  const marker = Symbol('pending');
+  const r = await Promise.race([p.then((v) => ({ v }), (e) => ({ e })), Promise.resolve(marker)]);
+  return r === marker ? 'pending' : r;
+}
 
 test('two in-flight requests whose replies arrive reversed each resolve to their own answer', async () => {
   const t = new FakeTransport();
@@ -77,237 +66,204 @@ test('two in-flight requests whose replies arrive reversed each resolve to their
   const fast = c.read('/system/heap/free'); // local
 
   // The local read overtakes the mounted one — the shape #1530 measured.
-  t.inject(replyFrom(['system', 'heap', 'free'], 'heap'));
-  t.inject(replyFrom(['hw', 'segments'], 'segments'));
+  t.inject(replyTo(t.sent[1], text('heap')));
+  t.inject(replyTo(t.sent[0], text('segments')));
 
   assert.equal(textOf(await fast), 'heap');
   assert.equal(textOf(await slow), 'segments');
 });
 
-test('the measured #1530 trace: four back-to-back reads, two of them transposed', async () => {
+test('the measured #1530 trace: four back-to-back reads, two of them to one vertex, transposed', async () => {
   const t = new FakeTransport();
   const c = new LibtracerClient(t);
 
-  // Sent in this order, no awaits between them.
-  const a = c.read('/net/ws-client/peer0/hw/variant'); // crosses the mount
-  const b = c.read('/hw/variant'); // local — SAME responder endpoint as `a`
-  const cc = c.read('/net/ws-client/peer0/hw/segments'); // crosses the mount
-  const d = c.read('/system/heap/free'); // local
+  const a = c.read('/hw/variant');
+  const b = c.read('/hw/variant'); // the SAME path: nothing but the token tells them apart
+  const cc = c.read('/net/ws-client/peer0/hw/segments');
+  const d = c.read('/system/heap/free');
 
-  // Answers as the device produced them: +12 / +23 / +25 / +28 ms.
-  t.inject(replyFrom(['hw', 'variant'], 'mounted-variant'));
-  t.inject(replyFrom(['hw', 'variant'], 'local-variant'));
-  t.inject(replyFrom(['system', 'heap', 'free'], 'heap')); // overtakes `cc`
-  t.inject(replyFrom(['hw', 'segments'], 'segments'));
+  t.inject(replyTo(t.sent[1], text('second')));
+  t.inject(replyTo(t.sent[0], text('first')));
+  t.inject(replyTo(t.sent[3], text('heap'))); // overtakes `cc`
+  t.inject(replyTo(t.sent[2], text('segments')));
 
-  assert.equal(textOf(await a), 'mounted-variant');
-  assert.equal(textOf(await b), 'local-variant');
+  assert.equal(textOf(await a), 'first');
+  assert.equal(textOf(await b), 'second');
   assert.equal(textOf(await cc), 'segments');
   assert.equal(textOf(await d), 'heap');
+  assert.equal(c.replyUnmatched, 0);
 });
 
-test('two requests the wire cannot tell apart are correlated FIFO among themselves', async () => {
-  const t = new FakeTransport();
-  const c = new LibtracerClient(t);
-
-  // Identical dst: both replies carry src=/hw/variant, so nothing on the wire
-  // distinguishes them and request order is the only tiebreak there is.
-  const first = c.read('/hw/variant');
-  const second = c.read('/hw/variant');
-
-  t.inject(replyFrom(['hw', 'variant'], 'one'));
-  t.inject(replyFrom(['hw', 'variant'], 'two'));
-
-  assert.equal(textOf(await first), 'one');
-  assert.equal(textOf(await second), 'two');
+test('every request carries a token of its own, and two clients never share one', () => {
+  const ta = new FakeTransport();
+  const tb = new FakeTransport();
+  const a = new LibtracerClient(ta);
+  const b = new LibtracerClient(tb);
+  for (let i = 0; i < 4; i++) {
+    a.read('/x').catch(() => {});
+    b.read('/x').catch(() => {});
+  }
+  const tokens = [...ta.sent, ...tb.sent].map((f) => replyPathOf(f).at(-1));
+  for (const tok of tokens) assert.match(tok, /^~o[0-9a-f]{20}$/, 'the reference spelling: 22 bytes');
+  assert.equal(new Set(tokens).size, tokens.length, 'no token repeats, within a client or across two');
 });
 
-test('a reply whose src matches nothing outstanding falls back to FIFO', async () => {
-  const t = new FakeTransport();
-  const c = new LibtracerClient(t);
+test('a reply from the wrong link is refused: another client\'s reply resolves nothing here (#3700)', async () => {
+  const ta = new FakeTransport();
+  const tb = new FakeTransport();
+  const a = new LibtracerClient(ta);
+  const b = new LibtracerClient(tb);
+  // Both read the same path from the same default endpoint, so only the token differs.
+  const pa = a.read('/sensor/temp');
+  const pb = b.read('/sensor/temp');
 
-  // The positive control for the fallback: a responder that echoes something the
-  // client cannot match must keep behaving exactly as it did before the fix.
-  const only = c.read('/sensor/temp');
-  t.inject(replyFrom(['somewhere', 'else'], 'still-mine'));
-  assert.equal(textOf(await only), 'still-mine');
+  tb.inject(replyTo(ta.sent[0], text('for a'))); // a's reply, on b's link
+  assert.equal(await state(pb), 'pending', 'b does not take a reply to a request it never sent');
+  assert.equal(b.replyUnmatched, 1);
+  assert.equal(await state(pa), 'pending', 'and a, whose link it did not arrive on, is not answered');
+
+  ta.inject(replyTo(ta.sent[0], text('for a')));
+  tb.inject(replyTo(tb.sent[0], text('for b')));
+  assert.equal(textOf(await pa), 'for a');
+  assert.equal(textOf(await pb), 'for b');
 });
 
-test('an empty src — RFC-0004 Amendment 2 "no reply requested" — falls back to FIFO', async () => {
+test('a duplicate reply is dropped and counted; the first one answered', async () => {
   const t = new FakeTransport();
   const c = new LibtracerClient(t);
+  const p = c.read('/x');
+  const reply = replyTo(t.sent[0], text('one'));
+  t.inject(reply);
+  t.inject(reply);
+  assert.equal(textOf(await p), 'one');
+  assert.equal(c.replyUnmatched, 1);
+});
 
-  // Hand-built: this client's own `encodeFwd` refuses to MINT a zero-segment path
-  // (`pathTlv` requires a segment), but it must still read one a peer sends.
-  const bare = (type, payload, children = []) => ({
-    type,
-    opt: { pl: children.length > 0, ts: false, cr: false, ll: false, cw: false, tf: false },
-    payload,
+test('a token this client never issued, or one malformed, matches nothing', async () => {
+  const t = new FakeTransport();
+  const c = new LibtracerClient(t);
+  const p = c.read('/x');
+  const mine = replyPathOf(t.sent[0]);
+  const foreign = [...mine.slice(0, -1), '~o' + 'f'.repeat(20)];
+  t.inject(encodeReplyWrite(foreign, text('forged')));
+  t.inject(encodeReplyWrite(['client', '~oq1'], text('old spelling')));
+  assert.equal(await state(p), 'pending');
+  assert.equal(c.replyUnmatched, 2);
+  t.inject(replyTo(t.sent[0], text('real')));
+  assert.equal(textOf(await p), 'real');
+});
+
+test('the dst must be a tail of the reply path the request seeded', async () => {
+  const t = new FakeTransport();
+  const c = new LibtracerClient(t);
+  const p = c.read('/x');
+  const token = replyPathOf(t.sent[0]).at(-1);
+  t.inject(encodeReplyWrite(['other', token], text('wrong endpoint')));
+  assert.equal(await state(p), 'pending');
+  assert.equal(c.replyUnmatched, 1);
+  // A node whose link shares the endpoint's first segment consumed it as a hop: still a tail.
+  t.inject(encodeReplyWrite([token], text('shrunk')));
+  assert.equal(textOf(await p), 'shrunk');
+});
+
+test('a reply of the wrong shape for the recorded op is refused (RFC-0030 §9.2 condition 3)', async () => {
+  const t = new FakeTransport();
+  const c = new LibtracerClient(t);
+  const w = c.write('/x', encodeValue(Uint8Array.of(1)));
+  // A value answers a read, never a write; a non-empty STATUS answers nothing.
+  t.inject(replyTo(t.sent[0], text('a value')));
+  const status = (children) => encode({
+    type: TYPE.STATUS,
+    opt: { pl: true, ts: false, cr: false, ll: false, cw: false, tf: false },
+    payload: new Uint8Array(0),
     children,
     trailer: null,
   });
-  const u8 = (n) => new Uint8Array([n]);
-  const frame = encode(
-    bare(TYPE.FWD, new Uint8Array(0), [
-      bare(TYPE.VALUE, u8(FWD_OP.REPLY)),
-      decode(encodeFwd({ op: FWD_OP.READ, dst: ['client'], src: ['x'] })).children[1], // dst PATH
-      bare(TYPE.PATH, new Uint8Array(0)), // src: EMPTY
-      bare(TYPE.VALUE, u8(FWD_KIND.RESULT)),
-      decode(encodeValue(new TextEncoder().encode('anonymous'))),
-    ]),
-  );
-
-  const only = c.read('/sensor/temp');
-  t.inject(frame);
-  assert.equal(textOf(await only), 'anonymous');
-});
-
-/**
- * @brief Hold the event loop open across an awaited deadline.
- *
- * The request timer is `unref`'d, so with nothing else scheduled Node exits before it
- * fires and the runner reports the pending promise as a cancellation. Same helper as
- * `session.test.mjs`.
- */
-async function withLiveLoop(fn) {
-  const hold = setInterval(() => {}, 1000);
-  try {
-    await fn();
-  } finally {
-    clearInterval(hold);
-  }
-}
-
-test('a timed-out request consumes its OWN late reply, not a live caller\'s', async () => {
-  const t = new FakeTransport();
-  const c = new LibtracerClient(t, { requestTimeoutMs: 25 });
-
-  await withLiveLoop(() => assert.rejects(c.read('/slow/thing'), /timed out/));
-
-  // A second request is now in flight; the dead one's late reply must not take it.
-  const live = c.read('/fast/thing');
-  t.inject(replyFrom(['slow', 'thing'], 'too-late'));
-  t.inject(replyFrom(['fast', 'thing'], 'mine'));
-  assert.equal(textOf(await live), 'mine');
-});
-
-test('a reply with nothing outstanding is dropped, not thrown', async () => {
-  const t = new FakeTransport();
-  const c = new LibtracerClient(t);
-  let errs = 0;
-  c.onError(() => {
-    errs++;
-  });
-  t.inject(replyFrom(['hw', 'variant'], 'unsolicited'));
-  assert.equal(errs, 0);
-});
-
-/**
- * @brief A FWD{REPLY, RESULT} as a #2245 node emits it: routed home by the request's own
- * `src`, so `dst` carries the reply token, and `src` is the target's learned PAIR — an
- * escape record (`00 16 08` + u32 index + u32 generation) that names no segments.
- */
-function replyByToken(dstSegments, text) {
-  const pair = new Uint8Array([0x00, 0x16, 0x08, 7, 0, 0, 0, 1, 0, 0, 0]);
-  const src = {
-    type: TYPE.PATH,
-    opt: { pl: false, ts: false, cr: false, ll: false, cw: false, tf: false },
-    payload: pair,
-    children: [],
-    trailer: null,
-  };
-  const leaf = (b) => decode(b);
-  return encode({
-    type: TYPE.FWD,
+  t.inject(replyTo(t.sent[0], status([{ type: TYPE.VALUE, opt: { pl: false, ts: false, cr: false, ll: false, cw: false, tf: false }, payload: Uint8Array.of(1), children: [], trailer: null }])));
+  // An 8-byte identity answers a :subscribers write only.
+  t.inject(replyTo(t.sent[0], entryOutcome(0, 1)));
+  // An ERROR whose identity is no u16 code and no NAME is no outcome either.
+  t.inject(replyTo(t.sent[0], encode({
+    type: TYPE.ERROR,
     opt: { pl: true, ts: false, cr: false, ll: false, cw: false, tf: false },
     payload: new Uint8Array(0),
-    children: [
-      leaf(encodeValue(new Uint8Array([FWD_OP.REPLY]))),
-      leaf(encodePath(dstSegments)),
-      src,
-      leaf(encodeValue(new Uint8Array([FWD_KIND.RESULT]))),
-      leaf(encodeValue(new TextEncoder().encode(text))),
-    ],
+    children: [{ type: TYPE.VALUE, opt: { pl: false, ts: false, cr: false, ll: false, cw: false, tf: false }, payload: Uint8Array.of(1, 2, 3), children: [], trailer: null }],
+    trailer: null,
+  })));
+  assert.equal(await state(w), 'pending');
+  assert.equal(c.replyUnmatched, 4);
+  t.inject(replyTo(t.sent[0], ACK));
+  await w;
+
+  // The subscribe takes the identity; a 4-byte VALUE is not one.
+  const s = c.subscribe('/y', () => {});
+  t.inject(replyTo(t.sent[1], encodeValue(Uint8Array.of(0, 0, 0, 0))));
+  assert.equal(await state(s), 'pending');
+  t.inject(replyTo(t.sent[1], entryOutcome(2, 9)));
+  assert.deepEqual((await s).entry, { slot: 2, generation: 9 });
+});
+
+test('a top-level ERROR answers any op; an ERROR inside a STATUS is a read\'s value', async () => {
+  const t = new FakeTransport();
+  const c = new LibtracerClient(t);
+  const w = c.write('/x', encodeValue(Uint8Array.of(1)));
+  t.inject(replyTo(t.sent[0], errorOutcome(0x0020)));
+  await assert.rejects(w, (e) => e.name === 'FwdError' && e.codeName === 'NOT_FOUND');
+
+  const r = c.read('/x');
+  const wrapped = encode({
+    type: TYPE.STATUS,
+    opt: { pl: true, ts: false, cr: false, ll: false, cw: false, tf: false },
+    payload: new Uint8Array(0),
+    children: [decode(errorOutcome(0x0020))],
     trailer: null,
   });
+  t.inject(replyTo(t.sent[1], wrapped));
+  assert.equal((await r).type, TYPE.STATUS, 'vector fwd/reply-error-wrapped-not-an-error');
+});
+
+/** @brief The reply write @p frame with its children edited by @p edit. */
+function edited(frame, edit) {
+  const tlv = decode(frame);
+  edit(tlv.children);
+  return encode(tlv);
 }
 
-test('each request seeds its own reply token after the reply endpoint (#2245)', () => {
+test('a reply write that asks for a reply, or carries a FIELD, is no reply', async () => {
   const t = new FakeTransport();
   const c = new LibtracerClient(t);
-  void c.read('/a');
-  void c.read('/a');
-  const srcOf = (frame) => decode(frame).children[2].payload;
-  assert.deepEqual(srcOf(t.sent[0]), decode(encodePath(['client', 'q1'])).payload);
-  assert.deepEqual(srcOf(t.sent[1]), decode(encodePath(['client', 'q2'])).payload);
+  const p = c.read('/x');
+  const reply = replyTo(t.sent[0], text('x'));
+  const src = decode(encodeFwd({ op: FWD_OP.READ, dst: ['x'], src: ['sensor'] })).children[2];
+  const field = decode(encodeFwd({ op: FWD_OP.READ, dst: ['x'], field: ':settings', src: [] })).children[2];
+  t.inject(edited(reply, (ch) => (ch[2] = src)));
+  t.inject(edited(reply, (ch) => ch.splice(2, 0, field)));
+  assert.equal(await state(p), 'pending');
+  assert.equal(c.replyUnmatched, 2);
+  t.inject(reply);
+  assert.equal(textOf(await p), 'x');
 });
 
-test('two reads of the SAME path answered in reverse resolve by their reply tokens (#2245)', async () => {
+test('a reply write is never delivered to a subscription, even below its target', async () => {
   const t = new FakeTransport();
   const c = new LibtracerClient(t);
-  const first = c.read('/hw/variant');
-  const second = c.read('/hw/variant');
-  // The src suffix cannot tell these apart, and since #2245 src is a PAIR anyway.
-  t.inject(replyByToken(['client', 'q2'], 'second'));
-  t.inject(replyByToken(['q1'], 'first')); // a hop consumed the endpoint segment
-  assert.equal(textOf(await first), 'first');
-  assert.equal(textOf(await second), 'second');
+  const got = [];
+  const s = c.subscribe('/sensor/temp', (v) => got.push(v[0]));
+  t.inject(replyTo(t.sent[0], entryOutcome(0, 1)));
+  await s;
+  t.inject(encodeReplyWrite(['client', 'sub1', '~o' + '0'.repeat(20)], encodeValue(Uint8Array.of(7))));
+  assert.deepEqual(got, [], 'a dst ending in a token is a reply write, never a value');
+  assert.equal(c.replyUnmatched, 1);
 });
 
-test('a PAIR src with no token in dst falls back to the oldest request', async () => {
+test('the reply write\'s 0x15 child may stand before or after its payload', async () => {
   const t = new FakeTransport();
   const c = new LibtracerClient(t);
-  const first = c.read('/x');
-  const second = c.read('/y');
-  t.inject(replyByToken(['client'], 'oldest'));
-  t.inject(replyByToken(['client', 'q9'], 'next')); // an unknown token is no match either
-  assert.equal(textOf(await first), 'oldest');
-  assert.equal(textOf(await second), 'next');
-});
-
-test('a dropped request does not steal the next same-path reply (#2330)', async () => {
-  const t = new FakeTransport();
-  const c = new LibtracerClient(t, { requestTimeoutMs: 25 });
-
-  // An AWAIT that is dropped on the way and never answered (a DORMANT link, say).
-  await withLiveLoop(() => assert.rejects(c.await_('/node/name'), /TIMEOUT/));
-  assert.equal(c.pending.length, 0, 'the timed-out waiter left pending');
-
-  // A READ of the same path, answered by a peer that puts no token in dst: the dead
-  // waiter must not take it.
-  const read = c.read('/node/name');
-  t.inject(replyFrom(['node', 'name'], 'answer'));
-  assert.equal(textOf(await read), 'answer');
-
-  // And by token: the late reply of the dead request is dropped, the live one resolves.
-  const again = c.read('/node/name');
-  t.inject(replyByToken(['client', 'q1'], 'too-late'));
-  t.inject(replyByToken(['client', 'q3'], 'mine'));
-  assert.equal(textOf(await again), 'mine');
-  assert.equal(c.pending.length, 0);
-});
-
-test('pending returns to empty after timeouts, and the late-reply memory is bounded (#2330)', async () => {
-  const t = new FakeTransport();
-  const c = new LibtracerClient(t, { requestTimeoutMs: 10 });
-  const reads = [];
-  for (let i = 0; i < 40; i++) reads.push(assert.rejects(c.read('/lossy/path'), /timed out/));
-  await withLiveLoop(() => Promise.all(reads));
-  assert.equal(c.pending.length, 0);
-  assert.ok(c.expired.length <= 32, `expired holds ${c.expired.length} records`);
-});
-
-test('a late token reply is dropped even after more than 32 timeouts (#2330)', async () => {
-  const t = new FakeTransport();
-  const c = new LibtracerClient(t, { requestTimeoutMs: 10 });
-  const reads = [];
-  for (let i = 0; i < 33; i++) reads.push(assert.rejects(c.read('/lossy/path'), /timed out/));
-  await withLiveLoop(() => Promise.all(reads));
-
-  // q1 is long past the tokenless memory, and its reply's src is a PAIR that names no
-  // segments: only the token says it is late.
-  const live = c.read('/other/path'); // q34
-  t.inject(replyByToken(['client', 'q1'], 'too-late'));
-  t.inject(replyByToken(['client', 'q34'], 'mine'));
-  assert.equal(textOf(await live), 'mine');
+  const p = c.read('/x');
+  // encodeReplyWrite puts it before the payload, where the reference terminus does; move it last.
+  const before = replyTo(t.sent[0], encodeValue(Uint8Array.of(5)), Uint8Array.of(1, 0x78));
+  assert.equal(decode(before).children[3].type, TYPE.PATH_REF_REVERSE);
+  t.inject(edited(before, (ch) => ch.push(ch.splice(3, 1)[0])));
+  assert.deepEqual([...(await p).payload], [5]);
+  assert.equal(c.replyUnmatched, 0);
 });

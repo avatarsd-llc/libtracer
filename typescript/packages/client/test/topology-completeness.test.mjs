@@ -59,10 +59,12 @@ function listing(names) {
  */
 function stubClient(routes) {
   const calls = [];
+  const signals = [];
   const client = {
-    async readField(route, field) {
+    async readField(route, field, opts = {}) {
       const key = '/' + route.join('/') + ' ' + field;
       calls.push(key);
+      signals.push(opts.signal);
       const answer = routes[key];
       if (answer === undefined) throw new FwdError(FWD_ERROR.NOT_FOUND);
       if (typeof answer === 'function') return answer();
@@ -70,7 +72,7 @@ function stubClient(routes) {
       return answer;
     },
   };
-  return { client, calls };
+  return { client, calls, signals };
 }
 
 /** @brief A two-node network: root -> `b` over module `ws-client`. */
@@ -196,12 +198,12 @@ test('#676 NOT_FOUND is an answer, not a loss: a genuine leaf costs no completen
 });
 
 test('#676 a dead node is not re-paid per module: a transport-class failure prunes it', async () => {
-  // Three modules on b. A node that has stopped answering used to cost one
-  // requestTimeoutMs PER module; the walk must stop asking after the first.
+  // Three modules on b. A node that has stopped answering costs one deadline PER module;
+  // the walk must stop asking after the first.
   const { client, calls } = stubClient({
     ...HEALTHY,
     '/net/ws-client/b/net :children[]': listing(['m1', 'm2', 'm3']),
-    '/net/ws-client/b/net/m1 :children[]': new Error('request timed out after 10000ms (no FWD reply)'),
+    '/net/ws-client/b/net/m1 :children[]': new DOMException('The operation timed out.', 'TimeoutError'),
     '/net/ws-client/b/net/m2 :children[]': listing(['x']),
     '/net/ws-client/b/net/m3 :children[]': listing(['y']),
   });
@@ -215,4 +217,16 @@ test('#676 a dead node is not re-paid per module: a transport-class failure prun
   assert.deepEqual(g.pruned, [['net', 'ws-client', 'b']], 'the abandoned route is reported');
   assert.equal(g.complete, false);
   assert.equal(g.gaps[0].code, null, 'no reply means no wire ERROR code — that is the tell');
+});
+
+test('#3700 every read of the walk carries a fresh signal from the caller\'s clock', async () => {
+  const { client, signals } = stubClient(HEALTHY);
+  let made = 0;
+  await walkTopology(client, { identify: identifyByRoute, maxDepth: 2, signal: () => (made++, new AbortController().signal) });
+  assert.ok(signals.length > 0);
+  assert.equal(made, signals.length, 'one signal per read');
+  assert.equal(new Set(signals).size, signals.length, 'never shared between reads');
+  const bare = stubClient(HEALTHY);
+  await walkTopology(bare.client, { identify: identifyByRoute, maxDepth: 2 });
+  assert.ok(bare.signals.every((s) => s === undefined), 'no signal given, none invented');
 });

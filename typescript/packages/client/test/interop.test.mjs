@@ -3,9 +3,10 @@
 
 /**
  * @brief #56 / RFC-0004 — END-TO-END client interop: the TypeScript
- * LibtracerClient drives all five path-addressed operations over real `FWD`
+ * LibtracerClient drives the path-addressed operations over real `FWD`
  * frames against a live C++ graph-backed node (`fwd_node_server`) over a
- * genuine ws socket, and decodes the source-routed `FWD{REPLY}` / delivery.
+ * genuine ws socket, and matches the node's reply writes (RFC-0030 §8, §9) and
+ * its deliveries.
  *
  * This is the web-UI<->device proof:
  *   - read           -> RESULT carries the seeded VALUE
@@ -16,7 +17,9 @@
  *   - readField :subscribers[] -> a POINT wrapper of the registered SUBSCRIBER
  *   - unsubscribe     -> the guarded clear leaves the producer no edge; a stale one
  *                        (the slot reused under a new generation) clears nothing
- *   - await (timeout) -> a typed FwdError(TIMEOUT) when the deadline elapses
+ *   - an aborted read -> rejects with the caller's reason; the node's late reply write
+ *                        names an ended token, is dropped and counted, and the next read
+ *                        is answered
  *
  * GUARDED on LIBTRACER_FWD_NODE_SERVER pointing at the built `fwd_node_server`
  * binary (a CMake target). Plain `npm test` without it SKIPS gracefully; the CI
@@ -219,12 +222,17 @@ test(
       for (const { unsubscribe: end } of pair) await end();
       assert.equal(await edges(), 0);
 
-      // 8) await (timeout) — no concurrent writer, so the deadline elapses and the
-      //    responder replies kind=ERROR(TIMEOUT), surfaced as a typed FwdError.
-      await assert.rejects(
-        client.await_('/sensor/temp', 200_000_000n), // 200 ms
-        (err) => err instanceof FwdError && err.codeName === 'TIMEOUT',
-      );
+      // 8) the caller's clock ends a request (RFC-0030 §9.4): the read is on the wire before
+      //    the abort, so the node still answers it, and that late reply write matches nothing.
+      const before = client.replyUnmatched;
+      const ac = new AbortController();
+      const aborted = client.read('/sensor/temp', { signal: ac.signal });
+      ac.abort(new Error('deadline'));
+      await assert.rejects(aborted, /deadline/);
+      const late = Date.now() + 5000;
+      while (client.replyUnmatched === before && Date.now() < late) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(client.replyUnmatched, before + 1, 'the late reply was dropped and counted');
+      assert.ok(sameBytes((await client.read('/sensor/temp')).payload, le32(PUSHED_SAMPLE)), 'the next read is answered');
     } finally {
       await transport.close();
       child.kill('SIGTERM');

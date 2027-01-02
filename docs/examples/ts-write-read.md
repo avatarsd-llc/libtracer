@@ -1,7 +1,7 @@
 # Write a remote vertex, then read it (TypeScript)
 
 `LibtracerClient` runs over any transport with `send()` and `onFrame()`. Each `write` and
-`read` is one FWD frame out and one `FWD{REPLY}` back.
+`read` is one FWD request out and one reply write back: a `WRITE` to the request's own `src`.
 
 The node on the other end is
 [`stand-in-node.mjs`](https://github.com/avatarsd-llc/libtracer/blob/main/typescript/examples/stand-in-node.mjs),
@@ -15,8 +15,10 @@ the example run with no C++ build. Against a real node the client code is unchan
   the client code.
 - **A read returns the last value written.** Nothing is queued, and a second write replaces
   the first.
-- **Replies are matched by path, not by order.** The reply's `src` echoes the request's `dst`,
-  which is how the client pairs them without a correlation id.
+- **Replies are matched by token, not by order.** Each request's `src` ends in a reply token of
+  its own, a segment beginning `~o`, and the node answers with a write to that `src`. The client
+  pairs the two by the token, so replies may arrive in any order
+  ([RFC-0030](../spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9).
 
 ## Source
 
