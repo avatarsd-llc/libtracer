@@ -15,11 +15,12 @@ SETTINGS (PL=1) {
   NAME "delivery_iov_dropped"  VALUE u64 = 0
   NAME "malformed_rx"          VALUE u64 = 0
   NAME "retired_rx"            VALUE u64 = 0
+  NAME "reply_arrival_dropped" VALUE u64 = 0
 }
 ```
 
 ```
-0B40FA00
+0B401F01
 02000F00666C617474656E5F64726F70706564010008000000000000000000
 02001300666F72776172645F696F765F64726F70706564010008000000000000000000
 02000D006172656E615F64726F70706564010008000000000000000000
@@ -28,13 +29,19 @@ SETTINGS (PL=1) {
 0200140064656C69766572795F696F765F64726F70706564010008000000000000000000
 02000C006D616C666F726D65645F7278010008000000000000000000
 02000A00726574697265645F7278010008000000000000000000
+020015007265706C795F6172726976616C5F64726F70706564010008000000000000000000
 ```
 
-`4 (header) + 250 (payload) = 254 bytes`; a trailer rides per the serving link's egress
+`4 (header) + 287 (payload) = 291 bytes`; a trailer rides per the serving link's egress
 policy, as for any reply.
 
 `retired_rx` counts outer frames of a retired core type code
 ([RFC-0032](../../../../../docs/spec/rfcs/0032-delete-compact-streams-ride-the-chain.md) §6.1).
+
+`reply_arrival_dropped` counts replies dropped because they did not arrive by their request's
+egress: the return route named an armed request, but the reply came on another link, another
+connection of it, or from another peer or session of the bus the request was sent on
+(RFC-0030 §9.2 rule 2, §9.3, [#3698](https://github.com/avatarsd-llc/libtracer/issues/3698)).
 
 **What the vector is for.** The BYTES are Amendment 1's shape and nothing about them is new
 — that is the point. What Amendment 2 changes is **where the block comes from**. The

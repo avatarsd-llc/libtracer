@@ -188,6 +188,12 @@ struct router_stats_t {
      *         sent. A new node never sends these codes, so a non-zero count names an old peer
      *         on some link. */
     std::size_t retired_rx = 0;
+    /** @brief Replies dropped because they did not arrive by their request's egress (RFC-0030
+     *         §9.2 rule 2, §9.3, #3698): the return route named an armed @ref
+     *         fwd_router_t::origin_t, but the reply came on another link, another connection
+     *         of it, or from another peer or session of the bus the request was sent on. Such a
+     *         reply pairs with no record and reaches no sink. */
+    std::size_t reply_arrival_dropped = 0;
 };
 
 /**
@@ -508,6 +514,17 @@ class fwd_router_t {
     }
 
     /**
+     * @brief Requests this node originated that ended because their link went down (#3698,
+     *        RFC-0030 §9.4): the link or the connection the request left by went down, or was
+     *        removed, before its reply came. Each one's caller was answered with a
+     *        `TRANSPORT_DOWN` error reply. Monotonic and relaxed (`cpp/core/STYLE.md`
+     *        §Introspection).
+     */
+    [[nodiscard]] std::size_t origin_link_downs() const noexcept {
+        return origin_link_down_.load(std::memory_order_relaxed);
+    }
+
+    /**
      * @brief Terminus replies whose egress link was found by NAME rather than taken from the
      *        receive context the request arrived on (#1709).
      *
@@ -539,7 +556,8 @@ class fwd_router_t {
                 .reply_iov_dropped = reply_iov_dropped_.load(std::memory_order_relaxed),
                 .delivery_iov_dropped = delivery_iov_dropped_.load(std::memory_order_relaxed),
                 .malformed_rx = malformed_rx_.load(std::memory_order_relaxed),
-                .retired_rx = retired_rx_.load(std::memory_order_relaxed)};
+                .retired_rx = retired_rx_.load(std::memory_order_relaxed),
+                .reply_arrival_dropped = reply_arrival_dropped_.load(std::memory_order_relaxed)};
     }
 
     /**
@@ -992,9 +1010,10 @@ class fwd_router_t {
      * only borrows; it allocates nothing per request and keeps nothing once a record leaves.
      *
      * A record is armed by @ref originate and disarmed exactly once, by whichever comes
-     * first: the matching `FWD{REPLY}` (the sink runs, then the record is free again), or
-     * @ref cancel — which is how the caller's own deadline ends a request. There is no timer
-     * and no clock anywhere in the router; "how long to wait" is the caller's decision.
+     * first: the matching `FWD{REPLY}` (the sink runs, then the record is free again), the
+     * link the request left by going down (the sink runs with a `TRANSPORT_DOWN` error reply,
+     * RFC-0030 §9.4), or @ref cancel — which is how the caller's own deadline ends a request. There
+     * is no timer and no clock anywhere in the router; "how long to wait" is the caller's decision.
      * Destroying an armed record cancels it.
      *
      * Not copyable and not movable: the router holds its address while it is armed.
@@ -1003,12 +1022,19 @@ class fwd_router_t {
        public:
         /**
          * @brief A record whose reply goes to @p fn with @p ctx.
-         * @param fn  Called once with @p ctx and the matching `FWD{REPLY}` frame, rope-native
-         *            and with the same contract as the @ref on_reply sink. Runs on the thread
-         *            that delivered the reply — a transport receive thread, or the caller's
-         *            own thread inside @ref originate when the reply is produced
-         *            synchronously (a local terminus, a synchronous link). The record is
-         *            already disarmed when it runs, so it may re-originate on the same record.
+         * @param fn  Called once with @p ctx and the frame that ends the record, rope-native
+         *            and with the same contract as the @ref on_reply sink: the matching
+         *            `FWD{REPLY}`, or a `TRANSPORT_DOWN` error reply when the link the request
+         *            left by goes down first. It runs on the thread that ends the record:
+         *            - for a reply, the thread that delivered it: a transport receive thread,
+         *              or the caller's own thread inside @ref originate when the reply is
+         *              produced synchronously (a local terminus, a synchronous link);
+         *            - for a link going down, the thread that reports the down: a transport's
+         *              own thread, or the caller's thread inside @ref remove_child or
+         *              @ref link_down, or inside any call that drives a self-healing link's
+         *              engine (a send through it among them).
+         *            The record is already disarmed when it runs, so it may re-originate on the
+         *            same record. It must not hold a lock the reporting thread may take.
          * @param ctx Opaque pointer handed back as @p fn's first argument. It must outlive
          *            every dispatch: when @ref cancel returns `false` a reply was, or is being,
          *            delivered, and the caller synchronizes with its own @p fn.
@@ -1019,7 +1045,8 @@ class fwd_router_t {
         origin_t(const origin_t&) = delete;
         origin_t& operator=(const origin_t&) = delete;
 
-        /** @brief True from a successful @ref originate until its reply or @ref cancel. */
+        /** @brief True from a successful @ref originate until the record ends: its reply, its
+         *         link going down (`TRANSPORT_DOWN`), or @ref cancel. */
         [[nodiscard]] bool armed() const noexcept {
             return owner_.load(std::memory_order_acquire) != nullptr;
         }
@@ -1035,6 +1062,20 @@ class fwd_router_t {
         std::span<const std::byte> route_{};
         /** @brief Storage for the generated one-record return route (see `originate`). */
         std::array<std::byte, 16> token_{};
+        /** @brief The link and session the request left by, null for one resolved in process:
+         *         the only arrival its reply is accepted on. Written under the lock. */
+        peer_route_t egress_{};
+        /** @brief The session or connection the request was sent to: the `to` the forward hop
+         *         passed the link (`transport_t::send_on`), one read. Not valid when it named
+         *         neither, as on a link with no epoch on the sending thread. */
+        peer_handle_t to_{};
+        /** @brief The router's sequence number at arming: a link-down pass ends only records
+         *         armed before it began. Compared as a signed distance, so it orders correctly
+         *         while fewer than 2^31 records are armed during one pass. */
+        std::uint32_t seq_ = 0;
+        /** @brief The connection-vertex slot of the mount the request's `dst` names, the key
+         *         a link-down event carries; `graph::link_pair_t::kNoConn` for none. */
+        std::uint32_t door_ = graph::link_pair_t::kNoConn;
     };
 
     /**
@@ -1060,6 +1101,13 @@ class fwd_router_t {
      * sharing one route pair oldest-first, the arrival-order fallback the reference states
      * for replies their route cannot tell apart. A reply no armed record matches goes to the
      * @ref on_reply sink, as before.
+     *
+     * A reply is accepted only on the link, and from the peer, its request used (RFC-0030
+     * §9.2 rule 2): the record keeps the egress the request left by, and on a bus link the
+     * directed endpoint of the peer it was sent to. A reply whose route names an armed record
+     * but that arrives any other way pairs with nothing, reaches no sink, and is counted in
+     * `router_stats_t::reply_arrival_dropped`. A request resolved in process is answered in process
+     * and pairs on its route alone.
      *
      * @param slot     The caller's record; must not already be armed.
      * @param op       `READ` or `WRITE`.
@@ -1639,6 +1687,16 @@ class fwd_router_t {
      *         departure seam runs. Returns the number of edges the eviction reclaimed. */
     std::size_t link_gone(std::string_view link_name, graph::link_pair_t link,
                           bool removed = false);
+    /**
+     * @brief End every armed @ref origin_t whose request left by @p link (RFC-0030 §9.4, the
+     *        link-down end): the records through its mount, or with a valid `link.peer` only
+     *        those sent to that session or in that connection. Each is disarmed and its caller
+     *        answered with a `TRANSPORT_DOWN` error reply, counted in @ref origin_link_downs.
+     *        A record whose route the egress plane cannot spell an answer for still ends,
+     *        counted in `assemble_dropped` too. Runs the callers' sinks, so it takes no lock
+     *        of the caller's. Returns the number of records ended.
+     */
+    std::size_t end_origins(graph::link_pair_t link) noexcept;
     /** @brief The `graph::stats_sampler_fn_t` trampoline: `ctx` is the router
      *         (RFC-0010 Amendment 2). */
     static bool stats_sampler_thunk(void* ctx, std::string_view seam_class,
@@ -2278,21 +2336,52 @@ class fwd_router_t {
     std::atomic<std::size_t> await_refused_{0};
     /** @brief @ref await_reclaims's counter: cold state, beside the drops (#2902). */
     std::atomic<std::size_t> await_reclaimed_{0};
+    /** @brief `router_stats_t::reply_arrival_dropped`'s counter (#3698). */
+    std::atomic<std::size_t> reply_arrival_dropped_{0};
+    /** @brief @ref origin_link_downs's counter: cold state, beside the drops (#3698). */
+    std::atomic<std::size_t> origin_link_down_{0};
     /** @brief The READ run's census (#2774), advanced by @ref close_read_run; no byte when the
      *         budget is off. */
     [[no_unique_address]] read_census_t<kReadBudgetOn> read_run_;
 
     /**
      * @brief Where a terminating `FWD{REPLY}` goes: the oldest armed @ref origin_t whose return
-     *        route the reply's `dst` spells (disarmed as it is taken), else the @ref on_reply
-     *        sink (#1645). With nothing armed it is that sink's snapshot and nothing more.
+     *        route the reply's `dst` spells and whose egress it arrived by (disarmed as it is
+     *        taken), else the @ref on_reply sink (#1645). With nothing armed it is that sink's
+     *        snapshot and nothing more.
      *
      * @p pre is the routing peek's read of the reply: its `dst` window is the route compared,
-     * so a reply that is not a valid FWD matches no record and goes to the sink.
+     * so a reply that is not a valid FWD matches no record and goes to the sink. The arrival is
+     * @p inbound_name, @p inbound_ctx and @p peer, as the ingress got them; all three empty is
+     * a reply produced in process. A reply whose route names an armed record that it did not
+     * arrive by is refused: counted in `router_stats_t::reply_arrival_dropped`, and no sink
+     * (#3698).
      */
     template <class Cursor>
-    [[nodiscard]] sink_slot_t<reply_fn_t>::snapshot_t reply_target(const Cursor& cur,
-                                                                   const fwd_pre_t& pre);
+    [[nodiscard]] sink_slot_t<reply_fn_t>::snapshot_t reply_target(
+        const Cursor& cur, const fwd_pre_t& pre, std::string_view inbound_name,
+        const child_rx_ctx_t* inbound_ctx, peer_handle_t peer);
+
+    /**
+     * @brief Record @p egress on the request @ref originate is sending on this thread, once.
+     *        The forward hop calls it before the send, on its arm for a frame with no mount
+     *        run; a frame with an @p inbound_name is a hop and records nothing.
+     *
+     * Nothing on the rope tier: @ref originate enters through the span tier, so its
+     * `Cursor` instantiation compiles to no code and the rope hop is unchanged.
+     */
+    template <class Cursor>
+    void note_origin_egress(std::string_view inbound_name, const peer_route_t& egress,
+                            std::uint64_t to) noexcept;
+    /** @brief `note_origin_egress`'s body, out of line and cold: the span tier's call. */
+    [[gnu::cold, gnu::noinline]] void arm_origin_egress(std::string_view inbound_name,
+                                                        const peer_route_t& egress,
+                                                        std::uint64_t to) noexcept;
+
+    /** @brief The record whose request this thread is sending through @ref originate, or null.
+     *         Per thread, so concurrent originates and a re-originate from a reply sink each
+     *         see their own. */
+    static constinit inline thread_local origin_t* arming_ = nullptr;
 
     /**
      * @name The armed-origin list (#1645)
