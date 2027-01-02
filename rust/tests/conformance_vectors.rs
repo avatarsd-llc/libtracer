@@ -896,17 +896,69 @@ fn empty_status_ok() {
 
 #[test]
 fn error_registry_is_complete_and_bidirectional() {
-    // All 15 registered codes resolve both ways.
-    let codes = [
-        0x0001u16, 0x0002, 0x0003, 0x0010, 0x0020, 0x0021, 0x0022, 0x0030, 0x0031, 0x0040, 0x0041,
-        0x0042, 0x0050, 0x0060, 0x0070,
+    use libtracer::{Disposition as D, Severity as S};
+    // reference/05 §`0x08` registry table, row for row: code, path, severity, disposition.
+    let table = [
+        (0x0001u16, "tr::frame::truncated", S::Error, D::Transient),
+        (0x0002, "tr::frame::invalid", S::Error, D::Permanent),
+        (0x0003, "tr::frame::crc_fail", S::Error, D::Transient),
+        (0x0010, "tr::tlv::nesting_too_deep", S::Error, D::Permanent),
+        (0x0020, "tr::path::not_found", S::Warn, D::Permanent),
+        (0x0021, "tr::path::invalid", S::Warn, D::Permanent),
+        (0x0022, "tr::path::in_use", S::Warn, D::Permanent),
+        (0x0030, "tr::schema::type_mismatch", S::Error, D::Permanent),
+        (0x0031, "tr::schema::not_found", S::Warn, D::Permanent),
+        (0x0040, "tr::flow::backpressure", S::Warn, D::Transient),
+        (0x0041, "tr::flow::timeout", S::Warn, D::Transient),
+        (
+            0x0042,
+            "tr::flow::address_shift_gap",
+            S::Error,
+            D::Permanent,
+        ),
+        (0x0043, "tr::flow::not_supported", S::Warn, D::Permanent),
+        (0x0050, "tr::access::denied", S::Error, D::Permanent),
+        (0x0060, "tr::transport::down", S::Error, D::Transient),
+        (0x0070, "tr::version::mismatch", S::Critical, D::Fatal),
     ];
-    for c in codes {
+    for (c, path, severity, disposition) in table {
         let e = ErrCode::from_code(c).unwrap_or_else(|| panic!("no ErrCode for {c:#06x}"));
         assert_eq!(e.code(), c);
-        assert_eq!(ErrCode::from_path(e.path()), Some(e));
-        assert!(e.path().starts_with("tr::"));
+        assert_eq!(e.path(), path);
+        assert_eq!(ErrCode::from_path(path), Some(e));
+        assert_eq!(
+            (e.severity(), e.disposition()),
+            (severity, disposition),
+            "{path}"
+        );
     }
+    // Nothing is registered outside the table.
+    let registered = (0..=u16::MAX)
+        .filter(|c| ErrCode::from_code(*c).is_some())
+        .count();
+    assert_eq!(registered, table.len());
+}
+
+/**
+ * @brief RFC-0030 Amendment 3 rule 6: `tr::flow::not_supported` is `0x0043`, and its
+ * ERROR TLV carries the code as a u16 LE `VALUE` that reads back both ways.
+ */
+#[test]
+fn error_flow_not_supported() {
+    let err = error_code(ErrCode::FlowNotSupported, None);
+    assert_eq!(hex(&encode(&err)), "08400600010002004300");
+    assert_eq!(
+        parse_error(&err).unwrap().err_code(),
+        Some(ErrCode::FlowNotSupported)
+    );
+    assert_eq!(
+        libtracer::fwd::fwd_error_code_for_path("tr::flow::not_supported"),
+        0x0043
+    );
+    assert_eq!(
+        libtracer::fwd::fwd_error_path(0x0043),
+        Some("tr::flow::not_supported")
+    );
 }
 
 /* --------------------------------------------------------------- Unit 5 — FIELD --- */

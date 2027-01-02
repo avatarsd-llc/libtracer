@@ -14,7 +14,8 @@
  * The reply is an ordinary `WRITE` (RFC-0030 §8.3):
  * `FWD{ op=WRITE, dst=<request src>, src=<empty>, PATH_REF_REVERSE, <payload> }`, built by
  * [`encode_reply`]. The requester correlates it by the token that ends its `dst`
- * (`reply_token(&parsed.dst)`) and reads the outcome from its payload: a top-level `ERROR`, or the result.
+ * (`reply_token(&parsed.dst)`) and reads the outcome from its payload: a top-level `ERROR`,
+ * or the result.
  *
  * Vector-pinned: every vector under `fwd/`.
  */
