@@ -1648,7 +1648,7 @@ class fwd_router_t {
      *         frame arrived through one (nullptr on the `on_frame_rope` door). A link's receiver
      *         hands it only a rope of several links, or one with a device link (#2342): a
      *         one-link host rope goes to `on_frame_impl`, so this frame is never on its
-     *         stack. @ref door is the one caller that hands it every frame (#3441): its head
+     *         stack. `door` is the one caller that hands it every frame (#3441): its head
      *         and the caller's payload links, gathered into the send with no copy. @p spill is
      *         the forward hop's gather table when the caller reserved it (the door, before
      *         arming); null draws one from `rx_for` when a gather overflows the stack table. */
