@@ -20,15 +20,15 @@
 #
 # ── DORMANCY ────────────────────────────────────────────────────────────────
 # This file lands BEFORE the hardware exists and must cost nothing until it does.
-# The `guard` job runs on the `ci-local` pool (a fork PR skips every job) and decides;
-# every job that touches the device is `needs: guard` and skips cleanly when the answer
-# is no. Three gates, in order, and each answers a different way of not being ready:
+# The `guard` job runs on the `ci-local` pool and decides; every job that touches the
+# device is `needs: guard` and skips cleanly when the answer is no. Two gates, in
+# order, and each answers a different way of not being ready:
 #
 #   1. `vars.HIL_ENABLED == 'true'` — a repository VARIABLE, set by a human as the
 #      last act of registering the runner. This is the primary switch precisely
 #      because it needs no token scope and cannot be wrong by accident: an
-#      un-plugged, un-registered repo has it unset and every run here is a green
-#      no-op with a notice.
+#      un-plugged, un-registered repo has it unset: the nightly skips every job and
+#      a dispatch is a green no-op with a notice.
 #   2. a best-effort ONLINE-RUNNER probe against the runners API. A job dispatched
 #      to a `runs-on:` label no runner carries does not fail — it QUEUES, invisibly,
 #      until GitHub expires it a day later, which is the one failure mode a
@@ -36,20 +36,32 @@
 #      runners API needs admin rights that `GITHUB_TOKEN` may not carry; a probe
 #      that cannot answer warns and proceeds, on the reasoning that a human who set
 #      HIL_ENABLED knows the machine exists.
-#   3. for `pull_request`, the `hil` LABEL and a SAME-REPOSITORY head branch.
 #
-# ── TRIGGERS: never on plain push ───────────────────────────────────────────
-# One chip is one queue. `workflow_dispatch` (ask for it), a `hil`-labelled PR (opt
-# in per change), and a nightly (the standing instrument). A push trigger would
-# make every merge wait on a device that flashes in minutes, which is how a
-# hardware runner becomes the thing people route around.
+# ── TRIGGERS: never on push or pull request (#3745) ─────────────────────────
+# One chip is one queue. `workflow_dispatch` (ask for it, on any branch) and a
+# nightly (the standing instrument), nothing else. A push trigger would make every
+# merge wait on a device that flashes in minutes, which is how a hardware runner
+# becomes the thing people route around. A `pull_request` trigger (the old `hil`
+# label) created a run and a hosted `guard` job on every PR push even while the
+# plane was dormant; to test a PR on the chip, dispatch this on its branch:
+#
+#   gh workflow run hil-esp32c6.yml --ref <branch>
+#
+# While HIL_ENABLED is unset the nightly's `guard` job is skipped before a runner is
+# allocated, so the dormant plane costs no job at all; a dispatch still runs `guard`,
+# so whoever asked is told why nothing flashed.
+#
+# ── RE-ENABLING IT WHEN THE BOARD IS PLUGGED IN ─────────────────────────────
+#   1. Attach the C6 devkit and register its runner: tools/hil/README.md (udev rule,
+#      runner labelled `hil-esp32c6`, Docker access proved).
+#   2. gh variable set HIL_ENABLED --body true --repo avatarsd-llc/libtracer
+#   3. gh workflow run hil-esp32c6.yml --repo avatarsd-llc/libtracer   (smoke it)
+# The nightly then runs on its own. To disarm, set HIL_ENABLED to anything else.
 #
 # ── SECURITY: a public repo and a machine in someone's flat ─────────────────
-# `pull_request` runs the HEAD of the PR branch. Fork code must never execute on
-# the host that owns the hardware, so the guard requires
-# `head.repo.full_name == github.repository` — the same rule core-ci's
-# self-hosted routing expression applies, spelled as a skip rather
-# than as a fallback because there is no hosted machine that can flash a chip.
+# Fork code must never execute on the host that owns the hardware. Neither trigger
+# can carry it: a dispatch and a schedule run a branch of this repository, chosen by
+# someone with write access.
 #
 # ── ONE CONCURRENCY GROUP, NEVER CANCELLED ──────────────────────────────────
 # perf-local's rule, for the harder version of its reason: two jobs on one bench
@@ -67,13 +79,6 @@ on:
         description: 'Seconds to watch the console before giving up on the verdict line'
         type: string
         default: '90'
-  # Label-gated, NOT path-gated. A `paths:` filter here would defeat the label: a
-  # maintainer who labels a PR to ask for a hardware run means that PR, whatever it
-  # touched. The cost of the missing filter is one ~15 s hosted `guard` check per
-  # PR, which is what makes the label the whole trigger. `labeled` is listed for the
-  # `hil` label only; `guard` filters out every other label (#1617).
-  pull_request:
-    types: [opened, synchronize, reopened, labeled]
   # The standing instrument. Off the hour to miss the cron stampede, and late
   # enough not to collide with perf-local's 05:23 catch-up leg on the same host.
   schedule:
@@ -91,23 +96,15 @@ jobs:
   # "is there a device?" on the machine with the device is a question that hangs when
   # the answer is no.
   guard:
-    # `labeled` fires for EVERY label, and `reviewable.yml` applies `reviewable` to
-    # each green head — so without this filter every green head started a hosted
-    # guard that concluded "not labelled 'hil'" and, on completing, woke
-    # reviewable.yml once more to find its label already there (#1617). Only the
-    # label that summons a hardware run is a reason to re-decide; any other label
-    # changes nothing the guard reads, since opened/synchronize/reopened already
-    # evaluated this head. The skip happens before a runner is allocated.
-    if: >-
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event.action != 'labeled' || github.event.label.name == 'hil')
-    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
+    # Dormant nightly: skipped before a runner is allocated (header, TRIGGERS).
+    if: github.event_name == 'workflow_dispatch' || vars.HIL_ENABLED == 'true'
+    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer') && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: ghcr.io/avatarsd-llc/libtracer-ci:noble-c24fa6268d1d
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer') && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
     # Two `gh api` calls at worst. 10 = the short-job floor used across this repo.
     timeout-minutes: 10
     outputs:
@@ -122,7 +119,7 @@ jobs:
         # FIRST, before checkout: a full runner disk fails here, named, instead of as an
         # action download or a test (#2343). Gated by tools/check_ci_workspace_cleanup.py.
         run: set -- "$GITHUB_WORKSPACE"; [ -z "${CI_BUILD_ON_DISK:-}" ] || { d=$HOME; [ ! -d /ci-build ] || d=/ci-build; set -- "$@" "$d"; }; n=0; for d in "$@"; do while a=$(df -Pk "$d" | awk 'NR==2 {print $4}'); [ "${a:-0}" -lt 4194304 ]; do n=$((n+1)); [ "$n" -le 40 ] || { echo "::error::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB) after 20 min of waiting; clean the runner, this is not a test failure"; exit 1; }; echo "::notice::runner space $d has $(( ${a:-0} / 1048576 )) GB free (< 4 GB); waiting 30 s for space, attempt $n of 40"; sleep 30; done; done
-      - name: Is the HIL plane armed, labelled, and attended by an online runner?
+      - name: Is the HIL plane armed and attended by an online runner?
         id: decide
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -131,27 +128,12 @@ jobs:
           # `fromJSON(format(...))` expression, and a probe that checks a different
           # label from the one the job routes to is a guard that lies.
           HIL_RUNNER_LABEL: hil-esp32c6
-          EVENT: ${{ github.event_name }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
           set -euo pipefail
           not_ready() { echo "ready=false" >> "$GITHUB_OUTPUT"; echo "::notice::$1"; exit 0; }
 
           if [ "${{ github.repository }}" != "avatarsd-llc/libtracer" ]; then
             not_ready "not the upstream repository — the HIL device lives on one host"
-          fi
-
-          # Fork PRs never reach the hardware host. Stated first among the PR checks
-          # so a fork sees the security reason, not the label reason.
-          if [ "$EVENT" = "pull_request" ]; then
-            if [ "$HEAD_REPO" != "${{ github.repository }}" ]; then
-              not_ready "fork pull request — HIL jobs never run fork code on the hardware host"
-            fi
-            case ",${PR_LABELS}," in
-              *,hil,*) : ;;
-              *) not_ready "this PR is not labelled 'hil' — add the label to ask for a hardware run" ;;
-            esac
           fi
 
           if [ "${HIL_ENABLED:-}" != "true" ]; then
@@ -196,16 +178,14 @@ jobs:
   # build here is not new coverage; the artifact is the point.
   build-image:
     needs: guard
-    if: >-
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.guard.outputs.ready == 'true')
-    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
+    if: needs.guard.outputs.ready == 'true'
+    runs-on: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer') && fromJSON('["self-hosted","ci-local"]') || 'ubuntu-24.04' }}
     container:
       image: espressif/idf:release-v6.0
       # The ci-local runners are bare machines, so the job runs in a container on BOTH
       # routes (core-ci.yml's CONTAINER header). CPU is bounded host-side by runners.slice;
       # 10g is the per-job memory budget.
-      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
+      options: ${{ (vars.CI_SELF_HOSTED != 'false' && github.repository == 'avatarsd-llc/libtracer') && '--memory 10g --cgroup-parent=runners-ci.slice' || '--memory 10g' }}
     # esp-idf.yml measures this example at 3.90-4.15 min per target; 25 keeps the
     # image pull inside one reviewable number with the same ~5x headroom.
     timeout-minutes: 25
@@ -261,9 +241,7 @@ jobs:
   # dependency here is `esptool` from pip.
   flash-and-boot:
     needs: [guard, build-image]
-    if: >-
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (needs.guard.outputs.ready == 'true')
+    if: needs.guard.outputs.ready == 'true'
     runs-on: [self-hosted, hil-esp32c6]
     # Flash is ~10 s, the console watch is bounded by --timeout (90 s default), the
     # pip install dominates a cold run. 25 leaves room for a slow index and still

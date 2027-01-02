@@ -32,7 +32,12 @@ if args[:2] == ["pr", "edit"]:
     sys.exit(0)
 url = "pr view" if args[:2] == ["pr", "view"] else next(a for a in args[1:] if a[:6] == "repos/")
 table = json.loads((root / "answers.json").read_text())
-answer = next(v for k, v in table if k in url)
+key, answer = next((k, v) for k, v in table if k in url)
+if isinstance(answer, dict):  # {{"seq": [...]}}: the n-th request gets the n-th answer, then the last
+    count = root / ("count-" + "".join(c if c.isalnum() else "_" for c in key))
+    n = int(count.read_text()) if count.exists() else 0
+    count.write_text(str(n + 1))
+    answer = answer["seq"][min(n, len(answer["seq"]) - 1)]
 if answer is None:
     sys.exit("stub gh: HTTP 502")
 expr = next((args[i + 1] for i, a in enumerate(args) if a in ("--jq", "-q")), None)
@@ -58,10 +63,18 @@ def script() -> str:
 
 
 def wf_run(run: int, workflow: int = 1, event: str = "pull_request",
-           conclusion: str = "success", branch: str = "topic") -> dict:
-    """@brief One entry of `actions/runs?head_sha=`."""
+           conclusion: str | None = "success", branch: str = "topic",
+           path: str = ".github/workflows/ci.yml", status: str | None = None) -> dict:
+    """@brief One entry of `actions/runs?head_sha=`; @p conclusion None is still running."""
     return {"id": run, "workflow_id": workflow, "event": event, "conclusion": conclusion,
-            "head_branch": branch, "head_repository": {"id": 7}}
+            "status": status or ("completed" if conclusion else "in_progress"),
+            "head_branch": branch, "head_repository": {"id": 7}, "path": path}
+
+
+def ours(run: int, status: str = "completed") -> dict:
+    """@brief A run of reviewable.yml itself on the head (a `ready_for_review` one)."""
+    return wf_run(run, workflow=99, path=".github/workflows/reviewable.yml", status=status,
+                  conclusion="success" if status == "completed" else None)
 
 
 def check(name: str, run: int, conclusion: str | None, start: int = 0) -> dict:
@@ -76,8 +89,11 @@ def check(name: str, run: int, conclusion: str | None, start: int = 0) -> dict:
 class ReviewableTest(unittest.TestCase):
     """@brief Which check runs decide the label."""
 
-    def evaluate(self, runs, checks, runs_fail=False):
-        """@brief Run the script for a completed CI run; returns (process, `gh pr edit` lines)."""
+    def evaluate(self, runs, checks, runs_fail=False, polls=1, heads=None):
+        """@brief Run the script for a completed CI run; returns (process, `gh pr edit` lines).
+
+        @p runs and @p checks are each one list, or a list of lists served one per poll; @p polls
+        is WAIT_POLLS; @p heads, when given, is the head each `pr view` answers in turn."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "bin").mkdir()
@@ -87,18 +103,25 @@ class ReviewableTest(unittest.TestCase):
             # The first key found in the request's URL answers it, one JSON page per element.
             # Check runs and workflow runs come one per page, so pagination is always exercised.
             (root / "answers.json").write_text(json.dumps([
-                ("pr view", [{"headRefOid": SHA, "isDraft": False, "labels": []}]),
+                ("pr view", {"seq": [[{"headRefOid": h, "isDraft": False, "labels": []}]
+                                     for h in heads or [SHA]]}),
                 (f"commits/{SHA}/pulls", [[{"number": 5, "state": "open", "head": {"sha": SHA}}]]),
-                (f"commits/{SHA}/check-runs", [{"check_runs": [c]} for c in checks]),
-                ("workflows/reviewable.yml/runs", [{"workflow_runs": [{"id": SELF_RUN}]}]),
-                ("actions/runs?", None if runs_fail else [{"workflow_runs": [r]} for r in runs]),
+                (f"commits/{SHA}/check-runs",
+                 {"seq": [[{"check_runs": [c]} for c in poll]
+                          for poll in (checks if checks and isinstance(checks[0], list)
+                                       else [checks])]}),
+                ("actions/runs?", None if runs_fail else runs if isinstance(runs, dict) else
+                 {"seq": [[{"workflow_runs": [r]} for r in poll]
+                          for poll in (runs if runs and isinstance(runs[0], list) else [runs])]}),
             ]))
             proc = subprocess.run(
                 ["bash", "-c", script()], text=True, capture_output=True, check=False,
                 env={"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "STUB": tmp,
                      "REPO": "o/r", "LABEL": "reviewable", "RUNFILE": str(root / "runs.json"),
                      "EVENT": "workflow_run", "ACTION": "completed", "WR_SHA": SHA,
-                     "PR_NUM": "", "PR_SHA": "", "GITHUB_RUN_ID": str(SELF_RUN)})
+                     "PR_NUM": "", "PR_SHA": "", "GITHUB_RUN_ID": str(SELF_RUN),
+                     "WAIT_POLLS": str(polls), "FAST_POLLS": "1", "POLL_SECONDS": "0",
+                     "LATE_POLL_SECONDS": "0", "RETRY_SECONDS": "0"})
             edits = root / "edits"
             return proc, edits.read_text().splitlines() if edits.exists() else []
 
@@ -138,6 +161,104 @@ class ReviewableTest(unittest.TestCase):
     def test_a_newer_run_still_going_is_waited_for(self):
         self.assert_labelled(False, [wf_run(2, conclusion=None), wf_run(1)],
                              [check("build", 2, None), check("build", 1, "success")])
+
+    def test_a_check_still_going_is_waited_for_then_labelled(self):
+        """@brief The one trigger is core-ci completing; a later workflow is polled for (#3745)."""
+        proc, edits = self.evaluate([wf_run(1), wf_run(2)],
+                                    [[check("build-test", 1, "success"), check("build", 2, None)],
+                                     [check("build-test", 1, "success"), check("build", 2, "success")]],
+                                    polls=3)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(edits, ["--add-label reviewable"], proc.stdout)
+
+    def test_a_head_that_moves_while_waiting_is_not_labelled(self):
+        proc, edits = self.evaluate([wf_run(1)], [check("build", 1, None)], polls=3,
+                                    heads=[SHA, "b" * 40])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(edits, [], proc.stdout)
+        self.assertIn("while waiting", proc.stdout)
+
+    def test_the_wait_is_bounded(self):
+        proc, edits = self.evaluate([wf_run(1)], [check("build", 1, None)], polls=2)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(edits, [], proc.stdout)
+        self.assertIn("after 2 poll(s)", proc.stdout)
+
+    def test_a_workflow_run_with_no_check_run_yet_is_waited_for(self):
+        """@brief `build` behind `docs-build` has no check run until docs-build ends."""
+        proc, edits = self.evaluate([wf_run(1), wf_run(2, conclusion=None)],
+                                    [check("build-test", 1, "success"),
+                                     check("docs-build", 2, "success")], polls=2)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(edits, [], proc.stdout)
+        self.assertIn("1 workflow run(s) still in flight after 2 poll(s)", proc.stdout)
+
+    def test_the_workflow_runs_are_reread_each_poll(self):
+        proc, edits = self.evaluate([[wf_run(1), wf_run(2, conclusion=None)],
+                                     [wf_run(1), wf_run(2)]],
+                                    [[check("build-test", 1, "success"), check("docs-build", 2, "success")],
+                                     [check("build-test", 1, "success"), check("docs-build", 2, "success"),
+                                      check("build", 2, "success")]], polls=3)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(edits, ["--add-label reviewable"], proc.stdout)
+
+    def test_a_queued_run_of_this_workflow_is_not_waited_for(self):
+        self.assert_labelled(True, [wf_run(1), ours(901, status="queued")],
+                             [check("build", 1, "success")])
+
+    def test_a_failed_check_of_this_workflow_is_excluded(self):
+        self.assert_labelled(True, [wf_run(1), ours(902)],
+                             [check("build", 1, "success"), check("label", 902, "failure")])
+
+    def test_a_run_that_never_started_is_red(self):
+        self.assert_labelled(False, [wf_run(1), wf_run(2, workflow=2, conclusion="startup_failure")],
+                             [check("build", 1, "success")])
+
+    def test_a_run_that_never_started_is_superseded_by_a_later_run(self):
+        self.assert_labelled(True, [wf_run(1), wf_run(2, workflow=2, conclusion="startup_failure"),
+                                    wf_run(3, workflow=2)],
+                             [check("build", 1, "success"), check("lint", 3, "success")])
+
+    def test_the_head_is_reread_before_the_label_is_added(self):
+        proc, edits = self.evaluate([wf_run(1)], [check("build", 1, "success")],
+                                    heads=[SHA, "b" * 40])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(edits, [], proc.stdout)
+
+    def test_the_wait_covers_the_docs_chain(self):
+        """@brief WAIT_POLLS x POLL_SECONDS covers docs.yml's changes -> docs-build -> build
+        ceilings, and the job's timeout covers the wait (header, ONE RUN PER PUSH)."""
+        import re
+        docs = (WORKFLOW.parent / "docs.yml").read_text(encoding="utf-8")
+        chain = 0
+        for job in ("changes", "docs-build", "build-required"):
+            body = re.search(rf"^  {job}:\n((?:    .*\n|\s*\n)*)", docs, re.M).group(1)
+            chain += int(re.search(r"^    timeout-minutes: (\d+)", body, re.M).group(1))
+        text = WORKFLOW.read_text(encoding="utf-8")
+        env = {k: int(re.search(rf'^\s+{k}: "(\d+)"', text, re.M).group(1))
+               for k in ("WAIT_POLLS", "FAST_POLLS", "POLL_SECONDS", "LATE_POLL_SECONDS")}
+        timeout = int(re.search(r"^    timeout-minutes: (\d+)", text, re.M).group(1))
+        # A sleep follows every poll but the last; poll n sleeps POLL_SECONDS up to
+        # FAST_POLLS, LATE_POLL_SECONDS after.
+        waited = sum(env["POLL_SECONDS"] if n <= env["FAST_POLLS"] else env["LATE_POLL_SECONDS"]
+                     for n in range(1, env["WAIT_POLLS"]))
+        self.assertGreaterEqual(waited, chain * 60, f"docs chain is {chain} min")
+        self.assertGreaterEqual(timeout * 60, waited + 600)
+
+    def test_a_path_that_only_starts_like_this_workflow_is_not_ours(self):
+        """@brief The path is compared whole, after its `@ref` suffix is stripped."""
+        self.assert_labelled(False, [wf_run(1), wf_run(903, path=".github/workflows/reviewable.yml.evil")],
+                             [check("build", 1, "success"), check("evil", 903, "failure")])
+        self.assert_labelled(True, [wf_run(1), wf_run(904, path=".github/workflows/reviewable.yml@refs/pull/5/merge",
+                                                      conclusion=None)],
+                             [check("build", 1, "success")])
+
+    def test_a_failed_call_is_retried_once(self):
+        proc, edits = self.evaluate({"seq": [None, [{"workflow_runs": [wf_run(1)]}]]},
+                                    [check("build", 1, "success")])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(edits, ["--add-label reviewable"], proc.stdout)
+        self.assertIn("retrying once", proc.stderr)
 
     def test_a_cancelled_check_its_replacement_never_ran_is_red(self):
         self.assert_labelled(False, [wf_run(2), wf_run(1, conclusion="cancelled")],
