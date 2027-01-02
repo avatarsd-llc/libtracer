@@ -1,6 +1,30 @@
 {
  "about": "Accepted instruction costs (#3559). The PR that intentionally adds instructions to a row raises its pin here in the same diff, with the reason in the PR body; the reviewer judges it. A pin multiplies the row's threshold (gate-pr and the ratchet). Once main carries the cost the pin is unspent and is deleted. tools/check_instr_pins.py refuses a pin added or raised without measured code.",
  "rows": {
+  "fwd-demux-fixed/61/1/1": {
+   "ratio": 1.009,
+   "reason": "#1946 (the reply is a remote write), the forward hop (soft-count run 53262798120, against main 86d8195: 1,755 -> 1,769, +0.80 %). A forwarded WRITE is asked whether it may carry a reverse child (RFC-0030 §8.4 rule 2): the raw two-child test, skipped here by the non-empty src but still computed (the src test and a dst byte load), and this node's own send reads its connection through take_origin_to. Expected back with #3714's real-time door path."
+  },
+  "fwd-demux-value/16384/1/1": {
+   "ratio": 1.009,
+   "reason": "#1946, the same forward-hop cost as fwd-demux-fixed/61/1/1 (soft-count run 53262798120, against main 86d8195: 1,755 -> 1,769, +0.80 %). Expected back with #3714's real-time door path."
+  },
+  "chain-terminus/64/1/1": {
+   "ratio": 1.008,
+   "reason": "#1946, the terminus answers with a reply write (soft-count run 53262798120, against main 86d8195: 3,597 -> 3,623, +0.72 %): the responder seeds the PATH_REF_REVERSE child with its PAIR for the vertex it applied (RFC-0030 §8.7), where the REPLY it replaces carried none."
+  },
+  "store-lat-narrow-net-fwd/32/1/1": {
+   "ratio": 1.008,
+   "reason": "#1946, the net-forward leg's hop and terminus (soft-count run 53262798120, against main 86d8195: 4,037 -> 4,066, +0.72 %): the forward hop's reverse-child test and the reply write's reverse seed, as in fwd-demux and chain-terminus."
+  },
+  "store-lat-wide-net-fwd/32/1/1": {
+   "ratio": 1.008,
+   "reason": "#1946, the same as store-lat-narrow-net-fwd/32/1/1 on the WIDE profile (soft-count run 53262798120, against main 86d8195: 4,208 -> 4,237, +0.69 %)."
+  },
+  "store-lat-narrow-graph-write/32/1/1": {
+   "ratio": 1.007,
+   "reason": "#1946 (soft-count run 53262798120, against main 86d8195: 833 -> 838, +0.60 %, five instructions): not attributed to a function; the write path's source is unchanged, and the TU's inlining moved with the router and graph headers this PR edits."
+  },
   "inproc-path/64/1/8192": {
    "ratio": 1.012,
    "reason": "#1944 (the host-API door): a path write that misses now asks the door before it creates. The miss is out of line and cold (graph_t::write_miss), and the hit's body is the lookup and the write it was; what remains on the hit is +21 instructions per write-by-path (soft-count run 53261083630: inproc-path/64/1/8192 1,873.8 -> 1,894.8, +1.12 %), the out-of-line call's setup and the graph's one more hook slot. Measured before review."
