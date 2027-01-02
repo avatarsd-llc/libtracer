@@ -72,10 +72,10 @@
     },
     "tr::net::fwd_router_t::arm": {
       "ccn": [
-        16
+        15
       ],
       "file": "cpp/core/src/fwd_originate.cpp",
-      "note": "16: a request armed across a departure ends: the door reads the departure count before its hop and arm re-reads it, behind a full fence, once the record is published; the slot keeps the request's egress for the scans that end it without claiming it (#1946)."
+      "note": "15: a request armed across a departure ends: the door reads the departure count before its hop and arm re-reads it, behind a full fence, once the record is published; the slot keeps the request's egress for the scans that end it without claiming it (#1946). Lowered 16 -> 15 by #3713: the payload shape is passed in by the door, not chosen here."
     },
     "tr::net::fwd_router_t::route_fwd_forward": {
       "ccn": [
