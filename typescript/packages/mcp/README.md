@@ -219,6 +219,9 @@ guard rails:
     Two audit tests fail CI if a default element has an unclassified string property, or if
     any default element, untouched between bridge ends, is refused.
 
+  The check needs GLib 2.64 or newer (it refuses below that) and GStreamer 1.x with the
+  Python bindings (`python3-gi`, `gir1.2-gstreamer-1.0`); CI runs GStreamer 1.24.
+
   Only `-e` and `-q` are accepted as options, and only in front of the pipeline (a value
   starting with `-` is written glued, `num-buffers=-1`); every text rule reads exactly the
   arguments the parser gets. The checker loads the plugins of the allowed

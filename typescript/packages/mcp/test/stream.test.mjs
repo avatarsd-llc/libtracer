@@ -660,6 +660,8 @@ test('the pipeline text: options only in front, the parser\'s arguments the one 
     ['-q', 'fdsrc', '!', 'fdsink', '--gst-debug=5'],
   ]) assert.throws(() => splitGstArgs(args), /reads as an option; options go in front/, args.join(' '));
   assert.throws(() => splitGstArgs(['-v', 'fdsrc']), /option -v is refused/);
+  assert.throws(() => splitGstArgs(['--', 'fdsrc', '!', 'fdsink']), /option -- is refused/, '-- in front');
+  assert.throws(() => splitGstArgs(['-q', 'fdsrc', '--', '!', 'fdsink']), /"--" reads as an option/, '-- later');
   for (const line of ['x264enc@preset=fast', 'x264enc @preset = fast', 'a @PRESET=x']) assert.throws(() => refuseText(line), /a preset/, line);
   refuseText('filesink location=@x');
   refuseText('fdsrc ! fdsink');

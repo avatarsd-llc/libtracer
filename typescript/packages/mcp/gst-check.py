@@ -17,7 +17,7 @@ on success, one entry per writable property: its value, whether it equals the va
 instance of the same factory holds ("d"), its kind (scalar, enum, string, strv, object, boxed or
 other), and "wo" when it is write-only; plus "tmpdir", GLib's temporary folder here.
 {"refused": "<factory>"} when the pipeline names a factory not allowed; {"error": "..."} when it
-does not parse. Both refusals exit with status 2.
+does not parse; {"unsupported": "..."} below the GLib floor, 2.64. Each exits with status 2.
 """
 
 import json
@@ -121,6 +121,11 @@ def main(argv):
         return 2
     allow = set(argv[1].split(","))
     pipeline = argv[3:]
+    # The floor: before GLib 2.64 a property name is canonicalised differently (`%` reads as `-`),
+    # which the server's text rule is not written for.
+    if GLib.check_version(2, 64, 0) is not None:
+        print(json.dumps({"unsupported": f"GLib 2.64 or newer is needed; this is {GLib.MAJOR_VERSION}.{GLib.MINOR_VERSION}.{GLib.MICRO_VERSION}"}))
+        return 2
     Gst.init(None)
     registry = Gst.Registry.get()
     # Load every allowed factory's plugin first: loading a plugin registers all its features

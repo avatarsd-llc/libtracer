@@ -264,12 +264,15 @@ export function streamTools(hub: StreamHub): ToolDef[] {
           const wired = { stdin: inEnd !== null, stdout: outEnd !== null };
           stdinB = inEnd && hub.open(inEnd.conn, inEnd.path, 'out', inEnd.framing, undefined, `stdin of ${program}`);
           stdoutB = outEnd && hub.open(outEnd.conn, outEnd.path, 'in', outEnd.framing, outEnd.frameBytes, `stdout of ${program}`);
+          let argv = list as string[];
           if (basename(rule.path) === 'gst-launch-1.0') {
-            const parsed = await hub.runs.parseGst(list as string[], wired, signal);
+            const parsed = await hub.runs.parseGst(argv, wired, signal);
             checkPipeline(hub.policy, parsed.elements, wired, parsed.pipeline, parsed.tmpdir);
+            // What runs is built from the split that was checked: the options, then the pipeline.
+            argv = [...parsed.options, ...parsed.pipeline];
           }
           await stdinB?.subscribe();
-          const run = await hub.runs.start(rule.path, list as string[], timeoutS as number, stdinB !== null, stdoutB !== null);
+          const run = await hub.runs.start(rule.path, argv, timeoutS as number, stdinB !== null, stdoutB !== null);
           hub.runs.reserved--;
           reserved = false;
           for (const [b, s] of [[stdinB, run.child.stdin], [stdoutB, run.child.stdout]] as const) {

@@ -428,11 +428,12 @@ export function refuseText(line: string): void {
 }
 
 /**
- * @brief Whether @p line assigns property @p name: GObject reads `-` and `_` alike, and the name
- * may follow any character that cannot be part of a name, or nothing.
+ * @brief Whether @p line assigns property @p name: GObject reads `-` and `_` alike (and, before
+ * GLib 2.64, `%` too), and the name may follow any character that cannot be part of a name, or
+ * nothing.
  */
 function assigns(line: string, name: string): boolean {
-  const pattern = name.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&').replace(/[-_]/g, '[-_]');
+  const pattern = name.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&').replace(/[-_]/g, '[-_%]');
   return new RegExp(`(^|[^A-Za-z0-9_-])${pattern}\\s*=`).test(line);
 }
 

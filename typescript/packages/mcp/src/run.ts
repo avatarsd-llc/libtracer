@@ -31,7 +31,6 @@ export const CHECK_DEADLINE_MS = 15000;
 /** @brief How long a run's pipes stay open after it exits, in ms, for what it wrote last. */
 export const STDIO_LINGER_MS = 2000;
 
-
 /** @brief The last bytes of a stream, with a count of the bytes dropped before them. */
 export class Tail {
   private chunks: Buffer[] = [];
@@ -243,11 +242,12 @@ export class Runs {
   /**
    * @brief Parse a `gst-launch-1.0` argument list with GStreamer's own parser.
    * @returns every element, with its pads' directions and its writable properties; the checker's
-   *   temporary folder; and `pipeline`, the arguments the parser was given, which every text rule reads
+   *   temporary folder; `options`, the leading options; and `pipeline`, the arguments the parser
+   *   was given, which every text rule reads. The launch is `options` then `pipeline`, nothing else.
    * @throws {CapError} on an option other than {@link GST_LAUNCH_OPTIONS} or one that does not
    *   lead, a bridged stdout without `-q`, a pipeline that does not parse, or a check that cannot run
    */
-  async parseGst(args: readonly string[], wired: Wiring, signal?: AbortSignal): Promise<{ elements: GstElement[]; tmpdir: string; pipeline: readonly string[] }> {
+  async parseGst(args: readonly string[], wired: Wiring, signal?: AbortSignal): Promise<{ elements: GstElement[]; tmpdir: string; options: readonly string[]; pipeline: readonly string[] }> {
     const { options, pipeline } = splitGstArgs(args);
     if (wired.stdout && !options.includes('-q')) throw new CapError('gst-launch-1.0 prints progress on stdout; pass -q when stdout is on a bridge');
     refuseText(pipeline.join(' '));
@@ -258,19 +258,20 @@ export class Runs {
     const [cmd, argv] = this.wrap(this.policy.python, ['-I', script, '--allow', allow, '--', ...pipeline], [script]);
     const out = await new Promise<string>((resolve, reject) =>
       execFile(cmd, argv, { cwd: this.policy.workdir ?? undefined, env: { ...this.policy.env }, timeout: CHECK_DEADLINE_MS, killSignal: 'SIGKILL', maxBuffer: 1 << 20, signal }, (err, stdout, stderr) => {
-        let parsed: { elements?: GstElement[]; error?: string; refused?: string } = {};
+        let parsed: { elements?: GstElement[]; error?: string; refused?: string; unsupported?: string } = {};
         try {
           parsed = JSON.parse(stdout);
         } catch {
           // Not the checker's JSON: reported below with its stderr.
         }
         if (parsed.elements && !err) resolve(stdout);
+        else if (parsed.unsupported) reject(new CapError(`the pipeline check cannot run: ${parsed.unsupported}`));
         else if (parsed.refused && NETWORK_ELEMENT.test(parsed.refused)) reject(new CapError(networkRefusal(parsed.refused)));
         else if (parsed.refused) reject(new CapError(`element ${parsed.refused} is not on the allowlist`));
         else reject(new CapError(parsed.error ? `the pipeline does not parse: ${parsed.error}` : `the pipeline check could not run: ${(err?.message ?? '') + stderr.slice(-500)}`));
       }),
     );
-    return { ...(JSON.parse(out) as { elements: GstElement[]; tmpdir: string }), pipeline };
+    return { ...(JSON.parse(out) as { elements: GstElement[]; tmpdir: string }), options, pipeline };
   }
 
   /**
