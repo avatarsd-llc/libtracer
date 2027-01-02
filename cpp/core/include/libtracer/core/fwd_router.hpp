@@ -78,6 +78,17 @@ struct pair_egress_load_hook_t {
     static inline void (*hook)() noexcept = nullptr;
 };
 
+/**
+ * @brief Test seam: called by the door between its read of the link the request leaves by (its
+ *        connection, `split.pair.peer`) and the arming of the request's record, so a test can
+ *        replace the connection at exactly that point. Consulted only when the build binds
+ *        `%tr::graph::default_config_t::kFaultInjection`.
+ */
+struct door_arm_hook_t {
+    /** @brief The armed hook, or null when no test has armed it. */
+    static inline void (*hook)() noexcept = nullptr;
+};
+
 }  // namespace tr::detail
 
 namespace tr::net {

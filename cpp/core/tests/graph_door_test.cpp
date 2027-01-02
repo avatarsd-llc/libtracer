@@ -776,6 +776,43 @@ void chain_with_a_token_is_not_learned() {
     (void)dec;
 }
 
+/** @brief The door-arm seam's body: the link's connection is replaced, and its departure
+ *         reported, between the door's read of it and the record's arming. */
+struct reconnect_at_arm_t {
+    static inline epoch_link_t* link = nullptr;
+    static void run() noexcept {
+        tr::detail::door_arm_hook_t::hook = nullptr;
+        (void)link->reconnect(/*told=*/true);
+    }
+};
+
+void armed_across_a_reconnect() {
+    std::printf("a request armed across a reconnect ends at once, TRANSPORT_DOWN\n");
+    if constexpr (!tr::graph::kFaultInjection) {
+        std::printf("  SKIP: this build binds no fault-injection seams\n");
+    } else {
+        graph_t ga;
+        fwd_router_t a{ga, tr::net::boot_epoch_t{1}};
+        epoch_link_t a_to_b;
+        (void)a.attach_link("net/mem/b", a_to_b);
+        const path_object_t p = path_of(ga, "/net/mem/b/sensor/temp");
+        got_t got;
+        pending_t slot{&on_got, &got};
+        reconnect_at_arm_t::link = &a_to_b;
+        tr::detail::door_arm_hook_t::hook = reconnect_at_arm_t::run;
+        (void)ga.read(p, slot);
+        tr::detail::door_arm_hook_t::hook = nullptr;
+        check(got.calls == 1 && got.error == status_t::TRANSPORT_DOWN && !slot.armed(),
+              "  the request ended: its connection departed before it was armed");
+        check(a.origin_link_downs() == 1, "  the end is counted");
+        got_t again;
+        pending_t next{&on_got, &again};
+        check(ga.read(p, next).has_value() && next.armed(),
+              "  the slot is free again: the next request is armed");
+        (void)next.cancel();
+    }
+}
+
 void cancel_answer_race() {
     std::printf("exactly once: an answer and a cancel race\n");
     int twice = 0;
@@ -1184,6 +1221,7 @@ int main() {
     link_down_pass_ends_only_what_it_found();
     remove_child_ends_the_request();
     reconnect_ends_the_request();
+    armed_across_a_reconnect();
     cancel_answer_race();
     cancel_then_destroy();
     forged_generation();

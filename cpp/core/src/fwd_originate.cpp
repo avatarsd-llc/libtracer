@@ -372,6 +372,7 @@ graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
     // Armed once the frame holds its token, and before the send: the reply can arrive before the
     // send returns (a synchronous link), and it must find the record. The send names the
     // session or connection the record keeps, read once here (RFC-0030 §9.2).
+    ::tr::detail::fire_fault_hook<::tr::detail::door_arm_hook_t>();
     if (rec != nullptr) arm(*rec, req, split, *slot);
     t_origin_to_ = split.pair.peer.bits();
 
