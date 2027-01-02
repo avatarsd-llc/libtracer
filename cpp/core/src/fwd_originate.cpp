@@ -30,6 +30,7 @@
 #include "libtracer/core/frame.hpp"
 #include "libtracer/core/fwd_frame_view.hpp"
 #include "libtracer/core/fwd_router.hpp"
+#include "libtracer/core/iov_table.hpp"
 #include "libtracer/core/key_view.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/packed_path.hpp"
@@ -43,6 +44,14 @@ using view::segment_ptr_t;
 using view::view_t;
 
 namespace {
+
+/**
+ * @brief The stack bytes a door request's head is written in: the FWD, op and `dst` headers,
+ *        the optional `FIELD` and the `src` header. A selector of about 70 bytes fits. A
+ *        strategy selector, not a limit: a head that does not fit is one head-sized segment from
+ *        egress. `dst`, the reply path and the payload are never in it.
+ */
+constexpr std::size_t kDoorHeadBytes = 96;
 
 /** @brief A TLV header's size for a @p body-byte body: the u16 form, or u32 past it. */
 [[nodiscard]] constexpr std::size_t tlv_head_bytes(std::size_t body) noexcept {
@@ -301,85 +310,144 @@ std::optional<fwd_router_t::reply_write_t> fwd_router_t::read_reply_write(
                          .reverse = frame.subspan(rh.body_off, rh.body_len)};
 }
 
+fwd_router_t::door_hop_t fwd_router_t::chain_hop(const graph::door_request_t& req,
+                                                 std::span<std::byte> buf) const {
+    // Only a request that asks for no reply leaves on a chain: a chain-spelled request answered
+    // `NOT_FOUND` must be re-sent in canonical form (RFC-0030 §5.2 Fallback), and one that asks
+    // for no reply is never answered. A request with a record goes canonical, and its matched
+    // reply teaches the chain (§8.7), so one acknowledged operation through a path object binds
+    // every unacknowledged write after it.
+    const std::size_t len =
+        req.pending == nullptr && req.path != nullptr ? req.path->chain(buf) : 0u;
+    const std::span<const std::byte> chain = buf.first(len);
+    // Element 0 is this node's PAIR for the door (§5.2): the door's one gate, then its link,
+    // then the generation compare. A door that retired, or refuses, drops the chain, and the
+    // caller walks the canonical bytes (§5.2 Fallback).
+    const std::optional<wire::path_pair_t> e0 = wire::path_pair_at(chain, 0);
+    transport_t* const link =
+        e0 && len > wire::kPathPairRecordBytes
+            ? bound_egress(*e0, {}, nullptr, {}, fwd_op_right(std::to_underlying(req.op)))
+            : nullptr;
+    if (link == nullptr) {
+        if (len != 0) req.path->clear_chain();
+        return {};
+    }
+    return door_hop_t{.link = link,
+                      .to = link->link_epoch(),
+                      .conn = e0->index,
+                      .dst = chain.subspan(wire::kPathPairRecordBytes)};
+}
+
 graph::result_t<bool> fwd_router_t::door(const graph::door_request_t& req) {
-    const frame_scope_t scope;  // the send below may reach a child link
-    // Only a path that crosses a mount is a door's to carry; anything else is the local miss
-    // it already was. The descent is the one the forward path walks, so the walk that decides
-    // and the walk that routes agree on where the mount ends (ADR-0061). A first hop that
-    // resolves no current peer (the bus's own NAME, RFC-0020, or a lasting name no session
-    // holds) is one the forward hop would refuse with a reply to a route that leads nowhere, so
-    // it is refused here, to the caller, and counted, before anything is armed: never sent,
-    // never left armed. Past that, a split names a mount exactly when its link is set or it is
-    // unroutable, never both: a mount named exactly is its connection vertex, which the local
-    // walk found already, so an unroutable split here is a bus peer the forward hop resolves.
+    const frame_scope_t scope;  // the send below reaches a child link
     // The departures seen before the hop is read; `arm` asks again once the record is published.
     const std::uint32_t seen = departures_.load(std::memory_order_acquire);
-    const graph::wire_target_split_t split = split_subscriber_target(req.key);
-    if (split.refused) {
-        count_drop(door_refused_);
-        return std::unexpected(graph::status_t::INVALID_PATH);
-    }
-    if (split.link.empty() != split.unroutable) return false;
+    // Where the request leaves: on the chain its path object learned, where it may (element 0
+    // names the door and the rest is the `dst` the remote reads, so the path is neither parsed
+    // nor walked, RFC-0030 §5.2), else on the descent the forward path walks, over the key, so
+    // the two agree on where the mount ends (ADR-0061).
+    std::array<std::byte, graph::kPathChainCapacity> chain;
+    const door_hop_t chained = chain_hop(req, chain);
+    const graph::result_t<door_hop_t> found =
+        chained.link != nullptr ? graph::result_t<door_hop_t>(chained) : door_hop(req.key, req.op);
+    if (!found) return std::unexpected(found.error());
+    const door_hop_t& hop = *found;
+    // No link and no end: the path crosses no door, and the local miss stands.
+    if (hop.link == nullptr && !hop.ends) return false;
     // Only a WRITE carries a value, so "READ or WRITE" and "the value matches the opcode" are
-    // one compare; a value the CPU cannot read is not one this door can copy.
-    if ((req.op == fwd_op_t::WRITE) == (req.payload.total_length() == 0) || !req.payload.all_host())
+    // one compare; a value the CPU cannot read is not one a link can be handed.
+    const std::size_t payload_len = req.payload.total_length();
+    if ((req.op == fwd_op_t::WRITE) == (payload_len == 0) || !req.payload.all_host())
         return std::unexpected(graph::status_t::TYPE_MISMATCH);
-    // The caller's delivery target, which must TERMINATE here: one whose head names a mount
-    // would be forwarded on by this node's own ingress instead of reaching the record. Any mount
-    // at all refuses it, routable or not, a lasting name no session holds among them (its split
-    // names the mount and is unroutable too).
+    // The reply path the record gives: its delivery target, if any, then the token its slot
+    // mints (RFC-0021 Amendment 4). None without a record.
     graph::pending_t* const rec = req.pending;
-    const std::span<const std::byte> back =
-        rec != nullptr && rec->reply_to_ != nullptr ? rec->reply_to_->key() : req.key.first(0);
+    using bytes_t = std::span<const std::byte>;
+    const auto [back, token] =
+        rec != nullptr
+            ? std::pair<bytes_t, bytes_t>{rec->reply_to_ != nullptr ? rec->reply_to_->key()
+                                                                    : bytes_t{},
+                                          rec->token_}
+            : std::pair<bytes_t, bytes_t>{};
+    // The delivery target must TERMINATE here: one whose head names a mount would be forwarded
+    // on by this node's own ingress instead of reaching the record. Any mount at all refuses it,
+    // routable or not, a lasting name no session holds among them (its split names the mount
+    // and is unroutable too).
     if (const graph::wire_target_split_t at = split_subscriber_target(back);
         !at.link.empty() || at.unroutable)
         return std::unexpected(graph::status_t::INVALID_PATH);
+    // The door took the request and ends it (its link is gone), after the by-value answers, in
+    // the order #1946's ingress gave them.
+    if (hop.ends) return end_at_door(rec, *hop.ends);
     // With a record, one slot of the pending index, reserved before anything is built: its token
     // is the reply path's last segment. A full index, or a record already armed, is refused by
     // value. With no record `src` is the empty `PATH`: no reply is asked for, at any hop
     // (RFC-0030 §8.5).
     const std::optional<std::uint32_t> slot = reserve_for(rec);
     if (!slot) return std::unexpected(graph::status_t::BACKPRESSURE);
-    const std::size_t route_len = rec != nullptr ? back.size() + kTokenRecord : 0u;
+    const std::size_t route_len = back.size() + token.size();
 
-    // FWD{ VALUE op, PATH dst, FIELD?, PATH src, payload? } — sized exactly and drawn before the
-    // record is armed, so a refused segment leaves nothing armed.
+    // FWD{ VALUE op, PATH dst, FIELD?, PATH src, payload? }, as the forward hop would have
+    // rebuilt it: `dst` below the door, `src` grown by nothing (this node is the origin). Only
+    // the headers and the selector are written, on the stack; `dst`, the reply path and the
+    // payload's links are handed to the link where they are, so nothing is copied and, for a
+    // head that fits the stack, nothing is drawn. A long selector draws its head from egress.
     const std::size_t field_body = put_field_body(nullptr, req.field);
-    const std::size_t body = 5 + tlv_head_bytes(req.key.size()) + req.key.size() +
-                             (field_body != 0) * tlv_head_bytes(field_body) + field_body +
-                             tlv_head_bytes(route_len) + route_len + req.payload.total_length();
-    view::segment_ptr_t seg = view::segment_alloc(*egress_, tlv_head_bytes(body) + body);
-    if (!seg) {
+    const std::size_t field_tlv =
+        field_body + static_cast<std::size_t>(field_body != 0) * tlv_head_bytes(field_body);
+    const std::size_t body = 5 + tlv_head_bytes(hop.dst.size()) + hop.dst.size() + field_tlv +
+                             tlv_head_bytes(route_len) + route_len + payload_len;
+    const std::size_t lead = tlv_head_bytes(body) + 5 + tlv_head_bytes(hop.dst.size());
+    const std::size_t mid = field_tlv + tlv_head_bytes(route_len);
+    alignas(view::segment_t) std::array<std::byte, sizeof(view::segment_t) + kDoorHeadBytes> buf;
+    graph::reply_store_t store(buf, *egress_);
+    const view_t head = view_t::over(view::segment_alloc(store, lead + mid));
+    // The link's table: the two head runs, `dst`, the reply path in two pieces, then one entry
+    // per payload link. On the stack while it fits; a wider payload draws it from egress.
+    std::array<std::span<const std::byte>, kFwdMaxIov> inline_iov;
+    iov_table_t<std::span<const std::byte>> table(inline_iov, *egress_);
+    const std::size_t entries = 5 + req.payload.link_count();
+    std::span<const std::byte>* const iov = head.empty() ? nullptr : table.acquire(entries);
+    if (iov == nullptr) {
         unreserve(rec, *slot);
         return std::unexpected(graph::status_t::BACKPRESSURE);
     }
-    std::byte* p = put_head(seg->bytes.data(), wire::type_t::FWD, true, body);
+    std::byte* const h = head.owner->bytes.data();  // the segment `head` holds, writable
+    std::byte* p = put_head(h, wire::type_t::FWD, true, body);
     p = put_value<1>(p, std::to_underlying(req.op));
-    p = put_leaf(p, wire::type_t::PATH, req.key);
+    p = put_head(p, wire::type_t::PATH, false, hop.dst.size());
     if (field_body != 0) {
         p = put_head(p, wire::type_t::FIELD, true, field_body);
         p += put_field_body(p, req.field);
     }
-    p = put_head(p, wire::type_t::PATH, false, route_len);
-    if (rec != nullptr)
-        p = std::copy(rec->token_.begin(), rec->token_.end(),
-                      std::copy(back.begin(), back.end(), p));
-    req.payload.walk([&p](std::span<const std::byte> b) { p = std::copy(b.begin(), b.end(), p); });
-    // Armed once the frame holds its token, and before the send: the reply can arrive before the
-    // send returns (a synchronous link), and it must find the record. The send names the
-    // session or connection the record keeps, read once here (RFC-0030 §9.2).
+    (void)put_head(p, wire::type_t::PATH, false, route_len);
+    iov[0] = {h, lead};
+    iov[1] = hop.dst;
+    iov[2] = {h + lead, mid};
+    iov[3] = back;
+    iov[4] = token;
+    std::ranges::transform(req.payload.links(), iov + 5, [](const view_t& l) { return l.bytes(); });
+    // Armed before the send: the reply can arrive before the send returns (a synchronous link),
+    // and it must find the record. The send names the session or connection the record keeps,
+    // read once by the hop (RFC-0030 §9.2). A request whose link left while it was armed has
+    // ended already, and nothing is sent.
     ::tr::detail::fire_fault_hook<::tr::detail::door_arm_hook_t>();
-    // A record whose link or connection departed before it was armed has ended, with nothing
-    // sent.
-    if (!arm(rec, req, split, *slot, seen)) return true;
-    t_origin_to_ = split.pair.peer.bits();
+    if (!arm(rec, req, hop, *slot, seen)) return true;
+    hop.link->send_on(hop.to.bits(), std::span<const std::span<const std::byte>>(iov, entries));
+    return true;
+}
 
-    // The ONE ingress every frame takes, with no inbound link: an empty name is the node's own
-    // origin, so the forward hop grows `src` by nothing. The view lets the egress send it by
-    // reference.
-    const view_t frame = view_t::over(std::move(seg));
-    on_frame_impl({}, frame.bytes(), &frame, nullptr, peer_handle_t{});
-    t_origin_to_.reset();
+graph::result_t<bool> fwd_router_t::end_at_door(graph::pending_t* rec,
+                                                graph::status_t status) noexcept {
+    // A request with no record asked for no reply, and ends in silence.
+    if (rec == nullptr) return true;
+    if (rec->armed()) return std::unexpected(graph::status_t::BACKPRESSURE);
+    // The sink runs as a matched reply's does: the record reads armed until it has returned, and
+    // may be armed again from inside it.
+    const view::rope_t none;
+    rec->delivering_.store(true, std::memory_order_relaxed);
+    rec->fn_(rec->ctx_, graph::pending_outcome_t{.error = status, .payload = none});
+    rec->delivering_.store(false, std::memory_order_release);
     return true;
 }
 
@@ -409,42 +477,23 @@ void fwd_router_t::unreserve(const graph::pending_t* rec, std::uint32_t slot) no
 }
 
 bool fwd_router_t::arm(graph::pending_t* const to_arm, const graph::door_request_t& req,
-                       const graph::wire_target_split_t& split, std::uint32_t slot,
-                       std::uint32_t seen) noexcept {
+                       const door_hop_t& hop, std::uint32_t slot, std::uint32_t seen) noexcept {
     if (to_arm == nullptr) return true;  // a request that asks for no reply arms nothing
     graph::pending_t& rec = *to_arm;
-    // The record's egress is the link the request leaves by, and on a link with several peers
-    // the session, or without sessions the peer segment, it is sent to: a reply is accepted only
-    // on the link, and from the peer, its request used (RFC-0030 §9.2).
-    wire::key_view_t::record_cursor_t walk{wire::key_view_t{req.key}};
-    const auto key_at = [&walk](std::size_t i) -> std::optional<std::string_view> {
-        return walk.at(i).transform(
-            [](const auto& r) { return detail::as_string_view(r.payload); });
-    };
-    // A routed split names the link already (its pair); only a bus peer it could not route, or
-    // a target on this node, is looked up again, for the peer segment it is sent to.
-    const bool routed = split.pair.valid();
-    const child_registry_t::child_t* const mount =
-        routed ? nullptr : registry_.longest_prefix(key_at);
-    const bool multi = mount != nullptr && mount->egress().multi_peer;
-    const std::uint32_t conn = routed             ? split.pair.conn
-                               : mount != nullptr ? mount->conn_slot
-                                                  : graph::link_pair_t::kNoConn;
-    // The session or the connection the send names, the one value the send itself uses: a reply
-    // from another, or carried by a later connection, is not this request's (RFC-0030 §9.2). A
-    // link that knows its connection only on its delivering thread names none here, and its
-    // requests end on the departure alone.
-    const std::optional<wire::key_view_t::record_t> peer =
-        multi && !split.pair.peer.valid() ? walk.at(mount->seg_count) : std::nullopt;
-    rec.peer_ = peer ? peer->payload : std::span<const std::byte>{};
+    // The record's egress is the link the request leaves by, and the session or connection the
+    // send names, or on a link with several peers and no sessions the peer segment it is sent
+    // to: a reply is accepted only on the link, and from the peer, its request used (RFC-0030
+    // §9.2).
+    rec.peer_ = hop.peer;
     rec.path_ = req.path != nullptr ? req.path->share() : nullptr;
     rec.shape_ = req.op == fwd_op_t::READ                                         ? kShapeRead
                  : !req.field.empty() && req.field.steps[0].name == "subscribers" ? kShapeEntry
                                                                                   : kShapeWrite;
     pending_slot_t& sl = *pending_at(slot);
-    sl.conn.store(conn, std::memory_order_relaxed);
-    sl.to_index.store(peer ? kByName : split.pair.peer.index, std::memory_order_relaxed);
-    sl.to_gen.store(peer ? 0u : split.pair.peer.generation, std::memory_order_relaxed);
+    const bool by_name = !hop.peer.empty();
+    sl.conn.store(hop.conn, std::memory_order_relaxed);
+    sl.to_index.store(by_name ? kByName : hop.to.index, std::memory_order_relaxed);
+    sl.to_gen.store(by_name ? 0u : hop.to.generation, std::memory_order_relaxed);
     rec.owner_.store(this, std::memory_order_release);
     sl.rec.store(&rec, std::memory_order_relaxed);
     sl.word.store(word_of(rec.gen_, kPending), std::memory_order_release);
@@ -463,13 +512,6 @@ bool fwd_router_t::arm(graph::pending_t* const to_arm, const graph::door_request
 }
 
 // --- the pending index (RFC-0030 §9.1, §10.2) -------------------------------------------------
-
-thread_local std::optional<std::uint64_t> fwd_router_t::t_origin_to_;
-
-std::uint64_t fwd_router_t::take_origin_to(const peer_route_t& child) noexcept {
-    return std::exchange(t_origin_to_, std::nullopt)
-        .value_or(child.session.bits() | child.link->link_epoch().bits());
-}
 
 fwd_router_t::pending_slot_t* fwd_router_t::pending_at(std::uint32_t i) noexcept {
     const std::size_t chunk = i / kPendingSlots;
@@ -604,8 +646,8 @@ graph::pending_t::cancel_t fwd_router_t::cancel(graph::pending_t& rec) noexcept 
 }
 
 void fwd_router_t::take_reply(std::span<const std::byte> frame, const view::view_t* frame_view,
-                              const fwd_pre_t* pre, graph::link_pair_t in, std::string_view peer,
-                              bool local) noexcept {
+                              const fwd_pre_t* pre, graph::link_pair_t in,
+                              std::string_view peer) noexcept {
     // Everything a match reads from the frame, read first, with no record touched.
     const std::optional<reply_write_t> r = read_reply_write(frame, pre, *rx_);
     if (!r) return count_drop(reply_unmatched_);
@@ -631,18 +673,17 @@ void fwd_router_t::take_reply(std::span<const std::byte> frame, const view::view
     // Then its arrival, off the egress the slot keeps, still unclaimed: the link, and the session
     // or connection (the arrival link's now, the one this reply came in on), its request used. A
     // reply that came back another way holds nothing from the request's own reply or its end
-    // (§9.2 rule 2). One produced here to a request that never left is judged on its token.
+    // (§9.2 rule 2). Every request leaves by a link, so every reply arrives on one.
     const peer_handle_t to = slot->to();
     const peer_handle_t came =
         to.index == link_epoch_t::kIndex ? link_epoch_of(registry_.by_conn_slot(in.conn)) : in.peer;
-    if (!local &&
-        (in.conn != slot->conn.load(std::memory_order_relaxed) || (to.valid() && to != came)))
+    if (in.conn != slot->conn.load(std::memory_order_relaxed) || (to.valid() && to != came))
         return count_drop(reply_arrival_dropped_);
     // Claimed at the token's own generation: the record is this reply's to read (§9.2
     // conditions 1 and 3).
     if (!claim(*slot, t->gen)) return count_drop(reply_unmatched_);
     graph::pending_t& rec = *slot->rec.load(std::memory_order_acquire);
-    if (std::atomic<std::size_t>* const dropped = mismatch(rec, *r, peer, local)) {
+    if (std::atomic<std::size_t>* const dropped = mismatch(rec, *r, peer)) {
         unclaim(*slot, rec);
         return count_drop(*dropped);
     }
@@ -651,10 +692,10 @@ void fwd_router_t::take_reply(std::span<const std::byte> frame, const view::view
     // door's PAIR, element 0 — into the path object's chain cache: taught to an object that holds
     // none, and re-taught to one whose chain differs (`learn` compares and writes only then).
     // Soft: a door with no PAIR to give, or a chain the cache cannot hold, teaches nothing.
-    const bool teach = !local && r->has_reverse && !r->error && rec.path_ != nullptr;
-    const std::optional<graph::vertex_slot_t> door =
-        teach ? graph_.vertex_slot_at(in.conn) : std::nullopt;
     std::array<std::byte, graph::kPathChainCapacity> chain;
+    const bool teach = r->has_reverse && !r->error && rec.path_ != nullptr;
+    const std::optional<graph::vertex_slot_t> door =
+        teach ? door_element(rec, to, in.conn, chain) : std::nullopt;
     const std::size_t len = wire::kPathPairRecordBytes + r->reverse.size();
     if (door && len <= chain.size()) {
         wire::path_pair_store(
@@ -667,9 +708,27 @@ void fwd_router_t::take_reply(std::span<const std::byte> frame, const view::view
     finish(*slot, rec, graph::pending_outcome_t{.error = r->error, .payload = handed});
 }
 
+std::optional<graph::vertex_slot_t> fwd_router_t::door_element(const graph::pending_t& rec,
+                                                               peer_handle_t to, std::uint32_t conn,
+                                                               std::span<std::byte> buf) const {
+    // A request sent to a bus peer names it by session or by name; a point-to-point one names
+    // none, or its connection's epoch. A bus door is no egress for a chain (`bound_egress`),
+    // so no chain is taught through one, and none is cleared on every write after.
+    if (!rec.peer_.empty() || (to.valid() && to.index != link_epoch_t::kIndex)) return std::nullopt;
+    // The held chain's element 0 while it names this door's current tenancy: honoured
+    // lock-free, as a PAIR hop honours one (`deref_vertex_slot`). Only a first teach, or one
+    // after the door was re-added, mints it, under the graph's map lock (`vertex_slot_at`).
+    const std::optional<graph::vertex_slot_t> held = wire::path_pair_at(
+        std::span<const std::byte>(buf).first(graph::path_object_t::chain_shared(rec.path_, buf)),
+        0);
+    if (held && held->index == conn && graph_.deref_vertex_slot(held->index, held->generation))
+        return held;
+    return graph_.vertex_slot_at(conn);
+}
+
 std::atomic<std::size_t>* fwd_router_t::mismatch(const graph::pending_t& rec,
-                                                 const reply_write_t& r, std::string_view peer,
-                                                 bool local) noexcept {
+                                                 const reply_write_t& r,
+                                                 std::string_view peer) noexcept {
     // Its reply path is the reply's `dst` whole: the delivery target, then the record's own token,
     // every byte of it (see `kGenMax` for why a wrapped generation is safe only so).
     const std::span<const std::byte> prefix =
@@ -683,27 +742,8 @@ std::atomic<std::size_t>* fwd_router_t::mismatch(const graph::pending_t& rec,
     // 2; anything else matches nothing.
     if (!same_route || !(r.error || result_shape(r.type, r.body, rec.shape_)))
         return &reply_unmatched_;
-    return local || rec.peer_.empty() || detail::as_string_view(rec.peer_) == peer
-               ? nullptr
-               : &reply_arrival_dropped_;
-}
-
-void fwd_router_t::refuse_own(std::span<const std::byte> frame, const fwd_pre_t& pre,
-                              graph::status_t status) noexcept {
-    // This node's own request, refused by its own forward hop: no frame is built or sent (the
-    // refusal needs no memory that could refuse, #3696). The record is the one its `src` token
-    // names; a request with no record asked for no reply and is refused in silence.
-    count_drop(door_refused_);
-    const std::optional<fwd_src_t> src = locate_fwd_src(wire::grammar::span_cursor_t{frame}, pre);
-    if (!src) return;
-    const std::span<const std::byte> route = frame.subspan(src->hdr.body_off, src->hdr.body_len);
-    const std::optional<token_t> token = parse_token(route, epoch_);
-    if (!token) return;
-    pending_slot_t* const slot = pending_at(token->slot);
-    if (slot == nullptr || !claim(*slot, token->gen)) return;
-    const view::rope_t none;
-    finish(*slot, *slot->rec.load(std::memory_order_acquire),
-           graph::pending_outcome_t{.error = status, .payload = none});
+    return rec.peer_.empty() || detail::as_string_view(rec.peer_) == peer ? nullptr
+                                                                          : &reply_arrival_dropped_;
 }
 
 void fwd_router_t::end_pending_on(graph::link_pair_t link) noexcept {

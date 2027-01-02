@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 #
 # The router group (CONFIG_LIBTRACER_IRAM_ROUTER, #3288): a frame addressed to this node, from the
-# router's receive entry to the operation it resolves to, and a delivery to a remote subscriber.
+# router's receive entry to the operation it resolves to, a delivery to a remote subscriber, and a
+# request through this node's door (about 2.2 KiB on esp32c6).
 # What an entry may name, and what checks it: delivery.lf.
 #
 # The header and address readers it calls are templates in headers, so they stay in flash:
@@ -26,3 +27,8 @@ entries:
     op_resolve_view:_ZN2tr5graph13op_resolver_t7resolveERKNS_4wire10tlv_view_tERKNS0_13inbound_ref_tEPKNS_4view6view_tEPKNS2_6pair_tESt4spanISt4byteLj4294967295EE (noflash_text)
     # A delivery to a remote subscriber.
     fwd_router:_ZN2tr3net12fwd_router_t14deliver_remoteERKNS_5graph17remote_delivery_tERKNS2_7value_tE (noflash_text)
+    # A request through this node's door (#3714): the door, its hop on a learned chain, and the
+    # descent that finds it otherwise.
+    fwd_originate:_ZN2tr3net12fwd_router_t4doorERKNS_5graph14door_request_tE (noflash_text)
+    fwd_originate:_ZNK2tr3net12fwd_router_t9chain_hopERKNS_5graph14door_request_tESt4spanISt4byteLj4294967295EE (noflash_text)
+    fwd_router:_ZN2tr3net12fwd_router_t8door_hopESt4spanIKSt4byteLj4294967295EENS_5graph8fwd_op_tE (noflash_text)

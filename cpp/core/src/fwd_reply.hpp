@@ -221,6 +221,9 @@ struct reply_route_t {
  * @ref caller_store_backend as @p overflow, which refuses every draw: there the store IS the
  * limit, because the reply must not need the memory that just refused (#2480).
  *
+ * `fwd_router_t::door` builds its request head through one too, over a stack buffer with
+ * the router's egress as overflow (#3441, #3714): the same strategy, for the same reason.
+ *
  * Lives on the resolve's own stack frame and is used only during it. The segments it places
  * name @ref caller_store_backend as their reclaimer, never this object, so a reply that is
  * released after the resolve returns does not reach back into a dead frame.

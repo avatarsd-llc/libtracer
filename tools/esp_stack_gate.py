@@ -105,7 +105,7 @@ INDIRECT_EDGES = (
      r"\bsink\.fn\(",
      r"^tr::net::fwd_router_t::fwd_router_t\(.*lambda\(void\*, tr::graph::remote_delivery_t"),
     # The router's sends into each link's own (a reply or a refusal, a remote delivery, a
-    # forward hop). A file-local caller is matched with its TU, so another
+    # forward hop, a request through this node's door, #3714). A file-local caller is matched with its TU, so another
     # file's helpers do not count.
     ("router sends", r"^([^(]* )?tr::net::fwd_router_t::"
      r"|^fwd_router\.cpp:([^(]* )?tr::net::\(anonymous namespace\)::",
@@ -132,6 +132,7 @@ EDGE_CALLERS = {
     "router sends": (
         "fwd_router.cpp:tr::net::(anonymous namespace)::reply_to_asker",
         "tr::net::fwd_router_t::deliver_remote",
+        "tr::net::fwd_router_t::door",
         "tr::net::fwd_router_t::route_fwd_forward<tr::wire::grammar::rope_cursor_t>",
         "tr::net::fwd_router_t::route_fwd_forward<tr::wire::grammar::span_cursor_t>",
         "void tr::net::fwd_router_t::route_fwd_forward<tr::wire::grammar::rope_cursor_t>",

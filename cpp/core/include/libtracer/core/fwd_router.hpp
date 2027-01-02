@@ -79,10 +79,10 @@ struct pair_egress_load_hook_t {
 };
 
 /**
- * @brief Test seam: called by the door between its read of the link the request leaves by (its
- *        connection, `split.pair.peer`) and the arming of the request's record, so a test can
- *        replace the connection at exactly that point. Consulted only when the build binds
- *        `%tr::graph::default_config_t::kFaultInjection`.
+ * @brief Test seam: called by `fwd_router_t::door` after it read its hop and just before it
+ *        arms the request's record, so a test can take the link down at exactly that point
+ *        (#3714). Consulted only when the build binds
+ *        `%tr::graph::default_config_t::kFaultInjection` (#1719).
  */
 struct door_arm_hook_t {
     /** @brief The armed hook, or null when no test has armed it. */
@@ -228,10 +228,10 @@ struct router_stats_t {
      *         on some link. */
     std::size_t retired_rx = 0;
     /** @brief Requests through this node's own door (`graph_hooks_t::door`, #1944) that this
-     *         node refused: at the door, answered by value before anything was armed or sent,
-     *         when the first hop below a bus link is the bus's own NAME or a lasting name no
-     *         session holds; or at the forward hop, whose refusal ends the pending handle
-     *         with its status and no frame (#3696).
+     *         node refused, with nothing sent: by value, before anything is armed, when the first
+     *         hop below a bus link is the bus's own NAME or a lasting name no session holds; or
+     *         through the pending handle's sink, with `NOT_FOUND`, when the door's `:acl` refuses
+     *         the op.
      *         A `refused`, not a `dropped`, so it is not a `:stats.router.drops` noun. */
     std::size_t door_refused = 0;
     /** @brief Replies dropped because they did not arrive by their request's egress (RFC-0030
@@ -1040,15 +1040,22 @@ class fwd_router_t {
 
     /**
      * @brief The DOOR seam's body (`graph::graph_hooks_t::door`, RFC-0030 §6.1): send a host-API
-     *        request whose path crosses a door through the SAME ingress a frame arriving on a
-     *        link takes, without building wire bytes and without feeding @ref on_frame under a
-     *        made-up child name.
+     *        request whose path crosses a door straight to that door's link, as the frame the
+     *        forward hop would have sent: `dst` below the door, `src` grown by nothing.
      *
-     * Builds `FWD{ op, dst, FIELD?, src, payload? }` (RFC-0004 §B) into ONE exactly-sized
-     * segment from the injected egress backend (@ref router_planes_t::egress), arms the
-     * request's record, and routes the frame with no inbound link: the forward hop strips the
-     * mount from `dst` and grows `src` by nothing (this node is the origin). The segment is
-     * released before this returns; the router keeps no buffer and no per-request state.
+     * The hop is the descent the forward path walks, over the key (`door_hop`), or for a
+     * request that asks for no reply through a path object that learned its chain, the chain
+     * itself (`chain_hop`): element 0 names the door and the rest is the `dst`, so the path
+     * is neither parsed nor walked. Only the headers and the selector are written, on the stack
+     * (a head past it is one head-sized segment from @ref router_planes_t::egress); `dst`, the
+     * reply path and the payload's links go to the link's gathered send where they are. The
+     * frame path is not re-entered, the door takes no lock, and for a payload of up to five links
+     * nothing is drawn. The router keeps no buffer and no per-request state.
+     *
+     * An unacknowledged stream re-binds on the next acknowledged request: it is never answered,
+     * so it cannot see the far side re-route, and its writes are dropped there until a reply
+     * teaches the new chain. The library keeps no timer for this; an application that streams
+     * unacknowledged writes sends one acknowledged write or read every N ms of its own clock.
      *
      * `src` is the record's reply path (RFC-0030 §8.2): the token its pending-index slot mints,
      * `~o` + boot epoch + slot + generation in hex (a reserved segment, never a vertex or a
@@ -1078,21 +1085,51 @@ class fwd_router_t {
      *              peeked other bytes (a flattened rope); then they are read here.
      * @param in    The pair of the link, and the session, it arrived on.
      * @param peer  The name of the link or the sending peer it arrived from (the inbound name).
-     * @param local The reply was produced here, to a request that never left this node: it
-     *              matches on the token alone (RFC-0030 §9.2 condition 2), and @p in is unused.
      */
     void take_reply(std::span<const std::byte> frame, const view::view_t* frame_view,
-                    const fwd_pre_t* pre, graph::link_pair_t in, std::string_view peer,
-                    bool local = false) noexcept;
+                    const fwd_pre_t* pre, graph::link_pair_t in, std::string_view peer) noexcept;
 
     /**
-     * @brief End this node's own request with @p status: a forward hop of this node refused a
-     *        request its door sent (the bus peer left between the door's check and the send),
-     *        so the refusal needs no frame (#3696). The record is found by the token its `src`
-     *        carries, the refusal counted in `door_refused`.
+     * @brief Where a door request leaves: the link, the session or connection its send names,
+     *        and the `dst` the far side reads. No link and no `ends`: the path crosses no
+     *        door.
      */
-    void refuse_own(std::span<const std::byte> frame, const fwd_pre_t& pre,
-                    graph::status_t status) noexcept;
+    struct door_hop_t {
+        transport_t* link = nullptr;       /**< @brief The egress; null: no hop. */
+        peer_handle_t to{};                /**< @brief Named by the send and kept by the record. */
+        std::uint32_t conn = 0;            /**< @brief The door's connection vertex slot. */
+        std::span<const std::byte> peer{}; /**< @brief On a bus with no sessions (CAN): the peer
+                                                segment the request named; else empty. */
+        std::span<const std::byte> dst{};  /**< @brief The `dst` body on the wire. */
+        /** @brief Set when the door takes the request and ends it with this status, through the
+         *         record's sink and with no frame: the door refuses the op, or its link is gone. */
+        std::optional<graph::status_t> ends{};
+    };
+    /**
+     * @brief The hop for @p key: the forward path's descent over the key's own records, with the
+     *        forward path's gate at the door it reaches. A bus's own NAME, or a peer or lasting
+     *        name no session holds, is the error `INVALID_PATH`, counted in `door_refused`; a
+     *        door that refuses @p op (counted too), or whose link is gone, is a hop that
+     *        `door_hop_t::ends` with `NOT_FOUND`.
+     */
+    [[nodiscard]] graph::result_t<door_hop_t> door_hop(std::span<const std::byte> key,
+                                                       graph::fwd_op_t op);
+    /**
+     * @brief End @p rec, when there is one, with @p status through its sink, as the forward hop's
+     *        refusal of a request this node sent did: no frame, no index slot. A record armed
+     *        already is refused `BACKPRESSURE`.
+     */
+    [[nodiscard]] static graph::result_t<bool> end_at_door(graph::pending_t* rec,
+                                                           graph::status_t status) noexcept;
+    /**
+     * @brief The hop the chain @p req's path object learned names (RFC-0030 §5.2), read into
+     *        @p buf, which the hop's `dst` points into: element 0 dereferenced to its door, that
+     *        door's gate for the op, and the rest as the `dst`. Only for a request that asks for
+     *        no reply. No hop when there is no chain; when the door retired, refuses or is a
+     *        bus's, the chain is dropped too.
+     */
+    [[nodiscard]] door_hop_t chain_hop(const graph::door_request_t& req,
+                                       std::span<std::byte> buf) const;
 
     /** @brief End every pending request, running no sink: the router's teardown. */
     void end_all_pending() noexcept;
@@ -1106,14 +1143,23 @@ class fwd_router_t {
         std::span<const std::byte> frame, const fwd_pre_t* seen,
         mem::block_source_t& spill) noexcept;
     /** @brief Null iff @p r answers @p rec: its reply path whole, from the peer its request
-     *         named on a link with several (or produced here, @p local), with a payload of the
+     *         named on a link with several, with a payload of the
      *         recorded op's shape (§9.2 conditions 1-3; the link and the connection are judged
      *         before the claim, off the slot). Otherwise the counter the drop goes to:
      *         `reply_arrival_dropped` for a reply from another peer, `reply_unmatched` for the
      *         rest. @p rec must be claimed. */
     [[nodiscard]] std::atomic<std::size_t>* mismatch(const graph::pending_t& rec,
-                                                     const reply_write_t& r, std::string_view peer,
-                                                     bool local) noexcept;
+                                                     const reply_write_t& r,
+                                                     std::string_view peer) noexcept;
+    /** @brief The PAIR this node gives for the door @p conn that a reply to @p rec arrived
+     *         through, element 0 of the chain the reply teaches: the one @p rec's path object
+     *         holds while it still names the door's tenancy (no lock), else minted; none for a
+     *         bus door (a request sent to a session, @p to, or by name). @p buf is scratch for
+     *         the held chain. */
+    [[nodiscard]] std::optional<graph::vertex_slot_t> door_element(const graph::pending_t& rec,
+                                                                   peer_handle_t to,
+                                                                   std::uint32_t conn,
+                                                                   std::span<std::byte> buf) const;
     /** @brief The connection @p door's link carries now (`transport_t::link_epoch`); not valid
      *         for no door, or a link whose connections have no epoch. */
     [[nodiscard]] static peer_handle_t link_epoch_of(
@@ -1132,8 +1178,7 @@ class fwd_router_t {
      *         departure ran since the door read @p seen (`departures_`) before its hop: the
      *         request has then ended with `TRANSPORT_DOWN`, and nothing may be sent for it. */
     [[nodiscard]] bool arm(graph::pending_t* rec, const graph::door_request_t& req,
-                           const graph::wire_target_split_t& split, std::uint32_t slot,
-                           std::uint32_t seen) noexcept;
+                           const door_hop_t& hop, std::uint32_t slot, std::uint32_t seen) noexcept;
 
     /**
      * @brief End, with `TRANSPORT_DOWN`, every pending request whose request left by @p link
@@ -1715,11 +1760,9 @@ class fwd_router_t {
      *         stack. */
     void on_frame_rope_impl(std::string_view inbound_name, view::rope_t frame,
                             const child_rx_ctx_t* inbound_ctx, peer_handle_t peer = {});
-    /** @brief Send a hop's refusal @p reply back where its request came from: the inbound
-     *         link, or, for a request this node's own door sent (empty @p inbound_name), the
-     *         pending request its return route names, which the refusal ends (#1944). An empty
-     *         @p reply (the egress refused it) still ends that request, with `BACKPRESSURE`, and
-     *         is counted. */
+    /** @brief Send a hop's refusal @p reply back over the link its request came in on. An
+     *         empty @p reply (the egress refused it, or the frame earns no answer) sends
+     *         nothing. */
     void answer_refusal(std::string_view inbound_name, const view::rope_t& reply);
     /** @brief The shared routing body: @p frame_view is the owning frame when the
      *         link delivers ropes (nullptr on the borrowed-span path). @p bus_child is the
@@ -2347,12 +2390,6 @@ class fwd_router_t {
      *         counted: now when it is pending, or, when it is claimed, by marking it for its
      *         claimer. Nothing when it has ended. */
     void end_down(pending_slot_t& slot, std::uint32_t g) noexcept;
-    /** @brief The session or connection this thread's door send names (`to`), read once by the
-     *         door and used by the send itself; none outside a door send. */
-    static thread_local std::optional<std::uint64_t> t_origin_to_;
-    /** @brief The `to` of this node's own send: the door's, taken once, else @p child's own.
-     *         Out of line, so the thread-local read stays off the forward hop's body. */
-    [[gnu::noinline]] static std::uint64_t take_origin_to(const peer_route_t& child) noexcept;
     /** @} */
 };
 
