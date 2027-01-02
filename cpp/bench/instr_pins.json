@@ -15,39 +15,39 @@
   },
   "chain-terminus/64/1/1": {
    "ratio": 1.009,
-   "reason": "#3563: the terminus hands a received value to the store rule, which decides copy-or-share where the vertex retains it. Soft count 3,597 -> 3,628 (+0.86 %)."
+   "reason": "#3563: the terminus hands a received value to the store rule, which decides copy-or-share where the vertex retains it. Soft-count run 53250708983: 3,597 -> 3,626 (+0.81 %)."
   },
   "inproc-borrow/64/1/1": {
-   "ratio": 1.03,
-   "reason": "#3563: a borrowed view is lent, so a retaining vertex copies it once into one block of its own (the honest cost the row now measures; inproc-reused is the owned twin). Soft count 1,298 -> 1,336 (+2.93 %)."
+   "ratio": 1.027,
+   "reason": "#3563: a borrowed view is lent, so a retaining vertex copies it once into one block of its own (the honest cost the row now measures; inproc-reused is the owned twin). Soft-count run 53250708983: 1,298 -> 1,333 (+2.70 %)."
   },
   "inproc-borrow/16384/1/1": {
-   "ratio": 13.9,
-   "reason": "#3563: a borrowed view is lent, so a retaining vertex copies its 16 KiB once into one block of its own (the honest cost the row now measures; inproc-reused is the owned twin). Soft count 1,298 -> 18,012.5 (x13.88)."
+   "ratio": 13.875,
+   "reason": "#3563: a borrowed view is lent, so a retaining vertex copies its 16 KiB once into one block of its own (the honest cost the row now measures; inproc-reused is the owned twin). Soft-count run 53250708983: 1,298 -> 18,009.5 (+1287.48 %)."
   },
   "store-lat-narrow-graph-write/32/1/1": {
-   "ratio": 1.048,
-   "reason": "#3563: a borrowed view is lent, so the retaining store copies it once into one block of its own; main stored it by reference. Soft count 838 -> 878 (+4.77 %)."
+   "ratio": 1.051,
+   "reason": "#3563: a borrowed view is lent, so the retaining store copies it once into one block of its own; main stored it by reference. Soft-count run 53250708983: 833 -> 875 (+5.04 %)."
   },
   "store-lat-wide-graph-write/32/1/1": {
-   "ratio": 1.034,
-   "reason": "#3563: a borrowed view is lent, so the retaining store copies it once into one block of its own; main stored it by reference. Soft count 1,180 -> 1,220 (+3.39 %)."
+   "ratio": 1.036,
+   "reason": "#3563: a borrowed view is lent, so the retaining store copies it once into one block of its own; main stored it by reference. Soft-count run 53250708983: 1,175 -> 1,217 (+3.57 %)."
   },
   "store-lat-narrow-graph-read/32/1/1": {
-   "ratio": 1.015,
-   "reason": "#3563: a subtree read of values the lent copy stored; the pool's shape-list scan from the accepted lent copy (~+24, tracked by #3731), plus the settled-bit mask (~+13). Soft count 3,013 -> 3,057 (+1.46 %)."
+   "ratio": 1.012,
+   "reason": "#3563: a subtree read of values the lent copy stored; the pool's shape-list scan from the accepted lent copy (tracked by #3731), plus the settled-bit mask. Soft-count run 53250708983: 3,014 -> 3,050 (+1.19 %)."
   },
   "store-lat-wide-graph-read/32/1/1": {
-   "ratio": 1.01,
-   "reason": "#3563: a subtree read of values the lent copy stored; the pool's shape-list scan from the accepted lent copy (~+24, tracked by #3731), plus the settled-bit mask (~+13). Soft count 4,405 -> 4,449 (+1.00 %)."
+   "ratio": 1.009,
+   "reason": "#3563: a subtree read of values the lent copy stored; the pool's shape-list scan from the accepted lent copy (tracked by #3731), plus the settled-bit mask. Soft-count run 53250708983: 4,406 -> 4,442 (+0.82 %)."
   },
   "store-lat-narrow-full/32/1/1": {
-   "ratio": 1.019,
-   "reason": "#3563: net + write + read, the write being the accepted lent copy; the pool's shape-list scan from the accepted lent copy (~+24, tracked by #3731), plus the settled-bit mask (~+13). Soft count 7,945 -> 8,094 (+1.88 %): the legs alone add ~+83; of the other ~+66, callgrind on the full window puts ~+48 on the same shape-list step (#3731) in the pool's release of the net leg's blocks between writes (pool release +96 per op in the full window, +12 in the read window) and ~+18 is unattributed code layout (step_net inlined differently, +14)."
+   "ratio": 1.016,
+   "reason": "#3563: net + write + read, the write being the accepted lent copy. The legs add +78 (net +0, write +42, read +36) of the row's +126; callgrind per window (measured on 9a89f394e) puts the remaining +48 on the same shape-list step (#3731) in the pool's release of the net leg's blocks between writes, with a smaller part unattributed code layout (step_net inlined differently). Soft-count run 53250708983: 7,958 -> 8,084 (+1.58 %)."
   },
   "store-lat-wide-full/32/1/1": {
-   "ratio": 1.016,
-   "reason": "#3563: net + write + read, the write being the accepted lent copy; the pool's shape-list scan from the accepted lent copy (~+24, tracked by #3731), plus the settled-bit mask (~+13). Soft count 9,934 -> 10,089 (+1.56 %): beyond the legs, callgrind on the full window puts most of the rest on the same shape-list step (#3731) in the pool's release (+93 per op in the full window) and ~+14 on unattributed code layout (step_net inlined differently)."
+   "ratio": 1.014,
+   "reason": "#3563: net + write + read, the write being the accepted lent copy. The legs add +78 (net +0, write +42, read +36) of the row's +132; callgrind per window (measured on 9a89f394e) puts the remaining +54 on the same shape-list step (#3731) in the pool's release between writes, with a smaller part unattributed code layout (step_net inlined differently). Soft-count run 53250708983: 9,947 -> 10,079 (+1.33 %)."
   }
  }
 }
