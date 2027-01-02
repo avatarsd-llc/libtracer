@@ -358,7 +358,8 @@ exceptions — that a timer-driven producer wants.
 
 > **Note (2027-01-02, [#3713](https://github.com/avatarsd-llc/libtracer/issues/3713)).** The
 > clause of this amendment that has `await` serve the read contract is superseded by
-> [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §10.4, which makes `await`
+> [RFC-0030](0030-host-api-walks-the-graph-reply-is-a-remote-write.md) Amendment 3 rule 7, under
+> §10.4, which makes `await`
 > a one-shot subscription: it ends with the value its one delivery carries, and a handler's
 > `on_read` is not asked. The rest of the amendment stands. The text below is kept as the record.
 

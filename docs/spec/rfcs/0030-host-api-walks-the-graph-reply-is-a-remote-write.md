@@ -1148,10 +1148,20 @@ of §9, made as §12 was folded into v1.
    while the library waits nowhere (§10.3). It MUST NOT be used as a generic failure: a missing
    path, a refusal, a shortage or a timeout keeps its own code. This amends the RFC-0002 §D
    registry by one row.
+7. **An await ends with its delivery, not with a read** (folded in by the maintainer ruling of
+   2027-01-02, [#3713](https://github.com/avatarsd-llc/libtracer/issues/3713)). An await is the
+   one-shot subscription of §10.4, so it ends with the value its one delivery carries, the value
+   written, and it observes what a subscription on its vertex observes, a descendant's write
+   included (RFC-0005). **This supersedes [RFC-0008](0008-vertex-operations-assign-propagate.md)
+   Amendment 2's clause that `await` serves the read contract** (a handler's await answering from
+   `on_read`, and `NOT_FOUND` from a handler with none): a handler's `on_read` is not asked. A
+   local await whose vertex is retired ends at once with `tr::path::not_found`, and one whose
+   caller's `READ` is withdrawn ends with `tr::access::denied` when the application's expiry pass
+   judges it, as §9.4's ends do: no frame is sent.
 
 **What does not change.** The token's three parts, the matching rule's four conditions, the
 arrival count of Amendment 2 and every frame shape. Rule 6 adds one error code and changes no
-existing one. The reference spelling is recorded in §9.1.
+existing one. Rule 7 changes no frame. The reference spelling is recorded in §9.1.
 
 **Text at the fold.** [docs/spec/v1.md](../v1.md) §1, §2, §3 and §3.1.4,
 [reference/05](../../reference/05-protocol-tlvs.md) §`0x04`, §`0x06`, §`0x08`, §`0x0F` and §`0x15`,

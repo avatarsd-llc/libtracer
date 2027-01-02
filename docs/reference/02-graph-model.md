@@ -423,7 +423,7 @@ A `write` is not a primitive. It is the composition of the **two irreducible ope
 
 **The pair requires retention** ([RFC-0008](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0008-vertex-operations-assign-propagate.md) Amendment 2). It follows from one fact: a **handler** vertex retains nothing — it hands a write to its `on_write` seam and composes a read from `on_read`.
 
-- `await` no longer serves the read contract. Amendment 2's await clause is superseded by RFC-0030 §10.4: an await ends with the value a delivery carries, the written value, and a handler's `on_read` is not asked ([#3713](https://github.com/avatarsd-llc/libtracer/issues/3713)).
+- `await` no longer serves the read contract. Amendment 2's await clause is superseded by RFC-0030 §10.4 and Amendment 3 rule 7: an await ends with the value a delivery carries, the written value, and a handler's `on_read` is not asked ([#3713](https://github.com/avatarsd-llc/libtracer/issues/3713)).
 - `assign` and `propagate` **refuse by value at a vertex that retains nothing**, answering `SCHEMA_NOT_FOUND` — the contract-mismatch status, deliberately not `BACKPRESSURE`. `propagate` takes no value argument, so the accumulate-then-flush pair needs the state plane to hold something between the two calls, and a handler holds nothing, so a sweep there would deliver nothing. Use `write`, which dispatches the seam and delivers eagerly. Only the sweep **root** is judged: a sweep rooted at a retaining ancestor walks past non-retaining descendants.
 
 ### Pending vertices
