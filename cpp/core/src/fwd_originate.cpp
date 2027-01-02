@@ -16,10 +16,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
 
+#include "fwd_reply.hpp"
 #include "libtracer/core/byteorder.hpp"
 #include "libtracer/core/fwd_router.hpp"
 #include "libtracer/core/mem_heap.hpp"
@@ -103,6 +105,18 @@ std::size_t put_field_body(std::byte* out, const graph::field_path_t& field) noe
     return n;
 }
 
+/**
+ * @brief Segment @p i of a packed `PATH` body (`[u8 len][bytes]` records), or none past its
+ *        end: the registry's mount walk over a `dst` this node spells itself.
+ */
+std::optional<std::string_view> packed_segment(std::span<const std::byte> key, std::size_t i) {
+    std::size_t at = 0;
+    for (; i != 0 && at < key.size(); --i) at += 1 + std::to_integer<std::size_t>(key[at]);
+    const std::size_t len = at < key.size() ? std::to_integer<std::size_t>(key[at]) : 0;
+    if (at >= key.size() || at + 1 + len > key.size()) return std::nullopt;
+    return std::string_view(reinterpret_cast<const char*>(key.data() + at + 1), len);
+}
+
 }  // namespace
 
 fwd_router_t::origin_t::~origin_t() {
@@ -128,12 +142,19 @@ graph::result_t<void> fwd_router_t::originate(origin_t& slot, fwd_op_t op, const
             return std::unexpected(graph::status_t::INVALID_PATH);
     }
 
+    // The mount the `dst` names, whose link-down event ends the record (RFC-0030 §9.4).
+    const std::span<const std::byte> dkey = dst.key();
+    const child_registry_t::child_t* const door =
+        registry_.longest_prefix([dkey](std::size_t i) { return packed_segment(dkey, i); });
+
     // Arm FIRST: the reply can arrive before the send below returns (a local terminus, a
     // synchronous link), and it must find the record.
     {
         const std::lock_guard lock(origin_m_);
         if (slot.owner_.load(std::memory_order_relaxed) != nullptr)
             return std::unexpected(graph::status_t::BACKPRESSURE);
+        const std::uint32_t seq = origin_seq_.fetch_add(1, std::memory_order_relaxed);
+        slot.seq_ = seq;
         if (reply_to != nullptr) {
             slot.route_ = reply_to->key();
         } else {
@@ -141,7 +162,6 @@ graph::result_t<void> fwd_router_t::originate(origin_t& slot, fwd_op_t op, const
             // (`path::valid_segment` reserves none of its characters) that no mount begins
             // with, distinct for 2^32 requests, and nothing that names this node's memory.
             constexpr std::string_view kHex = "0123456789abcdef";
-            const std::uint32_t seq = origin_seq_.fetch_add(1, std::memory_order_relaxed);
             std::array<std::byte, 16>& t = slot.token_;
             t[0] = std::byte{10};
             t[1] = std::byte{'~'};
@@ -150,13 +170,15 @@ graph::result_t<void> fwd_router_t::originate(origin_t& slot, fwd_op_t op, const
                 t[3 + i] = static_cast<std::byte>(kHex[(seq >> (28 - 4 * i)) & 0xFu]);
             slot.route_ = std::span<const std::byte>(t.data(), 11);
         }
+        slot.egress_ = {};  // in process, until the forward hop names the link it leaves by
+        slot.to_ = {};
+        slot.door_ = door != nullptr ? door->conn_slot : graph::link_pair_t::kNoConn;
         slot.next_ = origins_.load(std::memory_order_relaxed);
         slot.owner_.store(this, std::memory_order_release);
         origins_.store(&slot, std::memory_order_release);
     }
 
     // FWD{ VALUE op, PATH dst, FIELD?, PATH src, payload? } — sized exactly, emitted once.
-    const std::span<const std::byte> dkey = dst.key();
     const std::size_t field_body = put_field_body(nullptr, dst.field());
     const std::size_t body = 5 + tlv_head_bytes(dkey.size()) + dkey.size() +
                              (field_body != 0 ? tlv_head_bytes(field_body) + field_body : 0u) +
@@ -180,9 +202,84 @@ graph::result_t<void> fwd_router_t::originate(origin_t& slot, fwd_op_t op, const
     // The ONE ingress every frame takes, with no inbound link: an empty name is the node's own
     // origin, so a forward hop grows `src` by nothing and a local terminus hands its reply to
     // the record (`resolve_terminus`). The view lets a local WRITE store by reference.
+    // The hop records its egress on `slot` before it sends (`note_origin_egress`), so a reply
+    // is paired only if it comes back that way (RFC-0030 §9.2 rule 2). Saved and restored: a
+    // reply sink may originate again on this thread, inside the send.
     const view_t frame = view_t::over(std::move(seg));
+    origin_t* const outer = std::exchange(arming_, &slot);
     on_frame_impl({}, frame.bytes(), &frame, nullptr, peer_handle_t{});
+    arming_ = outer;
     return {};
+}
+
+void fwd_router_t::arm_origin_egress(std::string_view inbound_name, const peer_route_t& egress,
+                                     std::uint64_t to) noexcept {
+    // A frame with an inbound link is a hop, not this node's request: a link the request's own
+    // terminus write wakes may forward one on this thread before any originated hop runs.
+    if (!inbound_name.empty()) return;
+    origin_t* const slot = std::exchange(arming_, nullptr);
+    if (slot == nullptr) return;
+    const std::lock_guard lock(origin_m_);
+    if (slot->owner_.load(std::memory_order_relaxed) != this) return;
+    slot->egress_ = egress;
+    slot->to_ = peer_handle_t::from_bits(to);  // the send's own `to`, not a second read
+}
+
+std::size_t fwd_router_t::end_origins(graph::link_pair_t link) noexcept {
+    std::size_t ended = 0;
+    // One record per pass, the lock released around its sink: the caller may re-originate on
+    // the record, or cancel another, from inside it. An empty PATH is the answer's `src`.
+    std::array<std::byte, 4> no_src{};
+    (void)put_head(no_src.data(), wire::type_t::PATH, false, 0);
+    // Only the records armed before the pass began: a sink that originates again through the
+    // same mount arms a record this pass leaves alone. Read under the lock every arming takes.
+    const std::uint32_t begun = [this] {
+        const std::lock_guard lock(origin_m_);
+        return origin_seq_.load(std::memory_order_relaxed);
+    }();
+    // A connection's departure (an epoch) also ends the records sent with no connection named,
+    // to whichever connection the link had then.
+    const bool connection = link.peer.index == link_epoch_t::kIndex;
+    while (link.valid() && origins_.load(std::memory_order_acquire) != nullptr) {
+        reply_fn_t fn = nullptr;
+        void* ctx = nullptr;
+        view::rope_t answer;
+        {
+            const std::lock_guard lock(origin_m_);
+            origin_t* prev = nullptr;
+            origin_t* o = origins_.load(std::memory_order_relaxed);
+            for (; o != nullptr; prev = o, o = o->next_)
+                if (o->door_ == link.conn && static_cast<std::int32_t>(o->seq_ - begun) < 0 &&
+                    (!link.peer.valid() || o->to_ == link.peer || (connection && !o->to_.valid())))
+                    break;
+            if (o == nullptr) break;
+            // The answer is built while the record still owns its route: its `dst` is that
+            // route, as a reply arriving home would carry it.
+            const std::size_t n = tlv_head_bytes(o->route_.size()) + o->route_.size();
+            if (view::segment_ptr_t seg = view::segment_alloc(*egress_, n)) {
+                (void)put_leaf(seg->bytes.data(), wire::type_t::PATH, o->route_);
+                answer = graph::assemble_error_reply(
+                    {.dst_wire = std::span<const std::byte>(seg->bytes.data(), n),
+                     .src_wire = no_src},
+                    graph::status_t::TRANSPORT_DOWN, *egress_);
+            }
+            if (prev != nullptr)
+                prev->next_ = o->next_;
+            else
+                origins_.store(o->next_, std::memory_order_release);
+            fn = o->fn_;
+            ctx = o->ctx_;
+            o->next_ = nullptr;
+            o->owner_.store(nullptr, std::memory_order_release);
+        }
+        ++ended;
+        count_drop(origin_link_down_);
+        if (answer.link_count() != 0)
+            fn(ctx, answer);
+        else
+            count_drop(assemble_dropped_);
+    }
+    return ended;
 }
 
 bool fwd_router_t::cancel(origin_t& slot) noexcept {

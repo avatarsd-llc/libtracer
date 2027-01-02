@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0030 |
 | **Title** | The host API walks the graph: a graph-owned path object, creation refused by default, the reply as a remote write, `AWAIT` and `REPLY` retired |
-| **Status** | **accepted** (2026-10-07; proposed the same day), maintainer-approved with every §18 recommendation; comment window waived by default and not invoked. The direction of §§5–10 was **ruled** on 2026-10-07 in [#1938](https://github.com/avatarsd-llc/libtracer/issues/1938) (stage 4 of "one walk"). This document turns that ruling into normative text, and §18 lists the choices the ruling left open, each with a recommendation. **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3** (2026-12-30): §9.7 item 2's duplicate check is one entry per target. |
+| **Status** | **accepted** (2026-10-07; proposed the same day), maintainer-approved with every §18 recommendation; comment window waived by default and not invoked. The direction of §§5–10 was **ruled** on 2026-10-07 in [#1938](https://github.com/avatarsd-llc/libtracer/issues/1938) (stage 4 of "one walk"). This document turns that ruling into normative text, and §18 lists the choices the ruling left open, each with a recommendation. **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3** (2026-12-30): §9.7 item 2's duplicate check is one entry per target. **Amendment 2** (2027-01-01): §9.3's wrong-egress count is the `:stats.router.drops` noun `reply_arrival_dropped`. |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-10-07 |
 | **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). Invoke it explicitly if outside input is wanted. At drafting, `docs/implementations.md` still lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -1058,3 +1058,23 @@ slot its low 16 bits spell; no slot above 65535 is addressable by a `FIELD` inde
 index never named the entry it spelled. Everything else a requester without a generation sends
 answers as before: the accepted text left a generation on a read or a replace unspecified, and the
 reference core implemented §9.7 with this amendment.
+
+## Amendment 2 (2027-01-01) — a reply dropped for its arrival is counted in `reply_arrival_dropped` ([#3698](https://github.com/avatarsd-llc/libtracer/issues/3698))
+
+**Instrument: amendment** ([GOVERNANCE.md](../../../.github/GOVERNANCE.md)). A reader can observe
+the change: `:stats.router.drops` publishes one more noun, so the `settings/stats-seam-net-router`
+block grows from 250 to 287 bytes. §9.3 required the count but named no row, so no accepted text
+is contradicted, and an erratum could not grow the wire surface. Ruled by the maintainer while
+#3698 was implemented, and the ruling is the maintainer approval. The comment window is **waived
+by default** under the solo-maintainer clause and is not invoked.
+
+**The rule.** §9.3's count, for the **wrong egress** case (§9.2 condition 2), is the
+`:stats.router.drops` noun `reply_arrival_dropped`: a reply whose token names a pending record but
+that arrived through another door, in another connection of the recorded link, or from another
+peer or session on a shared mount. It is a `u64` counter like every noun of that seam (RFC-0010
+Amendment 2), published after `retired_rx`. The other §9.3 cases keep the row #1946 names for them.
+[reference/05](../../reference/05-protocol-tlvs.md)'s `:stats.router.drops` row lists the noun.
+
+**Compatibility.** Additive. A reader ignores a `NAME` it does not know (RFC-0010 Amendment 1
+§D.3), so a monitor that reads the eight earlier nouns reads them unchanged. No frame, verb, type
+code or status is new.

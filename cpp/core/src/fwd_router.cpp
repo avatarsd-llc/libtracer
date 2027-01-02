@@ -1120,8 +1120,9 @@ bool fwd_router_t::remove_child(std::string_view name) {
 // --- origination (#1645): the reply half — the request half is fwd_originate.cpp --------
 
 template <class Cursor>
-sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(const Cursor& cur,
-                                                                             const fwd_pre_t& pre) {
+sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(
+    const Cursor& cur, const fwd_pre_t& pre, std::string_view inbound_name,
+    const child_rx_ctx_t* inbound_ctx, peer_handle_t peer) {
     // No armed record ⇒ the shipped path exactly: one relaxed load, no lock. The return route
     // left on a REPLY is its `dst` body, which the routing peek already opened.
     if (origins_.load(std::memory_order_acquire) != nullptr) {
@@ -1136,13 +1137,32 @@ sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(con
                         return false;
                 return true;
             };
+            // The way it arrived (RFC-0030 §9.2 rule 2): the endpoint its link resolves to, on
+            // a bus its sending peer's, as the request's egress named it; null in process, as
+            // a record whose request was resolved here holds. An arrival from a link that
+            // resolves to no endpoint (a bus peer the bus names but no longer reaches) is not
+            // in process, so it matches no record.
+            const bool in_process = inbound_ctx == nullptr && inbound_name.empty();
+            transport_t* const via = inbound_ctx != nullptr
+                                         ? child_registry_t::resolve_peer(*inbound_ctx->entry, peer)
+                                         : registry_.by_name(inbound_name);
+            // The connection it arrived in, on a link whose connections follow one another.
+            const peer_handle_t epoch = via != nullptr ? via->link_epoch() : peer_handle_t{};
             const std::lock_guard lock(origin_m_);
-            // Newest-first list, so the LAST match is the oldest outstanding request.
+            // Newest-first list, so the LAST match is the oldest outstanding request. A record
+            // whose route matches but whose egress the reply did not arrive by refuses it.
             origin_t* match_prev = nullptr;
             origin_t* match = nullptr;
+            bool refused = false;
             for (origin_t *prev = nullptr, *o = origins_.load(std::memory_order_relaxed);
                  o != nullptr; prev = o, o = o->next_) {
-                if (same_route(o->route_)) {
+                if (!same_route(o->route_)) continue;
+                // The session or connection the request was sent to, where the send named one:
+                // a connection is an epoch (`link_epoch_t::kIndex`), a session a peer.
+                const peer_handle_t to = o->to_;
+                refused = o->egress_.link != via || (via == nullptr) != in_process ||
+                          (to.valid() && to != (to.index == link_epoch_t::kIndex ? epoch : peer));
+                if (!refused) {
                     match_prev = prev;
                     match = o;
                 }
@@ -1156,6 +1176,10 @@ sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(con
                 match->next_ = nullptr;
                 match->owner_.store(nullptr, std::memory_order_release);
                 return s;
+            }
+            if (refused) {
+                count_drop(reply_arrival_dropped_);
+                return {nullptr, nullptr};
             }
         }
     }
@@ -1199,6 +1223,9 @@ std::size_t fwd_router_t::link_gone(std::string_view link_name, graph::link_pair
                                     bool removed) {
     const frame_scope_t scope;
     const std::size_t evicted = graph_.evict_link_edges(link_name, link, std::nullopt, removed);
+    // A request this node sent over the link ends here, answered `TRANSPORT_DOWN` (RFC-0030
+    // §9.4): a later connection's reply, or a new link at the same address, finds no record.
+    (void)end_origins(link);
     // A deferred AWAIT's reply has nowhere to go once its link is down: release its waiter
     // (ADR-0084). The receiver holds no deadline, so this is how an unanswered one ends.
     const std::lock_guard lock(awaits_.m);
@@ -1933,6 +1960,7 @@ bool fwd_router_t::sample_stats(std::string_view seam_class, std::string_view se
         out->add("delivery_iov_dropped", s.delivery_iov_dropped);
         out->add("malformed_rx", s.malformed_rx);
         out->add("retired_rx", s.retired_rx);
+        out->add("reply_arrival_dropped", s.reply_arrival_dropped);
         return true;
     }
     if (seam_class != "link") return false;
@@ -2233,7 +2261,8 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
                     // A REPLY that reaches its originator here is handed to the sink
                     // rope-native (ADR-0055): NO flatten — the sink materializes on demand.
                     // Absent sink ⇒ dropped (as the flatten path would, into a no-op decode).
-                    if (const auto sink = reply_target(cur, pre); sink.fn != nullptr)
+                    if (const auto sink = reply_target(cur, pre, inbound_name, inbound_ctx, peer);
+                        sink.fn != nullptr)
                         sink.fn(sink.ctx, frame);
                 }))
             refuse_unrouted(std::byte{cur.byte_at(0)}, inbound_name, inbound_ctx);
@@ -2280,7 +2309,8 @@ void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const 
             // view-delivered frame ropes zero-copy off its owning view; a borrowed span is
             // copied once into an owned segment (the copy the old decode-then-consumer-
             // encode round-trip already paid).
-            if (const auto sink = reply_target(cur, pre); sink.fn != nullptr) {
+            if (const auto sink = reply_target(cur, pre, inbound_name, inbound_ctx, peer);
+                sink.fn != nullptr) {
                 if (frame_view != nullptr) {
                     sink.fn(sink.ctx, view::rope_t(*frame_view));
                 } else if (view_t owned = view::over_bytes(frame, *flat_).value_or(view_t{});
@@ -2305,6 +2335,14 @@ void fwd_router_t::refuse_unrouted(std::byte type, std::string_view inbound_name
     count_drop(retired_rx_);
     if (transport_t* const in = reply_link(inbound_name, inbound_ctx))
         emit_retired_type_answer(*in);
+}
+
+template <class Cursor>
+inline void fwd_router_t::note_origin_egress(std::string_view inbound_name,
+                                             const peer_route_t& egress,
+                                             std::uint64_t to) noexcept {
+    if constexpr (std::is_same_v<Cursor, wire::grammar::span_cursor_t>)
+        arm_origin_egress(inbound_name, egress, to);
 }
 
 template <class Cursor>
@@ -2358,9 +2396,13 @@ void fwd_router_t::route_fwd_forward(std::string_view inbound_name,
     // A session is spelled by its name in effect, so the route outlives its connection when that
     // is a lasting one (RFC-0031 Amendment 1).
     name_scratch_t scratch;
-    const std::string_view peer_seg = from_peer || mount.empty()
-                                          ? name_in_effect(inbound_ctx, peer, inbound_name, scratch)
-                                          : std::string_view{};
+    std::string_view peer_seg{};
+    if (from_peer || mount.empty()) {
+        peer_seg = name_in_effect(inbound_ctx, peer, inbound_name, scratch);
+        // With no inbound link this node originated the frame, and its record keeps this
+        // egress as the one its reply is accepted by (#3698).
+        note_origin_egress<Cursor>(inbound_name, child, to);
+    }
     // This hop's PAIR on a relayed REPLY (RFC-0029 §6.2): this node's own reference to the
     // connection vertex for the link the reply came back over. Handed to the rebuild as a
     // CLOSURE, not a value, and the laziness is the measurement: deciding here means asking
@@ -2623,7 +2665,9 @@ void fwd_router_t::resolve_terminus(std::string_view inbound_name, std::span<con
         const wire::grammar::rope_cursor_t rc{*reply};
         fwd_pre_t rpre;
         (void)peek_fwd_dst_any(rc, rpre);
-        if (const auto sink = reply_target(rc, rpre); sink.fn != nullptr) sink.fn(sink.ctx, *reply);
+        if (const auto sink = reply_target(rc, rpre, {}, nullptr, peer_handle_t{});
+            sink.fn != nullptr)
+            sink.fn(sink.ctx, *reply);
     }
 }
 
