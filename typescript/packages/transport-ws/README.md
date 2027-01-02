@@ -95,8 +95,11 @@ setInterval(() => link.poll(performance.now()), 1000); // the app's clock drives
   XXpsk3 and IKpsk2 under a fleet PSK, for a Node tool that is trusted with it.
 - **The verifier is synchronous.** `verify` is called once per handshake with the responder's
   proven static key (X25519 form) and its credential, and must answer at once: return a
-  subject to accept, `null` to refuse. An `async` verifier does not type-check, and a returned
-  promise is a refusal at run time, as is a throw. Do any lookup before `connect()`. A refusal
+  truthy subject to accept. Every falsy return refuses (`null`, `undefined`, `false`, `0`, `''`,
+  `NaN`), so `(key, cred) => cred.length && lookup(cred)` refuses an empty credential. A returned
+  promise or other thenable is a refusal at run time, as is a throw, and that run-time check is
+  the guarantee: the type rejects an `async` verifier only where the subject type is inferred.
+  Do any lookup before `connect()`. A refusal
   closes the connection and holds the link until `release()`, whose key, if any, applies to
   the next `connect()`.
 - **Rekeys stay on the verified peer.** A rekey goes to the static key the current session's

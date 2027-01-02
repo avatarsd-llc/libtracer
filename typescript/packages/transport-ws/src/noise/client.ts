@@ -64,13 +64,16 @@ export type NoiseSubject<S> = S extends PromiseLike<unknown> ? never : S;
  * static key (X25519 form) and its credential to a subject, or refuses.
  *
  * **Synchronous.** The verdict is needed before the handshake's next step, so the verifier
- * returns it at once. An `async` verifier does not type-check, and a returned promise or other
- * thenable is a refusal at run time. A policy that must look something up does it before
- * `connect()` and answers from what it holds.
+ * returns it at once. The guarantee is the run-time check: a returned promise or other thenable
+ * is a refusal. The type also rejects an `async` verifier, but only where `S` is inferred from
+ * the verifier; with `S` given explicitly (or as `unknown`), an async verifier compiles and is
+ * refused at run time. A policy that must look something up does it before `connect()` and
+ * answers from what it holds.
  *
  * Called once per handshake that is not a rekey. Both arguments are copies the callee may keep.
- * Return the subject to accept; return `null`, `undefined` or `false` to refuse. A verifier that
- * throws refuses.
+ * Return a truthy subject to accept. **Every falsy return refuses**: `null`, `undefined`,
+ * `false`, `0`, `''` and `NaN`. So does a throw, from the verifier or from reading what it
+ * returned.
  */
 export type NoiseVerifier<S> = (remoteStatic: Uint8Array, credential: Uint8Array) => NoiseSubject<S> | null | undefined | false;
 
@@ -246,13 +249,12 @@ function key32(v: Uint8Array | undefined, what: string): Uint8Array | undefined 
   return v.slice();
 }
 
-/** @brief True for a promise or any other thenable. */
+/**
+ * @brief True for a promise or any other thenable. Reading `then` runs the subject's own code
+ * (a getter, a Proxy trap), so the caller does it inside a `try`.
+ */
 function isThenable(v: unknown): boolean {
-  return (
-    (typeof v === 'object' || typeof v === 'function') &&
-    v !== null &&
-    typeof (v as { then?: unknown }).then === 'function'
-  );
+  return (typeof v === 'object' || typeof v === 'function') && typeof (v as { then?: unknown }).then === 'function';
 }
 
 /**
@@ -684,9 +686,9 @@ export class NoiseWsClient<S = unknown> {
       message = a.hs.writeMessage(payload);
     } catch (e) {
       // A low-order responder key makes `es` all zero: the handshake is aborted, nothing is sent.
-      if (!(e instanceof HandshakeError)) throw e;
-      this.counters.noise_handshake_failed++;
-      this.endAttempt(a, new Error('the handshake failed'));
+      // Any other throw (a failing random source) ends the attempt the same way, uncounted.
+      if (e instanceof HandshakeError) this.counters.noise_handshake_failed++;
+      this.endAttempt(a, new Error(e instanceof HandshakeError ? 'the handshake failed' : 'the handshake could not start'));
       return;
     }
     const datagram = concat(Uint8Array.of(type), message);
@@ -698,32 +700,35 @@ export class NoiseWsClient<S = unknown> {
     this.ws!.send(concat(datagram, counter, firstMessageMac(this.kMac!, challenge, datagram, counter)));
   }
 
+  /**
+   * @brief One ephemeral private key, in an array the handshake state owns and wipes. An array
+   * the default source created is handed over as is; an injected source's output is copied.
+   */
   private drawEphemeral(): Uint8Array {
     const e = this.randomBytes(KEY_LEN);
     if (!(e instanceof Uint8Array) || e.length !== KEY_LEN) throw new Error('randomBytes returned the wrong length');
-    return e.slice();
+    return this.randomBytes === webCryptoRandom ? e : e.slice();
   }
 
-  /** @brief Ask the verifier; anything but a plain subject is a refusal (a thenable, a throw). */
+  /**
+   * @brief Ask the verifier. Only a truthy, non-thenable subject accepts. Every falsy return
+   * (`null`, `undefined`, `false`, `0`, `''`, `NaN`) refuses, and so does a thenable, and so does
+   * any throw, whether from the verifier or from inspecting what it returned.
+   */
   private askVerifier(remoteStatic: Uint8Array, credential: Uint8Array): NoiseSubject<S> | undefined {
-    let subject: unknown;
     try {
-      subject = this.verify(remoteStatic.slice(), credential.slice());
+      const subject: unknown = this.verify(remoteStatic.slice(), credential.slice());
+      if (!subject) return undefined;
+      if (isThenable(subject)) {
+        // An async verifier: its verdict is not known now, so it is a refusal. Keep its rejection
+        // from surfacing as an unhandled one.
+        (subject as PromiseLike<unknown>).then(undefined, () => {});
+        return undefined;
+      }
+      return subject as NoiseSubject<S>;
     } catch {
       return undefined;
     }
-    if (subject === null || subject === undefined || subject === false) return undefined;
-    if (isThenable(subject)) {
-      // An async verifier: its verdict is not known now, so it is a refusal. Keep its rejection
-      // from surfacing as an unhandled one.
-      try {
-        (subject as PromiseLike<unknown>).then(undefined, () => {});
-      } catch {
-        /* a thenable whose then() throws is refused all the same */
-      }
-      return undefined;
-    }
-    return subject as NoiseSubject<S>;
   }
 
   /** @brief A second message: reference/23 §4 initiator steps 3 and 8, and §6 for a rekey. */
@@ -775,8 +780,7 @@ export class NoiseWsClient<S = unknown> {
       let third: Uint8Array;
       try {
         third = hs.writeMessage(concat(Uint8Array.of(this.current ? 0 : 1), this.credential));
-      } catch (e) {
-        if (!(e instanceof HandshakeError)) throw e;
+      } catch {
         fail('noise_handshake_failed', 'the handshake failed');
         return;
       }

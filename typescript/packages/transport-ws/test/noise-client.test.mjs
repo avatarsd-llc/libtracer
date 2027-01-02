@@ -490,3 +490,82 @@ test('a verifier that closes the link while it is asked ends the attempt cleanly
   assert.equal(sock.sent.length, 1, 'no third message after the close');
   assert.equal(client.state, 'dormant');
 });
+
+test('every falsy verifier return refuses: 0, the empty string and NaN included', async () => {
+  for (const verdict of [0, '', NaN, 0n]) {
+    const { client, responder, sock, up } = setup({ verify: () => verdict });
+    connect(sock, responder);
+    await assert.rejects(up, /verifier refused/, `verdict ${String(verdict)}`);
+    assert.equal(client.stats.noise_identity_refused, 1);
+    assert.equal(client.held, true);
+    assert.equal(sock.sent.length, 1, 'no third message');
+  }
+  // The shape the review named: an empty credential makes `c.length && ...` return 0.
+  const { up, sock, responder } = setup({ verify: (k, c) => c.length && 'board' });
+  connect(sock, responder);
+  await assert.rejects(up, /verifier refused/);
+});
+
+test('a subject whose inspection throws is a refusal: counted, closed, held', async () => {
+  const getter = {};
+  Object.defineProperty(getter, 'then', {
+    get() {
+      throw new Error('boom');
+    },
+  });
+  const proxy = new Proxy(
+    {},
+    {
+      get() {
+        throw new Error('trap');
+      },
+    },
+  );
+  for (const verdict of [getter, proxy]) {
+    const { client, responder, sock, up } = setup({ verify: () => verdict });
+    connect(sock, responder);
+    await assert.rejects(up, /verifier refused/);
+    assert.equal(client.stats.noise_identity_refused, 1);
+    assert.equal(client.held, true);
+    assert.equal(sock.closed, true);
+    assert.equal(client.state, 'dormant');
+  }
+});
+
+test('a random source that throws ends the attempt at once, with nothing sent', async () => {
+  const { client, sock, up } = setup({
+    randomBytes: () => {
+      throw new Error('no entropy');
+    },
+  });
+  sock.open();
+  sock.deliver(challenge());
+  await assert.rejects(up, /could not start/);
+  assert.equal(sock.sent.length, 0);
+  assert.equal(sock.closed, true);
+  assert.equal(client.stats.noise_handshake_failed, 0);
+});
+
+test('the default random source leaves no unwiped copy of an ephemeral or generated key', async () => {
+  const real = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+  const drawn = [];
+  const spy = (a) => {
+    drawn.push(a);
+    return real(a);
+  };
+  Object.defineProperty(globalThis.crypto, 'getRandomValues', { value: spy, configurable: true });
+  try {
+    const tab = generateStaticKey();
+    assert.equal(drawn[0], tab.privateKey, 'the generated key is the drawn array itself, not a copy of it');
+    const { client, responder, sock, up } = setup({ randomBytes: undefined });
+    drawn.length = 0;
+    connect(sock, responder);
+    await up;
+    const ephemeral = drawn.filter((a) => a.length === 32);
+    assert.equal(ephemeral.length, 1, 'one ephemeral draw');
+    assert.ok(ephemeral[0].every((b) => b === 0), 'the ephemeral key is wiped when the handshake ends');
+    client.close();
+  } finally {
+    Object.defineProperty(globalThis.crypto, 'getRandomValues', { value: real, configurable: true });
+  }
+});
