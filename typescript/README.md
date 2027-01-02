@@ -13,6 +13,7 @@ package plus **per-transport** packages. The packaging architecture is decided i
 | client SDK                  | `packages/client`                 | `@avatarsd-llc/libtracer-client`        | `0.7.0` | experimental |
 | WebSocket transport         | `packages/transport-ws`           | `@avatarsd-llc/libtracer-ws`            | `0.7.0` | experimental |
 | WebTransport transport      | `packages/transport-webtransport` | `@avatarsd-llc/libtracer-webtransport`  | `0.7.0` | experimental |
+| MCP server (stdio)          | `packages/mcp`                    | `@avatarsd-llc/libtracer-mcp`           | not yet | experimental |
 
 **All four are published**, each at `0.7.0` (verified against registry.npmjs.org on
 2026-08-04 — `dist-tags.latest`, and no package is `private`). The three non-core rows

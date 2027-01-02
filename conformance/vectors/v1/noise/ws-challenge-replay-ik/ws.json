@@ -1,0 +1,48 @@
+{
+  "case": "noise/ws-challenge-replay-ik",
+  "source": "RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 \u00a712, with RFC-0038 Amendment 2's challenge; reference/23 \u00a713.12",
+  "based_on": "noise/ik-browser-session",
+  "summary": "an IK first message made under one connection's challenge fails to decrypt on another",
+  "subprotocol": "tracer-noise-v2",
+  "inputs": {
+    "challenge": "08707172737475767778797a7b7c7d7e7f",
+    "recorded_under_challenge": "08606162636465666768696a6b6c6d6e6f",
+    "note": "the first message is ws-ik-transcript's; the responder runs es, the one X25519 before the encrypted static key, whose tag fails because the prologue differs"
+  },
+  "frames": [
+    {
+      "dir": "s2c",
+      "fin": true,
+      "opcode": 2,
+      "mask": "",
+      "payload": "08707172737475767778797a7b7c7d7e7f",
+      "bytes": "821108707172737475767778797a7b7c7d7e7f"
+    },
+    {
+      "dir": "c2s",
+      "fin": true,
+      "opcode": 2,
+      "mask": "a1b1c1d1",
+      "payload": "20358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd1662547a4de2deae9e8f81a21efa9162a7635a6859d4ae74cf0bb2e4601be83bf655050911b47ec30f876d45e04fe0ee64c9b2f980554af32a0185e8baa5be5ae878fb738f4133ff93685176ac98f3e42c933f57a981b9a963b0351c142d5c3bbbde43bf",
+      "bytes": "82fe0082a1b1c1d1818441a377879951701f2be33b6e50f09989903c80134fead458a401737cd7b3f5cb8c337f1f5f5e2013df2b30d366b2fbd998050fc50eda1355a1ca498a3784a4b8d065df72ce56ccf4219e415fa51813484184eb42ebd024597b741feb29a95ac24e90924e52b9f0c76d495255ed429ee668501818a26194add5fcfd8a7a0fe20e"
+    }
+  ],
+  "expected": {
+    "c2s_messages": [
+      "20358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd1662547a4de2deae9e8f81a21efa9162a7635a6859d4ae74cf0bb2e4601be83bf655050911b47ec30f876d45e04fe0ee64c9b2f980554af32a0185e8baa5be5ae878fb738f4133ff93685176ac98f3e42c933f57a981b9a963b0351c142d5c3bbbde43bf"
+    ],
+    "s2c_messages": [
+      "08707172737475767778797a7b7c7d7e7f"
+    ],
+    "responder": {
+      "noise_handshake_failed": 1,
+      "x25519": 1,
+      "handshake_slots_drawn": 0,
+      "verifier_calls": 0,
+      "sent": [
+        "08707172737475767778797a7b7c7d7e7f"
+      ],
+      "connection_open": true
+    }
+  }
+}

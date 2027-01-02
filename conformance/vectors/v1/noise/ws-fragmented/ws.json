@@ -1,11 +1,15 @@
 {
   "case": "noise/ws-fragmented",
-  "source": "RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 \u00a712; reference/23 \u00a713.12",
+  "source": "RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 \u00a712, with RFC-0038 Amendment 2's challenge; reference/23 \u00a713.12",
   "based_on": "noise/ikpsk2-link-up",
   "summary": "the same transcript, every message split into continuation frames",
-  "subprotocol": "tracer-noise-v1",
+  "subprotocol": "tracer-noise-v2",
   "inputs": {
+    "challenge": "08606162636465666768696a6b6c6d6e6f",
     "cuts": {
+      "challenge": [
+        1
+      ],
       "msg1": [
         1,
         33
@@ -31,6 +35,22 @@
   },
   "frames": [
     {
+      "dir": "s2c",
+      "fin": false,
+      "opcode": 2,
+      "mask": "",
+      "payload": "08",
+      "bytes": "020108"
+    },
+    {
+      "dir": "s2c",
+      "fin": true,
+      "opcode": 0,
+      "mask": "",
+      "payload": "606162636465666768696a6b6c6d6e6f",
+      "bytes": "8010606162636465666768696a6b6c6d6e6f"
+    },
+    {
       "dir": "c2s",
       "fin": false,
       "opcode": 2,
@@ -51,8 +71,8 @@
       "fin": true,
       "opcode": 0,
       "mask": "a3b3c3d3",
-      "payload": "ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c79dece8a46608bef22af4f9a24798c5990229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb44bf3f0ee34a8e2364aded00a5f690b002000000010000002900002b89d43e106b7e23d94ce2ca92",
-      "bytes": "80f6a3b3c3d35c0fcade68e5c707967a823ac6d6926894dfeae019b2fb35d306fc33faa4a7143e5f2b77c5bb7d2189473a71e42b064aa19a1588cb70a67ff684c0a22b700f56281a6bef61b6ea4bfe12a809b808876c9cbd20992d90a77e4eb366253303c1d3a3b3c2d3a3b3ead3a3984a079da3a8ad806a8f316921"
+      "payload": "ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c75063386299735ac94b768b89df5e68570229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb4d2b4d7c122efde52d71930e77b120410200000001000000216e5a8f305e03fb7ce9cfd92e453a7d",
+      "bytes": "80f6a3b3c3d35c0fcade68e5c707967a823ac6d6926894dfeae019b2fb35d306fc33faa4a714f3d0fbb13ac0991ae8c5485a7cedab84a19a1588cb70a67ff684c0a22b700f56281a6bef61b6ea4bfe12a809b8088ef8eecfd1fd5e56eea230bdb46283f2c1d3a3b3c2d3a3b3e2bdf93cf38da048bf3a6c6aed9699ce"
     },
     {
       "dir": "s2c",
@@ -67,8 +87,8 @@
       "fin": true,
       "opcode": 0,
       "mask": "",
-      "payload": "c846ec89af85a51a912c7a2a029be0b616af2c9bf4dd280e8b",
-      "bytes": "8019c846ec89af85a51a912c7a2a029be0b616af2c9bf4dd280e8b"
+      "payload": "c846ec89af85a51a911a372265c4fa05e6ee51b6c3c9379a81",
+      "bytes": "8019c846ec89af85a51a911a372265c4fa05e6ee51b6c3c9379a81"
     },
     {
       "dir": "c2s",
@@ -153,17 +173,18 @@
   ],
   "expected": {
     "c2s_messages": [
-      "28358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c79dece8a46608bef22af4f9a24798c5990229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb44bf3f0ee34a8e2364aded00a5f690b002000000010000002900002b89d43e106b7e23d94ce2ca92",
+      "28358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254ffbc090dcb5604d435c941e9656551bb376c2933ba0138e670b53fe0591764c75063386299735ac94b768b89df5e68570229d65b68c365ac5537037188c3cc858ba9a83cc20529985da16bda1bbb4d2b4d7c122efde52d71930e77b120410200000001000000216e5a8f305e03fb7ce9cfd92e453a7d",
       "040000000000000000638fd091db4fc75645dc4f8cbe26943f",
       "040100000000000000e3326b350dd7340bd33ecc954513eddd85ca24182ce8eff6"
     ],
     "s2c_messages": [
-      "2979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a912c7a2a029be0b616af2c9bf4dd280e8b",
+      "08606162636465666768696a6b6c6d6e6f",
+      "2979a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a911a372265c4fa05e6ee51b6c3c9379a81",
       "0400000000000000008af8c49803308cfdf10417dc80b4a2df",
       "0401000000000000006412acf24101eb205afea645d598d428a54bd251dc169e10"
     ],
     "k_i2r": "c9640642b3e530d1d5dd95f314ff3f7db0f948af77717d24a0690b8e795ade7d",
     "k_r2i": "82c026e025ae4e03f1dc9876580eae980a025d572b961bed9c91885e91a3bd7d",
-    "handshake_hash": "89505a7bcc42d30994211c3f2bf35df168f5d88959b5479912ff6332c7e2f1d5"
+    "handshake_hash": "a64e4d40111bfb30bdb48864d8c9c94b94658e9e4f38b2c3980db22baf8026b6"
   }
 }

@@ -32,6 +32,16 @@
  * `memory.state` one block for its session, on the server only after a first message passed the MAC
  * and the counter (§13.8), and a second one, the handshake slot, for as long as a handshake runs.
  *
+ * @section noise_ws_challenge The challenge
+ *
+ * A server speaks first on every connection: a 17-byte challenge whose nonce is an HMAC, under a
+ * secret seed the server drew from the host's random source, of the connection's slot index and
+ * generation (§13.8). It goes into the prologue of every handshake on the connection and into the
+ * first-message MAC, so a first message is good on its own connection only, and the server keeps
+ * no mark. It keeps two seeds and no byte per connection but one bit of the connection's
+ * `tr::net::ws_seal_slot_t`, which names the seed; it derives a challenge again whenever a first
+ * message arrives. The counter is the connection's own. A dialer keeps the challenge it received.
+ *
  * @section noise_ws_life A connection's life
  *
  * A session never outlives its connection, and a connection never outlives its last session
@@ -52,6 +62,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -69,7 +80,7 @@ namespace tr::net {
 
 namespace noise {
 /** @brief The WebSocket subprotocol of a Noise link (reference/23 §13.3). */
-inline constexpr std::string_view kWsSubprotocol = "tracer-noise-v1";
+inline constexpr std::string_view kWsSubprotocol = "tracer-noise-v2";
 }  // namespace noise
 
 /**
@@ -82,10 +93,10 @@ inline constexpr std::string_view kWsSubprotocol = "tracer-noise-v1";
  *              connection role is the Noise role (reference/23 §13.4).
  *
  * @note Thread-safety: the driving thread, senders, `sweep` and `revoke` may run concurrently.
- *       One lock guards the endpoint's sessions, its mark and its counters. It is taken inside
+ *       One lock guards the endpoint's sessions and its counters. It is taken inside
  *       the host's link list, the server's peer lock and a connection's writer role, never around
  *       them: no message is sent or delivered, no peer announced and no connection closed with it
- *       held.
+ *       held. A server's seeds and its id span are the driving thread's alone.
  */
 template <noise::crypto_backend B, class Host, class Ws>
     requires noise::link_host<Host, B>
@@ -125,8 +136,7 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
      * @ref ok is false when the listener did not come up, the PSK or the node key is missing,
      * `max_frame` is above 65519, or the host's `pending_expiry` is 0 (§13.8).
      * @param host    Must outlive the link.
-     * @param psk_ref The PSK's name in the key store; it must outlive the link of a
-     *                @ref tr::net::noise::mark_store host.
+     * @param psk_ref The PSK's name in the key store.
      * @param config  The WebSocket server's; as for the dialer, and its `auth` is never asked.
      */
     noise_ws_link_t(Host& host, std::string_view psk_ref, std::uint16_t port, config_t config = {})
@@ -146,6 +156,7 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
             gone(slot);
             return false;
         });
+        if constexpr (!kDial) noise::wipe(std::as_writable_bytes(std::span(side_.seed)));
     }
 
     /** @brief The bytes a connection holds from `memory.state` from its first handshake
@@ -174,6 +185,10 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         const std::lock_guard lock(mu_);
         for (std::size_t i = 0; i < noise::kCounterNouns.size(); ++i)
             out.add(noise::kCounterNouns[i], counts_[i]);
+        if constexpr (!kDial) {
+            out.add("noise_challenge_reseeds", side_.counts[0]);
+            out.add("noise_challenge_epoch_closed", side_.counts[1]);
+        }
     }
 
     /**
@@ -262,35 +277,40 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
     }
 
     /**
-     * @brief Server: clear the endpoint's mark to 0 (reference/23 §4, §13.8), persisting it
-     *        through a @ref tr::net::noise::mark_store host.
-     * @return False when that write fails; the mark in RAM is 0 regardless.
+     * @brief Server: draw a new challenge seed at the next connection (reference/23 §13.8). The
+     *        previous seed is dropped, and the connections whose challenge it made are closed
+     *        first; those of the current seed keep theirs. The server also does this itself when
+     *        a connection's id would not lie past every id the current seed has served.
      */
-    [[nodiscard]] bool clear_mark()
+    void reseed()
+        requires(!kDial)
+    {
+        side_.asked.store(true, std::memory_order_relaxed);
+    }
+
+    /** @brief Server: the seeds drawn since the first, and the connections closed because their
+     *         seed was dropped (`noise_challenge_reseeds`, `noise_challenge_epoch_closed`). */
+    [[nodiscard]] std::pair<std::uint64_t, std::uint64_t> challenge_counts() const
         requires(!kDial)
     {
         const std::lock_guard lock(mu_);
-        return set_mark(0);
+        return {side_.counts[0], side_.counts[1]};
     }
 
     /**
-     * @brief Replace the endpoint's PSK with the key named @p ref , and on a server reset the
-     *        mark. A session keeps the keys it began with; a handshake in flight ends, and the
-     *        connection with it when it has no session.
+     * @brief Replace the endpoint's PSK with the key named @p ref . A session keeps the keys it
+     *        began with; a handshake in flight ends, and the connection with it when it has no
+     *        session. No challenge changes (§13.8).
      *
      * No connection borrows the old key once this returns.
-     * @return False with nothing changed when the key store has no such key; false also when a
-     *         mark store's write of the reset mark fails (@ref clear_mark retries it).
+     * @return False with nothing changed when the key store has no such key.
      */
     [[nodiscard]] bool replace_psk(std::string_view ref) {
-        bool written = false;
         {
             const std::lock_guard lock(mu_);
             const noise::psk_t* const psk = host_.psk(ref);
             if (psk == nullptr) return false;
             psk_ = psk;
-            if constexpr (noise::mark_store<Host>) ref_ = ref;
-            written = set_mark(0);
         }
         each([this](ws_seal_slot_t& slot) {
             const std::lock_guard lock(mu_);
@@ -298,7 +318,7 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
             if (c != nullptr && c->hs != nullptr) abandon(*c);
             return c != nullptr && c->doomed;
         });
-        return written;
+        return true;
     }
 
    private:
@@ -346,8 +366,32 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         noise::subject_t subject{};    /**< @brief The peer's subject, with `up`. */
     };
 
-    /** @brief The PSK name member's type when `Host` keeps no mark: nothing. */
-    struct no_ref_t {};
+    /** @brief A server's challenge state (reference/23 §13.8), the driving thread's alone. */
+    struct server_side_t {
+        std::array<noise::key32_t, 2> seed{}; /**< @brief The seeds, indexed by epoch. */
+        /** @brief Where the current seed's distances count from: 0 for the first seed, whose first
+         *         generation (never 0) lies past it; then the first generation served under it. */
+        std::uint32_t base = 0;
+        std::uint32_t span = 0; /**< @brief The largest distance from `base` served under it. */
+        std::uint8_t epoch = 0; /**< @brief The current seed's index. */
+        /** @brief The last seed draw failed: no connection is challenged until one succeeds. */
+        bool dry = false;
+        std::atomic<bool> asked{false}; /**< @brief A reseed was asked for (`reseed()`). */
+        /** @brief `noise_challenge_reseeds` and `noise_challenge_epoch_closed`, under `mu_`. */
+        std::array<std::size_t, 2> counts{};
+    };
+    /** @brief A dialer's: the challenge its connection received; type byte 0 until one has. */
+    struct dialer_side_t {
+        noise::challenge_t challenge{}; /**< @brief As received. */
+    };
+    // Two seeds and the id span; the flags share a word; then the two counters.
+    static_assert(sizeof(server_side_t) == (sizeof(void*) == 4 ? 84 : 96));
+    static_assert(sizeof(dialer_side_t) == noise::kChallengeBytes);
+    /** @brief Where a first message came in: its connection's slot index and generation. */
+    struct who_t {
+        std::uint32_t at = 0;  /**< @brief The slot index. */
+        std::uint32_t gen = 0; /**< @brief The generation. */
+    };
 
     /** @brief @p config with @p link as its seal. Static: the link is not built yet. */
     [[nodiscard]] static const config_t& sealed(config_t& config, ws_seal_t* link) noexcept {
@@ -368,11 +412,10 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
             !host_.node_key().installed() || (!kDial && host_.timing().pending_expiry == 0))
             return;
         psk_ = host_.psk(psk_ref);
+        // A server draws its first seed now; without one it serves nothing (§13.8).
+        if constexpr (!kDial)
+            if (!host_.ephemeral(side_.seed[0])) return;
         if (psk_ == nullptr) return;
-        if constexpr (noise::mark_store<Host>) {
-            ref_ = psk_ref;
-            if constexpr (!kDial) mark_ = host_.restore_mark(ref_);
-        }
         this->join(host_.link_list(), &revoke_step);
         listed_ = true;
         if constexpr (!kDial) (void)this->serve_sealed(config);
@@ -396,24 +439,40 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
 
     // ---- ws_seal_t: the driving thread, and seal() from any -------------------------------
 
-    void opened(std::uint32_t at, ws_seal_slot_t& slot) override {
+    /** @brief Server: the connection's id is taken here, in the order generations are drawn, so
+     *         the order its upgrade completes in does not matter (§13.8). A bound of 0 until the
+     *         upgrade marks a connection no seed could be drawn for. */
+    void accepted(std::uint32_t /*at*/, std::uint32_t gen, ws_seal_slot_t& slot) override {
+        (void)gen;
+        (void)slot;
         if constexpr (!kDial) {
-            (void)at;
-            slot.bound = kFirstMessageBound;
-        } else {
-            slot.bound = static_cast<std::uint32_t>(max_frame_ + kSealBytes);
-            todo_t todo;
-            {
-                const std::lock_guard lock(mu_);
-                conn_t* const c = draw_conn(slot);
-                if (c != nullptr) start_attempt(*c, todo.out);
-                todo.close = c == nullptr || c->doomed;
-            }
-            (void)run(at, todo);
+            slot.bound = take_id(slot, gen) ? kFirstMessageBound : 0;
+            slot.epoch = side_.epoch;
         }
     }
 
-    [[nodiscard]] view::view_t open(std::uint32_t at, ws_seal_slot_t& slot,
+    void opened(std::uint32_t at, std::uint32_t gen, ws_seal_slot_t& slot) override {
+        todo_t todo;
+        if constexpr (!kDial) {
+            // The server speaks first: the connection's challenge, derived from its seed. One
+            // that has none is closed unanswered (§13.8).
+            if (slot.bound != 0)
+                todo.out = this->make_message(noise::kChallengeBytes, [&](std::span<std::byte> m) {
+                    return challenge_for({at, gen}, slot, m.first<noise::kChallengeBytes>());
+                });
+            todo.close = todo.out == nullptr;
+        } else {
+            // A dialer waits for the challenge; its attempt deadline covers the wait.
+            slot.bound = static_cast<std::uint32_t>(max_frame_ + kSealBytes);
+            const std::lock_guard lock(mu_);
+            conn_t* const c = draw_conn(slot);
+            if (c != nullptr) c->ends_at = deadline(*c, host_.timing().attempt);
+            todo.close = c == nullptr;
+        }
+        (void)run(at, todo);
+    }
+
+    [[nodiscard]] view::view_t open(std::uint32_t at, std::uint32_t gen, ws_seal_slot_t& slot,
                                     view::view_t message) override {
         // The segment is this message's alone (ws_seal_t::open), so it is opened in place.
         const std::span<const std::byte> in = message.bytes();
@@ -422,7 +481,7 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         std::span<std::byte> frame;
         {
             const std::lock_guard lock(mu_);
-            frame = dispatch(slot, datagram, todo);
+            frame = dispatch(slot, {at, gen}, datagram, todo);
             if (const conn_t* const c = conn_of(slot)) todo.close = todo.close || c->doomed;
         }
         if (!run(at, todo)) return {};
@@ -501,14 +560,15 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
 
     /** @brief Draw @p c 's handshake slot and start @p pattern in it; a handshake in flight
      *         gives way (§4). */
-    [[nodiscard]] bool draw_hs(conn_t& c, noise::pattern_t pattern, const noise::key32_t& rs) {
+    [[nodiscard]] bool draw_hs(conn_t& c, noise::pattern_t pattern, const noise::key32_t& rs,
+                               std::span<const std::byte> challenge) {
         counts_[std::size_t(noise::counter_t::PENDING_SUPERSEDED)] += c.hs != nullptr;
         release_hs(c);
         void* const p = state_src_->try_alloc(sizeof(hs_block_t), alignof(hs_block_t));
         if (p == nullptr) return false;
         c.hs = new (p)
             hs_block_t{.hs = {pattern, kDial ? noise::role_t::INITIATOR : noise::role_t::RESPONDER,
-                              host_.node_key(), psk_->key, rs}};
+                              host_.node_key(), psk_->key, rs, challenge}};
         return true;
     }
 
@@ -560,13 +620,15 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
     }
 
     /** @brief Route a datagram by its type byte (§3), after the size and type checks. */
-    std::span<std::byte> dispatch(ws_seal_slot_t& slot, std::span<std::byte> datagram,
+    std::span<std::byte> dispatch(ws_seal_slot_t& slot, who_t who, std::span<std::byte> datagram,
                                   todo_t& todo) {
         conn_t* const c = conn_of(slot);
         const std::uint8_t type = datagram.empty() ? 0 : std::to_integer<std::uint8_t>(datagram[0]);
         if (type == std::uint8_t(noise::msg_type_t::TRANSPORT_PHASE_0) ||
             type == std::uint8_t(noise::msg_type_t::TRANSPORT_PHASE_1))
             return on_transport(c, datagram, todo);
+        if (type == std::to_integer<std::uint8_t>(noise::kChallengeType))
+            return on_challenge(c, datagram, todo);
         const auto [pattern, index] = noise::classify(type);
         const std::size_t fixed = noise::describe(pattern).fixed[index < 3 ? index : 0];
         if (index > 2 || pattern == noise::pattern_t::IK || datagram.size() < fixed ||
@@ -578,7 +640,7 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         if constexpr (kDial)
             on_second(*c, datagram, todo);
         else if (index == 0)
-            on_first(c, slot, datagram, pattern, todo);
+            on_first(c, slot, who, datagram, pattern, todo);
         else
             on_third(*c, datagram);
         return {};
@@ -593,36 +655,39 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
      * the counter is the initiator's. So no message is kept to compare (§13.5).
      * @return The connection, its handshake slot drawn; null when refused, and counted.
      */
-    [[nodiscard]] conn_t* admit(conn_t* c, ws_seal_slot_t& slot,
+    [[nodiscard]] conn_t* admit(conn_t* c, ws_seal_slot_t& slot, who_t who,
                                 std::span<const std::byte> datagram, noise::pattern_t pattern,
                                 todo_t& todo) {
-        const auto counter = noise::check_first_mac<B>(psk_->k_mac, datagram);
+        noise::challenge_t chal{};
+        if (!challenge_for(who, slot, chal))
+            return bump(noise::counter_t::HANDSHAKE_FAILED), nullptr;
+        const auto counter = noise::check_first_mac<B>(psk_->k_mac, datagram, chal);
         if (!counter) return refuse(counter.error()), nullptr;
-        if (c != nullptr && *counter == c->counter)
-            return bump(noise::counter_t::RETRANSMITS), nullptr;
-        if (*counter <= mark_) return bump(noise::counter_t::HANDSHAKE_REPLAYED), nullptr;
-        // The mark rises whether or not this handshake completes; a failed write refuses it.
-        if (!set_mark(*counter)) return bump(noise::counter_t::HANDSHAKE_FAILED), nullptr;
+        // The counter is the connection's own: 0 before its first handshake (§13.8).
+        const std::uint64_t last = c != nullptr ? c->counter : 0;
+        if (*counter == last) return bump(noise::counter_t::RETRANSMITS), nullptr;
+        if (*counter <= last) return bump(noise::counter_t::HANDSHAKE_REPLAYED), nullptr;
         todo.prove = c == nullptr;
         if (c == nullptr) c = draw_conn(slot);
+        // The connection's last counter becomes this one before its slot draw (§13.8 step 3).
+        if (c != nullptr) c->counter = *counter;
         // A rekey is IKpsk2 only (RFC-0038 §6.7). An exhausted store refuses the newcomer and
         // evicts no session (§13.8).
         if (c == nullptr || (c->current.live && pattern == noise::pattern_t::XXPSK3) ||
-            !draw_hs(*c, pattern, {})) {
+            !draw_hs(*c, pattern, {}, chal)) {
             bump(noise::counter_t::HANDSHAKE_FAILED);
             todo.close = c == nullptr || !c->current.live;
             return nullptr;
         }
-        c->counter = *counter;
         c->ends_at = deadline(*c, host_.timing().pending_expiry);
         return c;
     }
 
     /** @brief Responder: a first message: once admitted, the Noise processing and, on IKpsk2, the
      *         verifier; then the second message (RFC-0038 §6.6). */
-    void on_first(conn_t* c, ws_seal_slot_t& slot, std::span<std::byte> datagram,
+    void on_first(conn_t* c, ws_seal_slot_t& slot, who_t who, std::span<std::byte> datagram,
                   noise::pattern_t pattern, todo_t& todo) {
-        c = admit(c, slot, datagram, pattern, todo);
+        c = admit(c, slot, who, datagram, pattern, todo);
         if (c == nullptr) return;
         const auto payload = c->hs->hs.read(datagram.first(datagram.size() - noise::kTrailerBytes));
         if (!payload) {
@@ -820,8 +885,8 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
                         if (!cred.empty()) std::memcpy(pt.data() + 1, cred.data(), cred.size());
                     }
                     return hs.write(e, pt, m.first(msg)).has_value() &&
-                           (!first ||
-                            noise::seal_first_mac<B>(psk_->k_mac, host_.next_counter(), m));
+                           (!first || noise::seal_first_mac<B>(psk_->k_mac, host_.next_counter(), m,
+                                                               held_challenge()));
                 });
         noise::wipe(e);
         return out != nullptr;
@@ -836,11 +901,13 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         const bool ik = rekey || host_.peer_key(address_, rs);
         const std::span<const std::byte> cred =
             rekey ? std::span<const std::byte>{} : host_.node_key().credential();
-        if (!draw_hs(c, ik ? noise::pattern_t::IKPSK2 : noise::pattern_t::XXPSK3, rs) ||
+        if (!draw_hs(c, ik ? noise::pattern_t::IKPSK2 : noise::pattern_t::XXPSK3, rs,
+                     held_challenge()) ||
             !write_handshake(c, rekey ? 0 : noise::kFlagFresh, cred, ik, out))
             return fail(c, noise::counter_t::HANDSHAKE_FAILED);
         c.stage = stage_t::AWAIT_SECOND;
-        c.ends_at = deadline(c, host_.timing().attempt);
+        // A first attempt's deadline was armed when the connection opened (§13.8).
+        if (rekey) c.ends_at = deadline(c, host_.timing().attempt);
     }
 
     /** @brief @p c 's deadlines at `now_` (§7, §13.8), the next one into @p sw and a
@@ -886,13 +953,80 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
         return span == 0 ? 0 : now_ + span;
     }
 
-    /** @brief Server: set the mark and persist it through a mark store.
-     *  @return False when that write failed. */
-    bool set_mark(std::uint64_t m) {
-        if constexpr (!kDial) {
-            mark_ = m;
-            if constexpr (noise::mark_store<Host>) return host_.persist_mark(ref_, m);
+    /** @brief Dialer: the challenge its connection received; a server's is derived. */
+    [[nodiscard]] std::span<const std::byte> held_challenge() const noexcept {
+        if constexpr (kDial)
+            return side_.challenge;
+        else
+            return {};
+    }
+
+    /** @brief Server: the challenge of the connection @p who in @p out , derived again from the
+     *         seed its slot's epoch names (§13.8). */
+    [[nodiscard]] bool challenge_for(who_t who, const ws_seal_slot_t& slot,
+                                     std::span<std::byte, noise::kChallengeBytes> out) const {
+        return noise::derive_challenge<B>(side_.seed[slot.epoch], who.at, who.gen, out);
+    }
+
+    /** @brief Dialer: the connection's challenge, the first and only one: start the attempt it
+     *         binds. Anything else with the type is out of place (§13.8). */
+    std::span<std::byte> on_challenge(conn_t* c, std::span<const std::byte> datagram,
+                                      todo_t& todo) {
+        if (datagram.size() != noise::kChallengeBytes) return malformed();
+        if constexpr (kDial) {
+            if (c != nullptr && side_.challenge[0] == std::byte{0}) {
+                std::memcpy(side_.challenge.data(), datagram.data(), datagram.size());
+                start_attempt(*c, todo.out);
+                return {};
+            }
         }
+        (void)todo;
+        return bump_none(noise::counter_t::STALE);
+    }
+
+    /**
+     * @brief Server, on the driving thread: take generation @p gen as the next id under the
+     *        current seed. An id must lie past every one the seed has served, as a serial
+     *        distance from the first; when it does not, or a reseed was asked for, a new seed is
+     *        drawn first (§13.8).
+     * @return False when no seed could be drawn: the connection is then closed unanswered.
+     */
+    [[nodiscard]] bool take_id(const ws_seal_slot_t& slot, std::uint32_t gen) {
+        const std::uint32_t d = gen - side_.base;
+        const bool asked = side_.asked.exchange(false, std::memory_order_relaxed);
+        if (d > side_.span && !asked && !side_.dry) {
+            side_.span = d;
+            return true;
+        }
+        // A failed draw challenges nobody until one succeeds, with no fallback.
+        side_.dry = !draw_seed(slot);
+        if (side_.dry) return false;
+        side_.base = gen;
+        side_.span = 0;
+        return true;
+    }
+
+    /** @brief Server: drop the previous seed, closing first the connections whose challenge it
+     *         made, all but @p opening ; then draw the new current one in its place. */
+    [[nodiscard]] bool draw_seed(const ws_seal_slot_t& opening) {
+        noise::key32_t fresh{};
+        if (!host_.ephemeral(fresh)) return noise::wipe(fresh), false;
+        const std::uint8_t next = side_.epoch ^ 1U;
+        std::size_t closed = 0;
+        each([&](ws_seal_slot_t& s) {
+            const bool old = &s != &opening && s.bound != 0 && s.epoch == next;
+            if (!old) return false;
+            const std::lock_guard lock(mu_);
+            if (conn_t* const c = conn_of(s)) doom(*c);
+            ++closed;
+            return true;
+        });
+        side_.seed[next] = fresh;
+        noise::wipe(fresh);
+        side_.epoch = next;
+        const std::lock_guard lock(mu_);
+        ++side_.counts[0];
+        side_.counts[1] += closed;
         return true;
     }
 
@@ -944,12 +1078,10 @@ class noise_ws_link_t final : public Ws, private ws_seal_t, private noise::revoc
     bool swept_ = false;         /**< @brief A sweep has given `now_`. */
     bool held_refused_ = false;  /**< @brief Dialer: refused by the verifier, or revoked. */
     std::uint64_t now_ = 0;      /**< @brief The last `now` @ref sweep was given. */
-    std::uint64_t mark_ = 0;     /**< @brief Server: the highest counter accepted (§4). */
     std::uint64_t address_ = 0;  /**< @brief Dialer: the peer, as `peer_key` is asked. */
     noise::subject_t subject_{}; /**< @brief Dialer: the peer's subject. */
-    /** @brief The PSK's name, kept only for a mark store's seams. */
-    [[no_unique_address]] std::conditional_t<noise::mark_store<Host>, std::string_view, no_ref_t>
-        ref_{};
+    /** @brief A server's seeds and id span, or a dialer's challenge (§13.8). */
+    std::conditional_t<kDial, dialer_side_t, server_side_t> side_{};
     /** @brief The counters, indexed by @ref tr::net::noise::counter_t. */
     std::array<std::size_t, std::size_t(noise::counter_t::COUNT)> counts_{};
 };

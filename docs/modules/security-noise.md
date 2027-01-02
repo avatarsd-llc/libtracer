@@ -190,18 +190,19 @@ notifier with a down, and then with an up when a new session is sending, before 
 session is delivered. The link's first session is an up alone: nothing was up before it. A routine
 rekey fires nothing.
 
-**The counter and the mark across reboots.** Both survive a reboot only through the application
-(reference/23 §4). The initiator's `next_counter()` is a wall clock or a monotonic counter that
-survives reboots; a node with neither returns `noise::boot_counter_t::next()`, a persisted boot
-counter (one write per boot) as the high half and an attempt counter in RAM as the low half. If the
-boot counter's write fails, the node makes no handshake attempt that boot. The responder's mark
-stays in RAM unless the host is a `noise::mark_store`, which is a compile-time choice: a host that
-also has `restore_mark(ref)` and `persist_mark(ref, mark)` gets the mark restored when a LISTEN link
-is built and persisted each time it changes. That is one write per accepted first message, made
-after the first-message MAC verified and before the answer, so a peer without the PSK causes none.
-`persist_mark` answers whether the write succeeded, and a write that fails refuses the message:
-counted in `noise_handshake_failed` and answered by nothing. A host without the two seams pays
-nothing. Such a link keeps its `psk_ref`, so the string must outlive it.
+**The counter and the mark across reboots.** On UDP both survive a reboot only through the
+application (reference/23 §4); a WebSocket link keeps no mark (below). The initiator's
+`next_counter()` is a wall clock or a monotonic counter that survives reboots; a node with neither
+returns `noise::boot_counter_t::next()`, a persisted boot counter (one write per boot) as the high
+half and an attempt counter in RAM as the low half. If the boot counter's write fails, the node
+makes no handshake attempt that boot. The responder's mark stays in RAM unless the host is a
+`noise::mark_store`, which is a compile-time choice: a host that also has `restore_mark(ref)` and
+`persist_mark(ref, mark)` gets the mark restored when a LISTEN link is built and persisted each time
+it changes. That is one write per accepted first message, made after the first-message MAC verified
+and before the answer, so a peer without the PSK causes none. `persist_mark` answers whether the
+write succeeded, and a write that fails refuses the message: counted in `noise_handshake_failed` and
+answered by nothing. A host without the two seams pays nothing. Such a link keeps its `psk_ref`, so
+the string must outlive it.
 
 | the application wants to | it calls | the mark |
 | --- | --- | --- |
@@ -281,10 +282,35 @@ send is admitted, and the link-up notifier fires on the acknowledgement.
 unit. The windows' defaults are for milliseconds: with a `now` in nanoseconds the server closes
 every connection at the next sweep, before its handshake ends.
 
-**The subprotocol.** Both sides require `tracer-noise-v1`. The server refuses an upgrade that does
-not offer it, and the dialer closes on an answer that does not select it or that carries any
-extension. The configuration's `auth` hook is not asked; its `admission` hook still is, on the
-request.
+**The subprotocol.** Both sides require `tracer-noise-v2`. The server refuses an upgrade that does
+not offer it, so a peer on the earlier form (`tracer-noise-v1`) is refused there, and the dialer
+closes on an answer that does not select it or that carries any extension. The configuration's
+`auth` hook is not asked; its `admission` hook still is, on the request.
+
+**The challenge, in place of a mark** (reference/23 §13.8, RFC-0038 Amendment 2). Once its 101 is
+out, the server sends every connection a 17-byte challenge, and the dialer sends its first message
+only after it. The challenge is in the prologue of every handshake on the connection and under the
+first-message MAC, so a first message recorded on one connection fails the MAC on any other,
+before any key is drawn. The counter is the connection's own, so any number of initiators can share
+one PSK whatever `next_counter()` returns, and a WebSocket link keeps no mark: there is no
+`clear_mark()` and no `noise::mark_store` on it. The nonce is an HMAC of the connection's slot
+index and generation under a secret seed drawn from `ephemeral()` when the server is built, and
+the server derives it again when it needs it, so a connection holds one bit for it, the epoch of
+its seed, in its seal slot. A server that cannot draw a seed is not `ok()`.
+
+| the application wants to | it calls | what happens |
+| --- | --- | --- |
+| rotate the challenge seed | `reseed()` | the next connection draws a new seed; the previous one is dropped, and the connections it made are closed, counted in `noise_challenge_epoch_closed` |
+| see the rotations | `challenge_counts()`, or `:stats` | `noise_challenge_reseeds` and `noise_challenge_epoch_closed` |
+| replace the PSK | `replace_psk(ref)` | no challenge changes; first messages under the old PSK fail the MAC |
+
+The server also draws a new seed itself when a connection's generation does not lie past every
+generation the current seed has served, taken when the connection is accepted, a serial distance
+that grows with every connection the process makes. Generations are drawn process-wide, so the
+period between two such reseeds is bounded by 2^32 draws of the whole process: at 1,000 accepts a
+second, about 50 days. A connection is closed when its seed is dropped, at the second reseed after
+it opened, so a connection that lasts longer than about 100 days under that load is closed once; a
+long-lived link should expect it and dial again.
 
 **Copies.** A received message is unmasked, decrypted and handed up in the one segment it was read
 into, and a receiver that keeps the frame keeps that segment. A fragmented message is copied once,
@@ -293,10 +319,12 @@ per receiver: with an idle socket a frame of one piece is encrypted into it stra
 caller's bytes, and any other is gathered into it once and encrypted in place.
 
 **Memory.** A connection that has proven nothing holds what a plain one does and a 16-byte slot
-(64-bit). The first message that passes the MAC and the counter draws one block for the session
-and one for the handshake from the server's `memory.state`; the second goes back when the session
-is confirmed. Until that proof a message above 378 bytes (`122 + C`, at the default `C` of 256) is
-refused off its header. No handshake message is kept.
+(64-bit), whose bound word also carries the epoch bit. The server holds two 32-byte seeds and 8
+bytes of id span; a dialer holds the 17-byte challenge it received. The first message that passes
+the MAC and the counter draws one block for the session and one for the handshake from the server's
+`memory.state`; the second goes back when the session is confirmed. Until that proof a message above
+378 bytes (`122 + C`, at the default `C` of 256) is refused off its header. No handshake message is
+kept.
 
 **Time.** `sweep` runs the deadlines, as on the other links: the host's `attempt` for the dialer,
 its `pending_expiry` for the server (0 is refused when the server is built), `rekey_after` and

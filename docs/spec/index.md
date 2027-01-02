@@ -30,7 +30,7 @@ Normative status is not a property of a directory. It is declared by
     ([RFC-0033](rfcs/0033-noise-nnpsk0-datagram-link-binding.md), amendment, accepted
     2026-10-10; Amendment 2 accepted 2026-11-10; Amendment 3,
     [RFC-0038](rfcs/0038-identity-credential-and-noise-identity-patterns.md), accepted
-    2026-12-25).
+    2026-12-25, with its Amendment 1 of 2026-12-27 and Amendment 2 of 2027-01-01).
 
   A reader of `v1.md` alone cannot see the frame layout at all; the annexes are
   where the bytes are.

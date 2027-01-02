@@ -1,0 +1,49 @@
+{
+  "case": "noise/ws-ik-transcript",
+  "source": "RFC-0033 Amendment 2 A2.12, re-based by RFC-0038 \u00a712, with RFC-0038 Amendment 2's challenge; reference/23 \u00a713.12",
+  "based_on": "noise/ik-browser-session",
+  "summary": "ik-browser-session's handshake over WebSocket: the challenge in the prologue",
+  "subprotocol": "tracer-noise-v2",
+  "inputs": {
+    "challenge": "08606162636465666768696a6b6c6d6e6f",
+    "prologue": "547261636572206f766572204e6f69736520763108606162636465666768696a6b6c6d6e6f"
+  },
+  "frames": [
+    {
+      "dir": "s2c",
+      "fin": true,
+      "opcode": 2,
+      "mask": "",
+      "payload": "08606162636465666768696a6b6c6d6e6f",
+      "bytes": "821108606162636465666768696a6b6c6d6e6f"
+    },
+    {
+      "dir": "c2s",
+      "fin": true,
+      "opcode": 2,
+      "mask": "a1b1c1d1",
+      "payload": "20358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd1662547a4de2deae9e8f81a21efa9162a7635a6859d4ae74cf0bb2e4601be83bf655050911b47ec30f876d45e04fe0ee64c9b2f980554af32a0185e8baa5be5ae878fb738f4133ff93685176ac98f3e42c933f57a981b9a963b0351c142d5c3bbbde43bf",
+      "bytes": "82fe0082a1b1c1d1818441a377879951701f2be33b6e50f09989903c80134fead458a401737cd7b3f5cb8c337f1f5f5e2013df2b30d366b2fbd998050fc50eda1355a1ca498a3784a4b8d065df72ce56ccf4219e415fa51813484184eb42ebd024597b741feb29a95ac24e90924e52b9f0c76d495255ed429ee668501818a26194add5fcfd8a7a0fe20e"
+    },
+    {
+      "dir": "s2c",
+      "fin": true,
+      "opcode": 2,
+      "mask": "",
+      "payload": "2179a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a188a097b9ef0a91b90eedda8f49ef947c2",
+      "bytes": "82322179a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a188a097b9ef0a91b90eedda8f49ef947c2"
+    }
+  ],
+  "expected": {
+    "c2s_messages": [
+      "20358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd1662547a4de2deae9e8f81a21efa9162a7635a6859d4ae74cf0bb2e4601be83bf655050911b47ec30f876d45e04fe0ee64c9b2f980554af32a0185e8baa5be5ae878fb738f4133ff93685176ac98f3e42c933f57a981b9a963b0351c142d5c3bbbde43bf"
+    ],
+    "s2c_messages": [
+      "08606162636465666768696a6b6c6d6e6f",
+      "2179a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a188a097b9ef0a91b90eedda8f49ef947c2"
+    ],
+    "k_i2r": "ff6129f11e9882d37004e7023971f869381e8c086b6d129bd303b0ceed459eec",
+    "k_r2i": "bff3882047db8b5c49fdb886c57cb76c97903e9267d334b0790f22cc3e2dfbb9",
+    "handshake_hash": "4f269ddff03dd15a3f1e65010807ea9fc6b9079c823805b125180e8dd2e5e69d"
+  }
+}
