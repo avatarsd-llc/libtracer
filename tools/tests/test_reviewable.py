@@ -32,7 +32,12 @@ if args[:2] == ["pr", "edit"]:
     sys.exit(0)
 url = "pr view" if args[:2] == ["pr", "view"] else next(a for a in args[1:] if a[:6] == "repos/")
 table = json.loads((root / "answers.json").read_text())
-answer = next(v for k, v in table if k in url)
+key, answer = next((k, v) for k, v in table if k in url)
+if isinstance(answer, dict):  # {{"seq": [...]}}: the n-th request gets the n-th answer, then the last
+    count = root / ("count-" + "".join(c if c.isalnum() else "_" for c in key))
+    n = int(count.read_text()) if count.exists() else 0
+    count.write_text(str(n + 1))
+    answer = answer["seq"][min(n, len(answer["seq"]) - 1)]
 if answer is None:
     sys.exit("stub gh: HTTP 502")
 expr = next((args[i + 1] for i, a in enumerate(args) if a in ("--jq", "-q")), None)
@@ -76,8 +81,11 @@ def check(name: str, run: int, conclusion: str | None, start: int = 0) -> dict:
 class ReviewableTest(unittest.TestCase):
     """@brief Which check runs decide the label."""
 
-    def evaluate(self, runs, checks, runs_fail=False):
-        """@brief Run the script for a completed CI run; returns (process, `gh pr edit` lines)."""
+    def evaluate(self, runs, checks, runs_fail=False, polls=1, heads=None):
+        """@brief Run the script for a completed CI run; returns (process, `gh pr edit` lines).
+
+        @p checks is one list of check runs, or a list of lists served one per poll; @p polls
+        is WAIT_POLLS; @p heads, when given, is the head each `pr view` answers in turn."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "bin").mkdir()
@@ -87,9 +95,13 @@ class ReviewableTest(unittest.TestCase):
             # The first key found in the request's URL answers it, one JSON page per element.
             # Check runs and workflow runs come one per page, so pagination is always exercised.
             (root / "answers.json").write_text(json.dumps([
-                ("pr view", [{"headRefOid": SHA, "isDraft": False, "labels": []}]),
+                ("pr view", {"seq": [[{"headRefOid": h, "isDraft": False, "labels": []}]
+                                     for h in heads or [SHA]]}),
                 (f"commits/{SHA}/pulls", [[{"number": 5, "state": "open", "head": {"sha": SHA}}]]),
-                (f"commits/{SHA}/check-runs", [{"check_runs": [c]} for c in checks]),
+                (f"commits/{SHA}/check-runs",
+                 {"seq": [[{"check_runs": [c]} for c in poll]
+                          for poll in (checks if checks and isinstance(checks[0], list)
+                                       else [checks])]}),
                 ("workflows/reviewable.yml/runs", [{"workflow_runs": [{"id": SELF_RUN}]}]),
                 ("actions/runs?", None if runs_fail else [{"workflow_runs": [r]} for r in runs]),
             ]))
@@ -98,7 +110,8 @@ class ReviewableTest(unittest.TestCase):
                 env={"PATH": f"{root / 'bin'}:{os.environ['PATH']}", "STUB": tmp,
                      "REPO": "o/r", "LABEL": "reviewable", "RUNFILE": str(root / "runs.json"),
                      "EVENT": "workflow_run", "ACTION": "completed", "WR_SHA": SHA,
-                     "PR_NUM": "", "PR_SHA": "", "GITHUB_RUN_ID": str(SELF_RUN)})
+                     "PR_NUM": "", "PR_SHA": "", "GITHUB_RUN_ID": str(SELF_RUN),
+                     "WAIT_POLLS": str(polls), "POLL_SECONDS": "0"})
             edits = root / "edits"
             return proc, edits.read_text().splitlines() if edits.exists() else []
 
@@ -138,6 +151,28 @@ class ReviewableTest(unittest.TestCase):
     def test_a_newer_run_still_going_is_waited_for(self):
         self.assert_labelled(False, [wf_run(2, conclusion=None), wf_run(1)],
                              [check("build", 2, None), check("build", 1, "success")])
+
+    def test_a_check_still_going_is_waited_for_then_labelled(self):
+        """@brief The one trigger is core-ci completing; a later workflow is polled for (#3745)."""
+        proc, edits = self.evaluate([wf_run(1), wf_run(2)],
+                                    [[check("build-test", 1, "success"), check("build", 2, None)],
+                                     [check("build-test", 1, "success"), check("build", 2, "success")]],
+                                    polls=3)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(edits, ["--add-label reviewable"], proc.stdout)
+
+    def test_a_head_that_moves_while_waiting_is_not_labelled(self):
+        proc, edits = self.evaluate([wf_run(1)], [check("build", 1, None)], polls=3,
+                                    heads=[SHA, "b" * 40])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(edits, [], proc.stdout)
+        self.assertIn("while waiting", proc.stdout)
+
+    def test_the_wait_is_bounded(self):
+        proc, edits = self.evaluate([wf_run(1)], [check("build", 1, None)], polls=2)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(edits, [], proc.stdout)
+        self.assertIn("after 2 poll(s)", proc.stdout)
 
     def test_a_cancelled_check_its_replacement_never_ran_is_red(self):
         self.assert_labelled(False, [wf_run(2), wf_run(1, conclusion="cancelled")],

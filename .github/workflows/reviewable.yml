@@ -42,25 +42,38 @@
 #
 #   * a push CLEARS it, so "present" means "this head, already labelled" (the
 #     exceptions are listed below). A label no newer than the head's newest
-#     `lint` run was earned by an earlier head, and whichever run sees it first
+#     `core-ci` run was earned by an earlier head, and whichever run sees it first
 #     removes it;
 #   * adding is therefore idempotent — present means exit, because a second add
 #     emits no `labeled` event anyway and the first already fired the routine.
 #
-# That is what keeps twenty workflows finishing from producing twenty reviews.
-# `concurrency` only serialises them; it deduplicates nothing by itself.
-# Nothing is wired to `unlabeled`.
+# That is what keeps a green head from producing two reviews. `concurrency` only
+# serialises the runs; it deduplicates nothing by itself. Nothing is wired to
+# `unlabeled`.
+#
+# ONE RUN PER PUSH, TWO AT MOST (#3745). This listened to the `workflow_run` of
+# seventeen workflows, both types, so one push created up to ~30 runs of this file,
+# nearly all skipped (592 runs for 23 pushed heads on 2027-01-01). It now listens to
+# ONE workflow, `core-ci`: it runs on every pull request head, carries the required
+# `build-test`, and is the longest of them, so when it completes most of the rest
+# has too. Its `requested` run clears a stale label, its `completed` run evaluates.
+# What is still in flight then is waited for inside that one run: it polls the head's
+# check runs every POLL_SECONDS, at most WAIT_POLLS times (about an hour, which covers
+# `docs`' 75-minute ceiling less the time core-ci already took), and exits unlabelled,
+# saying so, if something is still going after that. The wait costs one hosted job,
+# usually a few minutes (`docs` finished up to ~6 min after core-ci in that window),
+# where the old fan-out paid a runner allocation per finishing workflow.
 #
 # WHY THE CLEARING ARM IS `workflow_run: requested`, NOT `pull_request_target`.
 # GitHub blocks `pull_request_target` by default in public repositories from
 # 2026-12-02: each run ends in `startup_failure` with no job and no log, so the
 # label was never cleared. `pull_request` cannot take its place, because on a pull
 # request from a fork it hands the job a READ-ONLY token. `workflow_run` runs with
-# the base repository's token for every pull request. `lint` has no path filter, so
-# its `requested` event marks every new head; a re-run of a workflow does not send
-# `requested`, and leaves that run's creation time as it was. A head that starts no
-# `lint` run keeps the old label: one with merge conflicts, one pushed with
-# `[skip ci]`, or one whose `lint.yml` fails to start.
+# the base repository's token for every pull request. `core-ci` has no path filter
+# (#1614), so its `requested` event marks every new head; a re-run of a workflow does
+# not send `requested`, and leaves that run's creation time as it was. A head that
+# starts no `core-ci` run keeps the old label: one with merge conflicts, one pushed
+# with `[skip ci]`, or one whose `core-ci.yml` fails to start.
 #
 # The `requested` run only makes the clear prompt. It can be lost (a concurrency
 # group keeps one pending job), so `completed` runs check the label's age too, and
@@ -69,7 +82,7 @@
 #
 # WHAT IS LEFT OPEN. If a push lands while the label is being added and the job
 # then dies before taking it back (cancelled, or a failed API call), the label can
-# be newer than the new head's `lint` run and is trusted. And `labeled` has
+# be newer than the new head's `core-ci` run and is trusted. And `labeled` has
 # already fired by the time a label is taken back, so the routine can be woken
 # for a head that has just been replaced.
 #
@@ -93,26 +106,10 @@ name: reviewable
 
 on:
   workflow_run:
-    # `requested` only clears a stale label; `completed` clears one, then evaluates.
+    # `requested` only clears a stale label; `completed` clears one, then evaluates,
+    # waiting for whatever else is still running on the head (header).
     types: [requested, completed]
-    workflows:
-      - "can-vcan-e2e"
-      - "conformance"
-      - "core-ci"
-      - "docs"
-      - "esp-idf"
-      - "footprint-cortexm0"
-      - "hil-esp32c6"
-      - "lint"
-      - "mesh-testbed"
-      - "perf"
-      - "pio-esp32-can"
-      - "quic"
-      - "stm32-freertos"
-      - "ts"
-      - "wireshark-dissector"
-      - "ws-interop"
-      - "wt-interop"
+    workflows: ["core-ci"]
   # `ready_for_review` EVALUATES: a draft is never labelled, so a PR marked ready
   # must be assessed fresh rather than find a label already sitting on it
   # emitting nothing.
@@ -135,22 +132,23 @@ permissions:
 
 jobs:
   label:
-    # Of the `requested` runs only `lint`'s is needed: one per head.
+    # A core-ci dispatch or nightly is no pull request's CI.
     if: >-
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event.workflow_run.event == 'pull_request' &&
-       (github.event.action == 'completed' || github.event.workflow_run.name == 'lint'))
-    # Twenty workflows completing fires this up to twenty times for one head.
-    # Serialising per SHA stops them racing each other's label edit; all but the
-    # last exit at the "still in flight" check, and any that get past it exit at
-    # the idempotent-add check. Deduplication is those checks, NOT this block.
-    # A newer pending job displaces an older one, which is why every run clears a
-    # stale label itself. On the JOB, so that a skipped run never enters the group.
+      github.event.workflow_run.event == 'pull_request'
+    # core-ci's `requested` and `completed`, and a `ready_for_review`, can meet on
+    # one head. Serialising per SHA stops them racing each other's label edit; a
+    # second evaluation exits at the idempotent-add check. Deduplication is that
+    # check, NOT this block. A newer pending job displaces an older one, which is
+    # why every run clears a stale label itself. On the JOB, so that a skipped run
+    # never enters the group.
     concurrency:
       group: reviewable-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
+    # WAIT_POLLS x POLL_SECONDS (60 min) plus the API calls around them.
+    timeout-minutes: 75
     steps:
       - name: Clear a stale label, or label when CI has finished and nothing is red
         env:
@@ -163,6 +161,8 @@ jobs:
           WR_SHA: ${{ github.event.workflow_run.head_sha }}
           PR_NUM: ${{ github.event.pull_request.number }}
           PR_SHA: ${{ github.event.pull_request.head.sha }}
+          WAIT_POLLS: "40"
+          POLL_SECONDS: "90"
         run: |
           set -euo pipefail
 
@@ -218,18 +218,18 @@ jobs:
             exit 0
           fi
 
-          # A label applied no later than the newest `lint` run for this head was
+          # A label applied no later than the newest `core-ci` run for this head was
           # earned by an earlier head: remove it. Every fetch is a plain assignment, so a
           # failed `gh` call kills the job instead of reading as an answer, and so
           # does a failed remove.
           if printf '%s\n' "$HAVE" | grep -qx "$LABEL"; then
-            PUSHED=$(gh api "repos/$REPO/actions/workflows/lint.yml/runs?head_sha=$SHA&event=pull_request&per_page=100" \
+            PUSHED=$(gh api "repos/$REPO/actions/workflows/core-ci.yml/runs?head_sha=$SHA&event=pull_request&per_page=100" \
                        --jq '[.workflow_runs[].created_at] | max // ""')
             SINCE=$(gh api --paginate "repos/$REPO/issues/$PR/events" \
                       --jq ".[] | select(.event == \"labeled\" and .label.name == \"$LABEL\") | .created_at" \
                       | sort | tail -n 1)
             # ISO 8601 UTC timestamps order as strings.
-            # No `lint` run for this head: nothing to date the label against.
+            # No `core-ci` run for this head: nothing to date the label against.
             if [ -z "$PUSHED" ] || [[ "$SINCE" > "$PUSHED" ]]; then
               echo "#$PR already carries '$LABEL' for ${SHA:0:8} — the routine has been fired."
               exit 0
@@ -248,11 +248,6 @@ jobs:
             echo "#$PR is a draft — not labelling. Marking it ready re-runs this."
             exit 0
           fi
-
-          # --paginate because twenty workflows can exceed one page, and a missed
-          # page would read as "still pending" and stall the review in silence.
-          # `jq -s` slurps the concatenated per-page objects into one array.
-          gh api --paginate "repos/$REPO/commits/$SHA/check-runs" > "$RUNFILE"
 
           # This job's OWN check run lands on the same SHA and must be excluded,
           # or PENDING is permanently non-zero and the label is never applied.
@@ -283,9 +278,40 @@ jobs:
                   | sed 's#^#/actions/runs/#; s#$#/#' | paste -sd'|' -)
           echo "Excluding this workflow's own runs on $SHA: $PAT"
 
-          ALL=$(jq -s --arg pat "$PAT" \
-                  '[.[].check_runs[] | select((.details_url // "") | test($pat) | not)]' \
-                  "$RUNFILE")
+          # ONE trigger per head: `core-ci` completing (header, ONE RUN PER PUSH). Other
+          # workflows can still be going when it does, so this run waits for them: it polls
+          # every POLL_SECONDS, at most WAIT_POLLS times, two API calls a poll (the check
+          # runs, and the head, so that a push makes a waiting run exit instead of labelling
+          # a replaced head). A check run is pending here before the superseded ones are
+          # dropped below; that can only make it wait longer, never label early.
+          poll=0
+          while :; do
+            poll=$((poll + 1))
+            # --paginate because a head's check runs can exceed one page, and a missed
+            # page would read as "still pending" and stall the review in silence.
+            # `jq -s` slurps the concatenated per-page objects into one array.
+            gh api --paginate "repos/$REPO/commits/$SHA/check-runs" > "$RUNFILE"
+            ALL=$(jq -s --arg pat "$PAT" \
+                    '[.[].check_runs[] | select((.details_url // "") | test($pat) | not)]' \
+                    "$RUNFILE")
+            PENDING=$(printf '%s' "$ALL" | jq '[.[] | select(.status != "completed")] | length')
+            if [ "$PENDING" -eq 0 ]; then
+              break
+            fi
+            if [ "$poll" -ge "$WAIT_POLLS" ]; then
+              echo "$PENDING check run(s) still in flight after $poll poll(s) — not labelling." \
+                   "Push again, or add the label by hand once CI is done."
+              printf '%s' "$ALL" | jq -r '.[] | select(.status != "completed") | "  \(.name) \(.status)"'
+              exit 0
+            fi
+            echo "$PENDING check run(s) still in flight — poll $poll of $WAIT_POLLS, next in ${POLL_SECONDS}s."
+            sleep "$POLL_SECONDS"
+            NOW=$(gh pr view "$PR" --repo "$REPO" --json headRefOid -q .headRefOid)
+            if [ "$NOW" != "$SHA" ]; then
+              echo "#$PR moved to ${NOW:0:8} while waiting; this run is about ${SHA:0:8}. Not labelling."
+              exit 0
+            fi
+          done
 
           # A workflow can start twice on one head (`docs` runs on `edited` too),
           # and its concurrency group then cancels the first run. The cancelled
@@ -332,12 +358,6 @@ jobs:
           echo "Check runs on $SHA ($TOTAL, excluding this run and $((SEEN - TOTAL)) superseded):"
           printf '%s' "$ALL" | jq -r '.[] | "  \(.name) \(.status) \(.conclusion // "-")"'
 
-          PENDING=$(printf '%s' "$ALL" | jq '[.[] | select(.status != "completed")] | length')
-          if [ "$PENDING" -ne 0 ]; then
-            echo "$PENDING check run(s) still in flight — a later workflow re-fires this."
-            exit 0
-          fi
-
           # SUCCESS, SKIPPED and NEUTRAL are all "not red".
           RED=$(printf '%s' "$ALL" | jq '[.[]
                   | select(.conclusion != "success"
@@ -352,7 +372,7 @@ jobs:
           gh pr edit "$PR" --repo "$REPO" --add-label "$LABEL"
 
           # A push between the head read above and this add would leave the label
-          # on a head nobody checked, and newer than that head's `lint` run.
+          # on a head nobody checked, and newer than that head's `core-ci` run.
           NOW=$(gh pr view "$PR" --repo "$REPO" --json headRefOid -q .headRefOid)
           if [ "$NOW" != "$SHA" ]; then
             echo "#$PR moved to ${NOW:0:8} while labelling — taking '$LABEL' back."
