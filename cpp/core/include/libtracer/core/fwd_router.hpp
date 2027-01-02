@@ -2295,7 +2295,7 @@ class fwd_router_t {
         std::atomic<std::uint32_t> conn{0};
         /** @brief The session (a server's) or the connection (`transport_t::link_epoch`) the
          *         send named, the value the send itself used; none when it named neither, and
-         *         @ref kByName when it named a peer by its segment (CAN). */
+         *         `kByName` when it named a peer by its segment (CAN). */
         std::atomic<std::uint32_t> to_index{0};
         std::atomic<std::uint32_t> to_gen{0}; /**< @brief Its generation. */
         /** @brief The handle the two words spell. */

@@ -1564,7 +1564,7 @@ token MAY also carry a random part, which SHOULD come from the node's cryptograp
 present; the arrival check below is the rule, and an unpredictable token is an additional measure
 ([RFC-0030](https://github.com/avatarsd-llc/libtracer/blob/main/docs/spec/rfcs/0030-host-api-walks-the-graph-reply-is-a-remote-write.md) §9.1). *Informative:* the reference implementation spells a token as `~o` followed by 8
 lowercase hex digits of the epoch, 4 of the slot and 8 of the generation, 22 bytes, and carries no
-random part. Its generation has 29 bits and wraps from `0x1fffffff` to `0`; a token whose generation
+random part. Its generation has 28 bits and wraps from `0x0fffffff` to `0`; a token whose generation
 is larger names no request.
 
 #### Matching a reply
