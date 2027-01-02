@@ -533,7 +533,6 @@ class fwd_router_t {
     fwd_router_t& operator=(const fwd_router_t&) = delete;
 
     /**
-    /**
      * @brief Requests through this node's door that ended because their link went down (#3698,
      *        RFC-0030 §9.4): the link or the connection the request left by went down, or was
      *        removed, before its reply came. Each one's pending handle ended with

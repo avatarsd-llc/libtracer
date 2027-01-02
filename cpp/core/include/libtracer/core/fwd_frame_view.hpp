@@ -1140,11 +1140,15 @@ template <class Cursor>
  *
  * Read off the header's raw fields, not parsed: the forward hop asks it of every `WRITE`, and
  * a delivery answers it with four byte loads. A malformed header only costs the full look
- * that follows a `true`, which parses it properly.
+ * that follows a `true`, which parses it properly. @p no_reply answers `false` at once: a frame
+ * that cannot be a reply write (it asks for an answer, or its `dst` is element-headed, as a
+ * delivery down a bound chain is; a reply's `dst` is the names its request's `src` spelled)
+ * carries a reverse child only as a subscribe does, which has a selector.
  */
 template <class Cursor>
-[[nodiscard]] bool more_than_one_child(const Cursor& cur, std::size_t pos, std::size_t end) {
-    if (pos + 4 > end) return false;
+[[nodiscard]] bool more_than_one_child(const Cursor& cur, std::size_t pos, std::size_t end,
+                                       bool no_reply) {
+    if (no_reply || pos + 4 > end) return false;
     if (static_cast<wire::type_t>(cur.byte_at(pos)) == wire::type_t::PATH_REF_REVERSE) return true;
     const wire::opt_t o = wire::opt_t::decode(static_cast<std::uint8_t>(cur.byte_at(pos + 1)));
     const std::size_t head = o.ll ? 6u : 4u;
@@ -1271,8 +1275,14 @@ template <class Cursor, class ReverseMintFn = no_mint_t>
     // selector) or one with more than its payload after `src`, as a reply write has. A delivery
     // or a plain write is neither: one header read, and it is read no further. Bitwise, so the
     // tests cost no branches of their own.
-    const bool may_reverse = (op == graph::fwd_op_t::WRITE) & (r.tail_len > 0) &
-                             ((r.sel_total > 0) | more_than_one_child(cur, pos, pre.body_end));
+    // (The byte at an empty `dst`'s offset is the `src` header's, in the frame and masked.)
+    const bool no_reply =
+        r.grow_src |
+        ((pre.dst_end > pre.dst_body_off) &
+         (static_cast<std::uint8_t>(cur.byte_at(pre.dst_body_off)) == wire::kPackedEscapeLen));
+    const bool may_reverse =
+        (op == graph::fwd_op_t::WRITE) & (r.tail_len > 0) &
+        ((r.sel_total > 0) | more_than_one_child(cur, pos, pre.body_end, no_reply));
     if (may_reverse) {
         const bool subscribe = r.sel_total > 0 && is_subscribe_request(cur, pos, pre.body_end);
         rebuild_request_reverse(cur, pos, pre.body_end, r.src_body_off, r.src_body_len,

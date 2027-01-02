@@ -572,16 +572,17 @@ void fwd_router_t::take_reply(std::span<const std::byte> frame, const view::view
         unclaim(*slot, rec);
         return count_drop(*dropped);
     }
-    // Learning (§8.7, Amendment 3 rule 5): the forward chain the reply's reverse child carries,
-    // behind this node's own element for the door the reply arrived through — the door's PAIR,
-    // element 0 — into the path object's chain cache, when it holds none. Soft: a door with no
-    // PAIR to give, or a chain the cache cannot hold, teaches nothing.
-    const bool teach = !local && r->has_reverse && !graph::path_object_t::holds_chain(rec.path_);
+    // Learning (§8.7, Amendment 3 rule 5): the forward chain an acknowledged reply's reverse
+    // child carries, behind this node's own element for the door the reply arrived through — the
+    // door's PAIR, element 0 — into the path object's chain cache: taught to an object that holds
+    // none, and re-taught to one whose chain differs (`learn` compares and writes only then).
+    // Soft: a door with no PAIR to give, or a chain the cache cannot hold, teaches nothing.
+    const bool teach = !local && r->has_reverse && !r->error && rec.path_ != nullptr;
     const std::optional<graph::vertex_slot_t> door =
         teach ? graph_.vertex_slot_at(in.conn) : std::nullopt;
     std::array<std::byte, graph::kPathChainCapacity> chain;
     const std::size_t len = wire::kPathPairRecordBytes + r->reverse.size();
-    if (door && r->has_reverse && len <= chain.size()) {
+    if (door && len <= chain.size()) {
         wire::path_pair_store(
             std::span<std::byte>(chain).first<wire::kPathPairRecordBytes>(),
             wire::path_pair_t{.index = door->index, .generation = door->generation});

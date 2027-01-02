@@ -138,10 +138,6 @@ class path_object_t {
      * @return The share, or null for an object that names nothing.
      */
     [[nodiscard]] const void* share() const noexcept;
-    /** @brief True iff the object behind @p share holds a chain, or there is no object: a
-     *         reply teaches a chain only to an object that holds none (RFC-0030 Amendment 3
-     *         rule 5). */
-    [[nodiscard]] static bool holds_chain(const void* share) noexcept;
     /** @brief @ref learn through a @p share, which may outlive the object it came from. */
     static bool learn_shared(const void* share, std::span<const std::byte> chain) noexcept;
     /** @brief Drop a @p share; the last one out frees the block. Null is a no-op. */

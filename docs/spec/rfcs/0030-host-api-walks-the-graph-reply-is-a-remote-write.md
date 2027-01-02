@@ -11,7 +11,7 @@ SPDX-FileCopyrightText: Copyright 2026 avatarsd LLC
 | ---- | ---- |
 | **RFC** | 0030 |
 | **Title** | The host API walks the graph: a graph-owned path object, creation refused by default, the reply as a remote write, `AWAIT` and `REPLY` retired |
-| **Status** | **accepted** (2026-10-07; proposed the same day), maintainer-approved with every §18 recommendation; comment window waived by default and not invoked. The direction of §§5–10 was **ruled** on 2026-10-07 in [#1938](https://github.com/avatarsd-llc/libtracer/issues/1938) (stage 4 of "one walk"). This document turns that ruling into normative text, and §18 lists the choices the ruling left open, each with a recommendation. **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3** (2026-12-30): §9.7 item 2's duplicate check is one entry per target. **Amendment 2** (2027-01-01): §9.3's wrong-egress count is the `:stats.router.drops` noun `reply_arrival_dropped`. **Amendment 3** (2027-01-01, [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946)) reserves the token's `~o` prefix, lets a token carry a random part, lets a slot's generation wrap under three stated conditions and teaches a reply's chain only to a path object that holds none. **§12.1–§12.3 are folded into v1** and its annexes by [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946), with RFC-0021 Amendment 4 (an omitted target drops the reply token). |
+| **Status** | **accepted** (2026-10-07; proposed the same day), maintainer-approved with every §18 recommendation; comment window waived by default and not invoked. The direction of §§5–10 was **ruled** on 2026-10-07 in [#1938](https://github.com/avatarsd-llc/libtracer/issues/1938) (stage 4 of "one walk"). This document turns that ruling into normative text, and §18 lists the choices the ruling left open, each with a recommendation. **Amended by [RFC-0021](0021-wire-subscriber-target-frame-of-reference.md) Amendment 3** (2026-12-30): §9.7 item 2's duplicate check is one entry per target. **Amendment 2** (2027-01-01): §9.3's wrong-egress count is the `:stats.router.drops` noun `reply_arrival_dropped`. **Amendment 3** (2027-01-01, [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946)) reserves the token's `~o` prefix, lets a token carry a random part, lets a slot's generation wrap under three stated conditions and re-teaches a held chain only when an acknowledged reply's differs. **§12.1–§12.3 are folded into v1** and its annexes by [#1946](https://github.com/avatarsd-llc/libtracer/issues/1946), with RFC-0021 Amendment 4 (an omitted target drops the reply token). |
 | **Author(s)** | AvatarSD (maintainer), with AI drafting |
 | **Created** | 2026-10-07 |
 | **Comment window** | Waived by default while the project is solo-maintained ([GOVERNANCE.md](../../../.github/GOVERNANCE.md) §"Errata, amendments, and the comment window"). Invoke it explicitly if outside input is wanted. At drafting, `docs/implementations.md` still lists no registered implementation, so the waiver's revert trigger has not fired. |
@@ -1127,10 +1127,11 @@ of §9, made as §12 was folded into v1.
    (b) every request ends when the connection it left on departs (§9.4); (c) a reply matches only
    on its whole token and on the link, peer and connection its request used (§9.2). Retiring slots
    instead would end a node's ability to ask after a fixed number of requests.
-5. **A held chain is kept.** §8.7's learning is refined: a matched reply teaches its chain to the
-   request's path object only when the object holds none. A held chain is replaced only after it
-   is cleared, by a `tr::path::not_found` on it (§5.2) or by the application, so a steady route
-   costs no write per reply.
+5. **A held chain is replaced only when it is stale.** §8.7's learning is refined: an acknowledged
+   reply (a matched reply carrying a result) teaches its chain to the request's path object when
+   the object holds none, and re-teaches it when the object's chain differs from the reply's. A
+   reply whose chain is the one held changes nothing, so a steady route costs a compare per reply
+   and no write. An `ERROR` reply teaches nothing.
 
 **What does not change.** The token's three parts, the matching rule's four conditions, the
 arrival count of Amendment 2 and every frame shape. The reference spelling is recorded in §9.1.

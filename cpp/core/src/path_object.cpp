@@ -75,11 +75,18 @@ std::optional<vertex_slot_t> path_object_t::element0() const noexcept {
 
 void path_object_t::set_element0(std::optional<vertex_slot_t> e) const noexcept {
     // A saturated generation is never honoured (deref_vertex_slot), so it doubles as "none".
-    // A write that loses the counter to another is dropped: the next door resolves again.
+    // A write that loses the counter to another is dropped: the next door resolves again. The
+    // element already held is not written again, so a request through a door, which misses here
+    // every time, costs no write.
+    const std::uint32_t index = e ? e->index : 0;
+    const std::uint32_t gen = e ? e->generation : kGenerationSaturated;
+    if (b_->e0_index.load(std::memory_order_relaxed) == index &&
+        b_->e0_gen.load(std::memory_order_relaxed) == gen)
+        return;
     std::uint32_t s = 0;
     if (!begin_write(s)) return;
-    b_->e0_index.store(e ? e->index : 0, std::memory_order_relaxed);
-    b_->e0_gen.store(e ? e->generation : kGenerationSaturated, std::memory_order_relaxed);
+    b_->e0_index.store(index, std::memory_order_relaxed);
+    b_->e0_gen.store(gen, std::memory_order_relaxed);
     end_write(s);
 }
 
@@ -108,10 +115,16 @@ bool path_object_t::learn(std::span<const std::byte> chain) const noexcept {
         clear_chain();
         return false;
     }
-    // The chain as whole words, its tail zero-padded.
+    // The chain as whole words, its tail zero-padded. One the object already holds is not
+    // written again: a steady route costs a compare per reply and no write (a torn read only
+    // costs a rewrite).
     std::array<std::uint32_t, kPathChainCapacity / 4> words{};
     std::memcpy(words.data(), chain.data(), chain.size());
     const std::size_t n = (chain.size() + 3) / 4;
+    bool same = b_->chain_len.load(std::memory_order_relaxed) == chain.size();
+    for (std::size_t w = 0; same && w < n; ++w)
+        same = b_->chain[w].load(std::memory_order_relaxed) == words[w];
+    if (same) return true;
     std::uint32_t s = 0;
     if (!begin_write(s)) return false;
     for (std::size_t w = 0; w < n; ++w) b_->chain[w].store(words[w], std::memory_order_relaxed);
@@ -138,12 +151,6 @@ const void* path_object_t::share() const noexcept {
     if (b_ == nullptr) return nullptr;
     b_->refs.fetch_add(1, std::memory_order_relaxed);
     return b_;
-}
-
-bool path_object_t::holds_chain(const void* share) noexcept {
-    // No share names no object, which holds nothing to keep: nothing is taught to it either.
-    return share == nullptr ||
-           static_cast<const body_t*>(share)->chain_len.load(std::memory_order_relaxed) != 0;
 }
 
 bool path_object_t::learn_shared(const void* share, std::span<const std::byte> chain) noexcept {

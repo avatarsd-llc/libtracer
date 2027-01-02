@@ -56,6 +56,15 @@
 #include "test_values.hpp"
 #include "tlv_tree.hpp"  // host-only owning tree (#1829)
 
+namespace tr::graph {
+/** @brief The test's door into a path object: how many times its seqlock was written. */
+struct path_object_test_door_t {
+    static std::uint32_t seq(const path_object_t& p) {
+        return p.b_->seq.load(std::memory_order_acquire);
+    }
+};
+}  // namespace tr::graph
+
 namespace tr::net {
 /** @brief The test's door into the router: seed every slot's generation, so a wrap is reached
  *         without ending 2^29 requests. */
@@ -658,6 +667,52 @@ void remove_child_ends_the_request() {
           "  the late reply matches nothing, counted");
 }
 
+void held_chain_replaced_when_stale() {
+    std::printf("a held chain is re-taught only by an acknowledged reply whose chain differs\n");
+    pair_t n;
+    const path_object_t p = path_of(n.ga, "/net/mem/b/sensor/temp");
+    got_t got;
+    pending_t slot{&on_got, &got};
+    check(n.ga.read(p, slot).has_value(), "  read sent");
+    n.to_b();
+    n.to_a();
+    std::array<std::byte, tr::graph::kPathChainCapacity> chain{};
+    const std::size_t len = p.chain(chain);
+    check(len == 2 * tr::wire::kPathPairRecordBytes, "  the first reply taught a chain");
+    const std::uint32_t written = tr::graph::path_object_test_door_t::seq(p);
+    check(n.ga.read(p, slot).has_value(), "  read again");
+    n.to_b();
+    n.to_a();
+    check(got.calls == 2 && tr::graph::path_object_test_door_t::seq(p) == written,
+          "  the same chain again changes nothing and costs no write");
+    // A reply to the next request carries another chain: the responder's PAIR moved.
+    check(n.ga.read(p, slot).has_value(), "  read a third time");
+    n.to_b();
+    n.b_to_a.q_.clear();
+    std::array<std::byte, tr::wire::kPathPairRecordBytes> moved{};
+    tr::wire::path_pair_store(moved, tr::wire::path_pair_t{.index = 9, .generation = 9});
+    const std::array<std::string_view, 1> segs{last_token(n)};
+    n.a.on_frame("net/mem/b", tr::testing::b_fwd_reply(b_path(segs), b_value_u32(21), moved));
+    check(got.calls == 3 && !got.error, "  the reply matched");
+    std::array<std::byte, tr::graph::kPathChainCapacity> now{};
+    const std::size_t now_len = p.chain(now);
+    const auto e1 = tr::wire::path_pair_at(std::span<const std::byte>(now).first(now_len),
+                                           tr::wire::kPathPairRecordBytes);
+    check(now_len == 2 * tr::wire::kPathPairRecordBytes && e1 && e1->index == 9 &&
+              tr::graph::path_object_test_door_t::seq(p) != written,
+          "  a different chain replaces the held one");
+    // An error reply teaches nothing.
+    const std::uint32_t before = tr::graph::path_object_test_door_t::seq(p);
+    check(n.ga.read(p, slot).has_value(), "  read a fourth time");
+    n.to_b();
+    n.b_to_a.q_.clear();
+    const std::array<std::string_view, 1> segs4{last_token(n)};
+    n.a.on_frame("net/mem/b",
+                 tr::testing::b_fwd_reply(b_path(segs4), tr::testing::b_error(0x0020), {}));
+    check(got.calls == 4 && got.error && tr::graph::path_object_test_door_t::seq(p) == before,
+          "  an ERROR reply teaches nothing");
+}
+
 void cancel_answer_race() {
     std::printf("exactly once: an answer and a cancel race\n");
     int twice = 0;
@@ -1053,6 +1108,7 @@ int main() {
         "its reply is a remote write matched to it\n\n");
     remote_write();
     remote_read();
+    held_chain_replaced_when_stale();
     write_then_read_back();
     remote_append();
     delivery_overtakes_ack();
