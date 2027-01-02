@@ -713,14 +713,12 @@ void held_chain_replaced_when_stale() {
     check(n.ga.read(p, slot).has_value(), "  read a fourth time");
     n.to_b();
     n.b_to_a.q_.clear();
-    const std::array<std::string_view, 1> segs4{last_token(n)};
+    const std::string token4 = last_token(n);  // the view below must not outlive it
+    const std::array<std::string_view, 1> segs4{token4};
     n.a.on_frame("net/mem/b",
                  tr::testing::b_fwd_reply(b_path(segs4), tr::testing::b_error(0x0020), {}));
     std::array<std::byte, tr::graph::kPathChainCapacity> after{};
     const std::size_t after_len = p.chain(after);
-    std::printf("    (diag: calls %d error %d seq %u -> %u chain %zu -> %zu unmatched %zu)\n",
-                got.calls, got.error ? static_cast<int>(*got.error) : -1, before,
-                tr::graph::path_object_test_door_t::seq(p), now_len, after_len, n.unmatched());
     check(got.calls == 4 && got.error == status_t::NOT_FOUND,
           "  the ERROR reply matched and ended the request");
     check(after_len == now_len &&
@@ -744,10 +742,7 @@ void string_form_error() {
     check(n.ga.read(p, slot).has_value(), "  read sent");
     n.to_b();
     n.b_to_a.q_.clear();
-    const auto forged = forged_reply(last_token(n), name_error("tr::path::not_found"));
-    n.a.on_frame("net/mem/b", forged);
-    std::printf("    (diag: calls %d unmatched %zu arrival %zu token %s frame %zu B)\n", got.calls,
-                n.unmatched(), n.arrival(), last_token(n).c_str(), forged.size());
+    n.a.on_frame("net/mem/b", forged_reply(last_token(n), name_error("tr::path::not_found")));
     check(got.calls == 1 && got.error == status_t::NOT_FOUND,
           "  NAME tr::path::not_found reads as the code 0x0020 does");
     check(n.ga.read(p, slot).has_value(), "  read again");
