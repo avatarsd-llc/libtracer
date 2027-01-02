@@ -15,6 +15,7 @@
 
 import type { Tlv } from '@avatarsd-llc/libtracer';
 import { LibtracerClient } from '@avatarsd-llc/libtracer-client';
+import type { RequestOptions } from '@avatarsd-llc/libtracer-client';
 import type { ClientTransport, Subscription } from '@avatarsd-llc/libtracer-client';
 import type { Caps, DialedLink, ServerConfig } from './config.js';
 import { CapError } from './errors.js';
@@ -174,6 +175,11 @@ export class Connection {
   readonly url: string;
   /** @brief The client every tool call on this connection goes through. */
   readonly client: LibtracerClient;
+  /**
+   * @brief A fresh deadline for one client call, on this server's clock:
+   * `{ signal: AbortSignal.timeout(requestTimeoutMs) }`. Every call through {@link client} passes one.
+   */
+  readonly deadline: () => RequestOptions;
   /** @brief Its open subscriptions, by id. */
   readonly subscriptions = new Map<string, OpenSubscription>();
   /** @brief Why it closed, or `null` while open. */
@@ -211,7 +217,9 @@ export class Connection {
               },
         ),
     };
-    this.client = new LibtracerClient(seam, { requestTimeoutMs: config.requestTimeoutMs });
+    this.client = new LibtracerClient(seam);
+    const ms = config.requestTimeoutMs;
+    this.deadline = () => ({ signal: AbortSignal.timeout(ms) });
   }
 
   /**

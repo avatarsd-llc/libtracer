@@ -81,7 +81,7 @@ function render(ctx: ToolContext, tlv: Tlv) {
 /** @brief A read of @p sel on @p p, or its error, as a result member. */
 async function readOrError(conn: Connection, ctx: ToolContext, p: string, sel: string): Promise<object> {
   try {
-    return { ok: render(ctx, await conn.client.readField(p, sel)) };
+    return { ok: render(ctx, await conn.client.readField(p, sel, conn.deadline())) };
   } catch (err) {
     return { error: renderError(err, false) };
   }
@@ -128,7 +128,8 @@ export const TOOLS: readonly ToolDef[] = [
     async run(ctx, args) {
       const p = str(args, 'path');
       // The root is no segments; the client's string form needs at least one.
-      const tlv = await ctx.connection(args).client.readField(p === '/' ? [] : p, ':children[]');
+      const c = ctx.connection(args);
+      const tlv = await c.client.readField(p === '/' ? [] : p, ':children[]', c.deadline());
       return { children: render(ctx, tlv) };
     },
   },
@@ -146,7 +147,7 @@ export const TOOLS: readonly ToolDef[] = [
       const conn = ctx.connection(args);
       const p = str(args, 'path');
       const f = field(args);
-      const tlv = f === '' ? await conn.client.read(p) : await conn.client.readField(p, f);
+      const tlv = f === '' ? await conn.client.read(p, conn.deadline()) : await conn.client.readField(p, f, conn.deadline());
       return { path: p, field: f || null, value: render(ctx, tlv) };
     },
   },
@@ -172,7 +173,7 @@ export const TOOLS: readonly ToolDef[] = [
       let type = args.type as LeafType | undefined;
       let typeFrom = 'argument';
       if (type === undefined) {
-        const declared = schemaWriteType(await conn.client.readField(p, ':schema'));
+        const declared = schemaWriteType(await conn.client.readField(p, ':schema', conn.deadline()));
         if (declared === null) throw new CapError(`${p}:schema declares no write type; pass type`);
         type = declared;
         typeFrom = ':schema';
@@ -187,8 +188,8 @@ export const TOOLS: readonly ToolDef[] = [
       }
       const value = encodeValue(bytes);
       let answer = null;
-      if (f === '') await conn.client.write(p, value);
-      else answer = await conn.client.writeField(p, f, value);
+      if (f === '') await conn.client.write(p, value, conn.deadline());
+      else answer = await conn.client.writeField(p, f, value, conn.deadline());
       return {
         path: p,
         field: f || null,
@@ -220,7 +221,7 @@ export const TOOLS: readonly ToolDef[] = [
         const handle = await conn.client.subscribe(
           p,
           (_value, tlv) => buffer.push(conn.retain(tlv, process.hrtime.bigint())),
-          args.latch === true ? { deliveryPolicy: DELIVERY_DURABILITY_REQUEST } : {},
+          { ...conn.deadline(), ...(args.latch === true ? { deliveryPolicy: DELIVERY_DURABILITY_REQUEST } : {}) },
         );
         if (conn.closed !== null) {
           buffer.release();
@@ -251,12 +252,13 @@ export const TOOLS: readonly ToolDef[] = [
       // Nothing more is buffered from here on, whatever the node answers.
       sub.buffer.release();
       try {
-        await sub.handle.unsubscribe();
+        await sub.handle.unsubscribe(conn.deadline());
       } catch (err) {
         // The node answered: the client has detached, so the id goes. With no answer (a deadline,
-        // the link down) the entry may still be live, so the id stays for a retry; it holds no
-        // buffer and still counts against the subscription cap.
-        if (err instanceof FwdError && conn.subscriptions.get(id) === sub) conn.subscriptions.delete(id);
+        // the link down, which the client raises as a local TRANSPORT_DOWN) the entry may still be
+        // live, so the id stays for a retry; it holds no buffer and still counts against the
+        // subscription cap.
+        if (err instanceof FwdError && !err.local && conn.subscriptions.get(id) === sub) conn.subscriptions.delete(id);
         throw err;
       }
       if (conn.subscriptions.get(id) === sub) conn.subscriptions.delete(id);
@@ -329,7 +331,7 @@ export const TOOLS: readonly ToolDef[] = [
       const conn = ctx.connection(args);
       const p = str(args, 'path');
       const seam = str(args, 'seam');
-      const tlv = await conn.client.readField(p, `:stats.${seam}`);
+      const tlv = await conn.client.readField(p, `:stats.${seam}`, conn.deadline());
       return { seam, value: render(ctx, tlv) };
     },
   },

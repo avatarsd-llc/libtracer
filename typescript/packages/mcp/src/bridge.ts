@@ -21,7 +21,7 @@ import type { Server } from 'node:net';
 import type { Readable, Writable } from 'node:stream';
 import type { Tlv } from '@avatarsd-llc/libtracer';
 import { DELIVERY_DURABILITY_REQUEST, encodeValue, FWD_ERROR, FwdError } from '@avatarsd-llc/libtracer-client';
-import type { LibtracerClient } from '@avatarsd-llc/libtracer-client';
+import type { LibtracerClient, RequestOptions } from '@avatarsd-llc/libtracer-client';
 import { CapError } from './errors.js';
 import { BRIDGE_DIR, checkEndpoint } from './stream-policy.js';
 import type { StreamPolicy } from './stream-policy.js';
@@ -56,6 +56,8 @@ export interface BridgeOptions {
   readonly id: string;
   /** @brief The client it reads or writes through. */
   readonly client: LibtracerClient;
+  /** @brief A fresh deadline for each of its client calls, on the caller's clock. */
+  readonly deadline: () => RequestOptions;
   /** @brief The vertex path. */
   readonly path: string;
   /** @brief `out`: path → endpoint; `in`: endpoint → path. */
@@ -145,7 +147,7 @@ export class Bridge {
   private inFlight = 0;
   private pending: Buffer[] = [];
   private pendingBytes = 0;
-  private unsubscribe: (() => Promise<void>) | null = null;
+  private unsubscribe: ((opts?: RequestOptions) => Promise<void>) | null = null;
   private readonly cleanups: (() => void)[] = [];
   private rateAt = process.hrtime.bigint();
   private rateMessages = 0;
@@ -158,9 +160,12 @@ export class Bridge {
 
   /** @brief Out-bridges: subscribe to the path. Values queue until a reader is attached. */
   async subscribe(latch = false): Promise<void> {
-    const sub = await this.opts.client.subscribe(this.opts.path, (value, tlv) => this.deliver(value, tlv), latch ? { deliveryPolicy: DELIVERY_DURABILITY_REQUEST } : {});
+    const sub = await this.opts.client.subscribe(this.opts.path, (value, tlv) => this.deliver(value, tlv), {
+      ...this.opts.deadline(),
+      ...(latch ? { deliveryPolicy: DELIVERY_DURABILITY_REQUEST } : {}),
+    });
     this.unsubscribe = sub.unsubscribe;
-    if (this.closed !== null) await this.unsubscribe().catch(() => undefined);
+    if (this.closed !== null) await this.unsubscribe(this.opts.deadline()).catch(() => undefined);
   }
 
   /** @brief Run @p fn when the bridge closes (an endpoint's own cleanup). */
@@ -279,7 +284,7 @@ export class Bridge {
     this.sink?.close();
     this.closeSource?.();
     for (const fn of this.cleanups.splice(0)) fn();
-    if (this.unsubscribe) await this.unsubscribe().catch((err: Error) => (this.lastError = `unsubscribe: ${err.message}`));
+    if (this.unsubscribe) await this.unsubscribe(this.opts.deadline()).catch((err: Error) => (this.lastError = `unsubscribe: ${err.message}`));
     this.resolveDone(cause);
   }
 
@@ -418,7 +423,7 @@ export class Bridge {
     const charge = retained(payload) + value.length;
     this.inFlight++;
     this.inFlightBytes += charge;
-    this.opts.client.write(this.opts.path, value).then(
+    this.opts.client.write(this.opts.path, value, this.opts.deadline()).then(
       () => {
         this.messages++;
         this.bytes += payload.length;

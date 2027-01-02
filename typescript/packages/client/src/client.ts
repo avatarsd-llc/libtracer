@@ -135,6 +135,11 @@ export class FwdError extends Error {
    */
   readonly path: string | null;
   /**
+   * @brief True when this client ended the request itself and no reply carried the error: the
+   * `TRANSPORT_DOWN` of its own transport closing (RFC-0030 §9.4). False for a node's answer.
+   */
+  readonly local: boolean;
+  /**
    * @brief Build the typed rejection from either wire identity form.
    * @param code the registered u16 code carried in the reply's `ERROR{ VALUE u16 }` per
    *   RFC-0002 (0 when absent)
@@ -155,6 +160,7 @@ export class FwdError extends Error {
     this.code = resolved;
     this.codeName = name;
     this.path = trPath;
+    this.local = local !== undefined;
   }
 }
 

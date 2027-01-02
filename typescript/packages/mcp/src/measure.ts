@@ -88,14 +88,15 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** @brief Tally of failed operations by cause: a node's code name, or `client: <message>`. */
+/** @brief Tally of failed operations by cause: a node's code name, or `client: <message>` (a locally raised error included). */
 type Failures = Record<string, number>;
 
 /** @brief Count @p err into @p into; return whether it refused the path itself. */
 function tally(into: Failures, err: unknown): boolean {
-  const key = err instanceof FwdError ? err.codeName : `client: ${err instanceof Error ? err.message : String(err)}`;
+  const node = err instanceof FwdError && !err.local;
+  const key = node ? err.codeName : `client: ${err instanceof Error ? err.message : String(err)}`;
   into[key] = (into[key] ?? 0) + 1;
-  return err instanceof FwdError && PATH_REFUSALS.has(err.code);
+  return node && PATH_REFUSALS.has(err.code);
 }
 
 /** @brief Refuse when @p value is over @p cap: never clip. */
@@ -217,8 +218,8 @@ export async function probe(conn: Connection, budget: MeasureBudget, caps: Caps,
       attempted++;
       const t0 = now();
       try {
-        if (mode === 'write') await conn.client.write(path, value);
-        else await conn.client.read(path);
+        if (mode === 'write') await conn.client.write(path, value, conn.deadline());
+        else await conn.client.read(path, conn.deadline());
         samples.push(Number(now() - t0));
       } catch (err) {
         if (tally(failures, err)) {
@@ -386,7 +387,7 @@ async function burstOne(
       delivered[seq] = 1;
       received++;
       deliveryNs.push(Number(now() - t0));
-    });
+    }, conn.deadline());
   }
 
   let inFlight = 0;
@@ -437,7 +438,7 @@ async function burstOne(
     inFlight++;
     sentAt[seq] = now();
     pending.push(
-      client.write(args.path, encodeValue(payload)).then(
+      client.write(args.path, encodeValue(payload), conn.deadline()).then(
         () => {
           lastSettle = now();
           acknowledged++;
@@ -446,7 +447,7 @@ async function burstOne(
         },
         (err) => {
           lastSettle = now();
-          if (err instanceof FwdError) {
+          if (err instanceof FwdError && !err.local) {
             refused++;
             if (tally(refusedBy, err) && refusal.path === null) refusal.path = `the node refused the path (${err.codeName})`;
           } else {
@@ -468,7 +469,7 @@ async function burstOne(
   rowDone = true;
   let clear: object | null = null;
   if (sub) {
-    clear = await sub.unsubscribe().then(
+    clear = await sub.unsubscribe(conn.deadline()).then(
       () => ({ ok: true }),
       (err) => ({ ok: false, error: err instanceof FwdError ? { codeName: err.codeName, code: err.code } : { message: String(err) } }),
     );

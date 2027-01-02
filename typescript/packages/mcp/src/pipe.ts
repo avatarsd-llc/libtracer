@@ -52,10 +52,11 @@ try {
   const { caps, requestTimeoutMs } = configFrom([], process.env, dialWs);
   // The link takes a delivered value as large as a bridged one, with room for its framing.
   const link = await dialWs(o.url, { ...caps, maxInboundFrameBytes: Math.max(caps.maxInboundFrameBytes, caps.maxFrameBytes + 4096) });
-  const client = new LibtracerClient(link, { requestTimeoutMs });
+  const client = new LibtracerClient(link);
   const bridge = new Bridge({
     id: 'pipe',
     client,
+    deadline: () => ({ signal: AbortSignal.timeout(requestTimeoutMs) }),
     path: o.path,
     direction: o.verb === 'sub' ? 'out' : 'in',
     framing: o.framing,
