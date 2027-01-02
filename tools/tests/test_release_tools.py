@@ -372,9 +372,8 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertIn("gen_release_notes.py", script)
         self.assertNotIn("--changelog", script)
 
-    def test_main_emits_every_package_without_an_api_key(self):
-        """End to end, key absent: the body is the concatenated sections."""
-        env_key = os.environ.pop("ANTHROPIC_API_KEY", None)
+    def test_main_emits_every_package(self):
+        """End to end: the body is the concatenated sections under the changelog heading."""
         argv, stdout = sys.argv, sys.stdout
         try:
             with tempfile.TemporaryDirectory() as tmp:
@@ -396,13 +395,11 @@ class ReleaseNotesTest(unittest.TestCase):
                     out = sys.stdout.getvalue()
                 finally:
                     os.chdir(cwd)
-            self.assertIn("### Changelog — 0.7.0", out)
+            self.assertTrue(out.startswith("### Changelog — 0.7.0\n"))
             self.assertIn("- core entry", out)
             self.assertIn("- rust entry", out)
         finally:
             sys.argv, sys.stdout = argv, stdout
-            if env_key is not None:
-                os.environ["ANTHROPIC_API_KEY"] = env_key
 
 
 class RepoChangelogTest(unittest.TestCase):
@@ -462,6 +459,44 @@ class RepoChangelogTest(unittest.TestCase):
                 out = cc.consolidate(original)
                 self.assertEqual(bullets(original), bullets(out))
                 self.assertEqual(cc.consolidate(out), out)
+
+
+class MergeReleaseBody(unittest.TestCase):
+    """The body of a release page that existed before the release job ran."""
+
+    SECTIONS = [("rust — the `libtracer` crate", "- one change")]
+    PATHS = ["rust/CHANGELOG.md"]
+
+    def merge(self, existing, **kw):
+        return grn.merge_release_body(existing, self.SECTIONS, self.PATHS, "1.2.3", **kw)
+
+    def test_empty_release_gets_the_changelog_alone(self):
+        merged = self.merge("\n")
+        self.assertTrue(merged.startswith("### Changelog — 1.2.3\n"))
+        self.assertIn("- one change", merged)
+        self.assertNotIn("---", merged)
+
+    def test_hand_written_body_is_kept_in_front(self):
+        existing = "Hand-written summary.\n\nSecond paragraph.\n"
+        merged = self.merge(existing)
+        self.assertTrue(merged.startswith(existing.rstrip() + "\n\n---\n\n### Changelog — 1.2.3"))
+        self.assertIn("- one change", merged)
+
+    def test_body_that_has_the_changelog_is_left_alone(self):
+        self.assertIsNone(self.merge("Summary.\r\n\r\n### Changelog — 1.2.3\r\n\r\n- x\r\n"))
+        self.assertIsNone(self.merge(self.merge("Summary.")))
+
+    def test_another_versions_heading_does_not_count(self):
+        self.assertIsNotNone(self.merge("### Changelog — 1.2.30\n"))
+
+    def test_the_cap_trims_the_changelog_and_not_the_existing_text(self):
+        existing = "x" * 900
+        merged = grn.merge_release_body(
+            existing, [("rust", "- entry\n" * 500)], self.PATHS, "1.2.3", max_chars=2000
+        )
+        self.assertTrue(merged.startswith(existing))
+        self.assertLessEqual(len(merged), 2000)
+        self.assertIn("**Truncated**", merged)
 
 
 if __name__ == "__main__":

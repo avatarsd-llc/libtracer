@@ -101,7 +101,7 @@ CI-published registries, not unnecessary. CMake `FetchContent` is already covere
    `cpp/core/CHANGELOG.md` was read.) If any entry is marked **BREAKING**, check
    before cutting that the release is the one the maintainer intends to carry it:
    consumers pin a range, so a break lands on them at the next bump. State every
-   break in the release summary, not only in the CHANGELOG body.
+   break at the top of the release page, not only in the CHANGELOG body.
    (Since `v0.13.0` there is a **fifth**:
    [`cpp/platform/linux/ros2/CHANGELOG.md`](../cpp/platform/linux/ros2/CHANGELOG.md). `rmw_tracer`
    splits the two axes — it is **excluded from the version bump**
@@ -191,8 +191,7 @@ also ships whatever `[Unreleased]` already holds. If the `[Unreleased]` section 
    automatically. Each
    publish is an **independent job**: a missing secret **skips** that registry
    with a warning (add tokens incrementally) rather than failing the release.
-   - **GitHub Release** — an AI-written summary (from the CHANGELOGs + commits)
-     above the extracted `## [X.Y.Z]` section of **every package changelog**, each
+   - **GitHub Release** — the extracted `## [X.Y.Z]` section of **every package changelog**, each
      under its own heading (`tools/gen_release_notes.py` on its **default** package
      list — the same `DEFAULT_CHANGELOGS` the tool's tests and
      [`lint.yml`](workflows/lint.yml) gate. `release.yml`
@@ -202,8 +201,9 @@ also ships whatever `[Unreleased]` already holds. If the `[Unreleased]` section 
      the v0.13.0 and v0.14.0 release bodies with every gate green). A package whose
      section is still called `[Unreleased]` at tag time
      contributes that instead, so a binding that missed the consolidation PR is
-     still published. Needs `ANTHROPIC_API_KEY`; without it, the CHANGELOG sections
-     alone are the body.
+     still published. If a release page for the tag already exists (written by hand,
+     or by an earlier run), its title and text are kept and the CHANGELOG sections are
+     added after them, once.
    - **npm** — the five `@avatarsd-llc/*` packages at `X.Y.Z`: core, client, ws, webtransport and mcp. No secret: each package names `release.yml` as its npm Trusted Publisher (OIDC). After a registry-side failure, dispatch `release.yml` with the tag and `only: npm`.
    - **crates.io** — `libtracer` at `X.Y.Z`. Needs `CARGO_REGISTRY_TOKEN`.
    - **PlatformIO** — `pio package publish`. Needs `PLATFORMIO_AUTH_TOKEN`.

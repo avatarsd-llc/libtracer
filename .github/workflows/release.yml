@@ -6,16 +6,16 @@
 # every publish job stamps the checked-out tree to X.Y.Z with
 # `tools/sync-version.py X.Y.Z` before packaging, so the committed manifests
 # never need a pre-tag bump PR (drift from VERSION only produces a warning).
-# It creates the GitHub Release (AI-written summary + every package's CHANGELOG
-# section, per #607) and publishes
-# every packaged artifact at X.Y.Z in lockstep: npm, crates.io, PlatformIO, ESP.
+# It creates the GitHub Release (every package's CHANGELOG section, per #607) and
+# publishes every packaged artifact at X.Y.Z in lockstep: npm, crates.io,
+# PlatformIO, ESP.
 #
 # Each publish is an INDEPENDENT job. A token-based one no-ops with a warning when
 # its secret is absent, so one missing registry never fails the release. Nothing
 # here runs until a `v*` tag is pushed or the workflow is dispatched.
 #
-# Required secrets (add per registry as you go): ANTHROPIC_API_KEY (release notes),
-# CARGO_REGISTRY_TOKEN, PLATFORMIO_AUTH_TOKEN, IDF_COMPONENT_API_TOKEN.
+# Required secrets (add per registry as you go): CARGO_REGISTRY_TOKEN,
+# PLATFORMIO_AUTH_TOKEN, IDF_COMPONENT_API_TOKEN.
 # npm takes no secret: it publishes through npm Trusted Publishing (OIDC), and each
 # `@avatarsd-llc/*` package names THIS file as its trusted publisher.
 #
@@ -146,23 +146,15 @@ jobs:
     permissions:
       contents: write # create the GitHub Release
     env:
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.verify.outputs.tag }}
-          fetch-depth: 0 # full history so we can list commits since the previous tag
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Commit list since the previous tag
-        run: |
-          prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*' '${{ needs.verify.outputs.tag }}^' 2>/dev/null || true)"
-          range="${prev:+$prev..}${{ needs.verify.outputs.tag }}"
-          echo "range: ${range:-all history}"
-          git log --no-merges --pretty='- %s' ${range} 2>/dev/null | head -300 > "${RUNNER_TEMP}/commits.txt" || true
-      - name: Build the release body (AI summary + CHANGELOG)
+      - name: Build the release body (CHANGELOG)
         run: |
           # One tag publishes every package, so the body speaks for every package (#607).
           # The list is DELIBERATELY not spelled here: `gen_release_notes.py` defaults to
@@ -173,15 +165,28 @@ jobs:
           # tests and the probe by the v0.13.0 cut — was still missing from the v0.13.0
           # and v0.14.0 release bodies while every gate stayed green.
           python3 tools/gen_release_notes.py \
-            --version "${{ needs.verify.outputs.version }}" \
-            --commits-file "${RUNNER_TEMP}/commits.txt" > "${RUNNER_TEMP}/body.md"
+            --version "${{ needs.verify.outputs.version }}" > "${RUNNER_TEMP}/body.md"
           echo "----- release body -----"; cat "${RUNNER_TEMP}/body.md"
+      # A page may already exist for the tag (written by hand, or by an earlier run).
+      # Its title and text are never replaced: the changelog is added after them once.
       - name: Create the GitHub Release
         run: |
-          gh release create "${{ needs.verify.outputs.tag }}" \
-            --title "libtracer ${{ needs.verify.outputs.tag }}" \
-            --notes-file "${RUNNER_TEMP}/body.md" \
-            --verify-tag
+          tag="${{ needs.verify.outputs.tag }}"
+          if ! gh release view "$tag" --json body --jq .body > "${RUNNER_TEMP}/existing.md"; then
+            gh release create "$tag" \
+              --title "libtracer $tag" \
+              --notes-file "${RUNNER_TEMP}/body.md" \
+              --verify-tag
+            exit 0
+          fi
+          python3 tools/gen_release_notes.py \
+            --version "${{ needs.verify.outputs.version }}" \
+            --existing-body "${RUNNER_TEMP}/existing.md" > "${RUNNER_TEMP}/merged.md"
+          if [ -s "${RUNNER_TEMP}/merged.md" ]; then
+            gh release edit "$tag" --notes-file "${RUNNER_TEMP}/merged.md"
+          else
+            echo "::notice::release $tag already exists and there is no changelog to add; left as it is"
+          fi
 
   npm:
     needs: [verify, preflight]
