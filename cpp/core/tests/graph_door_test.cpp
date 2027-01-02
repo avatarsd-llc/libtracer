@@ -891,9 +891,11 @@ int main() {
     local_target();
     door_acl();
     reply_only_on_its_request_link();
-    reply_only_from_its_request_peer();
-    reply_from_a_peer_with_no_endpoint();
-    reply_only_from_its_request_session();
+    if constexpr (tr::net::kBusLinks) {  // a bus build only
+        reply_only_from_its_request_peer();
+        reply_from_a_peer_with_no_endpoint();
+        reply_only_from_its_request_session();
+    }
     link_down_ends_the_record();
     link_down_pass_ends_only_what_it_found();
     reply_only_in_its_request_connection();
