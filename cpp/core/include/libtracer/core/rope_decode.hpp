@@ -286,14 +286,14 @@ class rope_cursor_t {
     }
 
    private:
-    /** @brief The anchor's offset within its link, derived from @ref base_ (0 past the
+    /** @brief The anchor's offset within its link, derived from `base_` (0 past the
      *         chain). */
     [[nodiscard]] std::size_t anchor_offset() const noexcept {
         return li_ < links_.size() ? static_cast<std::size_t>(base_ - links_[li_].bytes().data())
                                    : 0;
     }
 
-    /** @brief Point @ref base_ and @ref room_ at the anchor's own link: the bytes the reads
+    /** @brief Point `base_` and `room_` at the anchor's own link: the bytes the reads
      *         above serve with no chain walk. */
     void anchor_bytes(std::size_t offset) noexcept {
         if (li_ < links_.size()) {
