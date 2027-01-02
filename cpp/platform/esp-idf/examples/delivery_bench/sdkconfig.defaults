@@ -39,3 +39,12 @@ CONFIG_LWIP_TCPIP_CORE_LOCKING_INPUT=y
 # drops a datagram that arrives while it is full. 16 holds a whole burst.
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
 CONFIG_LWIP_NETIF_LOOPBACK=y
+
+# The example's own partition table (partitions.csv, #3720): the app alone at 0x10000, no nvs,
+# no phy_init.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# No PSA key storage at all (#3720). Without nvs_flash in the build (CMakeLists.txt's
+# MINIMAL_BUILD), mbedTLS would back PSA Internal Trusted Storage with files instead; every
+# key the Noise arm makes is volatile, so it needs neither.
+# CONFIG_MBEDTLS_FS_IO is not set
