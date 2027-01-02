@@ -193,16 +193,18 @@ void unset_planes_draw_from_the_root() {
         check(root_b.draws > before, "the delivery draws from node B's root");
         heap_step("the delivery");
 
-        // An originated READ: B's reply comes back over the in-process link as a BORROWED
+        // A READ through the door: B's reply comes back over the in-process link as a BORROWED
         // span, so router A copies it into an owned segment before the sink sees it.
         struct reply_t {
             int replies = 0;
         } got;
-        tr::net::fwd_router_t::origin_t slot(
+        tr::graph::pending_t slot(
             [](void* c, const tr::view::rope_t&) { ++static_cast<reply_t*>(c)->replies; }, &got);
+        const auto remote_obj = node_a.make_path(remote.key());
+        check(remote_obj.has_value(), "node A names B's vertex by a path object");
         before = root_a.draws;
-        check(router_a.originate(slot, tr::graph::fwd_op_t::READ, remote).has_value(),
-              "node A originates a READ of B's vertex");
+        const auto sent = node_a.read(*remote_obj, slot);
+        check(sent.has_value() && !sent->has_value(), "node A reads B's vertex through the door");
         check(got.replies == 1, "…and its reply arrives");
         check(root_a.draws > before, "the request and the reply copy draw from node A's root");
         heap_step("the READ");
