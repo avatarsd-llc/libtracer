@@ -1,8 +1,8 @@
 # A remote write is one FWD frame (Rust)
 
 The Rust crate is a codec, so a write to another node is a frame you build:
-`FWD{ op=WRITE, dst, src, VALUE }` (RFC-0004 §B, RFC-0030 §8.2). The receiving node reads the same children
-back with `decode_fwd`.
+`FWD{ op=WRITE, dst, src, VALUE }` (RFC-0004 §B, RFC-0030 §8.2). The receiving node reads the
+same children back with `decode_fwd`.
 
 ## What to notice
 
