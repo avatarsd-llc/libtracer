@@ -48,6 +48,10 @@
   "store-lat-wide-full/32/1/1": {
    "ratio": 1.014,
    "reason": "#3563: net + write + read, the write being the accepted lent copy. The legs add +78 (net +0, write +42, read +36) of the row's +132; callgrind per window (measured on 9a89f394e) puts the remaining +54 on the same shape-list step (#3731) in the pool's release between writes, with a smaller part unattributed code layout (step_net inlined differently). Soft-count run 53250708983: 9,947 -> 10,079 (+1.33 %)."
+  },
+  "inproc-path/64/1/8192": {
+   "ratio": 1.012,
+   "reason": "#1944 (the host-API door): a path write that misses now asks the door before it creates. The miss is out of line and cold (graph_t::write_miss), and the hit's body is the lookup and the write it was; what remains on the hit is +21 instructions per write-by-path (soft-count run 53261083630: inproc-path/64/1/8192 1,873.8 -> 1,894.8, +1.12 %), the out-of-line call's setup and the graph's one more hook slot. Measured before review."
   }
  }
 }

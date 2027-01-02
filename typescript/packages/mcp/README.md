@@ -84,9 +84,9 @@ Every tool but `connect` takes `connection`, the name given at `connect`.
   an unknown key stops the server at start, so a misspelt setting never goes unnoticed.
 - **No secrets in arguments.** The server reads no credentials; a URL carrying a user or
   password is refused.
-- **WebSocket only, for now.** `connect` takes `ws://` and `wss://`. A Noise link needs a
-  Noise client in the TypeScript transport, which comes later with
-  [#2297](https://github.com/avatarsd-llc/libtracer/issues/2297).
+- **WebSocket only, for now.** `connect` takes `ws://` and `wss://`, as plain links. The Noise
+  client (`@avatarsd-llc/libtracer-ws/noise`,
+  [#2297](https://github.com/avatarsd-llc/libtracer/issues/2297)) is not wired into this server.
 - **Independent connections.** Each connection has its own link and client, so a slow or
   refused one never blocks another.
 

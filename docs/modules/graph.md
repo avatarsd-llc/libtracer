@@ -939,6 +939,29 @@ the memo's 23 bits.
 :project: libtracer
 ```
 
+### The door seam (#1944)
+
+A host-API read or write whose target is below a connection vertex goes to the router through
+this seam, with the caller's pending handle for the reply.
+
+```{doxygentypedef} tr::graph::door_fn_t
+:project: libtracer
+```
+
+```{doxygenstruct} tr::graph::door_request_t
+:project: libtracer
+:members:
+```
+
+```{doxygenclass} tr::graph::pending_t
+:project: libtracer
+:members:
+```
+
+```{doxygentypedef} tr::graph::pending_reply_fn_t
+:project: libtracer
+```
+
 ### The session-admission seam (#1841)
 
 Compiled in only with `config_t::kSessionAdmission` (off by default); without it,

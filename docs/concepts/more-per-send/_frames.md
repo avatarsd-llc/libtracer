@@ -25,10 +25,10 @@ tr::view::view_t value_u16(std::uint16_t x) {
 Node C subscribes to `/x` on node B, over the link C mounts as `net/link/b`. The record names no target, so B delivers to the subscribe's `src`, `/sink`. Its delivery-policy word sets the delivery class to 1; nothing reads it. The page's snippets build their values with the two helpers above.
 
 ```cpp
-/** @brief Subscribe @p reply_to to the vertex @p dst names: one routed `:subscribers[]`
- *         append, whose reply arrives on @p slot. */
-tr::graph::result_t<void> subscribe(tr::net::fwd_router_t& r, tr::net::fwd_router_t::origin_t& slot,
-                                    std::string_view dst, const tr::graph::path_t& reply_to) {
+/** @brief Subscribe to the vertex @p dst names: one `:subscribers[]` append through the door
+ *         its path crosses, whose reply arrives on @p slot (and whose `reply_to` is the target). */
+tr::graph::result_t<bool> subscribe(tr::graph::graph_t& g, tr::graph::pending_t& slot,
+                                    std::string_view dst) {
     std::vector<std::byte> policy;
     tr::wire::emit_name(policy, "delivery_policy");
     tr::wire::emit_value_le(policy, std::uint16_t{0x0040}, 2);  // bits 6-7: delivery class 1
@@ -38,15 +38,15 @@ tr::graph::result_t<void> subscribe(tr::net::fwd_router_t& r, tr::net::fwd_route
     tr::wire::emit_tlv(record, tr::wire::type_t::SUBSCRIBER, tr::wire::opt_t{.pl = true}, settings);
     const auto target = tr::graph::path_t::parse(dst);
     if (!target) return std::unexpected(target.error());
-    return r.originate(slot, tr::graph::fwd_op_t::WRITE, *target, record, &reply_to);
+    const auto at = g.make_path(target->key());
+    if (!at) return std::unexpected(at.error());
+    return g.write(*at, target->field(), value_of(record), slot);
 }
 
 /** @brief The subscription every variant rides: B's `/x`, over the link C mounts as
  *         `net/link/b`. */
-tr::graph::result_t<void> subscribe_direct(tr::net::fwd_router_t& r,
-                                           tr::net::fwd_router_t::origin_t& slot,
-                                           const tr::graph::path_t& reply_to) {
-    return subscribe(r, slot, "/net/link/b/x:subscribers[]", reply_to);
+tr::graph::result_t<bool> subscribe_direct(tr::graph::graph_t& g, tr::graph::pending_t& slot) {
+    return subscribe(g, slot, "/net/link/b/x:subscribers[]");
 }
 ```
 
@@ -460,10 +460,8 @@ Three nodes, C to A to B. C subscribes to B's `/x` through A, naming the route b
 
 ```cpp
 /** @brief C subscribes to B's `/x` through A's mount of B; the routed append is the same. */
-tr::graph::result_t<void> subscribe_through_hop(tr::net::fwd_router_t& r,
-                                                tr::net::fwd_router_t::origin_t& slot,
-                                                const tr::graph::path_t& reply_to) {
-    return subscribe(r, slot, "/net/link/a/net/link/b/x:subscribers[]", reply_to);
+tr::graph::result_t<bool> subscribe_through_hop(tr::graph::graph_t& g, tr::graph::pending_t& slot) {
+    return subscribe(g, slot, "/net/link/a/net/link/b/x:subscribers[]");
 }
 
 /** @brief B writes as it always does: the PAIR route is learned at subscribe, and there is

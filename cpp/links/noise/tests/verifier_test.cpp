@@ -66,7 +66,6 @@ namespace noise = tr::net::noise;
 using crypto_t = noise::default_crypto_t;
 using noise::counter_t;
 using noise::key32_t;
-using tr::graph::fwd_op_t;
 using tr::graph::graph_t;
 using tr::graph::path_t;
 using tr::graph::role_t;
@@ -497,8 +496,8 @@ bool read_as(std::string_view subject, callers_t& callers) {
     (void)rb.attach_link("a", n.b);
 
     got_t got;
-    tr::net::fwd_router_t::origin_t slot{&on_got, &got};
-    (void)ra.originate(slot, fwd_op_t::READ, path_t("/b/sensor/temp"));
+    tr::graph::pending_t slot{&on_got, &got};
+    (void)ga.read(*ga.make_path("/b/sensor/temp"), slot);
     n.settle();
     const auto want = value_frame("21.5");
     const auto decoded = tr::wire::decode(got.bytes);

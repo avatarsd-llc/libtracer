@@ -235,7 +235,8 @@ is the same on the device's next connection, so a permanent edge through it paus
 Amendment 1; `cpp/core/include/libtracer/core/peer_names.hpp:peer_names_t`). A session keeps
 answering to `p<slot>~<gen>` as well. `:subscribers[]` and `:children[]` show the name in effect, so
 a rename changes what they show and ends no edge. The owner may write a permanent edge for a name
-that no session has yet; for a peer that target is refused.
+that no session has yet; for a peer that target is refused. A host-API read or write through the
+door to such a name is refused with `INVALID_PATH`, with nothing sent and no pending handle armed.
 
 ### 4. There is no cross-node atomicity, and no cross-node order
 
@@ -486,9 +487,10 @@ Those are application data on the standing plane, not acknowledgements.
 
 The originator matches the reply to its request from the reply's own route:
 
-- The reference core's `fwd_router_t::originate` gives each request a reply route of its own, a
-  fresh one-segment token, unless the caller names one. It accepts the reply only on the link,
-  and from the bus peer, the request used (RFC-0030 §9.2 rule 2).
+- The reference core gives each request through a door (a host-API read or write with a
+  `graph::pending_t`) a reply route of its own, a fresh one-segment token, unless the handle
+  names one. It accepts the reply only on the link, and from the bus peer, the request used
+  (RFC-0030 §9.2 rule 2).
 - The TypeScript client does the same: each one-shot request sends `src = <replyEndpoint>/q<n>`
   (a subscribe keeps `<replyEndpoint>/sub<n>`), so the reply's `dst` carries that token and the
   client takes the request the token names. Only a reply with no token in its `dst` falls back to

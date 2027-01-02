@@ -718,7 +718,8 @@ bool ws_server_transport_t::serve_as(std::uint32_t at, std::string_view subject)
 void ws_server_transport_t::close_sealed(std::uint32_t at) {
     const std::lock_guard lock(peers_m_);
     session_t& s = static_cast<session_t&>(*slots_[at]);
-    // A slot torn down meanwhile is un-named: there is nothing left to close.
+    // A slot torn down meanwhile is un-named, or on a shut link already shut: there is nothing
+    // left to close.
     if (s.handle.valid()) close_with(s, kCloseSealed);
 }
 

@@ -13,10 +13,10 @@
   "bugs": {
     "url": "https://github.com/avatarsd-llc/libtracer/issues"
   },
-  "keywords": ["protocol", "iot", "graph", "tlv", "websocket", "transport", "rfc6455"],
+  "keywords": ["protocol", "iot", "graph", "tlv", "websocket", "transport", "rfc6455", "noise"],
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=20.19"
   },
   "sideEffects": false,
   "main": "dist/index.js",
@@ -30,6 +30,10 @@
       "types": "./dist/ws.d.ts",
       "default": "./dist/ws.js"
     },
+    "./noise": {
+      "types": "./dist/noise/index.d.ts",
+      "default": "./dist/noise/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": ["dist", "README.md", "LICENSE"],
@@ -41,7 +45,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "node --test test/*.test.mjs",
+    "test": "tsc -p test/tsconfig.json && node --test test/*.test.mjs",
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {
@@ -50,5 +54,10 @@
     "@types/ws": "^8.5.0",
     "typescript": "^5.4.0",
     "ws": "^8.16.0"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1"
   }
 }

@@ -514,27 +514,26 @@ void reply_to_asker(transport_t& in, std::span<const std::byte> frame) {
  * only it knows: which frame earns a rejection, and where the two route TLVs come from.
  *
  * The read side allocates nothing. The only draw is the reply head, from @p egress, which
- * reports refusal by value.
+ * reports refusal by value. Where the reply goes is the caller's (@ref
+ * fwd_router_t::answer_refusal), because a request this node's own door sent arrived on no link.
  *
- * @param registry     The child registry the answer is routed back through.
- * @param inbound_name This node's name for the link the refused frame arrived on.
  * @param frame        The refused frame's bytes.
  * @param pre          The routing peek's offsets for @p frame.
  * @param egress       The byte backend the reply head draws from (#795, ADR-0074) — the
  *                     router's own egress seam, so a bounded node bounds this reply too.
  */
-void reject_bus_name_hop(const child_registry_t& registry, std::string_view inbound_name,
-                         std::span<const std::byte> frame, const fwd_pre_t& pre,
-                         mem::mem_backend_t& egress, graph::status_t status) {
+[[nodiscard]] view::rope_t reject_bus_name_hop(std::span<const std::byte> frame,
+                                               const fwd_pre_t& pre, mem::mem_backend_t& egress,
+                                               graph::status_t status) {
     // A one-byte op, or nowhere trustworthy to reply to ⇒ drop by value.
-    if (pre.op_body_len != 1) return;
+    if (pre.op_body_len != 1) return {};
     // The `dst` is child 1, echoed as the refused route whatever its type, and the producer's
     // step-5 reclaim correlates the echo (`evict_route_edges` classifies its type byte). The
     // `src` is the one locator's, and `PATH` only (`05-protocol-tlvs.md` hop rules); a subscribe
     // request's TRAILING reverse list sits after it and is never read.
     const wire::grammar::span_cursor_t cur{frame};
     const std::optional<fwd_src_t> src = locate_fwd_src(cur, pre);
-    if (!src) return;
+    if (!src) return {};
     // Never answer a REPLY with a reply (the resolver rejects a REPLY by value too): an
     // unroutable reply hop erroring BACK would ping-pong between two confused nodes.
     //
@@ -544,7 +543,7 @@ void reject_bus_name_hop(const child_registry_t& registry, std::string_view inbo
     // reply with an addressed error reply — the exact frame the line above forbids.
     if (static_cast<fwd_op_t>(u8(frame[pre.op_body_off]) & graph::kFwdOpcodeMask) ==
         fwd_op_t::REPLY)
-        return;
+        return {};
 
     // Reply routes swapped, as the resolver assembles them: reply dst = request src (the
     // accumulated return route), reply src = request dst (the refused spelling — what the
@@ -573,18 +572,7 @@ void reject_bus_name_hop(const child_registry_t& registry, std::string_view inbo
     // swapped routes, the echoed spelling the sender correlates on, the wire-time stamp echo, the
     // egress seam and the bus-peer fallback — is identical, which is why this is one function with
     // a status rather than two that drift.
-    const view::rope_t reply = graph::assemble_error_reply(route, status, egress);
-    // One link by construction (#2480): an error reply carries no payload, so its echo stamp
-    // rides the head segment. A zero-link rope is the egress refusal; drop rather than emit a
-    // headerless frame.
-    if (reply.link_count() == 0) return;
-    // `by_name` includes the bus-peer fallback, so a frame that arrived FROM a peer (whose
-    // inbound_name is the peer's own name) answers back over that peer's directed endpoint —
-    // the same lookup `reply_link` falls back to for a bus peer's terminus reply. This cold
-    // refusal keeps the by-name form for every inbound link; the terminus's point-to-point
-    // replies leave through the ctx's link instead (#1709).
-    if (transport_t* const up = registry.by_name(inbound_name))
-        reply_to_asker(*up, reply.links()[0].bytes());
+    return graph::assemble_error_reply(route, status, egress);
 }
 
 /**
@@ -1117,7 +1105,7 @@ bool fwd_router_t::remove_child(std::string_view name) {
     return true;
 }
 
-// --- origination (#1645): the reply half — the request half is fwd_originate.cpp --------
+// --- origination (#1645): the reply half — the door's request half is fwd_originate.cpp --
 
 template <class Cursor>
 sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(
@@ -1149,18 +1137,18 @@ sink_slot_t<fwd_router_t::reply_fn_t>::snapshot_t fwd_router_t::reply_target(
             // The connection it arrived in, on a link whose connections follow one another.
             const peer_handle_t epoch = via != nullptr ? via->link_epoch() : peer_handle_t{};
             const std::lock_guard lock(origin_m_);
-            // Newest-first list, so the LAST match is the oldest outstanding request. A record
+            // Newest-first list, so the LAST match is the oldest outstanding request. A handle
             // whose route matches but whose egress the reply did not arrive by refuses it.
-            origin_t* match_prev = nullptr;
-            origin_t* match = nullptr;
+            graph::pending_t* match_prev = nullptr;
+            graph::pending_t* match = nullptr;
             bool refused = false;
-            for (origin_t *prev = nullptr, *o = origins_.load(std::memory_order_relaxed);
+            for (graph::pending_t *prev = nullptr, *o = origins_.load(std::memory_order_relaxed);
                  o != nullptr; prev = o, o = o->next_) {
                 if (!same_route(o->route_)) continue;
                 // The session or connection the request was sent to, where the send named one:
                 // a connection is an epoch (`link_epoch_t::kIndex`), a session a peer.
                 const peer_handle_t to = o->to_;
-                refused = o->egress_.link != via || (via == nullptr) != in_process ||
+                refused = o->via_ != via || (via == nullptr) != in_process ||
                           (to.valid() && to != (to.index == link_epoch_t::kIndex ? epoch : peer));
                 if (!refused) {
                     match_prev = prev;
@@ -2232,8 +2220,8 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
                         count_drop(flatten_dropped_);
                         return;
                     }
-                    reject_bus_name_hop(registry_, inbound_name, flat->bytes(), pre, *egress_,
-                                        status);
+                    answer_refusal(inbound_name,
+                                   reject_bus_name_hop(flat->bytes(), pre, *egress_, status));
                 },
                 /* terminus */
                 [&](const wire::path_ref_element_t* dst_target, const fwd_pre_t& pre) {
@@ -2272,6 +2260,27 @@ void fwd_router_t::on_frame_rope_impl(std::string_view inbound_name, view::rope_
     }
 }
 
+void fwd_router_t::answer_refusal(std::string_view inbound_name, const view::rope_t& reply) {
+    // No inbound link: the request came through this node's own door (#1944). It is counted as
+    // the door's own refusal is, whether or not it earns an answer.
+    if (inbound_name.empty()) count_drop(door_refused_);
+    // One link by construction (#2480): an error reply carries no payload, so its echo stamp
+    // rides the head segment. A zero-link rope is the egress refusal, or a frame that earns no
+    // answer; drop rather than emit a headerless frame.
+    if (reply.link_count() == 0) return;
+    // A door request's `src` is the pending record's return route. The refusal goes back into
+    // the one ingress, whose reply arm pairs it with that record, answers it and disarms it, so
+    // a request whose bus peer left between the door's check and the send is never left armed.
+    if (inbound_name.empty()) return on_frame_impl({}, reply.links()[0].bytes(), &reply.links()[0]);
+    // `by_name` includes the bus-peer fallback, so a frame that arrived FROM a peer (whose
+    // inbound_name is the peer's own name) answers back over that peer's directed endpoint —
+    // the same lookup `reply_link` falls back to for a bus peer's terminus reply. This cold
+    // refusal keeps the by-name form for every inbound link; the terminus's point-to-point
+    // replies leave through the ctx's link instead (#1709).
+    if (transport_t* const up = registry_.by_name(inbound_name))
+        reply_to_asker(*up, reply.links()[0].bytes());
+}
+
 void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const std::byte> frame,
                                  const view_t* frame_view, const child_rx_ctx_t* inbound_ctx,
                                  peer_handle_t peer) {
@@ -2289,7 +2298,7 @@ void fwd_router_t::on_frame_impl(std::string_view inbound_name, std::span<const 
         // the stack and the cursor's 16-byte copy of it stalls store-to-load forwarding on
         // every frame (~9 ns per forwarded frame). `reject_bus_name_hop` itself stays a call.
         [&](graph::status_t status, const fwd_pre_t& pre) __attribute__((always_inline)) {
-            reject_bus_name_hop(registry_, inbound_name, frame, pre, *egress_, status);
+            answer_refusal(inbound_name, reject_bus_name_hop(frame, pre, *egress_, status));
         },
         /* terminus */
         [&](const wire::path_ref_element_t* dst_target, const fwd_pre_t& pre) {
@@ -2659,7 +2668,7 @@ void fwd_router_t::resolve_terminus(std::string_view inbound_name, std::span<con
         }
         reply_to_asker(*in, table);
     } else if (inbound_name.empty()) {
-        // This node originated the request (`originate`) and terminates it: there is no link
+        // This node originated the request (`door`) and terminates it: there is no link
         // to send the reply over, so it goes where a reply arriving home would — the record —
         // read by the same routing peek a reply arriving home is.
         const wire::grammar::rope_cursor_t rc{*reply};
@@ -2746,9 +2755,10 @@ void fwd_router_t::resolve_terminus_rope(std::string_view inbound_name, view::ro
 
 // --- remote subscribers: the target split, the host-side subscribe, delivery (#136) ---
 
-graph::wire_target_split_t fwd_router_t::unroutable_split(
-    std::span<const std::byte> key, wire::key_view_t::record_cursor_t& walk) const {
-    graph::wire_target_split_t split{.unroutable = true};
+graph::wire_target_split_t fwd_router_t::unroutable_split(std::span<const std::byte> key,
+                                                          wire::key_view_t::record_cursor_t& walk,
+                                                          bool refused) const {
+    graph::wire_target_split_t split{.unroutable = true, .refused = refused};
     if constexpr (kNames) {
         const auto key_at = [&walk](std::size_t i) -> std::optional<std::string_view> {
             return walk.at(i).transform(
@@ -2763,6 +2773,7 @@ graph::wire_target_split_t fwd_router_t::unroutable_split(
         split.residual = key.subspan(below);
         split.pair = {.conn = door->conn_slot};
         split.absent = name;
+        split.refused = true;
     }
     return split;
 }
@@ -2814,8 +2825,8 @@ graph::wire_target_split_t fwd_router_t::split_subscriber_target(
     // peers have no names is the same answer again: the path names none of them.
     if (hit.link == nullptr || hit.link->unnamed_peers() ||
         (!hit.peer.empty() && !hit.session.valid()) || walk.end_of(hit.strip_k) >= key.size()) {
-        if constexpr (kNames) return unroutable_split(key, walk);
-        return {.unroutable = true};
+        if constexpr (kNames) return unroutable_split(key, walk, hit.rejected);
+        return {.unroutable = true, .refused = hit.rejected};
     }
     // The residual packed records are reused verbatim: the key suffix IS the route payload.
     // The edge's pair names who it delivers to (#1941): a bus PEER first hop names that peer's
@@ -3006,6 +3017,7 @@ fwd_router_t::~fwd_router_t() {
     // read find no sink rather than calling into a router that is going away.
     graph_.clear_hook(&graph::graph_hooks_t::remote_delivery, this);
     graph_.clear_hook(&graph::graph_hooks_t::wire_target, this);
+    graph_.clear_hook(&graph::graph_hooks_t::door, this);
     graph_.clear_hook(&graph::graph_hooks_t::stats_sampler, this);
     graph_.clear_hook(&graph::graph_hooks_t::link_name, this);
     graph_.clear_hook(&graph::graph_hooks_t::peer_names, this);
@@ -3019,8 +3031,8 @@ fwd_router_t::~fwd_router_t() {
     // A record outliving its router must not keep a dangling owner: disarm every one still
     // linked, so its destructor finds nothing to cancel (#1645).
     const std::lock_guard origin_lock(origin_m_);
-    for (origin_t* o = origins_.load(std::memory_order_relaxed); o != nullptr;) {
-        origin_t* const next = o->next_;
+    for (graph::pending_t* o = origins_.load(std::memory_order_relaxed); o != nullptr;) {
+        graph::pending_t* const next = o->next_;
         o->next_ = nullptr;
         o->owner_.store(nullptr, std::memory_order_release);
         o = next;

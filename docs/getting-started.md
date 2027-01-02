@@ -226,8 +226,8 @@ way back for the reply. No per-request state lives on any hop
 ```{mermaid}
 flowchart LR
     accTitle: A write from node A to a subscriber on node B
-    accDescr: Node A's router originates FWD WRITE with dst /b/sensor/temp. Router A peeks the first dst segment, finds link b, strips b and sends over the transport. Router B sees dst /sensor/temp as a local terminus, writes /sensor/temp on node B, and the subscriber on B is delivered the value.
-    CA["node A: router_a.originate(WRITE, /b/sensor/temp)"] --> RA["router A<br/>peek first dst seg → link b"]
+    accDescr: Node A's graph writes /b/sensor/temp, finds no local vertex there and hands the write to the door /b. Router A peeks the first dst segment, finds link b, strips b and sends over the transport. Router B sees dst /sensor/temp as a local terminus, writes /sensor/temp on node B, and the subscriber on B is delivered the value.
+    CA["node A: node_a.write(/b/sensor/temp)"] --> RA["router A (door /b)<br/>peek first dst seg → link b"]
     RA -->|"strip b"| T(["transport (wire)"])
     T --> RB["router B<br/>dst=/sensor/temp → local terminus"]
     RB --> M(("node B: /sensor/temp")) --> S["B's subscriber"]
@@ -254,25 +254,28 @@ auto on_temp = [](const tr::graph::value_t& v) { /* … v.only().bytes() … */ 
 std::vector<std::byte> value_tlv;
 tr::wire::emit_tlv(value_tlv, tr::wire::type_t::VALUE, tr::wire::opt_t{}, le23);
 
-// The reply (RESULT or ERROR) comes back to this record. The record must outlive the
-// request: it is disarmed by the reply, by router_a.cancel(slot), or by its destructor.
-auto on_ack = [](void*, const tr::view::rope_t& reply) { /* FWD{REPLY} */ };
-tr::net::fwd_router_t::origin_t slot(on_ack, nullptr);
-
-// A's router builds FWD{ op=WRITE, dst=/b/sensor/temp, payload } itself, strips "b"
-// and forwards /sensor/temp across the wire; B's terminus writes it.
-(void)router_a.originate(slot, tr::graph::fwd_op_t::WRITE, path_t("/b/sensor/temp"), value_tlv);
+// An ordinary write on A. A has no /b/sensor/temp: the path crosses the connection vertex
+// /b, so A's router builds FWD{ op=WRITE, dst=/b/sensor/temp, payload }, strips "b" and
+// forwards /sensor/temp across the wire; B's terminus writes it. No vertex is made on A.
+const auto temp_on_b = node_a.make_path("/b/sensor/temp");
+(void)node_a.write(*temp_on_b, *tr::view::over_bytes(value_tlv));
 // node B's subscriber receives 23 — the bytes made a full trip over the wire.
+
+// To hear B's answer (RESULT or ERROR), pass a pending handle; it must outlive the
+// request: it is disarmed by the reply, by slot.cancel(), or by its destructor.
+auto on_ack = [](void*, const tr::view::rope_t& reply) { /* FWD{REPLY} */ };
+tr::graph::pending_t slot(on_ack, nullptr);
+(void)node_a.write(*temp_on_b, *tr::view::over_bytes(value_tlv), slot);
 ```
 
 ```{note}
-Today a remote read or write goes through the router's `originate` (and a subscription
-toward a remote vertex through `graph_t::subscribe`): `graph_t::write` on a
-path below a connection vertex does not reach the remote yet.
-[#1944](https://github.com/avatarsd-llc/libtracer/issues/1944) makes it an ordinary
-`write`, and this section shrinks to that call when it lands. Do not build `FWD` bytes
-by hand and feed them to `on_frame` under a made-up link name: that is the pattern
-`originate` replaces ([fwd-router](modules/fwd-router.md)). The
+A read or write on a path below a connection vertex reaches the remote
+([#1944](https://github.com/avatarsd-llc/libtracer/issues/1944)), and so does a subscription
+toward a remote vertex through `graph_t::subscribe`. A remote read needs the asynchronous
+form, which takes a `pending_t`: the synchronous read answers only for local vertices until
+[#1946](https://github.com/avatarsd-llc/libtracer/issues/1946). Do not build `FWD` bytes by
+hand and feed them to `on_frame` under a made-up link name: that is the pattern the door
+replaces ([fwd-router](modules/fwd-router.md)). The
 [`two_node_fwd.cpp`](https://github.com/avatarsd-llc/libtracer/blob/main/cpp/core/examples/two_node_fwd.cpp)
 example still feeds a hand-built frame; [#3419](https://github.com/avatarsd-llc/libtracer/issues/3419) replaces it with a first program that links two nodes the supported way.
 ```

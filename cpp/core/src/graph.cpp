@@ -27,6 +27,7 @@
 #include "libtracer/core/key_view.hpp"
 #include "libtracer/core/mem_heap.hpp"
 #include "libtracer/core/mem_slab_pool.hpp"
+#include "libtracer/core/op_resolve.hpp"
 #include "libtracer/core/packed_path.hpp"
 #include "libtracer/core/security_acl.hpp"
 #include "libtracer/core/sync.hpp"
@@ -547,6 +548,7 @@ graph_t::graph_t(mem::block_source_t& src, graph_hooks_t hooks,
     set_hook(&graph_hooks_t::subscription_observer, hooks.subscription_observer);
     set_hook(&graph_hooks_t::remote_delivery, hooks.remote_delivery);
     set_hook(&graph_hooks_t::wire_target, hooks.wire_target);
+    set_hook(&graph_hooks_t::door, hooks.door);
     set_hook(&graph_hooks_t::stats_sampler, hooks.stats_sampler);
     set_hook(&graph_hooks_t::link_hold, hooks.link_hold);
     // A build without the seam has no `fn` to store (#1841): the member is an empty type there,
@@ -4790,16 +4792,24 @@ result_t<void> graph_t::write(const path_t& path, view::rope_t value) {
     // A miss is NOT_FOUND unless the parent's creation hook creates the target (RFC-0030 §7).
     // A `:field` write never creates (§7.1: there is no vertex whose control surface it could
     // address), so it never reaches the hook or the creation WRITE gate. The hit stays one lookup.
-    vertex_t* v = find_ptr(path.key());
-    if (v == nullptr) {
-        if (!path.field().empty()) return std::unexpected(status_t::NOT_FOUND);
-        const result_t<vertex_t*> made =
-            find_or_create_ptr(path.key(), {}, [&]() -> const view::rope_t& { return value; });
-        if (!made) return std::unexpected(made.error());
-        v = *made;
-    }
+    vertex_t* const v = find_ptr(path.key());
     // handle-based; see the vertex_handle_t overload
-    return write(handle_of(v), path.field(), std::move(value));
+    if (v != nullptr) [[likely]]
+        return write(handle_of(v), path.field(), std::move(value));
+    return write_miss(path, std::move(value));
+}
+
+result_t<void> graph_t::write_miss(const path_t& path, view::rope_t value) {
+    // Below a door it is the remote's to write, with no reply asked for (RFC-0030 §6.1).
+    const result_t<bool> sent = door(
+        {.op = fwd_op_t::WRITE, .key = path.key(), .field = path.field(), .payload = value}, {});
+    if (!sent) return std::unexpected(sent.error());
+    if (*sent) return {};
+    if (!path.field().empty()) return std::unexpected(status_t::NOT_FOUND);
+    const result_t<vertex_t*> made =
+        find_or_create_ptr(path.key(), {}, [&]() -> const view::rope_t& { return value; });
+    if (!made) return std::unexpected(made.error());
+    return write(handle_of(*made), path.field(), std::move(value));
 }
 
 result_t<value_ref_t> graph_t::await(const path_t& path, std::uint64_t now,
