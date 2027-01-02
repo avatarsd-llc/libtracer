@@ -679,7 +679,17 @@ export class NoiseWsClient<S = unknown> {
     const payload =
       a.pattern === 'XXpsk3' ? new Uint8Array(0) : a.rekey ? Uint8Array.of(0) : concat(Uint8Array.of(1), this.credential);
     const type = HANDSHAKE_LAYOUT[a.pattern][0].type;
-    const datagram = concat(Uint8Array.of(type), a.hs.writeMessage(payload));
+    let message: Uint8Array;
+    try {
+      message = a.hs.writeMessage(payload);
+    } catch (e) {
+      // A low-order responder key makes `es` all zero: the handshake is aborted, nothing is sent.
+      if (!(e instanceof HandshakeError)) throw e;
+      this.counters.noise_handshake_failed++;
+      this.endAttempt(a, new Error('the handshake failed'));
+      return;
+    }
+    const datagram = concat(Uint8Array.of(type), message);
     if (a.pattern === 'IK') {
       this.ws!.send(datagram);
       return;
@@ -706,7 +716,11 @@ export class NoiseWsClient<S = unknown> {
     if (isThenable(subject)) {
       // An async verifier: its verdict is not known now, so it is a refusal. Keep its rejection
       // from surfacing as an unhandled one.
-      (subject as PromiseLike<unknown>).then(undefined, () => {});
+      try {
+        (subject as PromiseLike<unknown>).then(undefined, () => {});
+      } catch {
+        /* a thenable whose then() throws is refused all the same */
+      }
       return undefined;
     }
     return subject as NoiseSubject<S>;
@@ -746,6 +760,10 @@ export class NoiseWsClient<S = unknown> {
       a.subject = this.subjectValue;
     } else {
       const subject = this.askVerifier(remoteStatic, credential);
+      if (this.attempt !== a) {
+        hs.wipe(); // the verifier closed or destroyed the link while it was asked
+        return;
+      }
       if (subject === undefined) {
         fail('noise_identity_refused', 'the verifier refused the responder');
         return;

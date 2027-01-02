@@ -465,3 +465,28 @@ test('close wipes every session key and destroy() wipes the long-lived secrets',
   assert.ok(secrets.every((k) => k.every((b) => b === 0)), 'destroy wipes the static key, the PSK and its MAC key');
   await assert.rejects(client.connect(), /destroyed/);
 });
+
+test('a low-order responder key aborts the IK attempt: nothing is sent, counted, closed', async () => {
+  const { client, sock, up } = setup({ psk: undefined, remoteStatic: new Uint8Array(32) });
+  sock.open();
+  sock.deliver(challenge());
+  await assert.rejects(up, /handshake failed/);
+  assert.equal(sock.sent.length, 0);
+  assert.equal(client.stats.noise_handshake_failed, 1);
+  assert.equal(sock.closed, true);
+});
+
+test('a verifier that closes the link while it is asked ends the attempt cleanly', async () => {
+  let link;
+  const { client, responder, sock, up } = setup({
+    verify: () => {
+      link.close();
+      return 'board';
+    },
+  });
+  link = client;
+  connect(sock, responder);
+  await assert.rejects(up, /closed by the application/);
+  assert.equal(sock.sent.length, 1, 'no third message after the close');
+  assert.equal(client.state, 'dormant');
+});
